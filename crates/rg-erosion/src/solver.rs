@@ -437,7 +437,8 @@ pub fn solve_full(
 /// part-way). Called on this thread only.
 /// Called on this thread only (progress for the app's console, s02).
 ///
-/// `hold` marks nodes that keep their starting height ("exact" heightmap land). Their
+/// `hold` (0..1 per node) is how firmly a node keeps its starting height after each step: 1
+/// for "exact" heightmap land, its pin weight in the feathered edge, 0 for free land. The
 /// inverted uplift should do that by itself, but its steady state is **unstable**: it only
 /// holds for one exact river network. On gentle land, tiny changes are enough to move a
 /// river between steps, and uplift sized for a trunk river then lifts a trickle by
@@ -455,7 +456,7 @@ pub fn solve_full_with_progress(
     lake_in: Option<&LakeInputs>,
     p: &ErosionParams,
     pin: Option<&[f64]>,
-    hold: Option<&[bool]>,
+    hold: Option<&[f64]>,
     on_step: &dyn Fn(u32, u32) -> bool,
 ) -> Option<Solved> {
     let n = grid.n;
@@ -562,10 +563,11 @@ pub fn solve_full_with_progress(
             budget.add(implicit_step_varying(&col, h, |i| k[i], p.m, dt));
         }
         if let (Some(hold), Some(held_h)) = (hold, &held_h) {
-            for i in (0..n).filter(|&i| hold[i] && !ocean[i]) {
+            for i in (0..n).filter(|&i| hold[i] > 0.0 && !ocean[i]) {
                 // Booked as uplift: it's the uplift that would have held this height.
-                budget.uplift_m3 += (held_h[i] - h[i]) * cell_area[i];
-                h[i] = held_h[i];
+                let to = if hold[i] >= 1.0 { held_h[i] } else { h[i] + (held_h[i] - h[i]) * hold[i] };
+                budget.uplift_m3 += (to - h[i]) * cell_area[i];
+                h[i] = to;
             }
         }
     }
@@ -774,8 +776,9 @@ pub fn erode_climate_with_progress(
         }
     }
 
-    // Exact heightmap land (freedom 0, fully pinned) keeps its height through every step.
-    let hold: Option<Vec<bool>> = pin.as_ref().map(|w| (0..n).map(|i| w[i] >= 1.0 && freedom_at(i) <= 0.0).collect());
+    // Exact heightmap land (freedom 0) keeps its height through every step, its feathered
+    // edge in proportion to the pin.
+    let hold: Option<Vec<f64>> = pin.as_ref().map(|w| (0..n).map(|i| if freedom_at(i) <= 0.0 { w[i] } else { 0.0 }).collect());
     let mut h = h0.clone();
     let mut net = Network::new(n);
     // Jitter already breaks the 8-direction bias (and Rho8's diagonal test assumes a lattice).
@@ -838,37 +841,48 @@ pub fn erode_climate_with_progress(
             let base_h: Vec<f64> = (0..n).map(|i| if sub[i] { lk.level[i] } else { 0.0 }).collect();
             let mut f: Vec<f64> = (0..n).map(|i| if sub[i] { lk.level[i] } else { hr[i] }).collect();
             priority_flood_fill_to(&grid, &mut f, &sink, Some(&base_h));
+            net.route(&grid, &f, &sink);
             if let Some(w) = &pin {
                 // Rivers on a smooth drawn slope run side by side and never meet: it's the
-                // carving that lets one capture its neighbours. So carve the routing copy
-                // for a while, as refinement does with the real surface (same time and
-                // steps), and route on that. Land off the heightmap keeps its own surface.
+                // carving that lets one capture its neighbours. So carve a copy for a while,
+                // as refinement does with the real surface (same time and steps), and let a
+                // river take the copy's course wherever that is downhill on the real one.
+                let mut carved = f.clone();
                 let base: Vec<bool> = (0..n).map(|i| ocean[i] || sub[i]).collect();
-                let uncarved = f.clone();
+                let mut on_copy = Network::new(n);
+                on_copy.rho8_seed = net.rho8_seed;
+                on_copy.steer = net.steer.clone();
                 let zero = vec![0.0; n];
                 let steps = p.refine_steps.max(1);
                 for _ in 0..steps {
-                    net.route(&grid, &f, &sink);
-                    net.build_stack();
-                    net.accumulate(&wet, &sink);
-                    let length: Vec<f64> = (0..n).map(|i| (grid.dir[i] - grid.dir[net.receiver[i] as usize]).length() * radius_m).collect();
+                    on_copy.route(&grid, &carved, &sink);
+                    on_copy.build_stack();
+                    on_copy.accumulate(&wet, &sink);
+                    let length: Vec<f64> = (0..n).map(|i| (grid.dir[i] - grid.dir[on_copy.receiver[i] as usize]).length() * radius_m).collect();
                     let col = Column {
-                        receiver: &net.receiver,
-                        stack: &net.stack,
-                        drainage_m2: &net.area,
+                        receiver: &on_copy.receiver,
+                        stack: &on_copy.stack,
+                        drainage_m2: &on_copy.area,
                         length_m: &length,
                         uplift_m_yr: &zero,
                         base: &base,
                         cell_area_m2: &area_m2,
                     };
-                    implicit_step_based(&col, &mut f, |i| k_field[i], p.m, p.refine_myr.max(0.0) * 1.0e6 / steps as f64, &base_h);
+                    implicit_step_based(&col, &mut carved, |i| k_field[i], p.m, p.refine_myr.max(0.0) * 1.0e6 / steps as f64, &base_h);
                     for i in (0..n).filter(|&i| w[i] < 0.5 || base[i]) {
-                        f[i] = uncarved[i];
+                        carved[i] = f[i];
                     }
-                    priority_flood_fill_to(&grid, &mut f, &sink, Some(&base_h));
+                    priority_flood_fill_to(&grid, &mut carved, &sink, Some(&base_h));
+                }
+                on_copy.route(&grid, &carved, &sink);
+                for i in (0..n).filter(|&i| w[i] >= 0.5 && !sink[i]) {
+                    let r = on_copy.receiver[i] as usize;
+                    // Every receiver is lower on `f`, so the network stays a tree.
+                    if f[r] < f[i] || sink[r] {
+                        net.receiver[i] = r as u32;
+                    }
                 }
             }
-            net.route(&grid, &f, &sink);
             net.build_stack();
             net.accumulate(&wet, &sink);
             let land: f64 = (0..n).filter(|&i| !ocean[i]).map(|i| area_m2[i]).sum::<f64>().max(1.0);
@@ -1177,6 +1191,9 @@ fn steer_receivers(grid: &Grid, h: &[f64], ocean: &[bool], steer: &[f64], receiv
     // Upstream before downstream: a receiver is always lower than its donors.
     let mut order: Vec<u32> = (0..grid.n as u32).filter(|&i| !ocean[i as usize]).collect();
     order.sort_unstable_by(|&a, &b| h[b as usize].total_cmp(&h[a as usize]).then(a.cmp(&b)));
+    // A river that a valley kept off its line for long would later overshoot to make up for
+    // it, so it never carries more than one cell of offset.
+    let cell = std::f64::consts::FRAC_PI_2 / grid.res as f64;
     // Drainage so far, and the offset handed down by the biggest donor.
     let mut area = vec![1.0f64; grid.n];
     let mut biggest = vec![0.0f64; grid.n];
@@ -1206,7 +1223,7 @@ fn steer_receivers(grid: &Grid, h: &[f64], ocean: &[bool], steer: &[f64], receiv
             }
             if let Some((_, off, j)) = best {
                 receiver[i] = j;
-                new_offset = off;
+                new_offset = off.clamp(-cell, cell);
             }
         }
         let r = receiver[i] as usize;

@@ -120,6 +120,27 @@ fn main() {
     courses.sort_by(f64::total_cmp);
     println!("lakes: {:.2}% of the globe's nodes are lake on land ({:.1}% of land); river length under lakes {:.0}%", lake_frac * 100.0, lake_frac / land_frac.max(1e-9) * 100.0, 100.0 * len_in_lake / total.max(1.0));
     println!("river ends: sea {end_sea}, lake {end_lake}, on dry land {end_dry}");
+    // s10: does the water run downhill on the *stored* surface (heights + lake depth)?
+    let surface = |d: glam::DVec3| (hm.sample(d) + hy.lake_depth_m.sample(d)) as f64;
+    let mut rises: Vec<f64> = rivers.iter().filter(|s| hm.sample(s.to) > 0.0).map(|s| surface(s.to) - surface(s.from)).collect();
+    rises.sort_by(f64::total_cmp);
+    let over = |m: f64| rises.iter().filter(|&&r| r > m).count();
+    println!("uphill steps on the stored surface: {} over 1 m, {} over 40 m, {} over 100 m of {}; worst {:.0} m", over(1.0), over(40.0), over(100.0), rises.len(), rises.last().copied().unwrap_or(0.0));
+    // s10: a lake can't stand above the lowest way out of its hollow (known fault in
+    // `lakes::compute`: merging with a basin that already spills elsewhere drops that outlet).
+    {
+        let grid = rg_tectonics::grid::Grid::new(hm.res);
+        let at = |i: usize| grid.node_sample[i] as usize;
+        let mut filled: Vec<f64> = (0..grid.n).map(|i| hm.data[at(i)] as f64).collect();
+        let ocean: Vec<bool> = filled.iter().map(|&h| h <= 0.0).collect();
+        rg_erosion::priority_flood_fill(&grid, &mut filled, &ocean);
+        let over: Vec<f64> = (0..grid.n)
+            .filter(|&i| hy.lake_depth_m.data[at(i)] > 0.0)
+            .map(|i| (hm.data[at(i)] + hy.lake_depth_m.data[at(i)]) as f64 - filled[i])
+            .collect();
+        let high = over.iter().filter(|&&o| o > 1.0).count();
+        println!("lake nodes above their spill point: {high} of {} (worst {:.0} m)", over.len(), over.iter().copied().fold(0.0, f64::max));
+    }
     // s10: the shape of the courses. Straight = part of a run of 8+ steps in one lattice
     // direction; zigzag = a turn of 85° or more from one step to the next.
     let dir_of = |s: &rg_erosion::RiverSegment| (s.to - s.from).normalize();

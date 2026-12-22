@@ -846,9 +846,24 @@ mod tests {
         let dry: Vec<usize> = (0..pin.data.len())
             .filter(|&k| snap.height_m.data[k] > 0.0 && pin.data[k] >= 1.0 && hy.lake_depth_m.data[k] <= 0.0)
             .collect();
-        let bad = dry.iter().filter(|&&k| (world.tectonics.height_m.data[k] - snap.height_m.data[k]).abs() > 50.0).count();
+        let bad = dry.iter().filter(|&&k| (world.tectonics.height_m.data[k] - snap.height_m.data[k]).abs() > 1.0).count();
         assert!(dry.len() > 100, "only {} pinned dry samples", dry.len());
-        assert!(bad == 0, "{bad}/{} samples off by > 1%", dry.len());
+        assert!(bad == 0, "{bad}/{} samples off by > 1 m", dry.len());
+        // Rivers run downhill on the stored heights too, not only on the routing copy. The map's
+        // own pits are filled first: a river that crosses a dry one does climb out of it.
+        let grid = rg_tectonics::grid::Grid::new(world.tectonics.height_m.res);
+        let stored = |i: usize| world.tectonics.height_m.data[grid.node_sample[i] as usize] as f64;
+        let mut filled: Vec<f64> = (0..grid.n).map(stored).collect();
+        let ocean: Vec<bool> = filled.iter().map(|&h| h <= 0.0).collect();
+        rg_erosion::priority_flood_fill(&grid, &mut filled, &ocean);
+        let surface = |d: glam::DVec3| filled[grid.nearest_node(d)].max(0.0);
+        // Steps into or out of a lake are left out: `lakes::compute` puts some lakes above
+        // their own spill point (s10, a separate fault).
+        let dry = |d: glam::DVec3| hy.lake_depth_m.sample(d) <= 0.0;
+        let steps: Vec<_> = hy.rivers.iter().filter(|r| dry(r.from) && dry(r.to)).collect();
+        assert!(steps.len() > 100, "only {} dry river steps", steps.len());
+        let uphill = steps.iter().filter(|r| surface(r.to) - surface(r.from) > 1.0).count();
+        assert!(uphill == 0, "{uphill}/{} river steps run uphill", steps.len());
     }
 
     /// s07 gate (Exact, blank ocean, so no free land at all): after erosion, lakes and

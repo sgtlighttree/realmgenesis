@@ -126,7 +126,7 @@ pub fn refine(inp: &RefineInput, radius_m: f64, p: &ErosionParams) -> Refined {
         }
     }
     // Canonical lake sizes: lakes below MIN_VISIBLE_LAKE_KM2 become playas.
-    let small_lake: Vec<bool> = {
+    let small_cell: Vec<bool> = {
         let mut comp_small = vec![false; cg.n];
         let mut seen = vec![false; cg.n];
         let cell_km2 = |c: usize| cg.weight[c] as f64 * 4.0 * std::f64::consts::PI * (radius_m * 1e-3).powi(2);
@@ -153,9 +153,38 @@ pub fn refine(inp: &RefineInput, radius_m: f64, p: &ErosionParams) -> Refined {
                 }
             }
         }
-        (0..n).map(|i| level[i].is_finite() && comp_small[canon_of[i] as usize]).collect()
+        comp_small
     };
-    let flooded: Vec<bool> = (0..n).map(|i| level[i] > h[i]).collect();
+    // A playa stands only as high as it can without touching the edge of its canonical
+    // cells, so its shore follows the fine terrain. (Raised to the canonical level it was
+    // cut off along the cell edge: 31 km square stamps on dry plateaus at Ultra, s10.)
+    let small_lake: Vec<bool> = (0..n).map(|i| !ocean[i] && small_cell[canon_of[i] as usize]).collect();
+    let pool = contained_pools(&grid, &h, &small_lake);
+    let mut flooded = vec![false; n];
+    // Per canonical cell: the lowest node, and whether any of it is under a pool.
+    let mut lowest = vec![usize::MAX; cg.n];
+    let mut has_pool = vec![false; cg.n];
+    for i in 0..n {
+        let c = canon_of[i] as usize;
+        if small_lake[i] {
+            level[i] = pool[i].min(canon_level[c]);
+            closed[i] = inp.canon_closed.data[cg.node_sample[c] as usize] == 1;
+            has_pool[c] |= level[i] > h[i];
+            if lowest[c] == usize::MAX || h[i] < h[lowest[c]] {
+                lowest[c] = i;
+            }
+        }
+        flooded[i] = level[i] > h[i];
+    }
+    // A closed basin must keep its outlet even where the fine terrain has no hollow for a
+    // pool: its lowest point takes the water, or the basin would spill into its neighbours.
+    for c in (0..cg.n).filter(|&c| !has_pool[c] && lowest[c] != usize::MAX) {
+        let i = lowest[c];
+        if closed[i] {
+            level[i] = h[i];
+            flooded[i] = true;
+        }
+    }
     for i in (0..n).filter(|&i| flooded[i] && small_lake[i]) {
         h[i] = level[i];
     }
@@ -163,7 +192,7 @@ pub fn refine(inp: &RefineInput, radius_m: f64, p: &ErosionParams) -> Refined {
     // Closed lakes are outlets (their water ends there); open ones pass flow on.
     let sink: Vec<bool> = (0..n).map(|i| ocean[i] || (flooded[i] && closed[i])).collect();
     let base: Vec<bool> = (0..n).map(|i| ocean[i] || flooded[i]).collect();
-    let base_h: Vec<f64> = (0..n).map(|i| if flooded[i] { level[i] } else { 0.0 }).collect();
+    let mut base_h: Vec<f64> = (0..n).map(|i| if flooded[i] { level[i] } else { 0.0 }).collect();
 
     let k = lithology(&grid, radius_m, p);
     let wet: Vec<f64> = match inp.runoff {
@@ -182,9 +211,9 @@ pub fn refine(inp: &RefineInput, radius_m: f64, p: &ErosionParams) -> Refined {
     let mut length = vec![0.0f64; n];
 
     // The routing surface: lakes at their level, every other pit filled to its spill.
-    let routed = |h: &[f64]| -> Vec<f64> {
+    let routed = |h: &[f64], level: &[f64], base_h: &[f64]| -> Vec<f64> {
         let mut f: Vec<f64> = (0..n).map(|i| if flooded[i] { level[i] } else { h[i] }).collect();
-        priority_flood_fill_to(&grid, &mut f, &sink, Some(&base_h));
+        priority_flood_fill_to(&grid, &mut f, &sink, Some(base_h));
         f
     };
 
@@ -193,7 +222,7 @@ pub fn refine(inp: &RefineInput, radius_m: f64, p: &ErosionParams) -> Refined {
     let dt = p.refine_myr.max(0.0) * 1.0e6 / steps as f64;
     if dt > 0.0 {
         for _ in 0..steps {
-            let f = routed(&h);
+            let f = routed(&h, &level, &base_h);
             // Filled pits are sediment: the rock rises to the routing surface (not lakes).
             for i in (0..n).filter(|&i| !base[i]) {
                 h[i] = f[i];
@@ -232,14 +261,20 @@ pub fn refine(inp: &RefineInput, radius_m: f64, p: &ErosionParams) -> Refined {
             let c = cg.sample_node[k] as usize;
             *v = if wsum[c] > 0.0 { (sum[c] / wsum[c]) as f32 } else { 0.0 };
         }
-        let lift: Vec<f64> = par_map(n, |i| if base[i] { 0.0 } else { mean.sample_smooth(grid.dir[i]) });
-        for i in (0..n).filter(|&i| !base[i]) {
+        // Playas move with the land around them (left behind, each stood in a small hollow).
+        let moves = |i: usize| !base[i] || (flooded[i] && small_lake[i]);
+        let lift: Vec<f64> = par_map(n, |i| if moves(i) { mean.sample_smooth(grid.dir[i]) } else { 0.0 });
+        for i in (0..n).filter(|&i| moves(i)) {
             h[i] = (h[i] - lift[i]).max(1.0);
+            if base[i] {
+                level[i] = h[i];
+                base_h[i] = h[i];
+            }
         }
     }
 
     // Final surface: drained everywhere except under lakes (the bed stays the bed).
-    let f = routed(&h);
+    let f = routed(&h, &level, &base_h);
     for i in (0..n).filter(|&i| !base[i]) {
         h[i] = f[i];
     }
@@ -272,4 +307,41 @@ pub fn refine(inp: &RefineInput, radius_m: f64, p: &ErosionParams) -> Refined {
         .map(|i| RiverSegment { from: grid.dir[i], to: grid.dir[net.receiver[i] as usize], area_km2: (net.area[i] * 1.0e-6) as f32 })
         .collect();
     Refined { height_m, drainage_km2, flow_dir, lake_depth_m, rivers }
+}
+
+/// The water surface of every hollow inside `region` that can fill without the water
+/// reaching the region's edge (elsewhere: the ground, `h`).
+fn contained_pools(grid: &Grid, h: &[f64], region: &[bool]) -> Vec<f64> {
+    let outside: Vec<bool> = region.iter().map(|&r| !r).collect();
+    let mut water = h.to_vec();
+    if region.contains(&true) {
+        crate::solver::priority_flood_fill_eps(grid, &mut water, &outside, Some(h), 0.0);
+    }
+    water
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// s10: a pool never touches the edge of its region, so no shore runs along a cell edge.
+    #[test]
+    fn pools_stay_inside_their_region() {
+        let grid = Grid::new(32);
+        let axis = grid.dir[grid.n / 3];
+        // A square-ish region over a bowl that is off its centre and open on one side.
+        let region: Vec<bool> = (0..grid.n).map(|i| (grid.dir[i] - axis).abs().max_element() < 0.3).collect();
+        let bowl = (axis + axis.any_orthonormal_vector() * 0.12).normalize();
+        let h: Vec<f64> = (0..grid.n).map(|i| 500.0 + 4000.0 * (grid.dir[i] - bowl).length_squared()).collect();
+        let water = contained_pools(&grid, &h, &region);
+        let wet = |i: usize| water[i] > h[i];
+        assert!((0..grid.n).any(wet), "the bowl holds a pool");
+        for i in (0..grid.n).filter(|&i| wet(i)) {
+            assert!(region[i]);
+            for &j in grid.neighbors(i) {
+                let j = j as usize;
+                assert!(region[j] || h[j] >= water[i], "water at {i} would run out over the region's edge");
+            }
+        }
+    }
 }
