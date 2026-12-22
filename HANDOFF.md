@@ -6,6 +6,14 @@ The current state, for the next session. History lives in `docs/session-logs/`. 
 
 R1 un-grid/coherence (done differently) → R2 raster renderer (done) → **R3 coastline conditioning + plate plausibility pass + coastal bathymetry (built s05; Matt's feedback next)** → R3b open-ocean seafloor → R4 regional bakes → R5 exports → alive world. Table with definitions: `ROADMAP.md` top. Matt: land terrain "largely satisfied"; active coasts: automatic + repaintable ("both").
 
+## s10 (2026-12-22, cloud): Exact drift bug, foundations review, swarm
+
+- Log: `docs/session-logs/2026-12-22-s10-swarm-and-exact-drift.md`. **Work continues on `claude/determined-bell-57z80n`** (branched from this branch's tip `fda2114`).
+- **Open question from Matt:** are the foundational terrain algorithms the best choice? He is open to an overhaul. Three reviews are planned (`docs/swarm/`, "foundations-*"); hold big terrain work (isostasy, sediment, R3b, R4) until the verdict.
+- **Bug found:** "Exact" heightmap imports drift badly on maps with many small pits (r 0.29 after 20 steps, 1.0000 after 1). Fix planned: hold exact land after each step.
+- **s09's open question answered:** the app's rivers ignore the conditioning above Normal because `refine.rs` routes on its own network.
+- **Swarm rules (Matt):** at most 4–5 agents at once. Briefs for 20 tasks: `docs/swarm/README.md`.
+
 ## s09 (2026-11-14, local): rivers on imports — WIP, stopped by the usage limit
 
 - Log: `docs/session-logs/2026-11-14-s09-import-rivers.md` (findings, what was tried, next steps).
