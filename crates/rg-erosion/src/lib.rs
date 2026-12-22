@@ -58,6 +58,7 @@ mod jitter;
 pub mod refine;
 mod solver;
 pub mod stats;
+pub mod transient;
 mod uplift;
 
 pub use solver::{

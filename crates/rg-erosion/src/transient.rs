@@ -1,0 +1,762 @@
+//! **Prototype** (2026-12-22, `docs/design/proto-ages.md`): land heights from an uplift
+//! *history* instead of a steady state. Nothing in the pipeline calls this module.
+//!
+//! For slope exponent n = 1 a change in height travels up a river at speed `K·Q^m`. Let `τ`
+//! be the travel time from the coast to a point: the sum of `L / (K·Q^m)` over the river
+//! links below it. The point's height today is everything that wave met on its way up:
+//!
+//! ```text
+//! z(x) = ∫₀^τ(x) U( place reached after τ′ , at the moment τ(x) − τ′ ago ) dτ′
+//! ```
+//!
+//! plus the starting surface, if the wave set off before the history begins
+//! (`docs/design/clean-sheet-terrain.md` §5.6). Uplift is constant within each epoch, so the
+//! integral is a difference of running sums along the path to the sea: no time steps.
+//!
+//! **Rebound.** Taking rock off a mountain unloads the crust, which floats up by ρc/ρm = 0.85
+//! of the thickness removed. It does so over ~100 km, not per valley. So valleys cut at the
+//! full rate K while the *average* height of a range falls about 6–7 times slower. That is
+//! what lets one K carve young ranges and still leave old ones standing.
+//!
+//! **Cell means.** The solution gives river beds. A 31 km cell also holds everything between
+//! its rivers, and that land hears about a change later, because small streams are slow. So
+//! the drawn height is an average over the cell: from its river bed (delay 0) to its hilltops
+//! (delay [`Walk::inside_yr`]). Drawing river beds as if they were the land is what covers
+//! today's maps with one-cell valleys and leaves no plateau whole.
+//!
+//! **Spreading.** Thick crust is weak, so high ground stops rising and the crust squeezed in
+//! underneath flows sideways: Tibet got wider, not higher. Today's solver only tapers uplift
+//! to zero at 7 km (`ErosionParams::elevation_limit_m`), which destroys that rock. Here the
+//! part taken off is handed to the surroundings, so belts widen and tops flatten.
+//!
+//! Left out: lakes (every node drains to the sea), sediment (ground that would sink below its
+//! river is held just above it), and any change of the river network over time (today's
+//! network is used for the whole history).
+
+use crate::solver::{lithology, priority_flood_fill, ErosionParams, Network};
+use crate::uplift::smooth_on_sphere;
+use glam::DVec3;
+use rg_geo::{CubeFace, CubeField};
+use rg_noise::salt;
+use rg_tectonics::grid::Grid;
+use rg_tectonics::plates::{Kind, PlateModel};
+use rg_tectonics::util::{bell, fbm, fbm01, par_map, ridged, smoothstep, warp3};
+use rg_tectonics::{TectonicSnapshot, TectonicsParams};
+
+#[derive(Clone, Debug)]
+pub struct AgeParams {
+    /// Erodibility K, m^(1−2m)/yr.
+    pub k: f64,
+    pub m: f64,
+    /// Epoch edges, million years ago, from 0 (today) to the start of the history.
+    pub edges_myr: Vec<f64>,
+    /// Share of the removed rock's thickness that comes back up (ρc/ρm = 2800/3300).
+    /// 0 = no rebound.
+    pub rebound: f64,
+    /// Smoothing (Gaussian σ) of the rebound: the width over which the crust bends, km.
+    pub flexure_km: f64,
+    /// Experiment: collisions raise a flat block (full height to 350 km from the border, gone
+    /// at 650 km) instead of `relief.rs`'s cone with a range on top.
+    pub flat_collisions: bool,
+    /// Erodibility of quiet continental interiors relative to mountain belts (1 = the same
+    /// rock everywhere): old shields are crystalline and stiff, belts are broken up.
+    pub craton_k: f64,
+    /// Height at which uplift would stop, m: uplift is cut by the share `height / limit` and
+    /// that share is spread over `spread_km` (Gaussian σ). 0 = off.
+    pub crust_limit_m: f64,
+    pub spread_km: f64,
+    /// Background uplift of all land over the whole history, mm/yr.
+    pub background_mm_yr: f64,
+    /// Uplift total of an old belt at full strength while it was active, m. `relief.rs`
+    /// draws these belts already worn down (1300 m); this is the range they were worn from.
+    pub old_belt_m: f64,
+    /// Draw and unload the cell average instead of the river bed (see the module docs).
+    pub cell_mean: bool,
+    /// Where streams begin: the drainage area of the smallest one, km² (about 1 km² or less
+    /// on Earth). Only used with `cell_mean`.
+    pub stream_head_km2: f64,
+    /// Rounds of "route rivers, then compute heights".
+    pub iterations: u32,
+    /// Slope given to ground that would otherwise lie below its own river (a stand-in for
+    /// sediment plains).
+    pub plain_slope: f64,
+}
+
+impl Default for AgeParams {
+    fn default() -> Self {
+        Self {
+            // The one fitted number: gives seed 1 Earth's mean land height (656 m).
+            k: 1.2e-6,
+            m: 0.45,
+            edges_myr: vec![0.0, 5.0, 10.0, 15.0, 20.0, 30.0, 40.0, 50.0, 60.0, 80.0, 100.0, 130.0, 170.0, 220.0, 280.0, 340.0, 400.0],
+            rebound: 2800.0 / 3300.0,
+            flexure_km: 100.0,
+            flat_collisions: false,
+            craton_k: 1.0,
+            crust_limit_m: 7000.0,
+            spread_km: 200.0,
+            background_mm_yr: 0.0,
+            old_belt_m: 3500.0,
+            cell_mean: true,
+            stream_head_km2: 1.0,
+            iterations: 20,
+            plain_slope: 5.0e-5,
+        }
+    }
+}
+
+/// Uplift through time, per node.
+pub struct History {
+    /// Epoch edges, years ago, ascending from 0.
+    pub edges_yr: Vec<f64>,
+    /// `uplift[e][node]`, m/yr, for the epoch between `edges_yr[e]` and `edges_yr[e + 1]`.
+    pub uplift: Vec<Vec<f32>>,
+    /// Land surface when the history starts, m.
+    pub start_m: Vec<f64>,
+    /// Erodibility relative to K (see [`AgeParams::craton_k`]).
+    pub softness: Vec<f64>,
+}
+
+/// Where each kind of land is and how old it is, for pictures and statistics.
+pub struct Provinces {
+    /// Uplift total of active convergent belts (m) and when they started (Myr ago).
+    pub young_m: Vec<f64>,
+    pub young_start: Vec<f64>,
+    /// Old belts: strength 0..1 and when they stopped rising (Myr ago).
+    pub old: Vec<f64>,
+    pub old_end: Vec<f64>,
+    /// Raised blocks (tablelands): strength 0..1 and when they started to rise (Myr ago).
+    pub table: Vec<f64>,
+    pub table_start: Vec<f64>,
+}
+
+/// The land shapes of `rg_tectonics::relief` turned into uplift through time.
+///
+/// `relief.rs` keeps its per-node shapes private, so the few formulas needed are copied from
+/// `compose` (same constants, same noise streams). What is new is only *when*:
+///
+/// | Shape | Rises |
+/// |---|---|
+/// | collision and Andean belts | from 8–60 Myr ago until today |
+/// | old belts | over 60 Myr, ending 60–300 Myr ago |
+/// | tablelands | over 15 Myr, starting 15–80 Myr ago |
+/// | rift valleys and shoulders | over the last 25 Myr |
+/// | broad swells and sags | over the last 40 Myr |
+/// | islands on oceanic crust | over the last 20 Myr |
+///
+/// Everything else in `relief.rs` (the continent's base height and its general noise) is the
+/// surface the history starts from. The ranges of years are assumptions, not measurements.
+pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &PlateModel, ocean: &[bool], p: &AgeParams) -> (History, Provinces) {
+    let n = grid.n;
+    let r = tp.radius_m;
+    let (mscale, rough) = (tp.mountain_scale as f64, tp.roughness as f64);
+    let cont: Vec<bool> = par_map(n, |a| snap.crust.data[grid.node_sample[a] as usize] == 1);
+
+    // Distance inside the continental crust's edge, m (0 on oceanic crust).
+    let edge: Vec<u32> = (0..n as u32).filter(|&a| !cont[a as usize] && grid.neighbors(a as usize).iter().any(|&b| cont[b as usize])).collect();
+    let near_edge = grid.nearest_source(&edge, std::f32::consts::PI);
+    let inland = |a: usize| if cont[a] { near_edge.dist_rad[a] as f64 * r } else { 0.0 };
+
+    // Boundary strength, smoothed along the border: relief.rs takes the nearest boundary
+    // point's own value, which steps along straight lines between two boundaries.
+    assert_eq!(grid.res, tp.res, "the plate model's node numbers belong to its own grid");
+    let mut strength = vec![0.0f64; n];
+    let mut diving = vec![u16::MAX; n];
+    let (mut cc, mut sub, mut rift) = (Vec::new(), Vec::new(), Vec::new());
+    for b in &pm.bnodes {
+        strength[b.node as usize] = b.strength as f64;
+        diving[b.node as usize] = b.sub_plate;
+        match b.kind {
+            Kind::Collision => cc.push(b.node),
+            Kind::Subduction if b.over_cont => sub.push(b.node),
+            Kind::Rift => rift.push(b.node),
+            _ => {}
+        }
+    }
+    let rad = |m: f64| (m / r) as f32;
+    let near_cc = grid.nearest_source(&cc, rad(1_900_000.0));
+    let near_sub = grid.nearest_source(&sub, rad(1_300_000.0));
+    let near_rift = grid.nearest_source(&rift, rad(600_000.0));
+    let spread = |near: &rg_tectonics::grid::Nearest| -> Vec<f64> {
+        let v: Vec<f64> = (0..n).map(|a| if near.src[a] == u32::MAX { 0.0 } else { strength[near.src[a] as usize] }).collect();
+        smooth_on_sphere(grid, &v, 200_000.0, r)
+    };
+    let (s_cc, s_sub, s_rift) = (spread(&near_cc), spread(&near_sub), spread(&near_rift));
+
+    // relief.rs's smooth fields, same streams and frequencies.
+    let s_reg = salt(tp.seed, 40);
+    let (s_det, s_rid) = (salt(tp.seed, 41), salt(tp.seed, 42));
+    let oct = ((grid.res as f64).log2().floor() as i32 - 3).clamp(3, 6) as u32;
+    let regional = grid.coarse(64, |d| fbm(d, s_reg, 2.0, 3, 0.5) as f32);
+    let belts = grid.coarse(64, |d| ridged(d + warp3(d, s_reg.wrapping_add(9), 1.6, 2) * 0.25, s_reg.wrapping_add(1), 2.3, 3, 0.5) as f32);
+    let band_warp = grid.coarse(64, |d| fbm01(d, s_reg.wrapping_add(2), 5.0, 2) as f32);
+    let swell = grid.coarse(64, |d| fbm(d, s_reg.wrapping_add(3), 2.5, 3, 0.5) as f32);
+    let plateau_n = grid.coarse(64, |d| fbm(d, s_reg.wrapping_add(5), 3.2, 3, 0.5) as f32);
+    let sea: Vec<f64> = (0..n).filter(|&a| !cont[a]).map(|a| grid.lookup(&swell, a) as f64).collect();
+    let mean = sea.iter().sum::<f64>() / sea.len().max(1) as f64;
+    let sd = (sea.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / sea.len().max(1) as f64).sqrt().max(1e-9);
+
+    // New: ages, from slow noise keyed to position, so an age never jumps inside a belt.
+    let s_age = salt(tp.seed, 71);
+    let age_noise = |k: u32| grid.coarse(64, move |d| smoothstep(0.25, 0.75, fbm01(d, s_age.wrapping_add(k), 2.0, 2)) as f32);
+    let (age_y, age_o, age_t) = (age_noise(0), age_noise(1), age_noise(2));
+
+    /// One node's shapes: totals in m, times in Myr ago.
+    #[derive(Clone, Copy, Default)]
+    struct Shape {
+        young: f64,
+        young_start: f64,
+        old: f64,
+        old_total: f64,
+        old_end: f64,
+        table: f64,
+        table_total: f64,
+        table_start: f64,
+        rift: f64,
+        swell: f64,
+        island: f64,
+        start_m: f64,
+    }
+    let shapes: Vec<Shape> = par_map(n, |a| {
+        if ocean[a] {
+            return Shape::default();
+        }
+        let d = grid.dir[a];
+        let mut o = Shape {
+            young_start: 8.0 + 52.0 * grid.lookup(&age_y, a) as f64,
+            old_end: 60.0 + 240.0 * grid.lookup(&age_o, a) as f64,
+            table_start: 15.0 + 65.0 * grid.lookup(&age_t, a) as f64,
+            ..Shape::default()
+        };
+        if !cont[a] {
+            // Island arcs and hot-spot volcanoes: their tectonic height is their total.
+            o.island = (snap.height_m.data[grid.node_sample[a] as usize] as f64).max(1.0);
+            return o;
+        }
+        let e = inland(a);
+        let reg = grid.lookup(&regional, a) as f64;
+        let bw = 0.8 + 0.4 * grid.lookup(&band_warp, a) as f64;
+        let mut positive = 0.0;
+        let mut src = u32::MAX;
+        if near_cc.src[a] != u32::MAX {
+            let dist = near_cc.dist_rad[a] as f64 * r * bw;
+            let s = s_cc[a] * mscale;
+            let w = 0.35 + 0.65 * smoothstep(-100_000.0, 100_000.0, e);
+            let high = if p.flat_collisions {
+                4500.0 * s * (1.0 - smoothstep(350_000.0, 650_000.0, dist))
+            } else {
+                2000.0 * s * (1.0 - smoothstep(120_000.0, 750_000.0, dist)) + 2500.0 * s * bell(dist, 140_000.0)
+            };
+            o.young += (high - 300.0 * s * bell(dist - 650_000.0, 160_000.0)) * w;
+            positive += high * w;
+            src = near_cc.src[a];
+        }
+        // Only the plate on top is raised, not the one that dives.
+        if near_sub.src[a] != u32::MAX && pm.plate_of[a] != diving[near_sub.src[a] as usize] {
+            let dist = near_sub.dist_rad[a] as f64 * r * bw;
+            let s = s_sub[a] * mscale.max(0.3);
+            let w = 0.4 + 0.6 * smoothstep(-80_000.0, 80_000.0, e);
+            let high = 2900.0 * s * bell(dist - 170_000.0, 100_000.0) + 1100.0 * s * (1.0 - smoothstep(120_000.0, 650_000.0, dist));
+            o.young += high * w;
+            positive += high * w;
+            src = near_sub.src[a];
+        }
+        if near_rift.src[a] != u32::MAX {
+            let dist = near_rift.dist_rad[a] as f64 * r * bw;
+            o.rift = s_rift[a] * (-800.0 * bell(dist, 60_000.0) + 450.0 * bell(dist - 150_000.0, 70_000.0));
+        }
+        o.old = smoothstep(0.58, 0.9, grid.lookup(&belts, a) as f64) * smoothstep(0.0, 250_000.0, e);
+        // Ridges inside the belts, stretched along strike as in relief.rs.
+        let young_w = ((positive - 500.0) / 2200.0).clamp(0.0, 1.0);
+        let old_w = (0.5 * o.old * mscale).min(0.7);
+        let folds = |q: DVec3| rough * 2100.0 * (ridged(q, s_rid, 8.0, oct, 0.6) - 0.32);
+        if young_w > 0.02 {
+            let c = grid.dir[src as usize];
+            o.young += young_w * folds(c + (d - c) * 4.0);
+        }
+        o.old_total = o.old * p.old_belt_m * mscale + if old_w > 0.02 { old_w * folds(d) } else { 0.0 };
+        let craton = smoothstep(500_000.0, 1_400_000.0, e) * (1.0 - young_w.max(old_w));
+        o.table = smoothstep(0.12, 0.3, grid.lookup(&plateau_n, a) as f64) * smoothstep(0.0, 300_000.0, e);
+        o.table_total = 650.0 * o.table * (1.0 - 0.5 * craton);
+        let ease = smoothstep(0.0, 300_000.0, e);
+        o.swell = 300.0 * (grid.lookup(&swell, a) as f64 - mean) / sd * ease;
+        let base = -130.0 + (1200.0 + 450.0 * reg + 500.0 * smoothstep(300_000.0, 1_600_000.0, e)) * ease;
+        let general = rough * 850.0 * fbm(d, s_det, 12.0, oct, 0.55) * (0.3 + 0.7 * (1.0 - craton))
+            + rough * 450.0 * (ridged(d, s_det.wrapping_add(77), 5.0, oct - 1, 0.6) - 0.35) * (1.0 - 0.6 * craton);
+        o.start_m = (base - snap.sea_level_offset_m as f64 + general).max(1.0);
+        o
+    });
+
+    let edges_yr: Vec<f64> = p.edges_myr.iter().map(|m| m * 1.0e6).collect();
+    let uplift = (0..edges_yr.len() - 1)
+        .map(|e| {
+            let (young, old) = (p.edges_myr[e], p.edges_myr[e + 1]);
+            // Share of a `total` spread evenly over [from, to] (Myr ago) that falls in this
+            // epoch, as a rate in m/yr.
+            let rate = |total: f64, from: f64, to: f64| {
+                let overlap = (old.min(from) - young.max(to)).max(0.0);
+                total * overlap / (from - to).max(1e-9) / ((old - young) * 1.0e6)
+            };
+            par_map(n, |a| {
+                if ocean[a] {
+                    return 0.0;
+                }
+                let s = &shapes[a];
+                (rate(s.young, s.young_start, 0.0)
+                    + rate(s.old_total, s.old_end + 60.0, s.old_end)
+                    + rate(s.table_total, s.table_start, s.table_start - 15.0)
+                    + rate(s.rift, 25.0, 0.0)
+                    + rate(s.swell, 40.0, 0.0)
+                    + rate(s.island, 20.0, 0.0)
+                    + p.background_mm_yr * 1.0e-3) as f32
+            })
+        })
+        .collect();
+    let col = |f: fn(&Shape) -> f64| shapes.iter().map(f).collect::<Vec<f64>>();
+    // 1 in belts and islands, `craton_k` on quiet land, blended evenly in log K.
+    let softness = shapes.iter().map(|s| p.craton_k.powf(1.0 - (s.young / 1500.0).max(s.old).max(s.island).clamp(0.0, 1.0))).collect();
+    (
+        History { edges_yr, uplift, start_m: col(|s| s.start_m), softness },
+        Provinces {
+            young_m: col(|s| s.young),
+            young_start: col(|s| s.young_start),
+            old: col(|s| s.old),
+            old_end: col(|s| s.old_end),
+            table: col(|s| s.table),
+            table_start: col(|s| s.table_start),
+        },
+    )
+}
+
+/// What [`solve_history`] returns, per node.
+pub struct Transient {
+    /// Land height today, m (the ocean keeps the tectonic height): the cell average, or the
+    /// river bed without `cell_mean`.
+    pub height_m: Vec<f64>,
+    /// River bed, m. Always drains to the sea; the cell average need not.
+    pub bed_m: Vec<f64>,
+    /// Travel time of a change from the coast to here, Myr.
+    pub response_myr: Vec<f64>,
+    /// Drainage area weighted by runoff, m².
+    pub area_m2: Vec<f64>,
+    /// Ground held up by `plain_slope` because it would lie below its river.
+    pub plain: Vec<bool>,
+    /// Mean height change on land in each round, m: shows whether the rivers have settled.
+    pub change_m: Vec<f64>,
+}
+
+/// Land heights from an uplift history. `runoff` is relative (1 = the land mean).
+/// `ep` gives the rock-strength pattern and the Rho8 seed, so both match today's solver.
+#[allow(clippy::too_many_arguments)]
+pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bool], hist: &History, runoff: Option<&[f64]>, ep: &ErosionParams, p: &AgeParams) -> Transient {
+    let n = grid.n;
+    let k: Vec<f64> = lithology(grid, radius_m, &ErosionParams { k: p.k, ..ep.clone() }).iter().zip(&hist.softness).map(|(k, s)| k * s).collect();
+    let area: Vec<f64> = grid.weight.iter().map(|&w| w as f64 * 4.0 * std::f64::consts::PI * radius_m * radius_m).collect();
+    let wet: Vec<f64> = (0..n).map(|i| area[i] * runoff.map_or(1.0, |r| r[i])).collect();
+    let epochs = hist.uplift.len();
+    let dt: Vec<f64> = hist.edges_yr.windows(2).map(|w| w[1] - w[0]).collect();
+
+    // First guess: everything the history ever raised, with no erosion.
+    let mut h: Vec<f64> = (0..n)
+        .map(|i| if ocean[i] { tectonic_h[i].min(-1.0) } else { (hist.start_m[i] + (0..epochs).map(|e| hist.uplift[e][i] as f64 * dt[e]).sum::<f64>()).max(1.0) })
+        .collect();
+    priority_flood_fill(grid, &mut h, ocean);
+
+    let mut net = Network::new(n);
+    net.rho8_seed = ep.rho8.then_some(ep.seed);
+    let mut total = hist.uplift.clone(); // tectonic uplift + rebound
+    let mut rebound = vec![vec![0.0f32; n]; epochs];
+    let bend = (p.rebound > 0.0).then(|| Bend::new(grid, p.flexure_km * 1.0e3, radius_m));
+    let spread = (p.crust_limit_m > 0.0).then(|| Bend::new(grid, p.spread_km * 1.0e3, radius_m));
+    let history_wanted = bend.is_some() || spread.is_some();
+    let (mut change_m, mut plain, mut response) = (Vec::new(), vec![false; n], vec![0.0; n]);
+    // Travel time from a cell's river to its hilltops. Upstream area grows with the distance
+    // from the divide as l^(1/0.55) (Hack's law), so summing dl / (K·Q^m) from the stream head
+    // to the cell's full length L gives the cell's own crossing time × this factor.
+    let inside: Vec<f64> = (0..n)
+        .map(|i| {
+            if ocean[i] || !p.cell_mean {
+                return 0.0;
+            }
+            let e = 1.0 - p.m / 0.55;
+            let factor = (1.0 - (p.stream_head_km2 * 1.0e6 / area[i]).min(1.0).powf(0.55 * e)) / e;
+            factor * area[i].sqrt() / (k[i] * wet[i].powf(p.m))
+        })
+        .collect();
+    let mut mean_h = h.clone();
+    let land_area: f64 = (0..n).filter(|&i| !ocean[i]).map(|i| area[i]).sum::<f64>().max(1.0);
+    for round in 0..p.iterations {
+        if net.route(grid, &h, ocean) > 0 {
+            priority_flood_fill(grid, &mut h, ocean);
+            net.route(grid, &h, ocean);
+        }
+        net.build_stack();
+        net.accumulate(&wet, ocean);
+        let length: Vec<f64> = (0..n).map(|i| ((grid.dir[i] - grid.dir[net.receiver[i] as usize]).length() * radius_m).max(1.0)).collect();
+        let link: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else { length[i] / (k[i] * net.area[i].powf(p.m)) }).collect();
+        let last = round + 1 == p.iterations;
+        let walk = Walk { receiver: &net.receiver, base: ocean, link_yr: &link, inside_yr: &inside, edges_yr: &hist.edges_yr, uplift: &total, start_m: &hist.start_m };
+        let (z, mean, past) = walk.heights(history_wanted && !last);
+
+        // Receivers first, so the plain rule can lean on the finished height below.
+        let mut change = 0.0;
+        for &i in &net.stack {
+            let i = i as usize;
+            if ocean[i] {
+                continue;
+            }
+            let rcv = net.receiver[i] as usize;
+            let floor = if ocean[rcv] { 0.0 } else { h[rcv] } + p.plain_slope * length[i];
+            plain[i] = z[i] <= floor;
+            let new = z[i].max(floor);
+            change += (new - h[i]).abs() * area[i];
+            h[i] = new;
+            mean_h[i] = mean[i].max(new);
+            response[i] = link[i] * 1.0e-6 + if ocean[rcv] { 0.0 } else { response[rcv] };
+        }
+        change_m.push(change / land_area);
+        let Some(past) = past else { continue };
+        for e in 0..epochs {
+            // Rebound: 85% of what each epoch removed comes back, spread over ~100 km. The
+            // removal depends on the rebound, so this converges round by round; stepping 1.6
+            // times the correction is stable (the response lies between 0 and 0.85) and faster.
+            if let Some(bend) = &bend {
+                let lift = bend.smooth(grid, &past.eroded[e]);
+                for i in (0..n).filter(|&i| !ocean[i]) {
+                    let target = p.rebound * lift[i] / dt[e];
+                    rebound[e][i] = (rebound[e][i] as f64 + 1.6 * (target - rebound[e][i] as f64)).max(0.0) as f32;
+                }
+            }
+            // Spreading: the share of uplift that high ground can't hold goes to its surroundings.
+            let mut tectonic = hist.uplift[e].clone();
+            if let Some(spread) = &spread {
+                let taken: Vec<f32> = (0..n).map(|i| tectonic[i].max(0.0) * (past.height[e][i] / p.crust_limit_m as f32).clamp(0.0, 1.0)).collect();
+                let given = spread.smooth(grid, &taken);
+                for i in (0..n).filter(|&i| !ocean[i]) {
+                    tectonic[i] += given[i] as f32 - taken[i];
+                }
+            }
+            for i in (0..n).filter(|&i| !ocean[i]) {
+                // Halfway from the last round's value, so the two corrections can't swing.
+                let want = tectonic[i] + rebound[e][i];
+                total[e][i] = if spread.is_some() { 0.5 * (total[e][i] + want) } else { want };
+            }
+        }
+    }
+    Transient { height_m: mean_h, bed_m: h, response_myr: response, area_m2: net.area, plain, change_m }
+}
+
+/// The exact solution on one river tree (see the module docs).
+struct Walk<'a> {
+    receiver: &'a [u32],
+    base: &'a [bool],
+    /// Travel time across the link from each node to its receiver, years.
+    link_yr: &'a [f64],
+    /// Travel time from each node's river to the hilltops of its cell, years.
+    inside_yr: &'a [f64],
+    edges_yr: &'a [f64],
+    uplift: &'a [Vec<f32>],
+    start_m: &'a [f64],
+}
+
+/// What happened in each epoch, `[epoch][node]`, m.
+struct Past {
+    /// Rock removed during the epoch.
+    eroded: Vec<Vec<f32>>,
+    /// Height (cell mean) halfway through it, as the average of its start and end.
+    height: Vec<Vec<f32>>,
+}
+
+/// Heights inside a cell are averaged at these shares of the way from river to hilltop.
+const INSIDE: [f64; 3] = [1.0 / 6.0, 0.5, 5.0 / 6.0];
+
+/// The path from the sea to the current node: entry 0 is the outlet.
+struct Path {
+    tau: Vec<f64>,
+    start_m: Vec<f64>,
+    /// Running sums ∫U dτ, `epochs` values per entry.
+    sums: Vec<f64>,
+}
+
+impl Path {
+    /// The entry at or below travel time `t`, searching entries up to `hi`, and how far `t`
+    /// lies towards the next entry (0..1).
+    fn place(&self, t: f64, hi: usize) -> (usize, f64) {
+        let j = self.tau[..=hi].partition_point(|&x| x <= t) - 1;
+        if j == hi { (j, 0.0) } else { (j, (t - self.tau[j]) / (self.tau[j + 1] - self.tau[j])) }
+    }
+}
+
+impl Walk<'_> {
+    /// River beds and cell means today and, if asked, the past (m).
+    fn heights(&self, with_past: bool) -> (Vec<f64>, Vec<f64>, Option<Past>) {
+        let n = self.receiver.len();
+        let epochs = self.uplift.len();
+        // Depth-first order: a node's ancestors are then always the current path.
+        let mut start = vec![0u32; n + 1];
+        for i in (0..n).filter(|&i| !self.base[i]) {
+            start[self.receiver[i] as usize + 1] += 1;
+        }
+        for i in 0..n {
+            start[i + 1] += start[i];
+        }
+        let mut fill = start.clone();
+        let mut donors = vec![0u32; start[n] as usize];
+        for i in (0..n).filter(|&i| !self.base[i]) {
+            let r = self.receiver[i] as usize;
+            donors[fill[r] as usize] = i as u32;
+            fill[r] += 1;
+        }
+        let mut order: Vec<(u32, u32)> = Vec::with_capacity(donors.len()); // (node, depth)
+        let mut cuts = vec![0usize]; // whole basins, grouped into blocks for the threads
+        let mut stack: Vec<(u32, u32)> = Vec::new();
+        for o in (0..n).filter(|&o| self.base[o]) {
+            for &d in &donors[start[o] as usize..start[o + 1] as usize] {
+                stack.push((d, 1));
+                while let Some((i, depth)) = stack.pop() {
+                    order.push((i, depth));
+                    stack.extend(donors[start[i as usize] as usize..start[i as usize + 1] as usize].iter().map(|&c| (c, depth + 1)));
+                }
+                if order.len() - cuts[cuts.len() - 1] > 2000 {
+                    cuts.push(order.len());
+                }
+            }
+        }
+        cuts.push(order.len());
+
+        // One block: per node, today's river bed and cell mean, then removal and height per epoch.
+        let width = if with_past { 2 + 2 * epochs } else { 2 };
+        let block = |b: usize| -> Vec<f32> {
+            let nodes = &order[cuts[b]..cuts[b + 1]];
+            let mut out = vec![0.0f32; nodes.len() * width];
+            let mut path = Path { tau: vec![0.0], start_m: vec![0.0], sums: vec![0.0; epochs] };
+            let mut z = vec![0.0f64; epochs + 1];
+            for (&(i, depth), out) in nodes.iter().zip(out.chunks_mut(width)) {
+                let (i, d) = (i as usize, depth as usize);
+                path.tau.truncate(d);
+                path.start_m.truncate(d);
+                path.sums.truncate(d * epochs);
+                path.tau.push(path.tau[d - 1] + self.link_yr[i]);
+                path.start_m.push(self.start_m[i]);
+                for e in 0..epochs {
+                    path.sums.push(path.sums[(d - 1) * epochs + e] + self.uplift[e][i] as f64 * self.link_yr[i]);
+                }
+                // One more entry for the cell's own hilltops: same uplift, further up.
+                path.tau.push(path.tau[d] + self.inside_yr[i]);
+                path.start_m.push(self.start_m[i]);
+                for e in 0..epochs {
+                    path.sums.push(path.sums[d * epochs + e] + self.uplift[e][i] as f64 * self.inside_yr[i]);
+                }
+                let (tau, inside) = (path.tau[d], self.inside_yr[i]);
+                let mean = |k: usize| {
+                    if inside > 0.0 { INSIDE.iter().map(|f| self.height(&path, tau + f * inside, d + 1, k)).sum::<f64>() / INSIDE.len() as f64 } else { self.height(&path, tau, d, k) }
+                };
+                out[0] = self.height(&path, tau, d, 0) as f32;
+                let epochs_used = if with_past { epochs } else { 0 };
+                for (k, z) in z.iter_mut().enumerate().take(epochs_used + 1) {
+                    *z = mean(k);
+                }
+                out[1] = z[0] as f32;
+                for e in 0..epochs_used {
+                    let raised = self.uplift[e][i] as f64 * (self.edges_yr[e + 1] - self.edges_yr[e]);
+                    out[2 + e] = (raised - (z[e] - z[e + 1])).max(0.0) as f32;
+                    out[2 + epochs + e] = (0.5 * (z[e] + z[e + 1])) as f32;
+                }
+            }
+            out
+        };
+        let blocks = run_blocks(cuts.len() - 1, &block);
+
+        let (mut bed, mut mean) = (vec![0.0f64; n], vec![0.0f64; n]);
+        let empty = || vec![vec![0.0f32; n]; epochs];
+        let mut past = with_past.then(|| Past { eroded: empty(), height: empty() });
+        for (b, values) in blocks.iter().enumerate() {
+            for (&(i, _), v) in order[cuts[b]..cuts[b + 1]].iter().zip(values.chunks(width)) {
+                bed[i as usize] = v[0] as f64;
+                mean[i as usize] = v[1] as f64;
+                if let Some(past) = &mut past {
+                    for e in 0..epochs {
+                        past.eroded[e][i as usize] = v[2 + e];
+                        past.height[e][i as usize] = v[2 + epochs + e];
+                    }
+                }
+            }
+        }
+        (bed, mean, past)
+    }
+
+    /// Height at travel time `tau` on the path (searching entries up to `hi`), at the moment
+    /// `edges_yr[k]` ago.
+    fn height(&self, path: &Path, tau: f64, hi: usize, k: usize) -> f64 {
+        let epochs = self.uplift.len();
+        let sum_at = |(j, f): (usize, f64), e: usize| {
+            let a = path.sums[j * epochs + e];
+            if f > 0.0 { a + (path.sums[(j + 1) * epochs + e] - a) * f } else { a }
+        };
+        let mut upper = path.place(tau, hi);
+        let mut z = 0.0;
+        for e in k..epochs {
+            // During epoch e the wave climbed from `lower` to `upper`.
+            let t = tau - (self.edges_yr[e + 1] - self.edges_yr[k]);
+            if t <= 0.0 {
+                return z + sum_at(upper, e); // it left the coast within this epoch
+            }
+            let lower = path.place(t, (upper.0 + 1).min(hi));
+            z += sum_at(upper, e) - sum_at(lower, e);
+            upper = lower;
+        }
+        let (j, f) = upper;
+        let a = path.start_m[j];
+        z + if f > 0.0 { a + (path.start_m[j + 1] - a) * f } else { a }
+    }
+}
+
+/// `(0..n).map(f)` over threads for a few heavy jobs (`par_map` is made for many light ones).
+/// Each result depends only on its index, so the thread count never changes the output.
+fn run_blocks(n: usize, f: &(dyn Fn(usize) -> Vec<f32> + Sync)) -> Vec<Vec<f32>> {
+    let threads = std::thread::available_parallelism().map_or(1, |t| t.get()).min(16);
+    let mut out = vec![Vec::new(); n];
+    let jobs = std::sync::Mutex::new(out.iter_mut().enumerate());
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                loop {
+                    let next = jobs.lock().unwrap().next();
+                    let Some((b, slot)) = next else { break };
+                    *slot = f(b);
+                }
+            });
+        }
+    });
+    out
+}
+
+/// `uplift::smooth_on_sphere` split into set-up and use, because the rebound smooths the same
+/// grid hundreds of times. Same method: average into cells of σ/2, six passes, read back.
+struct Bend {
+    coarse: Grid,
+    cell_of: Vec<u32>,
+    weight: Vec<f64>,
+}
+
+impl Bend {
+    fn new(grid: &Grid, sigma_m: f64, radius_m: f64) -> Self {
+        let res = ((std::f64::consts::FRAC_PI_2 * radius_m / (sigma_m * 0.5)).round() as u32).clamp(4, grid.res.max(4));
+        let coarse = Grid::new(res);
+        let probe = CubeField::<u8>::new(res);
+        let cell_of: Vec<u32> = par_map(grid.n, |a| {
+            let (face, u, v) = CubeFace::from_dir(grid.dir[a]);
+            let at = |t: f64| ((t + 1.0) * 0.5 * res as f64).round().clamp(0.0, res as f64) as u32;
+            coarse.sample_node[probe.index(face, at(u), at(v))]
+        });
+        let mut weight = vec![0.0f64; coarse.n];
+        for (a, &c) in cell_of.iter().enumerate() {
+            weight[c as usize] += grid.weight[a] as f64;
+        }
+        Self { coarse, cell_of, weight }
+    }
+
+    fn smooth(&self, grid: &Grid, values: &[f32]) -> Vec<f64> {
+        let c = &self.coarse;
+        let mut sum = vec![0.0f64; c.n];
+        for (a, &cell) in self.cell_of.iter().enumerate() {
+            sum[cell as usize] += values[a] as f64 * grid.weight[a] as f64;
+        }
+        let mut v: Vec<f64> = (0..c.n).map(|i| if self.weight[i] > 0.0 { sum[i] / self.weight[i] } else { 0.0 }).collect();
+        for _ in 0..6 {
+            v = par_map(c.n, |a| {
+                let nb = c.neighbors(a);
+                (v[a] + nb.iter().map(|&b| v[b as usize]).sum::<f64>()) / (1 + nb.len()) as f64
+            });
+        }
+        let mut field = CubeField::<f32>::new(c.res);
+        for (s, &node) in field.data.iter_mut().zip(&c.sample_node) {
+            *s = v[node as usize] as f32;
+        }
+        par_map(grid.n, |a| field.sample(grid.dir[a]) as f64)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::solver::{implicit_step, Column};
+
+    /// A river of `n` links with a side branch, uplift that varies in space and time.
+    #[allow(clippy::type_complexity)]
+    fn river(n: usize) -> (Vec<u32>, Vec<bool>, Vec<f64>, Vec<f64>, Vec<Vec<f32>>, Vec<f64>) {
+        // Node 0 is the sea; 1..=n the trunk; the rest a branch leaving the trunk halfway.
+        let total = n + n / 2 + 1;
+        let receiver: Vec<u32> = (0..total).map(|i| if i == 0 { 0 } else if i == n + 1 { n as u32 / 2 } else { i as u32 - 1 }).collect();
+        let base: Vec<bool> = (0..total).map(|i| i == 0).collect();
+        let area: Vec<f64> = (0..total).map(|i| 1.0e9 * (1.0 + (n - (i - usize::from(i > n) * (n / 2)).min(n)) as f64)).collect();
+        let edges = vec![0.0, 3.0e6, 10.0e6, 25.0e6];
+        let uplift = (0..3).map(|e| (0..total).map(|i| if i == 0 { 0.0 } else { [4.0e-4, -1.0e-5, 1.5e-4f32][e] * (1.0 + 0.5 * ((i % 7) as f32)) }).collect()).collect();
+        let start = (0..total).map(|i| 20.0 * i as f64).collect();
+        (receiver, base, area, edges, uplift, start)
+    }
+
+    #[test]
+    fn matches_the_implicit_solver_with_split_links() {
+        let (receiver, base, area, edges, uplift, start) = river(24);
+        let (k, m, len) = (1.0e-6, 0.45, 30_000.0);
+        let n = receiver.len();
+        let link: Vec<f64> = (0..n).map(|i| if base[i] { 0.0 } else { len / (k * area[i].powf(m)) }).collect();
+        let none = vec![0.0; n];
+        let walk = Walk { receiver: &receiver, base: &base, link_yr: &link, inside_yr: &none, edges_yr: &edges, uplift: &uplift, start_m: &start };
+        let (exact, _, _) = walk.heights(false);
+
+        // The same river with every link cut into pieces, marched in small steps.
+        let split = 64;
+        let fine = |i: usize, s: usize| (1 + (i - 1) * split + s) as u32; // s = 0 is the seaward piece
+        let nf = 1 + (n - 1) * split;
+        let (mut rf, mut af, mut hf) = (vec![0u32; nf], vec![0.0; nf], vec![0.0; nf]);
+        let mut uf = vec![vec![0.0f64; nf]; 3];
+        for i in 1..n {
+            let r = receiver[i] as usize;
+            let (z0, z1) = (if base[r] { 0.0 } else { start[r] }, start[i]);
+            for s in 0..split {
+                let f = fine(i, s) as usize;
+                rf[f] = if s > 0 { fine(i, s - 1) } else if base[r] { 0 } else { fine(r, split - 1) };
+                af[f] = area[i];
+                hf[f] = z0 + (z1 - z0) * (s + 1) as f64 / split as f64;
+                for e in 0..3 {
+                    uf[e][f] = uplift[e][i] as f64;
+                }
+            }
+        }
+        let stack: Vec<u32> = (0..nf as u32).collect(); // receivers have lower indices
+        let basef: Vec<bool> = (0..nf).map(|i| i == 0).collect();
+        let (lf, cell) = (vec![len / split as f64; nf], vec![1.0; nf]);
+        for e in (0..3).rev() {
+            let steps = 1000;
+            let col = Column { receiver: &rf, stack: &stack, drainage_m2: &af, length_m: &lf, uplift_m_yr: &uf[e], base: &basef, cell_area_m2: &cell };
+            for _ in 0..steps {
+                implicit_step(&col, &mut hf, k, m, (edges[e + 1] - edges[e]) / steps as f64);
+            }
+        }
+        let mean = (1..n).map(|i| exact[i]).sum::<f64>() / (n - 1) as f64;
+        let err = (1..n).map(|i| (exact[i] - hf[fine(i, split - 1) as usize]).abs()).sum::<f64>() / (n - 1) as f64;
+        println!("mean height {mean:.1} m, mean difference {err:.2} m ({:.3}%)", 100.0 * err / mean);
+        assert!(err < 0.005 * mean, "{err} m of {mean} m");
+    }
+
+    #[test]
+    fn constant_uplift_gives_the_steady_state() {
+        let (receiver, base, _, _, _, start) = river(24);
+        let n = receiver.len();
+        let link: Vec<f64> = (0..n).map(|i| if base[i] { 0.0 } else { 1.0e5 }).collect();
+        let (edges, uplift) = (vec![0.0, 10.0e6, 20.0e6], vec![vec![1.0e-3f32; n]; 2]);
+        let inside = vec![2.0e5; n];
+        let walk = Walk { receiver: &receiver, base: &base, link_yr: &link, inside_yr: &inside, edges_yr: &edges, uplift: &uplift, start_m: &start };
+        let (z, mean, past) = walk.heights(true);
+        // z = U·τ: 100 m per link, whatever the start; and erosion balances uplift.
+        for (i, z) in z.iter().enumerate().take(25) {
+            assert!((z - 100.0 * i as f64).abs() < 0.01, "{i}: {z}");
+        }
+        // Hilltops are 200 m above the river here, so the cell mean is 100 m above it.
+        assert!((1..n).all(|i| (mean[i] - z[i] - 100.0).abs() < 0.01));
+        let recent = &past.unwrap().eroded[0];
+        assert!((1..n).all(|i| (recent[i] - 10_000.0).abs() < 1.0));
+    }
+}
