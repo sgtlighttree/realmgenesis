@@ -51,10 +51,10 @@ impl Preset {
         match self {
             Preset::Brook => Grammar {
                 initials: table("l:8 m:7 v:6 r:5 n:6 s:4 f:3 th:2 k:3 t:3 d:2 -:10 g:1 h:2 br:1 fl:1"),
-                onsets: table("l:10 r:9 n:8 m:6 v:6 d:4 th:3 s:3 t:3 ll:2 nn:1 dr:1"),
+                onsets: table("l:8 r:6 n:7 m:7 v:7 d:5 th:4 s:4 t:3 k:2 ll:2 nn:1 dr:1 nd:1"),
                 nuclei: table("a:10 e:9 i:8 o:5 u:3 aa:2 ee:2 ii:1 ia:2 ie:1 ea:1 ai:1"),
-                codas: table("-:14 n:3 l:3 r:3 s:1"),
-                finals: table("-:11 n:5 l:3 r:3 s:2 th:1"),
+                codas: table("-:14 n:4 l:2 r:3 s:2"),
+                finals: table("-:11 n:5 l:3 r:2 s:3 th:2"),
                 root_syllables: vec![(2, 7), (3, 2), (1, 1)],
                 short_syllables: vec![(1, 6), (2, 4)],
                 vowel_endings: 80,

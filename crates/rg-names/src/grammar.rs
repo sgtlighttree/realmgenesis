@@ -1,9 +1,11 @@
 //! The sound grammar of a language: which sounds it has, how they build syllables, and how
 //! words are put together. The hand-tuned grammars live in `presets.rs`.
 
+use std::collections::BTreeMap;
+
 use crate::phoneme::{Class, P, Sounds, parse};
 use crate::rng::Rng;
-use crate::spelling::Spelling;
+use crate::spelling::{LongMark, Spelling};
 use crate::word::{Limits, Stress, harmonise, is_pronounceable, smooth};
 
 /// Sound groups with integer weights.
@@ -48,16 +50,17 @@ impl Grammar {
     /// Gives a language its own accent within a preset: weights shift, and some of the rarer
     /// sounds go missing altogether.
     pub fn personalised(mut self, rng: &mut Rng) -> Grammar {
-        // Decided per sound, so a missing sound is missing everywhere.
-        let mut sounds: Vec<P> = Vec::new();
-        for t in [&self.initials, &self.onsets, &self.codas, &self.finals] {
-            for (group, weight) in t {
-                if *weight <= 3 && group.len() == 1 && !sounds.contains(&group[0]) {
-                    sounds.push(group[0]);
-                }
+        // Only sounds that are rare wherever they occur may go: l can be rare at the end of
+        // syllables and still be what the preset is known for. Decided per sound, so a missing
+        // sound is missing everywhere.
+        let mut weights: BTreeMap<P, u32> = BTreeMap::new();
+        for (group, weight) in [&self.initials, &self.onsets, &self.codas, &self.finals].into_iter().flatten() {
+            for p in group {
+                let most = weights.entry(*p).or_insert(0);
+                *most = (*most).max(*weight);
             }
         }
-        sounds.retain(|_| rng.chance(30));
+        let sounds: Vec<P> = weights.into_iter().filter(|(_, w)| *w <= 3 && rng.chance(30)).map(|(p, _)| p).collect();
         for t in [&mut self.initials, &mut self.onsets, &mut self.codas, &mut self.finals] {
             if t.iter().filter(|(g, _)| !g.iter().any(|p| sounds.contains(p))).count() >= 4 {
                 t.retain(|(g, _)| !g.iter().any(|p| sounds.contains(p)));
@@ -68,7 +71,30 @@ impl Grammar {
                 *weight = (*weight * (4 + rng.below(9))).div_ceil(4); // x1 to x3
             }
         }
+        // Habits of grammar and writing vary too, but most languages keep the preset's.
+        if rng.chance(25) {
+            self.head_first = !self.head_first;
+        }
+        if rng.chance(25) {
+            self.stress = *rng.pick(&[(Stress::First, 1), (Stress::SecondLast, 1), (Stress::Last, 1), (Stress::Heavy, 1)]);
+        }
+        if rng.chance(35) {
+            let marks = [(LongMark::Macron, 1), (LongMark::Acute, 1), (LongMark::Circumflex, 1), (LongMark::Double, 1)];
+            self.spelling.long = *rng.pick(&marks);
+        }
+        if self.spelling.c_for_k {
+            self.spelling.qu = rng.chance(60);
+            self.spelling.x = rng.chance(60);
+        }
         self
+    }
+
+    /// Mends the seams of a joined or changed word.
+    pub fn repair(&self, word: &mut Sounds) {
+        if self.harmony {
+            harmonise(word);
+        }
+        smooth(word, &self.limits);
     }
 
     /// A new root of `count` syllables. It always obeys the grammar's own cluster rules.
@@ -88,10 +114,7 @@ impl Grammar {
                 word.extend(rng.pick(&self.nuclei));
                 word.extend(rng.pick(if last { &self.finals } else { &self.codas }));
             }
-            if self.harmony {
-                harmonise(&mut word);
-            }
-            smooth(&mut word, &self.limits);
+            self.repair(&mut word);
             let vowels = word.iter().filter(|p| p.is_vowel()).count();
             if word.len() >= 2 && vowels >= count as usize && is_pronounceable(&word, &self.limits) && !stutters(&word) {
                 return word;
@@ -117,10 +140,13 @@ impl Grammar {
     }
 }
 
-/// "lalal", "sisas": the same consonant three times, or the same syllable twice in a row.
+/// Hard to say without being forbidden: the same consonant three times ("lalal"), the same
+/// syllable twice in a row, or four sounds of one family ("reliral", "shisuzesh").
 pub fn stutters(word: &[P]) -> bool {
-    let consonants: Vec<P> = word.iter().copied().filter(|p| !p.is_vowel()).collect();
-    let thrice = consonants.iter().any(|c| consonants.iter().filter(|d| *d == c).count() >= 3);
-    let twice = word.windows(4).any(|w| w[..2] == w[2..] && w[0].class() != Class::Vowel);
-    thrice || twice
+    let count = |test: &dyn Fn(P) -> bool| word.iter().filter(|p| test(**p)).count();
+    let thrice = word.iter().any(|c| !c.is_vowel() && count(&|p| p == *c) >= 3);
+    let twice = word.windows(4).any(|w| w[..2] == w[2..] && !w[0].is_vowel());
+    let liquids = count(&|p| p.class() == Class::Liquid);
+    let hisses = count(&|p| p.is_sibilant() || p == P::Th);
+    thrice || twice || liquids >= 4 || hisses >= 4
 }

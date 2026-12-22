@@ -243,6 +243,7 @@ pub fn smooth(word: &mut Sounds, lim: &Limits) {
 fn smooth_medial(word: &mut Sounds, s: usize, e: usize, lim: &Limits) {
     // Neighbours adapt: a nasal moves to the place of the next consonant, and the first of
     // two obstruents takes the voicing of the second (v is exempt: "tv" and "kv" are fine).
+    let before = word.clone();
     for i in s..e - 1 {
         let (a, b) = (word[i], word[i + 1]);
         let adapted = if a.class() == Class::Nasal && b.is_obstruent() {
@@ -263,6 +264,8 @@ fn smooth_medial(word: &mut Sounds, s: usize, e: usize, lim: &Limits) {
             }
         }
     }
+    // It did not help, so the parts keep their own sounds and stay recognisable.
+    *word = before;
     if word[s] == word[s + 1] || e - s > 3 {
         word.remove(s + 1);
         return;
