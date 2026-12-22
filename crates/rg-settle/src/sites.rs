@@ -84,46 +84,49 @@ pub fn find(input: &SettleInput, society: &Grid) -> Sites {
         // 0 below a town river, 1 at a hundred times that.
         let river = if q < TOWN_RIVER { 0.0 } else { 0.3 + 0.7 * ((q / TOWN_RIVER).log10() / 2.0).min(1.0) };
         let donors = |b: u32| receiver[b as usize] == a as u32;
-        let side_river = {
-            // The second-largest river arriving here.
+        // The largest and second-largest river arriving here.
+        let (main_river, side_river) = {
             let (mut first, mut second) = (0.0f64, 0.0f64);
             for &b in near.iter().filter(|&&b| donors(b)) {
                 let f = flow[b as usize];
                 (first, second) = if f > first { (f, first) } else { (first, second.max(f)) };
             }
-            second
+            (first, second)
         };
         let out = receiver[a] as usize;
         let mouth = river > 0.0 && out < fine.n && sea_id[out] != u32::MAX;
-        let outlet = river > 0.0 && near.iter().any(|&b| donors(b) && lake[b as usize]);
+        // Lakes have no flow direction, so an outlet is a river beside a lake that already
+        // carries most of its water (an inflow is the other way round: less than the lake).
+        let outlet = river > 0.0 && near.iter().any(|&b| lake[b as usize] && (0.6 * q..=q).contains(&flow[b as usize]));
         let harbour = sea.map_or(0.0, |b| smoothstep(0.5, 0.85, shelter[b as usize]));
 
         // Bosker & Buringh (2017) on Europe 800–1800: river access raised a place's odds of
         // becoming a city the most, then the sea, far more than good farmland did. The sizes
         // below are our own.
         let mut site = Site::Inland;
-        let mut pull = 1.0 + 0.8 * river;
+        let mut pull = 1.0 + 0.6 * river;
         if river > 0.0 {
             site = Site::Riverside;
         }
         if on_lake.is_some() {
-            pull += 0.3;
+            pull += 0.25;
             site = Site::LakeShore;
         }
-        if side_river >= TOWN_RIVER {
-            pull += 0.6;
+        // A brook joining a great river is not a crossroads.
+        if side_river >= TOWN_RIVER.max(0.15 * main_river) {
+            pull += 0.4;
             site = Site::Confluence;
         }
         if outlet {
-            pull += 0.6;
+            pull += 0.5;
             site = Site::LakeOutlet;
         }
         if sea.is_some() {
-            pull += 0.4 + 0.9 * harbour;
+            pull += 0.5 + 0.9 * harbour;
             site = if harbour > 0.5 { Site::Harbour } else { Site::Coast };
         }
         if mouth {
-            pull += 0.6;
+            pull += 0.2;
             site = Site::RiverMouth;
         }
         let port = if let Some(b) = sea {

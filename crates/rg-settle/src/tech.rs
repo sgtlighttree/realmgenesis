@@ -17,7 +17,7 @@ pub const MEDIEVAL_WORLD_DENSITY: f64 = 3.1;
 /// Share of the planet's carrying capacity that the default population fills. The same for
 /// every technology level: Earth was mostly far below its ceiling. Calibrated on seeds 1–3 to
 /// give `MEDIEVAL_WORLD_DENSITY`.
-pub const DEFAULT_FILL: f64 = 0.17;
+pub const DEFAULT_FILL: f64 = 0.135;
 
 impl TechLevel {
     /// World population of the level's date relative to 1300 (HYDE 3.2, table 6): 19 M in

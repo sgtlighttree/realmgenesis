@@ -5,11 +5,12 @@ use crate::sites::Sites;
 use crate::travel::{Travel, FAR, HOUR};
 use crate::{SettleParams, Settlement, SettlementClass, SettlementId};
 use rg_tectonics::grid::Grid;
+use std::collections::BinaryHeap;
 
 /// Settlements and capitals per million km² of habitable land, at density 1. By area, never by
-/// cell count (V1's fix). About 90 M km² on an Earth-like planet, so some 2,000 and 35.
-const TOWNS_PER_MKM2: f64 = 25.0;
-const CAPITALS_PER_MKM2: f64 = 0.4;
+/// cell count (V1's fix). About 120 M km² on seeds 1–3, so some 2,400 and 36.
+const TOWNS_PER_MKM2: f64 = 20.0;
+const CAPITALS_PER_MKM2: f64 = 0.3;
 /// Share of the other settlements placed in the second round, as regional cities.
 const CITY_SHARE: f64 = 0.12;
 /// Rank–size slope: the r-th largest settlement has r^−0.65 of the largest one's people. Fitted
@@ -18,8 +19,14 @@ const CITY_SHARE: f64 = 0.12;
 pub const RANK_SIZE_SLOPE: f64 = 0.65;
 /// Smaller places are villages: part of the rural population, not listed.
 pub const MIN_POPULATION: f64 = 500.0;
+/// How much chance matters: luck is u^−0.35 for an even random u in 0..1, so a typical cell has
+/// 1.3, one in 100 has 5 and one in 1,000 has 11. (The district's people, which differ a
+/// hundredfold, still decide the pattern.)
+const LUCK: f64 = 0.35;
 /// No two settlements are closer than this many hours on foot (1½ society cells of flat land).
 pub const MIN_SPACING_H: f64 = 12.0;
+/// Walking speed used to turn a wanted distance into hours, km/h.
+const WALK_KMH: f64 = 4.5;
 /// Towns draw on land up to this many hours away.
 const REACH_H: f64 = 120.0;
 
@@ -55,6 +62,32 @@ fn plan(cells: &[Cell], total: f64, params: &SettleParams) -> Plan {
     Plan { capitals, count: wanted.min(supported.max(capitals)), largest }
 }
 
+/// A district waiting to be chosen: the best value first, then the lower node.
+struct Entry {
+    value: f64,
+    /// Travel time to the nearest place when `value` was worked out.
+    seen: u32,
+    score: f64,
+    node: usize,
+}
+
+impl Ord for Entry {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        self.value.total_cmp(&o.value).then(o.node.cmp(&self.node))
+    }
+}
+impl PartialOrd for Entry {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl PartialEq for Entry {
+    fn eq(&self, o: &Self) -> bool {
+        self.cmp(o).is_eq()
+    }
+}
+impl Eq for Entry {}
+
 /// A repeatable number in 0..1 for a place (splitmix64 of the seed and the cell's id).
 fn chance(seed: u64, id: SettlementId) -> f64 {
     let mut z = seed ^ (id.0 as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -71,45 +104,81 @@ pub fn settlements(grid: &Grid, cells: &[Cell], sites: &Sites, travel: &Travel, 
     }
     let plan = plan(cells, total, params);
     let id = |a: usize| SettlementId(grid.node_sample[a]);
+    // Real towns also owe their place to chance: a founder, a shrine, a mine. Most spots have
+    // none and a few have a lot (a Pareto tail). The luck belongs to the place, so it is the
+    // same at every resolution, and clear winners make the choice robust: with near-ties, the
+    // small differences between two resolutions would move every town (measured, design doc §5).
+    let luck = |a: usize| (1.0 - chance(params.seed, id(a))).powf(-LUCK);
 
-    // What a market here could draw on: people per km² of the country around (land and sea).
-    let around = travel.spread(&(0..grid.n).map(|a| density[a] * cells[a].land).collect::<Vec<_>>(), 6);
+    // What a market here could draw on: people per km² of land in the country around. Divided by
+    // the land there, so a coast isn't marked down for its sea; but land that is under `least` of
+    // the area around counts as that much, so specks in the ocean stay unimportant.
+    let land: Vec<f64> = cells.iter().map(|c| c.land).collect();
+    let locals: Vec<f64> = (0..grid.n).map(|a| density[a] * land[a]).collect();
+    let people_around = |passes: usize, least: f64| -> Vec<f64> {
+        travel.spread(&locals, passes).iter().zip(travel.spread(&land, passes)).map(|(p, l)| p / l.max(least)).collect()
+    };
+    let around = people_around(6, 0.3);
     let land_km2: f64 = cells.iter().map(|c| c.area_km2 * c.land).sum();
     let mean = total / land_km2;
+    // First the district, then the spot. A district is as good as the best spots in and around
+    // it, so a river running one cell further over doesn't change the choice.
+    let usable = |a: usize| sites.best[a].pull > 0.0 && cells[a].habitability > 0.0 && around[a] > 0.05 * mean;
+    let best_near: Vec<f64> = (0..grid.n).map(|a| grid.neighbors(a).iter().map(|&b| sites.best[b as usize].pull).fold(sites.best[a].pull, f64::max).sqrt()).collect();
+    let district = travel.spread(&best_near, 3);
+    let spot_near = |a: usize| grid.neighbors(a).iter().map(|&b| b as usize).chain([a]).filter(|&b| usable(b)).max_by(|&p, &q| sites.best[p].pull.total_cmp(&sites.best[q].pull).then(q.cmp(&p)));
     let mut ranked: Vec<(f64, usize)> = (0..grid.n)
-        .filter(|&a| sites.best[a].pull > 0.0 && cells[a].habitability > 0.0 && around[a] > 0.05 * mean)
-        .map(|a| (around[a] * sites.best[a].pull * (0.95 + 0.1 * chance(params.seed, id(a))), a))
+        .filter(|&a| usable(a))
+        .map(|a| (around[a] * district[a] * luck(a), a))
         .collect();
-    ranked.sort_by(|p, q| q.0.total_cmp(&p.0).then(p.1.cmp(&q.1)));
+    let best_first = |v: &mut Vec<(f64, usize)>| v.sort_by(|p, q| q.0.total_cmp(&p.0).then(p.1.cmp(&q.1)));
+    best_first(&mut ranked);
+    // A capital needs a country, not only a good site: rank by the people within a few hundred
+    // km, and leave out small islands.
+    let country = people_around(46, 0.6);
+    let mut seats: Vec<(f64, usize)> = ranked.iter().filter(|r| country[r.1] > 0.25 * mean).map(|&(_, a)| (country[a] * district[a] * luck(a), a)).collect();
+    if seats.is_empty() {
+        seats = ranked.clone();
+    }
+    best_first(&mut seats);
 
-    // Three rounds: capitals, regional cities, towns. Each takes the best places that are far
-    // enough (in travel time) from everything already placed; if it runs out of places, the
-    // distance shrinks. Towns stand closer together in crowded country.
-    let crowding: Vec<f64> = around.iter().map(|&d| (2.0 * mean / d.max(1e-9)).sqrt().clamp(0.6, 1.8)).collect();
+    // Three rounds: capitals, regional cities, towns. Always take the best district left, where
+    // every place already chosen marks down the country around it (by travel time). So towns
+    // stand closer together where many people live and further apart in poor country. A soft
+    // markdown, not a fixed distance with a cut-off: a cut-off turned small differences between
+    // two resolutions into different towns everywhere.
     let mut dist = vec![FAR; grid.n];
     let mut places: Vec<usize> = Vec::new();
+    // The luck of each place's district, which also counts for its size.
+    let mut fortune: Vec<f64> = Vec::new();
     let cities = plan.capitals + ((plan.count.saturating_sub(plan.capitals)) as f64 * CITY_SHARE).round() as usize;
     let mut ends = [0usize; 3];
     for (round, &quota) in [plan.capitals.min(plan.count), cities.min(plan.count), plan.count].iter().enumerate() {
-        let km = (habitable_mkm2(cells) * 1.0e6 / quota.max(1) as f64).sqrt();
-        let mut hours = 0.9 * km / 4.5;
+        // Hours between neighbours if the round's places were spread evenly.
+        let hours = (habitable_mkm2(cells) * 1.0e6 / quota.max(1) as f64).sqrt() / WALK_KMH;
+        let limit = (2.5 * hours.max(MIN_SPACING_H) * HOUR) as u32;
+        // The higher power keeps capitals and cities more evenly spread than towns.
+        let power = if round < 2 { 4 } else { 2 };
+        let value = |score: f64, dist: u32| {
+            if dist == FAR { score } else { score * (1.0 - (-(dist as f64 / (hours * HOUR)).powi(power)).exp()) }
+        };
+        let candidates = if round == 0 { &seats } else { &ranked };
+        // Values only fall as places are added, so an entry that is still up to date when it
+        // comes off the top is the best one left.
+        let mut heap: BinaryHeap<Entry> = candidates.iter().map(|&(score, a)| Entry { value: value(score, dist[a]), seen: dist[a], score, node: a }).collect();
         while places.len() < quota {
-            // Times beyond this never matter again: later distances are only shorter.
-            let limit = (1.8 * hours.max(MIN_SPACING_H) * HOUR) as u32;
-            for &(_, a) in &ranked {
-                if places.len() >= quota {
-                    break;
-                }
-                let need = (hours * crowding[a]).max(MIN_SPACING_H) * HOUR;
-                if dist[a] as f64 >= need {
-                    places.push(a);
-                    travel.add_source(&mut dist, a, limit);
-                }
+            let Some(top) = heap.pop() else { break };
+            let a = top.node;
+            if dist[a] != top.seen {
+                heap.push(Entry { value: value(top.score, dist[a]), seen: dist[a], ..top });
+                continue;
             }
-            if hours * 1.8 <= MIN_SPACING_H {
-                break; // the planet is full
+            // The district is chosen; now its best spot, unless that is next to another town.
+            if let Some(spot) = spot_near(a).filter(|&spot| dist[spot] as f64 >= MIN_SPACING_H * HOUR) {
+                places.push(spot);
+                fortune.push(luck(a));
+                travel.add_source(&mut dist, spot, limit);
             }
-            hours *= 0.87;
         }
         ends[round] = places.len();
     }
@@ -117,7 +186,7 @@ pub fn settlements(grid: &Grid, cells: &[Cell], sites: &Sites, travel: &Travel, 
     // Size order: the people for whom it is the nearest market, the nearest city and the
     // nearest capital. A capital serves all three circles, a town only the first.
     let mut weight = vec![0.0f64; places.len()];
-    for (&end, share) in ends.iter().zip([0.15, 0.35, 0.5]) {
+    for (&end, share) in ends.iter().zip([0.15, 0.4, 0.45]) {
         let owner = travel.nearest(&places[..end], (REACH_H * HOUR) as u32);
         for (a, &k) in owner.iter().enumerate() {
             if k != u32::MAX {
@@ -125,8 +194,8 @@ pub fn settlements(grid: &Grid, cells: &[Cell], sites: &Sites, travel: &Travel, 
             }
         }
     }
-    for (w, &a) in weight.iter_mut().zip(&places) {
-        *w *= sites.best[a].pull.sqrt();
+    for ((w, &a), f) in weight.iter_mut().zip(&places).zip(&fortune) {
+        *w *= district[a] * f;
     }
     let mut order: Vec<usize> = (0..places.len()).collect();
     order.sort_by(|&p, &q| weight[q].total_cmp(&weight[p]).then(places[p].cmp(&places[q])));

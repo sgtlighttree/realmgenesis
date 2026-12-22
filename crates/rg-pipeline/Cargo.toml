@@ -21,3 +21,7 @@ png.workspace = true
 flate2 = "1.1"
 web-time = "1.1"
 
+
+[dev-dependencies]
+rg-settle = { path = "../rg-settle" }
+rg-names = { path = "../rg-names" }

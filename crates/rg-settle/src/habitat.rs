@@ -148,9 +148,10 @@ pub fn habitability(c: &Cell, climate: &Climate, water: f64) -> f64 {
     let rainfed = 1.0 / (1.0 + (14.705 * (0.3295 - climate.moisture)).exp());
     let steep = 1.0 / (1.0 + (c.slope / 0.012).powi(2));
 
-    // A tenth of the river can be led onto fields, which need about a metre of water a year; a
-    // valley floor is at most a third of a ~39 km cell.
-    let water_km2 = 0.1 * c.discharge_m3s * 3.156e7 / 1.0 / 1.0e6;
+    // Each ~39 km stretch can lead about a hundredth of the river onto fields (the next stretch
+    // needs water too), and fields need about a metre of water a year. A valley floor is at
+    // most a third of a cell.
+    let water_km2 = 0.01 * c.discharge_m3s * 3.156e7 / 1.0e6;
     let watered = (water_km2 / (c.area_km2 * c.land)).min(0.35);
     let wet = rainfed + (1.0 - rainfed) * watered;
 

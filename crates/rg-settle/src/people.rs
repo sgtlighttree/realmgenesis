@@ -8,7 +8,7 @@ use rg_tectonics::util::{fbm, par_map};
 /// How uneven settlement is for reasons other than the land (standard deviation of the log of
 /// density). On Earth in 1300, equally good land held very different numbers of people,
 /// because farming started at different times.
-const HISTORY_SPREAD: f64 = 0.6;
+const HISTORY_SPREAD: f64 = 1.0;
 
 /// People per km² of dry land in each cell, and the total. Every cell stays under its carrying
 /// capacity (unless the asked-for population is more than the whole planet can feed), and the
@@ -36,7 +36,7 @@ pub fn density(grid: &Grid, cells: &[Cell], capacity: &[f64], params: &SettlePar
     let mean: f64 = sum / n;
     let sd = (sq / n - mean * mean).max(1e-12).sqrt();
     let appeal: Vec<f64> = (0..grid.n)
-        .map(|a| if capacity[a] > 0.0 { cells[a].habitability.powf(1.5) * (HISTORY_SPREAD * (noise[a] - mean) / sd).exp() } else { 0.0 })
+        .map(|a| if capacity[a] > 0.0 { cells[a].habitability.powi(2) * (HISTORY_SPREAD * (noise[a] - mean) / sd).exp() } else { 0.0 })
         .collect();
 
     // density = capacity · (1 − e^(−x·appeal)); find the x that gives the total (bisection on

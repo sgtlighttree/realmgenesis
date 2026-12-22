@@ -184,3 +184,49 @@ fn harbours_need_shelter() {
     let (bay, straight, headland) = (score(60.0), score(180.0), score(270.0));
     assert!(bay > straight + 0.1 && straight > headland + 0.1, "bay {bay:.2}, straight {straight:.2}, headland {headland:.2}");
 }
+
+/// One river down the middle of a cube face: from a lake, past a side river, to the sea. Each
+/// kind of site is found exactly where it should be.
+#[test]
+fn rivers_make_the_right_sites() {
+    use rg_geo::CubeFace;
+    const RES: u32 = 64;
+    const MID: u32 = 32;
+    let on_face = |d: DVec3| { let (f, u, v) = CubeFace::from_dir(d); (f == CubeFace::PosX).then_some((u, v)) };
+    // Land on the upper half of one face, sea elsewhere.
+    let height = CubeField::from_fn(RES, |d| if on_face(d).is_some_and(|(u, v)| v > -0.01 && v < 0.9 && u.abs() < 0.9) { 200.0 } else { -500.0f32 });
+    let mut drainage = CubeField::<f32>::new(RES);
+    let mut lake = CubeField::<f32>::new(RES);
+    let mut flow = CubeField::<[f32; 3]>::new(RES);
+    let mut set = |i: u32, j: u32, to: (u32, u32), km2: f32| {
+        let k = drainage.index(CubeFace::PosX, i, j);
+        let (a, b) = (height.sample_dir(CubeFace::PosX, i, j), height.sample_dir(CubeFace::PosX, to.0, to.1));
+        drainage.data[k] = km2;
+        flow.data[k] = (b - a).normalize().as_vec3().to_array();
+    };
+    for j in MID..MID + 14 {
+        set(MID, j, (MID, j - 1), 50_000.0 - 100.0 * j as f32);
+    }
+    for i in MID + 1..MID + 6 {
+        set(i, MID + 5, (i - 1, MID + 5), 20_000.0); // the side river
+    }
+    for j in MID + 14..MID + 17 {
+        // The lake: water, no flow direction.
+        let k = lake.index(CubeFace::PosX, MID, j);
+        lake.data[k] = 20.0;
+        drainage.data[k] = 44_000.0;
+    }
+    let input = SettleInput { height_m: &height, lake_depth_m: Some(&lake), drainage_km2: Some(&drainage), flow_dir: Some(&flow), ..Planet::get().input() };
+    let grid = Grid::new(SOCIETY_RES);
+    let found = sites::find(&input, &grid);
+    let at = |i: u32, j: u32| &found.best[grid.nearest_node(height.sample_dir(CubeFace::PosX, i, j))];
+    assert_eq!(at(MID, MID).site, Site::RiverMouth);
+    assert_eq!(at(MID, MID).port.map(|p| (p.kind, p.sea)), Some((PortKind::Sea, Some(0))));
+    assert_eq!(at(MID, MID + 3).site, Site::Riverside);
+    assert_eq!(at(MID, MID + 3).port.map(|p| p.kind), Some(PortKind::River));
+    assert_eq!(at(MID, MID + 5).site, Site::Confluence);
+    assert_eq!(at(MID, MID + 13).site, Site::LakeOutlet);
+    assert_eq!(at(MID + 1, MID + 15).site, Site::LakeShore);
+    assert_eq!(at(MID + 10, MID + 10).site, Site::Inland);
+    assert_eq!(at(MID, MID + 15).pull, 0.0, "no town on the lake");
+}
