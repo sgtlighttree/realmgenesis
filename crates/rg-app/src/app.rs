@@ -277,6 +277,8 @@ impl RealmApp {
     /// Native-only startup overrides for scripted screenshots and testing:
     /// `RG_SEED=<n>`, `RG_VIEW=globe|map`, `RG_LAYER=<1-9>`, `RG_RES=<cells per face>`,
     /// camera: `RG_LAT`/`RG_LON`/`RG_HEADING`/`RG_TILT` (degrees), `RG_DIST` (metres);
+    /// `RG_MAP_WIDTH=<degrees of longitude>` (2D map zoom, centred on `RG_LAT`/`RG_LON`);
+    /// `RG_RIVER_LINES=0` (rivers from the distance field at every zoom, for comparisons);
     /// `RG_EXAG=<×>` and `RG_KEEP_RELIEF=1` (relief); `RG_CONV_SMOOTH=<km>` (uplift blend); `RG_SHOT=<png>` saves the planet view once the
     /// world, normals and tiles have settled (`RG_SHOT_UI=1`: the whole window), and `RG_SHOT_EXIT=1` then quits.
     fn apply_env_overrides(&mut self) {
@@ -403,6 +405,12 @@ impl RealmApp {
             }
             if var("RG_VIEW").as_deref() == Some("map") {
                 self.view = ViewMode::Map;
+            }
+            if let Some(v) = deg("RG_MAP_WIDTH") {
+                self.map = MapView { center_lon: self.camera.lon, center_lat: self.camera.lat, width_rad: v };
+            }
+            if var("RG_RIVER_LINES").as_deref() == Some("0") {
+                self.style.river_lines = false;
             }
             if let Some(n) = var("RG_LAYER").and_then(|v| v.parse::<usize>().ok())
                 && let Some(l) = Layer::ALL.get(n.saturating_sub(1)) {
@@ -609,6 +617,7 @@ impl RealmApp {
             self.equirect = Some(eq);
             self.stats.bake_ms = t0.elapsed().as_secs_f64() * 1000.0;
             self.start_tiles(rs);
+            self.build_river_lines(rs);
         }
         self.bake_layer(rs);
         let w = self.world.as_ref().unwrap();
@@ -618,6 +627,32 @@ impl RealmApp {
             w.tectonics.land_fraction * 100.0,
             w.tectonics.plates.len()
         );
+    }
+
+    /// Rivers as lines for the near view (`docs/design/river-lines.md`). Needs `start_tiles`
+    /// first: the lines lie on the finest terrain tiles. Which layers show rivers is decided
+    /// in `bake_layer`; the lines only depend on the world.
+    fn build_river_lines(&mut self, rs: &egui_wgpu::RenderState) {
+        let (Some(world), Some(terrain), Some(r)) = (self.world.as_ref(), self.terrain.as_ref(), self.renderer.as_mut()) else {
+            return;
+        };
+        let t0 = web_time::Instant::now();
+        let rivers = world.hydrology.as_ref().map_or(&[][..], |hy| &hy.rivers);
+        let lines: Vec<Vec<rg_render::RiverPoint>> =
+            rg_pipeline::river_lines::river_lines(rivers, terrain, self.max_tile_level, RIVER_FIELD_SIZE.0)
+                .into_iter()
+                .map(|line| {
+                    let point = |p: rg_pipeline::river_lines::LinePoint| rg_render::RiverPoint {
+                        dir: p.dir,
+                        height_m: p.height_m as f32,
+                        bonus: p.bonus as f32,
+                    };
+                    line.into_iter().map(point).collect()
+                })
+                .collect();
+        r.set_river_lines(&rs.device, &lines, terrain.radius_m);
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        self.log(format!("  River lines: {} from {} reaches in {ms:.0} ms", lines.len(), rivers.len()));
     }
 
     /// Point the tile streamer at the current world (clears the tile cache).
