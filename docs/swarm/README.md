@@ -12,6 +12,6 @@ One file per task: its status line, then the full brief to hand to a fresh agent
 
 ## State (s10, 2026-12-22)
 
-- **Done:** `foundations-survey`, `foundations-audit`, `foundations-cleansheet`, `river-lines`, `names`.
-- **Running (15:00 UTC):** `proto-ages` (new: migration steps 1–2 of the clean sheet; replaces `proto-tectonic-history` and `proto-erosion`), `export-raster`, `settle`.
+- **Done:** `foundations-survey`, `foundations-audit`, `foundations-cleansheet`, `river-lines`, `names`, `proto-ages` (new in s10; replaced `proto-tectonic-history` and `proto-erosion`; waiting for Matt's verdict).
+- **Running (15:15 UTC):** `export-raster`, `settle`.
 - **Not started:** everything else.

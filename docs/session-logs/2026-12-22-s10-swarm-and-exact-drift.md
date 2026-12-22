@@ -75,3 +75,11 @@ Lakes can stand above their own spill point. Default worlds at Normal: 35 of 205
 
 ## Names (landed: 38a819f)
 `crates/rg-names` (no dependencies) and `docs/design/names.md`: seven invented sound flavours, related daughter languages, glosses, unique names per world. Names already given never change, but two features added in *separate* calls can depend on order if they want the same name; one `name_all` batch doesn't. Not wired into the world, app or labels. Save names in the world file (`NameBook::restore`).
+
+## Land with ages: prototype result (landed: 4e9c181, nothing in the pipeline calls it)
+`docs/design/proto-ages.md`, pictures in `docs/design/img/proto-ages/`. Agent's verdict: go, with changes. **Matt has not judged the pictures yet.**
+- **Better than today:** real lowlands, distinct young ranges, worn old belts (relief young / old at seed 1: 1369 / 465 m; today 1219 / 333). One fitted K gives 655 / 658 / 673 m mean land height on three seeds without rescaling (Earth 656). Parallel ranges 0.47 (today 0.38, Earth 0.64), though part of that comes from drawing cell averages, not from ages.
+- **Worse than today:** plateaus 0.1–0.3% of land (today 0.4–1.0%, Earth 3.2%); dead-flat plains 24–29% (Earth 17%); erosion takes 22–24 s instead of ~4 s.
+- **Why plateaus fail (untested explanation):** rivers cut them from below. Tibet and the Altiplano are mostly closed basins; this solver lets none close.
+- **Lead's view of the pictures (seeds 1 and 3):** the clearest step forward at world scale so far, but not shippable without plateaus, and the flattest plains look blank.
+- **Next, if Matt says go:** (1) high dry basins as river outlets, stop and rethink if plateaus stay under ~1.5%; (2) harder rock in continental interiors; (3) speed; then lakes (with the spill fix above), imports and refinement, behind a versioned default.

@@ -11,7 +11,7 @@ R1 un-grid/coherence (done differently) → R2 raster renderer (done) → **R3 c
 Log: `docs/session-logs/2026-12-22-s10-swarm-and-exact-drift.md`. **Work continues on `claude/determined-bell-57z80n`.**
 
 - **Terrain foundations (Matt's question): a major revision, not a rewrite.** Three reviews agree: keep plates, solver, lakes, import and ocean floor; overhaul what drives the land. Uplift with real geology *and* land that keeps its structure close ~65% of the visible gap to Earth together, ~20% each alone. Reports: `docs/research/2026-12-22-foundations-{survey,audit}.md`, `docs/design/clean-sheet-terrain.md` (§13 is the migration path).
-- **Being tested:** `proto-ages` (ages for ranges, slower erosion); Matt judges its pictures. Until then hold isostasy, sediment, peaks, R3b and R4.
+- **Prototype done, waiting for Matt's eye:** land with ages (`docs/design/proto-ages.md`). Ranges, old belts and lowlands are clearly better; plateaus are worse than today. If he says go: closed high basins next, then harder interiors, speed, lakes. Until then hold isostasy, sediment, peaks, R3b and R4.
 - **Fixed:** "Exact" imports drifting on gentle maps; rivers on imports at every preset (s09's open question: `refine.rs` routed on its own network); soft import edges; square stamps at Ultra; rivers too wide when zoomed in; the macOS CI runner.
 - **Open bug, every world:** 17% of lake nodes stand above their spill point (`lakes.rs`; cause and fix in the log). Fixing it changes new default worlds.
 - **Waiting for Matt:** (1) may new worlds look different, if saved ones load the same? (2) Klerga V2 at Normal and XHigh: do the rivers look right?
