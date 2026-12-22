@@ -29,6 +29,9 @@ pub struct SettleInput<'a> {
     /// `rg_erosion::ErosionResult::drainage_km2` stores it. So discharge is this times the
     /// planet's mean runoff. Without it there are no rivers, only coasts and climate.
     pub drainage_km2: Option<&'a CubeField<f32>>,
+    /// Downstream unit tangent at each `drainage_km2` sample (zero at sea). With it, the crate
+    /// can tell confluences, river mouths and lake outlets from ordinary river banks.
+    pub flow_dir: Option<&'a CubeField<[f32; 3]>>,
     /// Mean land runoff, mm per year (Earth ~300; `rg_pipeline::water_balance`). Turns the
     /// weighted drainage area into discharge.
     pub mean_runoff_mm: f64,
@@ -194,6 +197,8 @@ pub struct Settlement {
     /// Mean discharge of the river it stands on, m³/s (0 = none).
     pub discharge_m3s: f32,
     pub elevation_m: f32,
+    /// Köppen class of the place (`rg_climate::Koppen as u8`).
+    pub koppen: u8,
 }
 
 /// The result: population fields on the society grid, and the settlements.

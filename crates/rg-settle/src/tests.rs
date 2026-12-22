@@ -1,0 +1,186 @@
+use super::*;
+use glam::DVec3;
+use rg_climate::{ClimateFields, ClimateInput, LatLonGrid, PlanetParams};
+use rg_tectonics::util::fbm;
+use std::sync::OnceLock;
+
+/// A small made-up planet: noise continents, one round lake, and one river running west along
+/// 20° N to the coast or the next sea.
+struct Planet {
+    height: CubeField<f32>,
+    lake: CubeField<f32>,
+    climate: ClimateFields,
+}
+
+const LAKE_RADIUS: f64 = 0.03;
+
+impl Planet {
+    fn get() -> &'static Planet {
+        static P: OnceLock<Planet> = OnceLock::new();
+        P.get_or_init(|| {
+            let height = CubeField::from_fn(160, |d| (fbm(d, 7, 1.6, 5, 0.5) * 6000.0) as f32);
+            // The lake: around the highest land in the tropics.
+            let centre = height.iter_samples().filter(|s| s.4.z.abs() < 0.4).max_by(|p, q| height.data[p.0].total_cmp(&height.data[q.0])).unwrap().4;
+            let lake = CubeField::from_fn(160, |d| if d.distance(centre) < LAKE_RADIUS { 50.0 } else { 0.0 });
+            let seen = LatLonGrid::from_cube_field(&height, 180, 90);
+            let climate = rg_climate::tier_a(&PlanetParams::default(), &ClimateInput { height_m: seen });
+            Planet { height, lake, climate }
+        })
+    }
+
+    fn input(&self) -> SettleInput<'_> {
+        SettleInput {
+            radius_m: 6_371_000.0,
+            height_m: &self.height,
+            lake_depth_m: Some(&self.lake),
+            drainage_km2: None,
+            flow_dir: None,
+            mean_runoff_mm: 300.0,
+            climate: &self.climate,
+            climate_heights: None,
+            axial_tilt_deg: 23.44,
+        }
+    }
+
+    fn settled() -> &'static Society {
+        static S: OnceLock<Society> = OnceLock::new();
+        S.get_or_init(|| settle(&Planet::get().input(), &SettleParams::default()))
+    }
+}
+
+/// The id is a pure function of the place and leads back to its own cell, also on cube edges,
+/// where samples exist twice.
+#[test]
+fn ids_depend_only_on_the_place() {
+    let grid = Grid::new(SOCIETY_RES);
+    for node in (0..grid.n).step_by(37).chain(grid.n - 600..grid.n) {
+        let id = SettlementId::at(&grid, grid.dir[node]);
+        assert!(id.cell_centre().distance(grid.dir[node]) < 1e-9);
+        assert_eq!(SettlementId::at(&grid, id.cell_centre()), id);
+    }
+    let mut ids: Vec<_> = Planet::settled().settlements.iter().map(|s| s.id).collect();
+    assert!(Planet::settled().settlements.iter().all(|s| SettlementId::at(&grid, s.dir) == s.id));
+    let n = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert!(n > 500 && ids.len() == n, "{n} settlements, {} different ids", ids.len());
+}
+
+#[test]
+fn same_input_gives_the_same_society() {
+    assert_eq!(settle(&Planet::get().input(), &SettleParams::default()), *Planet::settled());
+}
+
+#[test]
+fn settlements_stand_on_dry_land_and_ports_on_water() {
+    let p = Planet::get();
+    let mut sea_ports = 0;
+    for s in &Planet::settled().settlements {
+        assert!(p.height.sample(s.dir) > 0.0, "{s:?} is in the sea");
+        assert!(p.lake.nearest(s.dir) == 0.0, "{s:?} is in the lake");
+        if let Some(port) = s.port {
+            assert!(port.water.distance(s.dir) < 2.0 * p.height.spacing_rad(), "the port is not next to its water");
+            match port.kind {
+                PortKind::Sea => {
+                    assert!(p.height.sample(port.water) <= 0.0 && port.sea.is_some());
+                    sea_ports += 1;
+                }
+                PortKind::Lake => assert!(p.lake.nearest(port.water) > 0.0),
+                PortKind::River => unreachable!("no rivers here"),
+            }
+        }
+    }
+    assert!(sea_ports > 100, "{sea_ports} sea ports");
+}
+
+/// No two settlements are neighbours, and capitals keep far apart.
+#[test]
+fn settlements_keep_their_distance() {
+    let s = &Planet::settled().settlements;
+    let km = |a: &Settlement, b: &Settlement| a.id.cell_centre().distance(b.id.cell_centre()) * 6371.0;
+    for (i, a) in s.iter().enumerate() {
+        for b in &s[..i] {
+            assert!(km(a, b) > 45.0, "{:.0} km between {:?} and {:?}", km(a, b), a.id, b.id);
+            assert!(!(a.capital && b.capital) || km(a, b) > 300.0, "{:.0} km between capitals", km(a, b));
+        }
+    }
+}
+
+#[test]
+fn density_zero_means_capitals_only() {
+    let input = Planet::get().input();
+    let at = |settlement_density| settle(&input, &SettleParams { settlement_density, ..Default::default() }).settlements;
+    let zero = at(0.0);
+    assert!(!zero.is_empty() && zero.iter().all(|s| s.capital));
+    let usual = &Planet::settled().settlements;
+    let places = |v: &[Settlement]| { let mut p: Vec<_> = v.iter().filter(|s| s.capital).map(|s| s.id).collect(); p.sort(); p };
+    assert_eq!(places(&zero), places(usual), "density must not move the capitals");
+    // The setting stays live over its range, and doesn't change the largest city.
+    let (half, twice) = (at(0.5), at(2.0));
+    assert!(zero.len() < half.len() && half.len() < usual.len() && usual.len() < twice.len());
+    assert_eq!(half[0].population, twice[0].population);
+}
+
+#[test]
+fn people_add_up_to_the_target() {
+    let grid = Grid::new(SOCIETY_RES);
+    let input = Planet::get().input();
+    for population in [2.0e7, 3.0e8, 2.0e10] {
+        let s = settle(&input, &SettleParams { population: Some(population), ..Default::default() });
+        let rural: f64 = s.cells(&grid).map(|c| c.1).sum();
+        let towns: f64 = s.settlements.iter().map(|t| t.population as f64).sum();
+        assert!(((rural + towns) / population - 1.0).abs() < 1e-5, "{rural} + {towns} for {population}");
+        assert_eq!(s.total_population, population);
+        // Below the ceiling nobody lives beyond what the land feeds.
+        if population < 1.0e9 {
+            assert!(s.rural_per_km2.data.iter().zip(&s.capacity_per_km2.data).all(|(d, c)| *d <= c * 1.001));
+        }
+    }
+}
+
+#[test]
+fn sizes_follow_rank() {
+    let s = &Planet::settled().settlements;
+    assert!(s.windows(2).all(|w| w[0].population >= w[1].population && w[0].rank + 1 == w[1].rank));
+    let ratio = s[0].population as f64 / s[99].population as f64;
+    assert!((ratio / 100f64.powf(RANK_SIZE_SLOPE) - 1.0).abs() < 0.01);
+    assert!(s.last().unwrap().population as f64 >= MIN_POPULATION - 1.0);
+}
+
+/// Good ground beats bad: farmland by a river over the same land without, cold, dry and steep
+/// land near zero.
+#[test]
+fn habitability_orders_known_places() {
+    use habitat::{habitability, Cell, Climate};
+    use rg_climate::Koppen;
+    let h = |koppen, gdd5, moisture, slope, discharge_m3s| {
+        let c = Cell { area_km2: 1500.0, land: 1.0, slope, discharge_m3s, ..Cell::default() };
+        habitability(&c, &Climate { koppen, gdd5, moisture }, 0.0)
+    };
+    let plain = h(Koppen::Cfb, 2500.0, 0.8, 0.0, 0.0);
+    assert!(plain > 0.7);
+    assert!(h(Koppen::Cfb, 2500.0, 0.8, 0.0, 600.0) > plain);
+    assert!(h(Koppen::Cfb, 2500.0, 0.8, 0.03, 0.0) < 0.3 * plain);
+    assert!(h(Koppen::Dfc, 500.0, 0.8, 0.0, 0.0) < 0.05);
+    let desert = h(Koppen::BWh, 6000.0, 0.05, 0.0, 0.0);
+    assert!(desert < 0.05);
+    assert!(h(Koppen::BWh, 6000.0, 0.05, 0.0, 2000.0) > 0.25, "a great river makes a desert valley liveable");
+}
+
+/// A bay is a better harbour than a straight coast, and a straight coast than a headland.
+#[test]
+fn harbours_need_shelter() {
+    let score = |wide_deg: f64| {
+        // A wedge of sea `wide_deg` wide, opening north from (0, 0); the point is 40 km inside.
+        let height = CubeField::from_fn(320, |d: DVec3| {
+            let (x, y) = (d.y, d.z);
+            let off_axis = x.atan2(y).to_degrees().abs();
+            if d.x > 0.5 && off_axis < 0.5 * wide_deg { -100.0 } else { 100.0 }
+        });
+        let p = Planet::get();
+        let input = SettleInput { height_m: &height, lake_depth_m: None, ..p.input() };
+        sites::shelter(&input, DVec3::new(1.0, 0.0, 40.0 / 6371.0).normalize())
+    };
+    let (bay, straight, headland) = (score(60.0), score(180.0), score(270.0));
+    assert!(bay > straight + 0.1 && straight > headland + 0.1, "bay {bay:.2}, straight {straight:.2}, headland {headland:.2}");
+}
