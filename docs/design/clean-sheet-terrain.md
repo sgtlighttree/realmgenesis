@@ -2,7 +2,7 @@
 
 Status: design study, 2026-12-22. Part 1 was written without opening this project's design docs, research notes, handoff or terrain source, so that it would not be anchored to them. (The one exception is the root `CLAUDE.md`, which names the crates and the build rules.) Part 2 compares it with what we have and was written afterwards.
 
-Source marks: **[R]** I opened the source and read the passage. **[A]** abstract or search summary only. **[M]** from memory, check before relying on it. A number without a mark is a design choice or my own arithmetic.
+Source marks: **[R]** I opened the source and read the passage. **[A]** abstract or search summary only. **[M]** from memory, check before relying on it. **[T]** I measured it with a throwaway probe (section 7). A number without a mark is a design choice or my own arithmetic.
 
 ---
 
@@ -80,7 +80,7 @@ The scores are my judgement. The ones that decide it have reasons:
 
 ### 5.0 Grid
 
-HEALPix in nested order: 12 square faces, each a quadtree, 12·4ᵏ equal-area cells [M]. Faces map directly onto a 12-layer GPU texture array.
+HEALPix in nested order: 12 square faces, each a quadtree, 12·4ᵏ equal-area cells [R for equal area]. Faces map directly onto a 12-layer GPU texture array.
 
 | Level | Cells | Spacing | Used for |
 |---|---|---|---|
@@ -107,7 +107,7 @@ HEALPix in nested order: 12 square faces, each a quadtree, 12·4ᵏ equal-area c
 
 **Two authors, one evaluator.** A random planet starts from a supercontinent, breaks it along warped cracks and moves the pieces forward. An imported planet takes today's fragments from the drawing and picks poles that open its passive coasts and close its active ones. Both write the same history object, and everything downstream reads only that.
 
-**Cost.** 196,608 cells × 50 steps × about 3 candidate plates ≈ 30 M rotate-and-read operations. At 20–40 ns each that is 0.6–1.2 core-seconds, plus a nearest-plate search in gaps.
+**Cost.** 196,608 cells × 50 steps × about 3 candidate plates ≈ 30 M rotate-and-read operations. A read costs 24 ns [T], so 0.7 core-seconds, plus a nearest-plate search in gaps.
 
 **User control.** Drag plates, set poles, paint a coast active (adds convergence there) or passive (forces a rift age), choose the breakup age.
 
@@ -136,7 +136,7 @@ HEALPix in nested order: 12 square faces, each a quadtree, 12·4ᵏ equal-area c
 Closed-form in smooth fields, so it can be evaluated at any resolution.
 
 1. **Age with fracture zones.** Interpolate birth time and `s`. Cut `s` into segments of 50–100 km, give each a random ridge offset, and shift age by offset ÷ spreading rate. Depth then steps sharply across fracture zones even though the stored field is 51 km.
-2. **Depth from age.** GDH1 (Stein and Stein 1992): d = 2600 + 365·√t for t < 20 My, else 5651 − 2473·e^(−0.0278·t) metres [M].
+2. **Depth from age.** GDH1 (Stein and Stein 1992) is the simple closed form: d = 2600 + 365·√t for t < 20 My, else 5651 − 2473·e^(−0.0278·t) metres [M for the formula; plate 95 km, ridge 2.6 km R]. Holdt et al. 2025 refit an equally simple plate model on five times more depth data and get a 105 km plate, 1,326 °C and a 2.5 km ridge [R]. Use the newer parameters in the same formula family.
 3. **Sediment.** Thickness from age and distance to large river mouths, with the isostatic correction (ρm − ρs)/(ρm − ρw).
 4. **Abyssal hills.** Noise stretched along the ridge direction, with height and width depending on spreading rate, and smoothed by sediment (Goff and Arbic 2010 [A]).
 5. **Seamounts and hot-spot tracks.** A track is the plume position rotated through plate history. Scattered seamounts are a random point process with many small and few large.
@@ -164,7 +164,7 @@ At level 6 for 12 months, on the isostatic land first and once more after the fi
 - **Temperature:** seasonal energy balance with diffusion, land and ocean heat capacity, and 6.5 K/km lapse rate.
 - **Wind:** prescribed zonal belts that follow the sun, plus flow around thermal highs and lows for monsoons.
 - **Moisture:** evaporation, transport by wind, and rain where air rises or converges.
-- **Mountain rain:** a linear model along the wind at level 8, so windward sides are wet and lee sides dry. Hergarten and Robl 2022 is the candidate (downloaded, not yet read).
+- **Mountain rain:** a linear model along the wind at level 8, so windward sides are wet and lee sides dry. Hergarten and Robl 2022 do this with two moisture stores, vapour and cloud water. It reproduces both mountain rain and the drying of continental interiors, and its cost grows only linearly with cell count [R, abstract].
 - **Runoff:** precipitation minus evaporation from a Budyko curve. It replaces area in the erosion law: Q = Σ runoff × cell area.
 
 **Cost.** 49,152 cells × 12 months × about 100 iterations × 10 ns ≈ 0.6 core-seconds per pass. The level-8 rain adds about 0.3.
@@ -173,31 +173,43 @@ At level 6 for 12 months, on the isostatic land first and once more after the fi
 
 ### 5.6 Rivers and mountains
 
-**Equation.** For n = 1 a change in height travels upstream at speed K′·Qᵐ. From node i to its receiver r at distance d the delay is Δτ = d/(K′·Qᵐ), and
+**Equation.** For n = 1 a change in height travels upstream at speed K′·Qᵐ. Let τ be the travel time from the coast to a point, the sum of d/(K′·Qᵐ) over the links below it. A point's height today is everything the wave collected on its way up:
 
-    z_i(t) = z_r(t − Δτ) + ∫ U_i dt   over [t − Δτ, t]
+    z(x) = ∫₀^τ(x) U( place reached at travel time τ′ , at the moment τ(x) − τ′ ago ) dτ′
 
-If t − Δτ is before the start, use the initial surface plus all uplift since. This is Steer's solution [R] extended to uplift that varies in space and time: each node stores its height at 16 epochs instead of one, and reads its receiver's history with interpolation. One upstream pass gives the full transient result. Then cap the slope at the hillslope limit.
+plus the initial surface if the wave started before the history does. This is Steer's solution [R] extended to uplift that varies in space *and* time.
+
+**Evaluating it exactly.** Uplift is constant within each of 16 epochs. Walk the river tree depth first and keep, for the current path only, the running sums C_e = ∫ U_e dτ′ for each epoch e. A node's height is then 16 differences of C_e between two places on its own path, the ones the wave had reached when the epoch began and ended. Those places only move upstream along a path, so a pointer per epoch finds them in a step or two. There is no time step, no interpolation and no stored history. Then cap the slope at the hillslope limit.
 
 **Solver.** From level 6 to level 10:
 
-1. Copy pinned nodes and insert the new ones.
+1. Copy the coarser level's nodes. Lay a path of new nodes along each river link with heights in between; where two paths share a node, keep the lower height. Hang the remaining new nodes just above their parent's node.
 2. Pick receivers (steepest descent among up to 8 neighbours).
-3. Order nodes from outlets upward and accumulate Q downward.
+3. Order nodes depth first from the outlets and accumulate Q downward.
 4. Apply the equation upward.
 5. Repeat 2–4: about 50 times at level 6, then 30, 20, 10 and 5.
 
-**No pit filling.** After step 4 every node is above its receiver, so in the next step 2 it still has a lower neighbour. Pits can only exist in the very first surface. Where recent uplift downstream would put a node below its receiver, raise it to just above and mark it as ponded: that is where lakes and basin fill belong.
+**No pit filling.** After step 4 every node is above its receiver, so in the next step 2 it still has a lower neighbour. Step 1 keeps this true between levels. The probe found zero pits at the start of every level and after every repeat [T]. Where recent uplift downstream would put a node below its receiver, raise it to just above and mark it as ponded: that is where lakes and basin fill belong.
 
-**Cost.** With 30% land: level 6 0.7 M, level 7 1.8 M, level 8 4.7 M, level 9 9.4 M, level 10 19 M node-updates, 36 M in all. At an assumed 300 ns that is 11 core-seconds, about 3 s on 4 cores. *The 300 ns is an assumption; see section 7.*
+**What the probe showed [T].** On a 6,400 km island with a young range, an old range and a recently raised block:
 
-**Memory.** 3.8 M land nodes × 16 epochs × 4 bytes = 240 MB at level 10. At level 12 it would be 3.9 GB, so the final planet is built in tiles by the refinement of 5.9.
+- The exact solution agrees with a conventional implicit solver to 0.07% of mean height once the conventional one is given links 64 times finer. At grid resolution the *conventional* solver is the one that is off, by 2.9%, because it smears uplift pulses. (Ponded nodes are excluded; they need stage 5.7.)
+- The river tree settles quickly from a coarse start: at 12.5 km the mean height change per repeat is 55 m, then 8 m at the third and 1 m at the tenth.
+- One update costs 96–153 ns on one 2.1 GHz Xeon core, rising with grid size as the cache fills.
+- The young range and the plateau with cut edges look right and look the same at 25 and 6 km. The old range (active 135–180 My ago) had vanished completely, so K′ needs calibrating against surviving old ranges, or old ranges need harder rock.
+- Between levels, shared nodes moved by about 30 m on a mean height of 220–340 m. So this solver is *similar* across levels, not identical. Identity comes only from the pinned refinement of 5.9.
+
+**Consequence.** The level where this solver stops is a property of the world, stored in its file. Everything finer comes from 5.9.
+
+**Cost.** With 30% land: level 6 0.7 M, level 7 1.8 M, level 8 4.7 M, level 9 9.4 M, level 10 19 M node-updates, 36 M in all. At 200 ns (the measured 153 plus a margin for sphere neighbours and varying runoff) that is 7 core-seconds, about 2 s on 4 cores if basins are shared out well. Basins are independent in steps 3 and 4, and step 2 is independent per node.
+
+**Memory.** About 40 bytes per land node: 150 MB at level 10.
 
 **User control.** Brushes for uplift, rock hardness and "raise this now" (adds recent uplift). River strokes pin receivers.
 
 **Failure modes.** Walls at divides where two trees meet at different heights (Steer's crest mismatch [R]): more sweeps, then hillslope smoothing. Look-alike ranges: vary K and uplift age. n = 1 cannot make some knickpoint shapes: accept.
 
-**Verify.** Against a conventional implicit time-stepping solver on a 256² tile with the same U and K: height error under 2%. River statistics against HydroSHEDS: concavity near 0.45, Hack exponent 0.5–0.6 [M], channel steepness by tectonic setting. *Look at:* a shaded relief of one young range, one old range and one plateau.
+**Verify.** Against a conventional implicit solver with finely split links on the same tree: under 0.5% where not ponded. River statistics against HydroSHEDS: concavity near 0.45, Hack exponent 0.5–0.6 [M], channel steepness by tectonic setting. *Look at:* a shaded relief of one young range, one old range and one plateau.
 
 ### 5.7 Sediment, plains and lakes
 
@@ -207,7 +219,7 @@ If t − Δτ is before the start, use the initial surface plus all uplift since
 
 **Cost.** Two linear passes, under 1 core-second.
 
-**Verify.** Volume balance per continent. Lake size distribution against HydroLAKES. Share of land draining inland. *Look at:* wide flat plains below ranges, and lakes only where a cause exists.
+**Verify.** Volume balance per continent. Lakes against HydroLAKES: 1.42 million of at least 0.1 km², covering 1.8% of land [R]. Share of land draining inland. *Look at:* wide flat plains below ranges, and lakes only where a cause exists.
 
 ### 5.8 Ice and coast finishing
 
@@ -227,11 +239,11 @@ This produces the final planet and the 200 m regions with the same code.
 
 **Why it is consistent.** Every value depends only on parent cells within a fixed radius, so a tile and a whole-planet run give the same bytes. The total halo is a geometric sum, less than twice the halo at the coarsest level.
 
-**Cost.** A 256² tile at 200 m, with halo and all parent levels, is about 140,000 nodes × 8 sweeps × 300 ns ≈ 0.35 core-seconds. A 500 × 500 km region is about 100 tiles: 9 s on 4 cores. The final planet at level 12 has 60 M land nodes: 60 M × 1.33 × 8 × 300 ns ≈ 190 core-seconds, about 50 s on 4 cores, plus the ocean.
+**Cost.** A 256² tile at 200 m, with halo and all parent levels, is about 140,000 nodes × 8 sweeps × 200 ns ≈ 0.22 core-seconds. A 500 × 500 km region is about 100 tiles: 6–7 s on 4 cores. The final planet at level 12 has 60 M land nodes: 60 M × 1.33 × 8 × 200 ns ≈ 130 core-seconds, about 40 s on 4 cores, plus the ocean.
 
-**Failure modes.** Coarse pinned links leave straight reaches: allow two-node detours. A pinned hilltop beside a deep new valley makes a spike: limit it by the hillslope slope and move the difference into the valley walls. *This stage has the most visual risk and should be prototyped first.*
+**Failure modes.** Coarse pinned links leave straight reaches: allow two-node detours. A pinned hilltop beside a deep new valley makes a spike: limit it by the hillslope slope and move the difference into the valley walls. *This stage has the most visual risk, my probe did not cover it, and it should be prototyped first.*
 
-**Verify.** Tile against global: identical bytes. Level k against level k+1 averaged back down: difference below a set bound. Slope and curvature histograms, and power spectrum, against real tiles at 200 m. *Look at:* the same place at five zoom levels side by side.
+**Verify.** Tile against global: identical bytes. Level k against level k+1 averaged back down: difference below a set bound. Slope and curvature histograms, and power spectrum, against real tiles at 200 m. Earth's topography follows a power law with exponent near 2 over many scales (Gagnon et al. 2006 [R]). *Look at:* the same place at five zoom levels side by side.
 
 ### 5.10 Import and sculpting
 
@@ -248,26 +260,28 @@ Because refinement is local, an edit recomputes the touched drainage basins at t
 
 ## 6. Determinism
 
-Canonical results are computed on the CPU. GPU results for sine, exponent and similar functions vary between vendors, so the GPU is used for display and for previews that are never stored. Randomness is keyed by (seed, stage, cell id). Parallel loops write to their own cell only, and sums run in tree order. Platform maths functions can differ between operating systems, so use a pure-Rust maths library in canonical code [M].
+Canonical results are computed on the CPU. WGSL promises correct rounding only for add, subtract and multiply, while division may be off by 2.5 units in the last place [R], so results can differ between GPUs. The GPU is used for display and for previews that are never stored. Randomness is keyed by (seed, stage, cell id). Parallel loops write to their own cell only, and sums run in tree order. Rust's own documentation says the precision of `powi` and similar functions "varies by platform, Rust version" [R], so canonical code uses a pure-Rust maths library.
 
 ## 7. Budget
 
 | Stage | Core-seconds (draft, level 10) | Basis |
 |---|---|---|
-| Plate history | 1–2 | operation count × 20–40 ns |
+| Plate history | 1–2 | 30 M reads × 24 ns measured [T], plus gap search |
 | Crust and forcing | 0.3 | operation count |
 | Climate, two passes | 2 | operation count × 10 ns |
-| Rivers and mountains | 11 | 36 M updates × assumed 300 ns |
+| Rivers and mountains | 7 | 36 M updates × 200 ns, measured 96–153 [T] |
 | Sediment, lakes, ice | 1.5 | linear passes |
 | Ocean floor | 4.5 | 9 M cells × assumed 0.5 µs |
-| **Total** | **about 21, so 6–8 s on 4 cores** | assumes 70–85% parallel efficiency |
+| **Total** | **about 17, so 5–6 s on 4 cores** | assumes 70–85% parallel efficiency |
 
-The estimate has little slack, and the river solver is half of it. If the measured cost per update is above 500 ns, the draft drops to level 9 (12.7 km) and level 10 fills in afterwards, which the nested design allows without any change in the result.
+The probe was a single-file Rust program run on one core of the shared cloud container (Xeon, 2.1 GHz), on a flat 1024² grid rather than a sphere. An M1 performance core should be at least as quick, but nobody has measured this on an M1. The ocean and climate figures are operation counts, not measurements. A planet with 60% land doubles the river cost.
+
+The fallback is to stop the solver at level 9 (12.7 km, 3.5 core-seconds) and get level 10 from the pinned refinement. The choice is stored per world, because the two routes give slightly different planets.
 
 ## 8. Order of building
 
 1. Refinement on a synthetic island (5.9), because it carries the visual risk.
-2. River solver with transient uplift, checked against a time-stepping solver (5.6).
+2. River solver with transient uplift (5.6). The probe already shows the equation works; calibrate K′ next.
 3. Climate on Earth's topography (5.5).
 4. Plate history on Earth's rotations (5.1), then the ocean floor (5.3).
 5. Join them, then import and brushes (5.10).
@@ -276,8 +290,8 @@ Every step has an Earth test and one picture for a person to judge.
 
 ## 9. Sources
 
-Read: Cortial et al. 2019 (hal-02136820). Steer 2021 (esurf-9-1239-2021), sections 1–5. Cordonnier et al. 2016, model and performance sections. Jain et al. 2024 (FastFlow), complexity and performance sections. Goslin 2025 (arXiv 2512.08309v3), evaluation, limits and appendix.
+Read: Cortial et al. 2019 (hal-02136820). Steer 2021 (esurf-9-1239-2021), sections 1–5. Cordonnier et al. 2016, model and performance sections. Jain et al. 2024 (FastFlow), complexity and performance sections. Goslin 2025 (arXiv 2512.08309v3), evaluation, limits and appendix; its code is MIT-licensed. Holdt et al. 2025 (10.1029/2024JB029890), search extract with the parameter table. Messager et al. 2016 (HydroLAKES, ncomms13603) and Gagnon et al. 2006 (npg-13-541-2006), key figures only. HEALPix (astro-ph/0409513), equal-area property only. WGSL specification, accuracy table. Rust standard library, `f64`.
 
-Abstract or summary only: Tzathas et al. 2024 (10.1111/cgf.15033). Schott et al. 2023 (10.1145/3592787). Schott et al. 2024 (10.1145/3658200). Mallard et al. 2016 (10.1038/nature17992). Goff and Arbic 2010. Harris et al. 2014.
+Abstract or summary only: Tzathas et al. 2024 (10.1111/cgf.15033). Schott et al. 2023 (10.1145/3592787). Schott et al. 2024 (10.1145/3658200). Mallard et al. 2016 (10.1038/nature17992). Goff and Arbic 2010. Harris et al. 2014. Hergarten and Robl 2022 (gmd-15-2063-2022).
 
 To be checked: every [M] above.
