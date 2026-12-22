@@ -153,14 +153,14 @@ impl Equirect {
 const MIN_LAKE_KM2: f64 = rg_erosion::refine::MIN_VISIBLE_LAKE_KM2;
 
 /// `MIN_LAKE_KM2` in nodes of a cube grid with `res` cells per face edge (mean cell size).
-fn min_lake_nodes(res: u32, radius_m: f64) -> usize {
+pub(crate) fn min_lake_nodes(res: u32, radius_m: f64) -> usize {
     let cell_km = std::f64::consts::FRAC_PI_2 * radius_m * 1e-3 / res.max(1) as f64;
     (MIN_LAKE_KM2 / (cell_km * cell_km)).ceil().max(1.0) as usize
 }
 
 /// `depth` with every lake of fewer than `min_nodes` nodes set to 0. Lakes are flooded per
 /// cube face (4-neighbours), so a lake cut by a cube edge is judged per side.
-fn visible_lakes(depth: &rg_geo::CubeField<f32>, min_nodes: usize) -> rg_geo::CubeField<f32> {
+pub(crate) fn visible_lakes(depth: &rg_geo::CubeField<f32>, min_nodes: usize) -> rg_geo::CubeField<f32> {
     let mut out = depth.clone();
     let n = depth.samples_per_edge() as i64;
     let mut seen = vec![false; depth.data.len()];
@@ -354,7 +354,7 @@ pub fn satellite_base(k: Koppen) -> Rgb {
 
 /// Satellite-like albedo: biome colour from the downscaled Köppen class, nudged by
 /// rainfall, with snow, ice and bare rock.
-fn satellite(s: &ClimateSample, h: f32, lat: f64) -> Rgb {
+pub(crate) fn satellite(s: &ClimateSample, h: f32, lat: f64) -> Rgb {
     if h < 0.0 {
         let water = palette::sat_ocean(h);
         // The fine noise shifts the thresholds, which makes ragged floe edges.
@@ -446,7 +446,7 @@ pub fn dir(lat: f64, lon: f64) -> DVec3 {
     DVec3::new(cl * co, cl * so, sl)
 }
 
-fn lake_color(layer: Layer) -> Rgb {
+pub(crate) fn lake_color(layer: Layer) -> Rgb {
     match layer {
         Layer::Satellite => [44, 92, 124],
         _ => [120, 170, 214],

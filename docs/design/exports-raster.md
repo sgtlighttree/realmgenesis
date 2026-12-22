@@ -11,11 +11,17 @@ For a world called `NAME`, one image grid (`width × width/2`, 8192 × 4096 by d
 |---|---|---|
 | `NAME_height.png` | 16-bit grey | `metres = (grey − 32768) · 0.5` |
 | `NAME_height.exr` | 32-bit float, one channel `Y`, ZIP | metres above sea level, exact |
+| `NAME_albedo.png` | 8-bit sRGB | the satellite layer: surface colour without hillshade, rivers not drawn |
+| `NAME_land.png` | 8-bit grey | 255 = land (lakes included), 0 = ocean |
+| `NAME_lakes.png` | 8-bit grey | 255 = lake |
+| `NAME_rivers.png` | 8-bit grey | river lines about one pixel wide, soft-edged; not true widths |
 | `NAME.json` | | bounds, size, radius, scale and offset, sea level, height range, file names |
 
 - **Projection:** equirectangular. The top row is north, column 0 starts at 180° W, and pixel centres sit at half steps, so the left and right edges join on a sphere without a doubled column.
 - **Surface:** the one the app displays (`terrain_sampler`). At lakes it is the lake bed, as in the app.
 - **Real detail:** `world_cell_m` in the JSON is the world's own sample spacing (31 km at Normal). Pixels finer than that only interpolate.
+
+- **The masks never overlap:** a river pixel is dry land, a lake pixel is land. To paint rivers, mix the albedo towards `river_srgb` (in the JSON) by the river mask.
 
 ## Decisions
 

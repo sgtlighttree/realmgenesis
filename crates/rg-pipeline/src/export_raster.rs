@@ -13,9 +13,12 @@
 
 pub mod exr;
 
-use crate::layers::{self, dir, lat_of_row, lon_of_col};
+use crate::layers::{self, dir, lat_of_row, lon_of_col, ClimateSample, Layer, RIVER_FIELD_BIAS, RIVER_FIELD_SPAN};
+use crate::palette::Rgb;
 use crate::World;
 use exr::ExrWriter;
+use glam::DVec3;
+use rg_geo::CubeField;
 use rg_terrain::TerrainSampler;
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -77,7 +80,7 @@ pub struct RasterRows<'a> {
     pub world: &'a World,
     pub width: u32,
     pub height: u32,
-    sampler: TerrainSampler,
+    ground: Ground<'a>,
 }
 
 impl<'a> RasterRows<'a> {
@@ -86,7 +89,7 @@ impl<'a> RasterRows<'a> {
         if width < 2 || !width.is_multiple_of(2) || width > MAX_WIDTH {
             return Err(format!("export width must be even and between 2 and {MAX_WIDTH}, not {width}"));
         }
-        Ok(Self { world, width, height: width / 2, sampler: crate::terrain_sampler(world) })
+        Ok(Self { world, width, height: width / 2, ground: Ground::new(world) })
     }
 
     /// Heights of rows `y0 .. y0 + rows`, metres above sea level.
@@ -95,11 +98,87 @@ impl<'a> RasterRows<'a> {
         layers::par_rows(&mut out, self.width as usize, |y, row| {
             let lat = lat_of_row(y0 + y as u32, self.height);
             for (x, v) in row.iter_mut().enumerate() {
-                *v = self.sampler.macro_height(dir(lat, lon_of_col(x as u32, self.width))) as f32;
+                *v = self.ground.height_m(dir(lat, lon_of_col(x as u32, self.width)));
             }
         });
         out
     }
+
+    /// Lake pixels (true) of the rows starting at `y0`, given their heights.
+    pub fn lakes(&self, y0: u32, heights: &[f32]) -> Vec<bool> {
+        let mut out = vec![false; heights.len()];
+        let w = self.width as usize;
+        layers::par_rows(&mut out, w, |y, row| {
+            let lat = lat_of_row(y0 + y as u32, self.height);
+            for (x, v) in row.iter_mut().enumerate() {
+                *v = self.ground.is_lake(dir(lat, lon_of_col(x as u32, self.width)), heights[y * w + x]);
+            }
+        });
+        out
+    }
+
+    /// Unshaded surface colour (sRGB bytes, 3 per pixel) of the rows starting at `y0`.
+    pub fn albedo(&self, y0: u32, heights: &[f32], lakes: &[bool]) -> Vec<u8> {
+        let mut out = vec![0u8; heights.len() * 3];
+        let w = self.width as usize;
+        layers::par_rows(&mut out, w * 3, |y, row| {
+            let lat = lat_of_row(y0 + y as u32, self.height);
+            for (x, px) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                let k = y * w + x;
+                *px = self.ground.color(lat, lon_of_col(x as u32, self.width), heights[k], lakes[k]);
+            }
+        });
+        out
+    }
+}
+
+/// The world's surface at a point: the one definition of height, lake and colour that all
+/// exports share.
+pub(crate) struct Ground<'a> {
+    world: &'a World,
+    sampler: TerrainSampler,
+    /// Lake depths with the specks removed, as the app draws them.
+    lakes: Option<CubeField<f32>>,
+}
+
+impl<'a> Ground<'a> {
+    pub(crate) fn new(world: &'a World) -> Self {
+        let lakes = world.hydrology.as_ref().map(|hy| {
+            let d = &hy.lake_depth_m;
+            layers::visible_lakes(d, layers::min_lake_nodes(d.res, world.params.tectonics.radius_m))
+        });
+        Self { world, sampler: crate::terrain_sampler(world), lakes }
+    }
+
+    pub(crate) fn height_m(&self, d: DVec3) -> f32 {
+        self.sampler.macro_height(d) as f32
+    }
+
+    /// The app's rule (`Equirect::bake`): more than 2 m of standing water, on land.
+    pub(crate) fn is_lake(&self, d: DVec3, height_m: f32) -> bool {
+        height_m > 0.0 && self.lakes.as_ref().is_some_and(|l| l.sample(d) > 2.0)
+    }
+
+    /// The satellite layer's colour. It has no hillshade; the renderer lights it separately.
+    pub(crate) fn color(&self, lat: f64, lon: f64, height_m: f32, lake: bool) -> Rgb {
+        if lake {
+            return layers::lake_color(Layer::Satellite);
+        }
+        // The satellite colours count exactly 0 m as land; the masks and heights as sea.
+        let h = if height_m > 0.0 { height_m } else { height_m.min(-0.01) };
+        layers::satellite(&ClimateSample::at(self.world, lat, lon, h), h, lat)
+    }
+}
+
+/// River line coverage (0..255) from a byte of [`layers::bake_rivers`]: a soft-edged line one
+/// pixel wide, a little wider for big rivers. Rivers are far narrower than a pixel, so this is
+/// a map line and not the river's true width.
+fn river_coverage(field: u8) -> u8 {
+    if field == 255 {
+        return 0; // no river near
+    }
+    let from_line_px = field as f64 / 255.0 * RIVER_FIELD_SPAN - RIVER_FIELD_BIAS;
+    ((1.0 - from_line_px).clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 /// Export the world into the folder `dir` as `<name>.json` plus one file per product.
@@ -131,6 +210,18 @@ fn write_all(world: &World, width: u32, dir: &Path, name: &str, on_progress: &dy
     let exr_note = format!("Height above sea level in metres. Equirectangular, 180 W at the left edge, north up. Planet radius {radius_m} m.");
     let mut exr = ExrWriter::new(files.create(dir, &exr_name)?, width, height, "Y", &exr_note).map_err(text)?;
 
+    let albedo_name = format!("{name}_albedo.png");
+    let mut albedo = png_rows(files.create(dir, &albedo_name)?, width, height, Pixels::Color, "Surface colour without shading, sRGB. Equirectangular.")?;
+    let mut mask = |kind: &str, note: &str| {
+        let file = format!("{name}_{kind}.png");
+        png_rows(files.create(dir, &file)?, width, height, Pixels::Mask, note).map(|w| (file, w))
+    };
+    let (land_name, mut land_png) = mask("land", "255 = land (lakes included), 0 = ocean")?;
+    let (lakes_name, mut lakes_png) = mask("lakes", "255 = lake")?;
+    let (rivers_name, mut rivers_png) = mask("rivers", "River line coverage, 0 to 255")?;
+    // One byte per pixel for the whole image: the only product that isn't made in bands.
+    let river_field = world.hydrology.as_ref().map(|hy| layers::bake_rivers(width, height, &hy.rivers));
+
     let (mut min_m, mut max_m) = (f32::MAX, f32::MIN);
     for y0 in (0..height).step_by(BAND_ROWS as usize) {
         if !on_progress(y0 as f64 / height as f64) {
@@ -144,6 +235,25 @@ fn write_all(world: &World, width: u32, dir: &Path, name: &str, on_progress: &dy
         let grey: Vec<u8> = h.iter().flat_map(|&v| coding.encode(v).to_be_bytes()).collect(); // PNG is big-endian
         png16.write_all(&grey).map_err(text)?;
         exr.write_rows(&h).map_err(text)?;
+
+        let lakes = rows.lakes(y0, &h);
+        albedo.write_all(&rows.albedo(y0, &h, &lakes)).map_err(text)?;
+        let land: Vec<u8> = h.iter().map(|&v| if v > 0.0 { 255 } else { 0 }).collect();
+        land_png.write_all(&land).map_err(text)?;
+        let lake: Vec<u8> = lakes.iter().map(|&l| if l { 255 } else { 0 }).collect();
+        lakes_png.write_all(&lake).map_err(text)?;
+        // Rivers only on dry land, so the three water masks never overlap.
+        let first = (y0 * width) as usize;
+        let river: Vec<u8> = (0..h.len())
+            .map(|k| match &river_field {
+                Some(f) if h[k] > 0.0 && !lakes[k] => river_coverage(f[first + k]),
+                _ => 0,
+            })
+            .collect();
+        rivers_png.write_all(&river).map_err(text)?;
+    }
+    for p in [albedo, land_png, lakes_png, rivers_png] {
+        p.finish().map_err(text)?;
     }
     png16.finish().map_err(text)?;
     exr.finish().map_err(text)?;
@@ -176,6 +286,13 @@ fn write_all(world: &World, width: u32, dir: &Path, name: &str, on_progress: &dy
             "color_space": "none (data)",
         },
         "height_exr": { "file": exr_name, "channel": "Y", "type": "float32", "unit": "m", "color_space": "none (data)" },
+        "albedo": { "file": albedo_name, "color_space": "sRGB", "shading": "none", "rivers": "not drawn; use the river mask with river_srgb", "river_srgb": layers::river_color(Layer::Satellite) },
+        "masks": {
+            "color_space": "none (data)",
+            "land": { "file": land_name, "meaning": "255 = land (lakes included), 0 = ocean" },
+            "lakes": { "file": lakes_name, "meaning": "255 = lake" },
+            "rivers": { "file": rivers_name, "meaning": "0..255 line coverage; lines are about one pixel wide, not true widths" },
+        },
     });
     let mut out = files.create(dir, &format!("{name}.json"))?;
     out.write_all(serde_json::to_string_pretty(&sidecar).map_err(text)?.as_bytes()).map_err(text)?;
@@ -224,6 +341,10 @@ fn part(path: &Path) -> PathBuf {
 pub(crate) enum Pixels {
     /// 16-bit grey heights.
     Height16,
+    /// 8-bit sRGB colour.
+    Color,
+    /// 8-bit grey mask.
+    Mask,
 }
 
 /// A PNG that takes its rows as they come (`write_all`), then `finish`.
@@ -231,7 +352,12 @@ pub(crate) fn png_rows<W: Write>(out: W, width: u32, height: u32, pixels: Pixels
     let mut enc = png::Encoder::new(out, width, height);
     let (color, depth) = match pixels {
         Pixels::Height16 => (png::ColorType::Grayscale, png::BitDepth::Sixteen),
+        Pixels::Color => (png::ColorType::Rgb, png::BitDepth::Eight),
+        Pixels::Mask => (png::ColorType::Grayscale, png::BitDepth::Eight),
     };
+    if pixels == Pixels::Color {
+        enc.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+    }
     enc.set_color(color);
     enc.set_depth(depth);
     enc.add_text_chunk("Comment".into(), note.into()).map_err(text)?;
@@ -316,6 +442,50 @@ mod tests {
         let max = metres.iter().copied().fold(f32::MIN, f32::max);
         assert_eq!(num(&info["max_m"]) as f32, max);
         assert_eq!(num(&info["radius_m"]), world.params.tectonics.radius_m);
+        std::fs::remove_dir_all(out).unwrap();
+    }
+
+    /// Colour, masks and heights agree pixel by pixel, and the colours are the app's own
+    /// satellite layer.
+    #[test]
+    fn colour_and_masks_agree_with_the_heights() {
+        let mut world = small_world();
+        // This tiny world is a seed scanner without rivers or lakes: give it some.
+        let mut p = world.params.clone();
+        p.erosion.canonical_res = 0;
+        world = generate(&WorldParams { tectonics: world.params.tectonics.clone(), ..p });
+        let hy = world.hydrology.as_mut().unwrap();
+        let land_dir = world.tectonics.height_m.iter_samples().find(|s| world.tectonics.height_m.data[s.0] > 1500.0).unwrap().4;
+        hy.lake_depth_m = CubeField::from_fn(hy.lake_depth_m.res, |d| if d.dot(land_dir) > 0.995 { 40.0 } else { 0.0 });
+
+        let out = folder("colour");
+        export_rasters(&world, 512, &out, "w", &|_| true).unwrap();
+        let grey = read_grey16(&out.join("w_height.png"));
+        let mask = |kind: &str| read_png(&out.join(format!("w_{kind}.png"))).1;
+        let (land, lakes, rivers) = (mask("land"), mask("lakes"), mask("rivers"));
+        let (info, color) = read_png(&out.join("w_albedo.png"));
+        assert_eq!((info.width, info.height, info.color_type), (512, 256, png::ColorType::Rgb));
+        let lake_color = layers::lake_color(Layer::Satellite);
+        for k in 0..grey.len() {
+            assert_eq!(land[k] == 255, grey[k] > SEA_GREY);
+            assert!(lakes[k] == 0 || land[k] == 255, "lakes are on land");
+            assert!(rivers[k] == 0 || (land[k] == 255 && lakes[k] == 0), "rivers are on dry land");
+            if lakes[k] == 255 {
+                assert_eq!(color[k * 3..k * 3 + 3], lake_color);
+            }
+        }
+        assert!(lakes.contains(&255) && rivers.contains(&255), "both kinds of water are present");
+
+        // The app's flat layer uses the drained interpolant, which differs from the displayed
+        // surface between samples. Where the two heights agree, so must the colours (but for a
+        // few pixels on the edge of a climate class).
+        let app = layers::Equirect::new(&world, 512, 256);
+        let baked = app.bake(&world, Layer::Satellite);
+        let metres = exr::read_back(&std::fs::read(out.join("w_height.exr")).unwrap()).2;
+        let same: Vec<usize> = (0..grey.len()).filter(|&k| (app.heights[k] - metres[k]).abs() < 1.0).collect();
+        let off = same.iter().filter(|&&k| (0..3).any(|c| baked[k * 4 + c].abs_diff(color[k * 3 + c]) > 8)).count();
+        assert!(same.len() > 2000, "too few pixels to compare: {}", same.len());
+        assert!((off as f64) < 0.002 * same.len() as f64, "{off} of {} pixels differ from the app's satellite layer", same.len());
         std::fs::remove_dir_all(out).unwrap();
     }
 
