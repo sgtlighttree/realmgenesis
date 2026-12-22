@@ -2763,6 +2763,7 @@ dependencies = [
 name = "rg-pipeline"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "glam",
  "png",
  "rg-climate",

@@ -204,7 +204,7 @@ fn visible_lakes(depth: &rg_geo::CubeField<f32>, min_nodes: usize) -> rg_geo::Cu
 /// On native targets the rows are shared out to threads in small blocks; every row is
 /// computed independently, so the result is the same either way. wasm32 has no threads and
 /// runs the rows in order.
-fn par_rows<T: Send>(data: &mut [T], row_len: usize, f: impl Fn(usize, &mut [T]) + Sync) {
+pub(crate) fn par_rows<T: Send>(data: &mut [T], row_len: usize, f: impl Fn(usize, &mut [T]) + Sync) {
     #[cfg(target_arch = "wasm32")]
     {
         for (y, row) in data.chunks_mut(row_len).enumerate() {

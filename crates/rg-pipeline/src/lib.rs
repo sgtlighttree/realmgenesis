@@ -5,6 +5,7 @@
 //! run between frames.
 
 pub mod export;
+pub mod export_raster;
 pub mod file;
 pub mod import;
 pub mod layers;
