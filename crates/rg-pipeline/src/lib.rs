@@ -9,6 +9,7 @@ pub mod file;
 pub mod import;
 pub mod layers;
 pub mod legend;
+pub mod river_lines;
 mod palette;
 pub mod svg;
 /// The coast mask types (R3), re-exported for the app.
