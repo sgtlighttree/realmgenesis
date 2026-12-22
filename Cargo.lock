@@ -2784,8 +2784,11 @@ dependencies = [
  "glam",
  "half",
  "log",
+ "rg-erosion",
  "rg-geo",
  "rg-noise",
+ "rg-pipeline",
+ "rg-terrain",
  "wgpu",
 ]
 

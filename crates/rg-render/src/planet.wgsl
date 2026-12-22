@@ -12,6 +12,7 @@ struct Globals {
     map: vec4<f32>,      // x: centre lon (rad), y: centre lat (rad), z: view width (rad of lon), w: aspect (w/h)
     lod: vec4<f32>,      // x: px per radian, y: cell px where tiles show their parent surface, z: morph range px, w: lat/lon grid spacing in degrees (0 = off)
     river: vec4<f32>,    // xyz: river tint (linear) over the coverage stored in the layer's alpha, w: viewport width px
+    river_lod: vec4<f32>, // strength of x: the river field, y: river lines (rivers.wgsl); z: metres per field texel, w: field texels per px at the view centre
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -51,7 +52,7 @@ fn albedo(lon: f32, lat: f32) -> vec3<f32> {
     // Zoomed far out, lines would crowd the globe: thin them out.
     let fade = clamp(1.5 / tpp, 0.35, 1.0);
     // (No early return: the derivatives above need uniform control flow.)
-    let cover = clamp(half_px + 0.5 - d_px, 0.0, 1.0) * fade * step(r, 0.985);
+    let cover = clamp(half_px + 0.5 - d_px, 0.0, 1.0) * fade * step(r, 0.985) * g.river_lod.x;
     return mix(t.rgb, g.river.xyz, cover);
 }
 
@@ -193,18 +194,24 @@ fn fs_tile(i: TileOut) -> @location(0) vec4<f32> {
     let lon = atan2(up.y, up.x);
     let lat = asin(clamp(up.z, -1.0, 1.0));
     let grid = graticule(lon, lat);
-    var base = albedo(lon, lat);
     let normal = surface_normal(up, i.st, i.face, g.params.w);
+    return vec4<f32>(shade_ground(albedo(lon, lat), up, normal, i.height_m, i.rel, grid), 1.0);
+}
+
+// Light the ground: `colour` is its own colour, `rel` its position relative to the eye, `grid`
+// the lat/lon grid's strength there. River lines (rivers.wgsl) are lit by this too.
+fn shade_ground(colour: vec3<f32>, up: vec3<f32>, normal: vec3<f32>, height_m: f32, rel: vec3<f32>, grid: f32) -> vec3<f32> {
+    var base = colour;
     // Steep slopes show bare rock whatever the biome (the biome layer is ~km-scale).
-    if (i.height_m > 0.0) {
+    if (height_m > 0.0) {
         let slope = 1.0 - dot(normal, up);
         let rock = smoothstep(0.12, 0.35, slope) * g.params.x;
         base = mix(base, vec3<f32>(0.20, 0.18, 0.16), rock * 0.7);
     }
     let sun = normalize(g.sun_dir.xyz);
-    let dist = length(i.rel);
-    let view = -i.rel / max(dist, 1e-3);
-    let ocean = i.height_m < 0.0;
+    let dist = length(rel);
+    let view = -rel / max(dist, 1e-3);
+    let ocean = height_m < 0.0;
     var n = up;
     if (!ocean) {
         n = normalize(mix(up, normal, g.params.x));
@@ -229,8 +236,7 @@ fn fs_tile(i: TileOut) -> @location(0) vec4<f32> {
     let near_ground = 1.0 - smoothstep(0.004 * g.params.z, 0.03 * g.params.z, altitude);
     let haze = (1.0 - exp(-dist / (g.params.z * 0.02))) * near_ground;
     lit = mix(lit, sky, clamp(haze, 0.0, 1.0) * 0.6);
-    lit = mix(lit, vec3<f32>(1.0), grid);
-    return vec4<f32>(lit, 1.0);
+    return mix(lit, vec3<f32>(1.0), grid);
 }
 
 // ---------------------------------------------------------------- map
@@ -250,6 +256,27 @@ fn vs_map(@builtin(vertex_index) vi: u32) -> MapOut {
     return o;
 }
 
+// Hillshade from the height texture (land only), lit from the north-west as on printed maps:
+// what to multiply the colour by, 1.0 on flat ground.
+fn map_hillshade(uv: vec2<f32>, lat: f32) -> f32 {
+    let h = height_at(uv);
+    if (h <= 0.0 || g.params.x <= 0.0) {
+        return 1.0;
+    }
+    let dims = vec2<f32>(textureDimensions(height_tex));
+    let du = 1.0 / dims.x;
+    let dv = 1.0 / dims.y;
+    let px_m = g.params.z * 2.0 * PI / dims.x; // metres per texel along the equator
+    let coslat = max(cos(lat), 0.05);
+    let dx = (height_at(uv + vec2<f32>(du, 0.0)) - height_at(uv - vec2<f32>(du, 0.0))) / (2.0 * px_m * coslat);
+    let dy = (height_at(uv - vec2<f32>(0.0, dv)) - height_at(uv + vec2<f32>(0.0, dv))) / (2.0 * px_m);
+    let ex = g.params.w;
+    let n = normalize(vec3<f32>(-dx * ex, -dy * ex, 1.0));
+    let light = normalize(vec3<f32>(-0.6, 0.6, 0.7));
+    let shade = dot(n, light) / light.z;
+    return mix(1.0, clamp(shade, 0.35, 1.6), g.params.x);
+}
+
 @fragment
 fn fs_map(i: MapOut) -> @location(0) vec4<f32> {
     let width = g.map.z;
@@ -260,25 +287,6 @@ fn fs_map(i: MapOut) -> @location(0) vec4<f32> {
     if (abs(lat) > PI * 0.5) {
         return vec4<f32>(0.055, 0.067, 0.078, 1.0);
     }
-    let uv = lonlat_to_uv(lon, lat);
-    var c = albedo(lon, lat);
-    // Hillshade from the height texture (land only), lit from the north-west as on
-    // printed maps.
-    let h = height_at(uv);
-    if (h > 0.0 && g.params.x > 0.0) {
-        let dims = vec2<f32>(textureDimensions(height_tex));
-        let du = 1.0 / dims.x;
-        let dv = 1.0 / dims.y;
-        let px_m = g.params.z * 2.0 * PI / dims.x; // metres per texel along the equator
-        let coslat = max(cos(lat), 0.05);
-        let dx = (height_at(uv + vec2<f32>(du, 0.0)) - height_at(uv - vec2<f32>(du, 0.0))) / (2.0 * px_m * coslat);
-        let dy = (height_at(uv - vec2<f32>(0.0, dv)) - height_at(uv + vec2<f32>(0.0, dv))) / (2.0 * px_m);
-        let ex = g.params.w;
-        let n = normalize(vec3<f32>(-dx * ex, -dy * ex, 1.0));
-        let light = normalize(vec3<f32>(-0.6, 0.6, 0.7));
-        let shade = dot(n, light) / light.z; // 1.0 on flat ground
-        c = c * mix(1.0, clamp(shade, 0.35, 1.6), g.params.x);
-    }
-    c = mix(c, vec3<f32>(1.0), grid);
-    return vec4<f32>(c, 1.0);
+    let c = albedo(lon, lat) * map_hillshade(lonlat_to_uv(lon, lat), lat);
+    return vec4<f32>(mix(c, vec3<f32>(1.0), grid), 1.0);
 }

@@ -5,6 +5,7 @@
 //! (metres, used for 2D hillshade). The globe additionally uses a displaced mesh.
 
 use crate::terrain::{TileCache, TileInstance, TileVertex};
+use crate::rivers::{handover, LineView, RiverLines, RiverPoint};
 use crate::EarthCamera;
 use bytemuck::{Pod, Zeroable};
 use glam::DVec3;
@@ -102,6 +103,8 @@ pub struct RenderStyle {
     pub river_rgb: [u8; 3],
     /// Latitude/longitude grid (the degree labels are drawn by the UI).
     pub graticule: bool,
+    /// Draw rivers as lines when zoomed in (`rivers.rs`). Off: the distance field at every zoom.
+    pub river_lines: bool,
 }
 
 impl Default for RenderStyle {
@@ -114,6 +117,7 @@ impl Default for RenderStyle {
             map_exaggeration: 12.0,
             river_rgb: [46, 96, 132],
             graticule: true,
+            river_lines: true,
         }
     }
 }
@@ -132,6 +136,9 @@ struct Globals {
     lod: [f32; 4],
     /// xyz: river tint (linear), w: viewport width (px).
     river: [f32; 4],
+    /// Strength of the river field (x) and of the river lines (y), metres per field texel (z),
+    /// field texels per screen pixel at the view centre (w).
+    river_lod: [f32; 4],
 }
 
 struct Targets {
@@ -157,6 +164,8 @@ pub struct PlanetRenderer {
     bind_group: wgpu::BindGroup,
     /// The streamed globe terrain.
     pub tiles: TileCache,
+    /// Rivers as lines, for the near view.
+    river_lines: RiverLines,
     /// Split threshold (projected cell size, px) used by selection; geomorphing must use
     /// the same scale so a tile equals its parent exactly where the parent would be drawn.
     pub max_cell_px: f64,
@@ -303,6 +312,7 @@ impl PlanetRenderer {
         let rivers = Self::make_river_texture(device, 1, 1);
         let bind_group = Self::make_bind_group(device, &bgl, &globals, &albedo, &sampler, &heights, &gradient, &clamp_sampler, &rivers);
         let tiles = TileCache::new(device, tile_indices, tile_cells, tile_capacity);
+        let river_lines = RiverLines::new(device, &bgl, SAMPLES);
         let mut r = Self {
             tile_pipeline,
             map_pipeline,
@@ -316,6 +326,7 @@ impl PlanetRenderer {
             clamp_sampler,
             bind_group,
             tiles,
+            river_lines,
             max_cell_px: 6.0,
             targets: None,
         };
@@ -432,6 +443,13 @@ impl PlanetRenderer {
             self.rebind(device);
         }
         write_texture(queue, &self.rivers, img.width, img.height, 1, &img.field);
+    }
+
+    /// Replace the river lines (see `rivers.rs`): one list of points per line, whose first and
+    /// last points only give the direction there. They show only over a river field
+    /// (`set_rivers`), which they take over from when zooming in. Empty = field only.
+    pub fn set_river_lines(&mut self, device: &wgpu::Device, lines: &[Vec<RiverPoint>], radius_m: f64) {
+        self.river_lines.set(device, lines, radius_m);
     }
 
     /// Replace the layer (albedo) texture.
@@ -585,6 +603,21 @@ impl PlanetRenderer {
             ViewMode::Globe => exaggeration as f32,
             ViewMode::Map => style.map_exaggeration,
         };
+        // Rivers: the distance field from afar, lines up close, judged at the view centre.
+        let field_rows = self.rivers.height();
+        let texel_m = std::f64::consts::PI * style.radius_m / field_rows as f64;
+        let m_per_px = match mode {
+            ViewMode::Globe => cam.metres_per_px(t.size[1] as f64),
+            ViewMode::Map => map.width_rad * style.radius_m / t.size[0] as f64,
+        };
+        let texels_per_px = m_per_px / texel_m;
+        // (A 1×1 field means this layer shows no rivers.)
+        let has_lines = style.river_lines && field_rows > 1 && !self.river_lines.is_empty();
+        let (field_on, lines_on) = if has_lines { handover(texels_per_px) } else { (1.0, 0.0) };
+        if lines_on > 0.0 {
+            let view_proj = cam.view_proj_f64(aspect, clearance_m);
+            self.river_lines.prepare(queue, &LineView { mode, eye, view_proj, exaggeration, map, aspect });
+        }
         let g = Globals {
             view_proj: cam.view_proj(aspect, clearance_m).to_cols_array_2d(),
             sun_dir: [s.x as f32, s.y as f32, s.z as f32, 0.0],
@@ -601,6 +634,7 @@ impl PlanetRenderer {
                 let lin = |c: u8| (c as f32 / 255.0).powf(2.2);
                 [lin(style.river_rgb[0]), lin(style.river_rgb[1]), lin(style.river_rgb[2]), t.size[0] as f32]
             },
+            river_lod: [field_on as f32, lines_on as f32, texel_m as f32, texels_per_px as f32],
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
 
@@ -651,6 +685,9 @@ impl PlanetRenderer {
                     pass.set_pipeline(&self.map_pipeline);
                     pass.draw(0..3, 0..1);
                 }
+            }
+            if lines_on > 0.0 {
+                self.river_lines.draw(&mut pass, mode);
             }
         }
         queue.submit([enc.finish()]);

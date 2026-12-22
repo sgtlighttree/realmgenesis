@@ -1,0 +1,243 @@
+// Rivers as lines, for the near view (docs/design/river-lines.md). This file is appended to
+// planet.wgsl and uses its globals and shading functions.
+//
+// One instance is one straight piece of a river, drawn as a four-corner ribbon whose width is
+// set in screen pixels. The point buffer is bound four times, one point further each time, so
+// an instance sees the points before, at the start, at the end and after its piece.
+
+struct RiverGroups {
+    // xyz: the group's centre, relative to the eye (globe) or to the planet's centre (map).
+    // The size is GROUPS in rivers.rs.
+    centre: array<vec4<f32>, 384>,
+};
+@group(1) @binding(0) var<uniform> river_groups: RiverGroups;
+
+struct RiverIn {
+    // xyz: sea-level position relative to the group's centre, w: terrain height (m).
+    @location(0) before: vec4<f32>,
+    @location(1) start: vec4<f32>,
+    @location(2) end: vec4<f32>,
+    @location(3) after: vec4<f32>,
+    // Size bonus in river-field texels; negative marks a guide point, which isn't drawn to.
+    @location(4) start_bonus: f32,
+    @location(5) end_bonus: f32,
+    @location(6) group: u32,
+};
+
+struct RiverOut {
+    @builtin(position) clip: vec4<f32>,
+    // Pixels from the centre line, and the line's half-width there. Linear on the screen, not
+    // in perspective: they are screen distances.
+    @location(0) @interpolate(linear) across_px: f32,
+    @location(1) @interpolate(linear) half_px: f32,
+    @location(2) fade: f32,
+    // Globe: position relative to the eye. Map: (lon, lat, 0).
+    @location(3) at: vec3<f32>,
+    @location(4) up: vec3<f32>,
+    @location(5) height_m: f32,
+};
+
+fn viewport_px() -> vec2<f32> {
+    return vec2<f32>(g.river.w, g.river.w / g.map.w);
+}
+
+// Half-width in pixels where one screen pixel covers `tpp` river-field texels: the field's
+// own width while a texel is smaller than a pixel, then constant.
+fn river_half_px(bonus: f32, tpp: f32) -> f32 {
+    return 0.6 + max(bonus, 0.0) / max(tpp, 1.0);
+}
+
+// The offset (px) from joint `b` to the ribbon's corner, between the pieces a–b and b–c. Both
+// pieces at a joint call this with the same points, so they share their corners: no gaps, and
+// no overlap that would blend twice.
+fn river_corner(a: vec2<f32>, b: vec2<f32>, c: vec2<f32>, reach_px: f32) -> vec2<f32> {
+    var d_in = b - a;
+    var d_out = c - b;
+    let l_in = length(d_in);
+    let l_out = length(d_out);
+    d_in = select(vec2<f32>(1.0, 0.0), d_in / max(l_in, 1e-6), l_in > 1e-3);
+    d_out = select(d_in, d_out / max(l_out, 1e-6), l_out > 1e-3);
+    if (l_in <= 1e-3) {
+        d_in = d_out;
+    }
+    let sum = d_in + d_out;
+    let l = length(sum);
+    let along = select(d_out, sum / max(l, 1e-6), l > 0.05); // a hairpin: no usable average
+    let normal = vec2<f32>(-along.y, along.x);
+    // Longer at a bend, so the ribbon keeps its width; limited, or sharp bends would spike.
+    return normal * (reach_px / max(dot(along, d_out), 0.5));
+}
+
+// Which corner a vertex is: x = 0 start / 1 end, y = -1 / +1 side.
+fn corner_of(vi: u32) -> vec2<f32> {
+    return vec2<f32>(f32((vi >> 1u) & 1u), f32(vi & 1u) * 2.0 - 1.0);
+}
+
+fn nowhere() -> RiverOut {
+    var o: RiverOut;
+    o.clip = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    return o;
+}
+
+// ---------------------------------------------------------------- globe
+
+// A river point relative to the eye, lifted onto the displayed terrain as `vs_tile` does.
+fn river_on_globe(p: vec4<f32>, group: u32) -> vec3<f32> {
+    let local = river_groups.centre[group].xyz + p.xyz;
+    let up = normalize(g.eye.xyz + local);
+    return local + up * (p.w * g.params.w);
+}
+
+// How far lines are pulled towards the eye, in pixels' worth of distance, so the terrain mesh
+// (which is a few pixels off the finest surface at most) doesn't cover them.
+const RIVER_PULL_PX: f32 = 8.0;
+
+@vertex
+fn vs_river(v: RiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
+    if (v.start_bonus < 0.0 || v.end_bonus < 0.0) {
+        return nowhere(); // the step from one line to the next
+    }
+    let p = array<vec3<f32>, 4>(
+        river_on_globe(v.before, v.group),
+        river_on_globe(v.start, v.group),
+        river_on_globe(v.end, v.group),
+        river_on_globe(v.after, v.group),
+    );
+    // Scaling a position towards the eye changes its depth but not its place on the screen.
+    let pull = 1.0 - RIVER_PULL_PX / g.lod.x;
+    var clip: array<vec4<f32>, 4>;
+    var px: array<vec2<f32>, 4>;
+    let half_view = 0.5 * viewport_px();
+    for (var k = 0; k < 4; k++) {
+        clip[k] = g.view_proj * vec4<f32>(p[k] * pull, 1.0);
+        px[k] = clip[k].xy / max(clip[k].w, 1.0) * half_view;
+    }
+    // Behind the eye (w is the distance in front of it, metres).
+    if (clip[1].w < 1.0 || clip[2].w < 1.0) {
+        return nowhere();
+    }
+    if (clip[0].w < 1.0) { px[0] = px[1]; }
+    if (clip[3].w < 1.0) { px[3] = px[2]; }
+
+    let which = corner_of(vi);
+    let at_end = which.x > 0.5;
+    let k = select(1, 2, at_end);
+    let dist = max(length(p[k]), 1.0);
+    let up = normalize(g.eye.xyz + p[k]);
+    let tpp = dist / g.lod.x / g.river_lod.z;
+    let half_px = river_half_px(select(v.start_bonus, v.end_bonus, at_end), tpp);
+    // One extra pixel for the soft edge.
+    let reach = half_px + 1.0;
+    let off = river_corner(px[k - 1], px[k], px[k + 1], reach) * which.y;
+    // Seen at a slant (towards the limb) rivers crowd together: thin them out, as the field
+    // does when zoomed out.
+    let slant = max(dot(up, -p[k] / dist), 0.1);
+
+    var o: RiverOut;
+    o.clip = clip[k];
+    o.clip.x += off.x / half_view.x * clip[k].w;
+    o.clip.y += off.y / half_view.y * clip[k].w;
+    o.across_px = reach * which.y;
+    o.half_px = half_px;
+    o.fade = clamp(1.5 * slant / tpp, 0.35, 1.0);
+    o.at = p[k];
+    o.up = up;
+    o.height_m = select(v.start.w, v.end.w, at_end);
+    return o;
+}
+
+// Position (0..1 each) and index of the cube face `d` points at (rg_geo::CubeFace::from_dir).
+fn cube_face(d: vec3<f32>) -> vec3<f32> {
+    let a = abs(d);
+    var uv: vec2<f32>;
+    var face: f32;
+    if (a.x >= a.y && a.x >= a.z) {
+        face = select(1.0, 0.0, d.x > 0.0);
+        uv = vec2<f32>(select(-d.y, d.y, d.x > 0.0), d.z) / a.x;
+    } else if (a.y >= a.z) {
+        face = select(3.0, 2.0, d.y > 0.0);
+        uv = vec2<f32>(select(d.x, -d.x, d.y > 0.0), d.z) / a.y;
+    } else {
+        face = select(5.0, 4.0, d.z > 0.0);
+        uv = vec2<f32>(d.y, select(d.x, -d.x, d.z > 0.0)) / a.z;
+    }
+    return vec3<f32>(atan(uv) * (2.0 / PI) + 0.5, face);
+}
+
+fn river_cover(i: RiverOut) -> f32 {
+    return clamp(i.half_px + 0.5 - abs(i.across_px), 0.0, 1.0) * i.fade * g.river_lod.y;
+}
+
+@fragment
+fn fs_river(i: RiverOut) -> @location(0) vec4<f32> {
+    // Lit exactly like the ground it lies on.
+    let up = normalize(i.up);
+    let lon = atan2(up.y, up.x);
+    let lat = asin(clamp(up.z, -1.0, 1.0));
+    let grid = graticule(lon, lat);
+    let on_face = cube_face(up);
+    let normal = surface_normal(up, on_face.xy, u32(on_face.z + 0.5), g.params.w);
+    let lit = shade_ground(g.river.xyz, up, normal, max(i.height_m, 1.0), i.at, grid);
+    return vec4<f32>(lit, river_cover(i));
+}
+
+// ---------------------------------------------------------------- map
+
+fn wrap_pi(a: f32) -> f32 {
+    return a - 2.0 * PI * round(a / (2.0 * PI));
+}
+
+fn river_lonlat(p: vec4<f32>, group: u32) -> vec2<f32> {
+    let d = normalize(river_groups.centre[group].xyz + p.xyz);
+    return vec2<f32>(atan2(d.y, d.x), asin(clamp(d.z, -1.0, 1.0)));
+}
+
+// Vertices 0–3, 4–7 and 8–11 are the same ribbon one world-width further west, in place, and
+// one further east: the view can wrap past ±180°.
+@vertex
+fn vs_river_map(v: RiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
+    if (v.start_bonus < 0.0 || v.end_bonus < 0.0) {
+        return nowhere();
+    }
+    var ll = array<vec2<f32>, 4>(
+        river_lonlat(v.before, v.group),
+        river_lonlat(v.start, v.group),
+        river_lonlat(v.end, v.group),
+        river_lonlat(v.after, v.group),
+    );
+    let copy = f32(vi / 4u) - 1.0;
+    let half_view = 0.5 * viewport_px();
+    let half_span = 0.5 * vec2<f32>(g.map.z, g.map.z / g.map.w);
+    let lon0 = g.map.x + wrap_pi(ll[1].x - g.map.x) + copy * 2.0 * PI;
+    let base = ll[1].x;
+    var px: array<vec2<f32>, 4>;
+    for (var k = 0; k < 4; k++) {
+        // Unwrapped next to the start point, so a piece across ±180° stays short.
+        ll[k].x = lon0 + wrap_pi(ll[k].x - base);
+        px[k] = (ll[k] - g.map.xy) / half_span * half_view;
+    }
+    let which = corner_of(vi);
+    let at_end = which.x > 0.5;
+    let k = select(1, 2, at_end);
+    let tpp = g.river_lod.w;
+    let half_px = river_half_px(select(v.start_bonus, v.end_bonus, at_end), tpp);
+    let reach = half_px + 1.0;
+    let off = river_corner(px[k - 1], px[k], px[k + 1], reach) * which.y;
+
+    var o: RiverOut;
+    o.clip = vec4<f32>((px[k] + off) / half_view, 0.0, 1.0);
+    o.across_px = reach * which.y;
+    o.half_px = half_px;
+    o.fade = clamp(1.5 / tpp, 0.35, 1.0);
+    o.at = vec3<f32>(ll[k], 0.0);
+    o.up = vec3<f32>(0.0, 0.0, 1.0);
+    o.height_m = select(v.start.w, v.end.w, at_end);
+    return o;
+}
+
+@fragment
+fn fs_river_map(i: RiverOut) -> @location(0) vec4<f32> {
+    let grid = graticule(i.at.x, i.at.y);
+    let c = g.river.xyz * map_hillshade(lonlat_to_uv(i.at.x, i.at.y), i.at.y);
+    return vec4<f32>(mix(c, vec3<f32>(1.0), grid), river_cover(i));
+}

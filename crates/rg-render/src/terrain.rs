@@ -324,7 +324,7 @@ impl TileCache {
 
 /// Left, right, bottom, top, near planes (Gribb–Hartmann) for a reversed-Z, infinite
 /// projection with the eye at the origin. Inside ⇔ dot(n, p) + d ≥ 0.
-fn frustum_planes(m: &DMat4) -> [DVec4; 5] {
+pub(crate) fn frustum_planes(m: &DMat4) -> [DVec4; 5] {
     let r0 = m.row(0);
     let r1 = m.row(1);
     let r2 = m.row(2);
@@ -334,7 +334,7 @@ fn frustum_planes(m: &DMat4) -> [DVec4; 5] {
 
 /// Is the sphere (c, r) entirely hidden behind the planet (radius R) from `eye`?
 /// Occluded ⇔ fully behind the horizon plane AND fully inside the eye's tangent cone.
-fn occluded_by_horizon(c: DVec3, r: f64, eye: DVec3, radius: f64) -> bool {
+pub(crate) fn occluded_by_horizon(c: DVec3, r: f64, eye: DVec3, radius: f64) -> bool {
     let d = eye.length();
     if d <= radius {
         return false;
