@@ -295,3 +295,82 @@ Read: Cortial et al. 2019 (hal-02136820). Steer 2021 (esurf-9-1239-2021), sectio
 Abstract or summary only: Tzathas et al. 2024 (10.1111/cgf.15033). Schott et al. 2023 (10.1145/3592787). Schott et al. 2024 (10.1145/3658200). Mallard et al. 2016 (10.1038/nature17992). Goff and Arbic 2010. Harris et al. 2014. Hergarten and Robl 2022 (gmd-15-2063-2022).
 
 To be checked: every [M] above.
+
+---
+
+# Part 2: comparison with what we have
+
+Written after Part 1 landed (`e483136`), from `terrain-model.md`, `canonical-refine.md`, `heightmap-import.md`, `ARCHITECTURE.md`, most of `coastline-conditioning.md`, the documentation comments and defaults in `rg-tectonics` and `rg-erosion`, and sections 1–4 of the foundations audit. I read the code's structure and constants, not every line, and ran none of it. Figures marked [audit] are the audit's.
+
+## 10. Corrections to Part 1
+
+- **The 20 km score was too kind.** Section 5.9 belongs to the same family as our drained detail network: jittered points, nested levels, rivers drained by construction. That was built, judged ("snowflakey artifacting", canyon maze, fish scales) and deleted [audit]. Until a prototype passes Matt's eye, architecture B deserves 3 there, not 4. Its total becomes 96, and the ranking stays the same.
+- **Plate history conflicts with a settled decision.** `coastline-conditioning.md` records "No history simulation" (s03). Section 12 therefore gets ages onto the land without one.
+- **HEALPix is not worth a switch.** Our cube-sphere shares vertices between parent and child, which is the nesting that 5.9 needs, and it inverts in closed form in shaders.
+- **Loose import must blur strongly.** Inferring uplift from a target surface fails if rivers change course: r fell from 1.00 to 0.29 in 20 steps [audit]. Part 1 said "smoothed" without saying how much. Our 100 km is the better-informed answer.
+- **A wrong comparison.** Holdt et al. used five times more depth data than Richards et al. 2018, and only twice as much as GDH1.
+
+## 11. Side by side
+
+### Where the clean-sheet design is better
+
+| Topic | Ours today | Clean sheet | Why it matters |
+|---|---|---|---|
+| **Age of the land** | One uplift map for 30 My with K = 1e-5. A headwater cell adjusts in about 0.3 My, so the result is a steady state and forgets its start | Uplift in 16 epochs, slower erosion, exact transient solution | The biggest difference. It allows plateaus with cut edges, worn old ranges and quiet lowlands. Today every quiet continent is the same dome |
+| **Sinking land** | Uplift is at least 0.15 mm/yr everywhere on land | Subsidence is an ordinary input | Foreland basins, inland seas, wide plains |
+| **Tectonic shapes** | `relief.rs` draws plateaus, rifts and old belts as a *starting height*, which erosion wipes out [audit] | The same shapes enter as uplift through time | The shapes we already have would finally show |
+| **Crust** | A 7 km cap on uplift | Crust thickness and isostasy | Plateaus widen instead of being cut off |
+| **Rock** | One smooth random field | Provinces, plus bands along folds | Variety at the 5–50 km scale |
+| **Height calibration** | One factor for all land, so changing one continent rescales the others | Fixed K; heights follow from uplift and age | Local edits stay local |
+| **Solver resolution** | Canonical solve at about 31 km, 20 steps, pit filling where needed | 6.4 km, coarse to fine, no pit filling | Trunk rivers are not one 31 km cell wide |
+| **Ocean fabric** | Listed as not done | Fracture zones and abyssal hills as formulas | Removes the blurred look of the sea floor |
+
+### Where ours is as good or better
+
+- **Coasts and plates.** Seaways decide which coasts are active, and plates and their motion are then fitted to that. This is more worked out than my 5.1 for drawn coastlines, it is already built, and the 0.25 active share comes from a checked source.
+- **Heightmap import.** Pin weights, inverted uplift, sea-floor greys, a mip pyramid and memory limits were all reviewed and tested on real files. My 5.10 has only the principle.
+- **Lakes.** The water balance inside the solver works today. Mine is a paragraph.
+- **Sediment, plateaus and depth bands at sea.** Ours has numbers from sources, and they land close to Earth. The audit rightly notes that the age and depth fits are partly circular.
+- **Scale guarantee.** `refine.rs` forces zero mean change per canonical cell. That is simpler than my pins, and tested.
+- **Determinism.** We store committed results instead of recomputing them. That is safer than my section 6.
+
+### About equal
+
+Isolated stages, seeded randomness by position, the same stream-power law with the same exponent, and runoff-weighted drainage area.
+
+## 12. What can be reused
+
+| Part | Verdict |
+|---|---|
+| `coast.rs`, `mask.rs`, `fit.rs`, `crust.rs`, `plates.rs` | Keep. Add an age and a duration to each boundary |
+| `relief.rs`, land part | Keep the shapes, change their meaning from starting height to total uplift |
+| `relief.rs`, ocean part | Keep. Add fracture zones and hills on top |
+| `uplift.rs` | Replace by an epoch version |
+| `solver.rs` | Keep as the reference and for old worlds. Add the transient solver beside it |
+| `lakes.rs`, `condition.rs`, import code | Keep |
+| `jitter.rs` | Keep the idea. The offsets must be inherited between levels |
+| `refine.rs` | Keep until 5.9 beats it in a side-by-side picture |
+| Grid, tiles, world file, climate | Keep. Climate was not reviewed here |
+
+So this is a replacement of the land forcing and the erosion solver, not a rewrite.
+
+## 13. Migration path
+
+Each step sits behind a world parameter whose default reproduces today's bytes. Each leaves a working app and ends with one picture to judge.
+
+1. **Transient solver.** A new `rg-erosion/src/transient.rs` with the equation of 5.6 and an epoch uplift input. Feed it today's uplift as one constant epoch, with K = 1e-5. *Gate:* on the same river tree it matches the implicit solver with split links to 0.5%, and with these inputs the picture looks like today's. Lakes stay fixed outlets, as now, and this pairing is untested.
+2. **Ages without a history simulation.** Give every convergent boundary a start age and every old belt a start and an end, from the seed and the coast class. Turn the land shapes in `relief.rs` into uplift totals over those ages. Let background uplift be zero or negative. Lower K until old belts survive. *Look at:* one young range, one old one and one plateau on the same planet. **This is where Matt decides whether the overhaul is worth continuing.**
+3. **Basins and plains.** Subsidence in front of ranges, alluvial slopes, and the volume check of 5.7.
+4. **Rock.** Provinces and fold bands.
+5. **Finer canonical solve.** Coarse to fine up to about 8 km, with inherited jitter. *Gate:* the cell-average agreement test we already use for refine.
+6. **Pinned refinement in one window.** This is roadmap item R4 (regional bakes). Compare with `refine.rs` side by side. If it brings the snowflake look back, stop and keep `refine.rs`.
+7. **Ocean fabric.** Fracture zones and abyssal hills. Independent of the others, so it can go at any time.
+8. **Real plate history (optional).** Only if the assigned ages of step 2 look wrong, and only if Matt reopens the s03 decision.
+
+**The main tuning risk is K.** Ours is 1e-5. Counting rebound (5.2) makes that effectively 1.5e-6. My probe used 6e-7 and still erased a range that stopped rising 135 My ago. Steps 1 and 2 should therefore begin with a sweep of K on one planet, not with one chosen value.
+
+## 14. Recommendation
+
+Do steps 1 and 2 first and judge there. They address the audit's central finding, that the land is a steady state of a very simple uplift map. They reuse almost everything else, and the solver has been checked in a probe. Steps 3–5 are worth doing if step 2 convinces. Step 6 is a gamble with one failure of its kind behind us.
+
+**Not verified:** any of this on a sphere, on an M1, with lakes, or combined with our climate. The stage costs in section 7 other than the river solver and the plate lookups are estimates.
