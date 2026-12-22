@@ -128,6 +128,8 @@ fn say_syllable(part: &[P]) -> String {
             (P::A, Some(P::U)) => ("ow", 2),
             (P::E | P::Ae, Some(P::I)) => ("ay", 2),
             (P::O, Some(P::I)) => ("oy", 2),
+            (P::I, Some(P::E)) => ("yeh", 2),
+            (P::U, Some(P::O)) => ("woh", 2),
             (P::A | P::Aa, _) => ("ah", 1),
             (P::E | P::Ae, _) => ("eh", 1),
             (P::Ee, _) => ("ay", 1),

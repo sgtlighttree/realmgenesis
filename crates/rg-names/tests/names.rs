@@ -126,6 +126,7 @@ fn regenerating_with_one_more_town_barely_matters() {
         let after = world(12).name_all(&with);
         renamed += before.iter().zip(&after).filter(|(a, b)| a != b).count();
     }
+    println!("{renamed} renamed in 40 worlds of {} names", all.len());
     assert!(renamed <= 8, "{renamed} renamed in 40 worlds of {} names", all.len());
 }
 
