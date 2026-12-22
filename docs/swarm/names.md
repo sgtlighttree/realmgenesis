@@ -1,6 +1,6 @@
 # names: Alive world: name generator
 
-Status: **not started** (cut off while reading, 2026-12-22; nothing written).
+Status: **done** (s10, 2026-12-22).
 
 ## Brief
 

@@ -21,8 +21,8 @@ Branch: `claude/determined-bell-57z80n`, started from `fda2114` (the V2 tip on `
   Not caused by s09's conditioning (same height hash with `RG_COND_OFF`).
   **Trigger: gentle land, not pits** (first guess corrected). Test dome, res 128, 100 km/px: relief of 0.1 of the grey range → 97–98% of samples off, with or without pits; relief 0.2 and up → 0 off. The steep s07 test dome could never show it. Klerga V1 measured r 1.0000 in s07; V2 is unchecked.
   Mechanism (consistent with this, not traced step by step): the inverted uplift is a steady state only for one exact river network. When a river moves between steps, uplift sized for a big river acts on a small one.
-  **Fixed:** exact land (pin 1, freedom 0) is put back to its imported height after every step (`hold` in `solve_full_with_progress`, booked as uplift in the mass budget). Stand-in at 320: r 1.0000, 0% off. New test `exact_holds_on_a_gentle_pitted_map`: fails without the fix (8,522 of 8,764 samples off), passes with it. **Not covered:** the feathered edge (pin < 1) and Guided (freedom > 0), which its ±tolerance clamp still bounds.
-- **s09's env knobs are gone.** `condition.rs` now fills shallow pits (≤ 40 m, as measured in s09) and gives a *steering* angle keyed to the position on the globe; `Network::route` follows the bent downhill direction with a carried offset (D8-LTD idea), only ever to a lower neighbour. `refine.rs` uses the same steering, so High to Ultra get it too. At Normal the routing copy is carved for 3 Myr first, otherwise parallel rivers on a smooth slope never merge.
+  **Fixed:** exact land (pin 1, freedom 0) is put back to its imported height after every step (`hold` in `solve_full_with_progress`, booked as uplift in the mass budget). Stand-in at 320: r 1.0000, 0% off. New test `exact_holds_on_a_gentle_pitted_map`: fails without the fix (8,522 of 8,764 samples off), passes with it. The feathered edge was missed at first; see "Fresh review" below. **Not covered:** Guided (freedom > 0), which its ±tolerance clamp still bounds.
+- **s09's env knobs are gone.** `condition.rs` now fills shallow pits (≤ 40 m, as measured in s09) and gives a *steering* angle keyed to the position on the globe; `Network::route` follows the bent downhill direction with a carried offset (D8-LTD idea). (Written here first as "only ever to a lower neighbour": true only on the carved copy, see "Fresh review".) `refine.rs` uses the same steering, so High to Ultra get it too. At Normal the routing copy is carved for 3 Myr first, otherwise parallel rivers on a smooth slope never merge.
 - **River shape on the stand-in** ("straight" = runs of 8+ steps in one lattice direction; zigzag = a turn of 85°+):
 
   | | straight 320 | zigzag 320 | straight 640 | zigzag 640 |
@@ -30,7 +30,7 @@ Branch: `claude/determined-bell-57z80n`, started from `fda2114` (the V2 tip on `
   | s09 prototype | 3.6% | 16.1% | 24.7% | 1.0% |
   | now | 5.5% | 10.7% | 10.4% | 8.1% |
 
-  Mixed at Normal, clearly better above it. Lakes on the import rose from 7.0% to 8.0% of land at 320, because the heights are now the drawn ones. Overlap of big rivers between 320 and 640 on this import: 52% (procedural worlds: 59–64%, s04). Matt has not judged the look.
+  Mixed: fewer straight runs above Normal, but more zigzags there. Lakes on the import rose from 7.0% to 8.0% of land at 320, because the heights are now the drawn ones. Overlap of big rivers between 320 and 640 on this import: 52% (procedural worlds: 59–64%, s04). Matt has not judged the look.
 - At 640 the heights still differ from the import by > 1% on 27% of land (r 0.996): that is `refine`'s own carving, not the drift.
 - **Build slots could test the wrong code** (found by the river-lines agent): worktrees share artifact names in a shared target folder. `slot.sh` now forces a rebuild when the worktree changes. Slot results from before 14:15 UTC are suspect unless repeated.
 - Baseline hashes (procedural seed 1, Normal): height `7e2a9be6efc7aa86`, drainage `28fb28e57b8fa3b4`, lakes `d06a03862908ebe7`, 11,955 rivers.
@@ -47,3 +47,31 @@ They agree:
 - Then, in order: crust thickness and isostasy, sediment (Hergarten 2020 fits our solver at ~12% extra cost; lakes are the risk), routing without the lattice's 45° bias, better refinement (Schott 2024, MIT).
 
 **Next test:** `proto-ages` (running) gives each belt an age and compares pictures. It replaces the briefs `proto-tectonic-history` and `proto-erosion`. Go or no-go is Matt's call from the pictures.
+
+**The audit's numbers** (ablations against Earth, same cells, seeds 1 / 3; `probe_ablation`): height statistics are close to Earth's, the arrangement isn't. Plateaus 0.4 / 0.9% of land (Earth 3.2%), parallel ranges 0.38 / 0.37 (Earth 0.64). Its estimate of the visible gap closed: better uplift alone ~20%, land that keeps its structure alone ~20%, **both together ~65%**, routing ~10%, sediment alone ~0%. Even Earth's own uplift through our 30 Myr erosion hollows out Tibet (panel A5 in its `earth-vs-ours.jpg`), so ROADMAP's isostasy item as written would not be enough.
+
+## Fresh review of the drift and river fix (fd660f0)
+Verdict: `hold` is right; the river work at Normal was not. Proved by the reviewer, then fixed:
+
+| Fault | before | after |
+|---|---|---|
+| River steps climbing > 40 m on the stored heights, stand-in at 320 (rivers were routed on a carved copy that is then thrown away) | 284, worst 395 m | 7, worst 64 m |
+| Same, stand-in as a 4 km/px patch in a procedural world | 60, worst 565 m | 3, worst 96 m |
+| Feathered edge (pin 0.5–1) off its starting surface, median | 459 m | 65 m (max 955 m) |
+| Carried steering offset | up to 7–11 cells | at most 1 cell |
+
+- The carved copy now only *suggests* a receiver; it is taken where that is downhill on the real routing surface. The feather is pulled back in proportion to its pin after each step.
+- At 640 there are 12 climbing steps (> 40 m) of 56,497, the same before and after: not from this change, not explained.
+- **Square stamps at Ultra (audit) fixed in `refine.rs`:** small dry lakes were raised to their level and cut off at their 31 km cell's edge. They now fill only as high as the terrain contains them, and move with the land when the cell mean is restored. Checked by eye at seed 1, 25° S 120° E. This changes newly generated High–Ultra worlds near such lakes; Normal stays byte-identical.
+
+## River lines (landed: 336c42b)
+Rivers are drawn as screen-width lines when zoomed in, on globe and map (`docs/design/river-lines.md`). Mean width at 700 km: 22 px → 3 px. The far view is unchanged. `RG_RIVER_LINES=0` turns them off. Not checked: M1 frame time, web build, imported maps.
+
+## Lake bug, open (older than s10, every world)
+Lakes can stand above their own spill point. Default worlds at Normal: 35 of 205 lake nodes at seed 1 (worst 112 m), 45 of 265 at seed 3 (worst 118 m); stand-in import: 1,381 of 19,887. `probe_rivers` prints the count.
+- **Cause (from reading `lakes.rs`, fix untested):** when a full basin reaches a neighbour that is already `Spilled` into a *third* basin, step 4 merges the two. The neighbour's lower outlet was popped when it spilled and is not put back, so the merged lake rises past it.
+- **Fix:** pass the surplus along the spill chain; merge only when the chain leads back to the same basin, and put the spilled side's pass back on merging.
+- **Not done:** lakes are base level inside the solve, so this changes every new default world. Bundle it with the terrain overhaul if Matt agrees that new worlds may change.
+
+## Names (landed: 38a819f)
+`crates/rg-names` (no dependencies) and `docs/design/names.md`: seven invented sound flavours, related daughter languages, glosses, unique names per world. Names already given never change, but two features added in *separate* calls can depend on order if they want the same name; one `name_all` batch doesn't. Not wired into the world, app or labels. Save names in the world file (`NameBook::restore`).
