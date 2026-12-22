@@ -811,7 +811,7 @@ mod tests {
                     }
                     let ridges = 0.08 * (rise / 0.65) * (6.0 * y.atan2(x)).cos() * r;
                     let block = (k % side) / 3 + (k / side) / 3 * 1000;
-                    let dug = if (block.wrapping_mul(2654435761) >> 16) % 5 == 0 { pit } else { 0 };
+                    let dug = if (block.wrapping_mul(2654435761) >> 16).is_multiple_of(5) { pit } else { 0 };
                     ((0.3 + rise * (1.0 - r) + ridges).clamp(0.0, 1.0) * 255.0) as u8 - dug
                 })
                 .collect();
