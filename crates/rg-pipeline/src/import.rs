@@ -789,6 +789,12 @@ mod tests {
 
     /// A greyscale dome island with radial ridges, sea grey 0.1 (no bathymetry).
     fn dome_png(side: u32) -> Vec<u8> {
+        dome_png_with(side, 0.65, 0)
+    }
+
+    /// The dome rising by `rise` (of the grey range), with one 3×3-pixel block in five dug `pit` greys deeper, as a drawn
+    /// map's noise is. (Smaller pits vanish in the sampling to ~100 km cells.)
+    fn dome_png_with(side: u32, rise: f32, pit: u8) -> Vec<u8> {
         let mut out = Vec::new();
         {
             let mut enc = png::Encoder::new(&mut out, side, side);
@@ -803,13 +809,46 @@ mod tests {
                     if r >= 1.0 {
                         return 25;
                     }
-                    let ridges = 0.08 * (6.0 * y.atan2(x)).cos() * r;
-                    ((0.3 + 0.65 * (1.0 - r) + ridges).clamp(0.0, 1.0) * 255.0) as u8
+                    let ridges = 0.08 * (rise / 0.65) * (6.0 * y.atan2(x)).cos() * r;
+                    let block = (k % side) / 3 + (k / side) / 3 * 1000;
+                    let dug = if (block.wrapping_mul(2654435761) >> 16) % 5 == 0 { pit } else { 0 };
+                    ((0.3 + rise * (1.0 - r) + ridges).clamp(0.0, 1.0) * 255.0) as u8 - dug
                 })
                 .collect();
             wr.write_image_data(&data).unwrap();
         }
         out
+    }
+
+    /// s10: Exact land must also hold on a gentle map with small pits (most drawn lowlands).
+    /// Without `hold` in the solve, 97% of this map moves by more than 1%: a river changes
+    /// course between steps, and uplift sized for it then lifts the land it left. The steeper
+    /// dome above never showed it.
+    #[test]
+    fn exact_holds_on_a_gentle_pitted_map() {
+        let place = Placement::Patch { center_deg: [5.0, 20.0], km_per_px: 100.0, rotation_deg: 0.0, projection: Projection::Azimuthal };
+        let adjust = MaskAdjust { threshold: 0.2, invert: false };
+        let e = Elevation { max_m: 5000.0, freedom: 0.0, smooth_px: 0.0, ..Default::default() };
+        let m = layer_from_bytes(dome_png_with(96, 0.1, 4), "png", place, DecodeOpts::default(), adjust, Some(e), None).unwrap();
+        let mut params = crate::WorldParams::default();
+        params.tectonics.res = 128;
+        params.erosion.canonical_res = 0;
+        let c = &mut params.tectonics.conditioning;
+        c.strict = true;
+        c.outside_procedural = false;
+        c.islands = false;
+        c.masks = vec![Arc::new(m)];
+        let snap = rg_tectonics::generate(&params.tectonics);
+        let world = crate::generate(&params);
+        let hy = world.hydrology.as_ref().expect("eroded");
+        let pin = snap.pin.as_ref().unwrap();
+        assert!(hy.lake_depth_m.data.iter().any(|&d| d > 0.0), "the pits must make lakes");
+        let dry: Vec<usize> = (0..pin.data.len())
+            .filter(|&k| snap.height_m.data[k] > 0.0 && pin.data[k] >= 1.0 && hy.lake_depth_m.data[k] <= 0.0)
+            .collect();
+        let bad = dry.iter().filter(|&&k| (world.tectonics.height_m.data[k] - snap.height_m.data[k]).abs() > 50.0).count();
+        assert!(dry.len() > 100, "only {} pinned dry samples", dry.len());
+        assert!(bad == 0, "{bad}/{} samples off by > 1%", dry.len());
     }
 
     /// s07 gate (Exact, blank ocean, so no free land at all): after erosion, lakes and

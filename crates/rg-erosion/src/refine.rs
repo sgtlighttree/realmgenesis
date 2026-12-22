@@ -172,6 +172,12 @@ pub fn refine(inp: &RefineInput, radius_m: f64, p: &ErosionParams) -> Refined {
     };
     let mut net = Network::new(n);
     net.rho8_seed = p.rho8.then_some(p.seed);
+    // Heightmap land: the same steering as the canonical world's rivers (s10). Before, finer
+    // presets routed plainly here and replaced the canonical rivers with lattice-straight ones.
+    net.steer = inp.fine_pin.map(|f| {
+        let pin: Vec<f64> = (0..n).map(|i| f.data[grid.node_sample[i] as usize].clamp(0.0, 1.0) as f64).collect();
+        crate::condition::steering(&grid, radius_m, &pin, p.seed)
+    });
     let uplift = vec![0.0; n];
     let mut length = vec![0.0f64; n];
 

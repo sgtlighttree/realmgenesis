@@ -9,3 +9,9 @@ One file per task: its status line, then the full brief to hand to a fresh agent
 1. **Foundations first** (Matt: "Are we sure we're using the best foundational terrain gen algorithms? Not opposed to an overhaul"): `foundations-survey`, `foundations-audit`, `foundations-cleansheet`. Then a verdict for Matt.
 2. **Independent of that verdict:** `river-lines`, `names`, `settle`, `realms`, `export-raster`, `export-vector`, `validation`, `spec-alive-integration`, `spec-vector-sculpt`, `spec-climate-b`.
 3. **Wait for the verdict** (it could make them pointless or change them): `proto-tectonic-history`, `proto-erosion`, `spec-isostasy`, `spec-sediment`, `spec-peaks-glacial`, `seafloor`, `regional`.
+
+## State (s10, 2026-12-22)
+
+- Landed: `foundations-survey`, `foundations-cleansheet`, first part of `foundations-audit` and `river-lines`.
+- Running: `foundations-audit`, `river-lines`, `names`, `proto-ages` (new: migration steps 1–2 of the clean sheet; it replaces `proto-tectonic-history` and `proto-erosion`).
+- Everything else: not started.

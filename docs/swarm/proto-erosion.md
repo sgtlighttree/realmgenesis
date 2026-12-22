@@ -1,6 +1,6 @@
 # proto-erosion: Prototype: finer unlatticed erosion solve
 
-Status: **not started** (cut off while reading, 2026-12-22; nothing written).
+Status: **replaced by `proto-ages`** (s10; see the session log). Was: not started (cut off while reading, 2026-12-22; nothing written).
 
 ## Brief
 
