@@ -129,7 +129,7 @@ At finer cells (seed 1 only):
 What this separates:
 
 - **Uplift field:** necessary, not sufficient. Earth's own uplift at a 100 km blur scores no better than ours, although the image is recognisably Asia.
-- **Solver settings (memory):** the largest single lever. 1 Myr closes about half of the parallel-ranges gap and all of the plateau gap. It isn't a finished fix, because what it keeps is `relief.rs`'s soft bell curves.
+- **Solver settings (memory):** the largest single lever. 1 Myr closes about half of the parallel-ranges gap and all of the plateau gap. It isn't a finished fix: what it keeps is `relief.rs`'s soft bell curves, and it makes other numbers worse (seed 1 / 3: land above 4 km 0.1 / 0.0%, Earth 1.9; plains 8.9 / 5.7%, Earth 16.6; median height 457 / 483 m, Earth 386).
 - **Lattice routing:** small at world scale.
 - **Cell size:** Earth averaged to our 31 km cells still shows ranges, plateaus and basins, so cell size does not hide them. Ultra narrows the gap somewhat but at 10 km it is *smoother* than Earth.
 - **Calibration:** not a cause of the look. One factor can't move a mountain.
@@ -167,7 +167,10 @@ The rows overlap, so they don't add to 100%. The important line is that uplift a
 
 **Ceiling of the current architecture.** Suppose every terrain item on ROADMAP were done: peaks, sediment, isostasy, closed basins, glaciers, regional bakes. If the land is still solved to a steady state for 30 Myr, image A5 is close to the best we can get, because there the uplift is *Earth's own*. Continents would be recognisable, ranges in the right places, forelands filled and close-ups good. Still missing would be a Tibet or an Altiplano, smooth old shields, worn-down old ranges next to young ones, and long parallel ridges. ROADMAP item 3 (isostasy) as written, "rock uplift = thickening rate", keeps the steady state and so stays under this ceiling.
 
-A limit of this test: A5 has no lakes and no rainfall pattern. Dry closed basins would hold up some plateau, as they do in our shipped world (0.4–0.9%).
+Two limits of this test:
+
+- A5 is a strong indication, not a proven bound. Its uplift is the one that would hold Earth's surface steady, blurred to 50 km. A flat plateau at steady state needs almost no uplift inside, which is why Tibet hollows out. A hand-tuned uplift could do somewhat better.
+- It has no lakes and no rainfall pattern. Dry closed basins would hold up some plateau, as they do in our shipped world (0.4–0.9%).
 
 ## 8. Ranking: visible improvement per unit of work
 
@@ -177,7 +180,7 @@ Sizes: S = part of a session, M = one or two sessions, L = several.
 
 | # | Change | Size | Why here |
 |---|---|---|---|
-| 1 | **Make erosion remember**: lower K about tenfold (or shorten the run) and stop erasing the start. Try it now with `RG_MATURITY=1` in the app | S to try, M to tune | Largest single lever. Changes every world, so it needs a new versioned default |
+| 1 | **Make erosion remember**: lower K about tenfold (or shorten the run) and stop erasing the start. Try it now: the "maturity Myr" slider goes down to 1 | S to try, M to tune | Largest single lever. Changes every world, so it needs a new versioned default |
 | 2 | **Give uplift geology**: signed uplift with sinking forelands and interior basins, near-zero shields, old belts, broad plateaus. Most shapes already exist in `relief.rs` and are thrown away | M | Little effect without #1, large with it |
 | 3 | **Fix the ocean trench polygons** | S–M | The most visible flaw outside the land |
 | 4 | **Fix the square playas in refine** | S | A plain bug at Ultra |
