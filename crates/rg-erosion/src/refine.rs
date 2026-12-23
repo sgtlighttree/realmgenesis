@@ -22,9 +22,14 @@
 //!    recalibration. With n = 1 and U = 0 the incision is linear in height, so running on
 //!    calibrated (committed) heights equals running in solver units and scaling.
 //!
+//! 4. **Imported land** goes back to the map's own heights at the fine resolution: exactly at
+//!    freedom 0, within its tolerance otherwise, as in the canonical solve. Its carved copy only
+//!    guides the rivers. (Carving with no uplift grinds 10 km cells flat: a real map of the
+//!    Philippines at Ultra kept 32% of its relief under 40 km, s10.)
+//!
 //! Deterministic like the solver (no hash maps, no clock; threads only change speed).
 
-use crate::solver::{implicit_step_based, lithology, priority_flood_fill_to, Column, ErosionParams, Network, RiverSegment};
+use crate::solver::{implicit_step_based, lithology, GUIDED_TOLERANCE, GUIDED_TOLERANCE_MIN_M, priority_flood_fill_to, Column, ErosionParams, Network, RiverSegment};
 use rg_geo::CubeField;
 use rg_tectonics::grid::Grid;
 use rg_tectonics::util::par_map;
@@ -47,6 +52,9 @@ pub struct RefineInput<'a> {
     /// Heightmap pin weight on the fine grid (s07): pinned land's detail is already in
     /// metres, so its scale is 1 instead of `height_scale`.
     pub fine_pin: Option<&'a CubeField<f32>>,
+    /// Imported land's erosion freedom (0 = exact) and guided tolerance on the fine grid.
+    pub fine_freedom: Option<&'a CubeField<f32>>,
+    pub fine_tolerance: Option<&'a CubeField<f32>>,
     /// Relative runoff (1 = land mean), any resolution, as the canonical solve used it.
     pub runoff: Option<&'a CubeField<f32>>,
 }
@@ -58,6 +66,8 @@ pub struct Refined {
     pub flow_dir: CubeField<[f32; 3]>,
     pub lake_depth_m: CubeField<f32>,
     pub rivers: Vec<RiverSegment>,
+    /// With imported land: the surface its rivers were carved on (see [`follow_course`]).
+    pub course_m: Option<CubeField<f32>>,
 }
 
 /// Below this canonical water depth (m) a node doesn't count as lake (interpolation fringe).
@@ -273,17 +283,59 @@ pub fn refine(inp: &RefineInput, radius_m: f64, p: &ErosionParams) -> Refined {
         }
     }
 
-    // Final surface: drained everywhere except under lakes (the bed stays the bed).
+    // Imported land: back to the map, keeping the carved copy for the rivers.
+    let pin: Option<Vec<f64>> = inp.fine_pin.map(|f| (0..n).map(|i| if ocean[i] { 0.0 } else { f.data[grid.node_sample[i] as usize].clamp(0.0, 1.0) as f64 }).collect());
+    let course = pin.as_ref().map(|_| routed(&h, &level, &base_h));
+    if let Some(pin) = &pin {
+        let at = |f: Option<&CubeField<f32>>, i: usize, or: f64| f.map_or(or, |f| f.data[grid.node_sample[i] as usize].clamp(0.0, 1.0) as f64);
+        for i in (0..n).filter(|&i| pin[i] > 0.0) {
+            let most = (at(inp.fine_tolerance, i, GUIDED_TOLERANCE) * t_fine[i]).max(GUIDED_TOLERANCE_MIN_M);
+            let drawn = t_fine[i] + (h[i] - t_fine[i]).clamp(-most, most) * at(inp.fine_freedom, i, 0.0);
+            h[i] = (h[i] + (drawn - h[i]) * pin[i]).max(1.0);
+        }
+    }
+
+    // Final surface: drained everywhere except under lakes (the bed stays the bed) and on
+    // imported land, whose pits are the map's.
     let f = routed(&h, &level, &base_h);
     for i in (0..n).filter(|&i| !base[i]) {
-        h[i] = f[i];
+        h[i] += (f[i] - h[i]) * (1.0 - pin.as_ref().map_or(0.0, |p| p[i]));
     }
     net.route(&grid, &f, &sink);
+    if let (Some(pin), Some(course)) = (&pin, &course) {
+        follow_course(&grid, &mut net, course, &f, &sink, pin);
+    }
     net.build_stack();
     net.accumulate(&wet, &sink);
 
-    let depth: Vec<f64> = (0..n).map(|i| if lake[i] { level[i] - h[i] } else { 0.0 }).collect();
-    Refined::new(&grid, &h, &depth, &ocean, &net, p)
+    let depth: Vec<f64> = (0..n).map(|i| if lake[i] { (level[i] - h[i]).max(0.0) } else { 0.0 }).collect();
+    let mut out = Refined::new(&grid, &h, &depth, &ocean, &net, p);
+    out.course_m = course.map(|c| {
+        let mut field = CubeField::<f32>::new(res);
+        for (v, &i) in field.data.iter_mut().zip(&grid.sample_node) {
+            *v = c[i as usize] as f32;
+        }
+        field
+    });
+    out
+}
+
+/// Rivers on a smooth drawn slope run side by side and never meet: carving is what lets one
+/// capture its neighbours. So on imported land (`pin` >= 0.5) a river takes the course it has on
+/// the carved copy, wherever that is downhill on the real surface `f` too. `net` must be routed
+/// on `f`; build its stack afterwards.
+pub(crate) fn follow_course(grid: &Grid, net: &mut Network, course: &[f64], f: &[f64], sink: &[bool], pin: &[f64]) {
+    let mut on_copy = Network::new(grid.n);
+    on_copy.rho8_seed = net.rho8_seed;
+    on_copy.steer = net.steer.clone();
+    on_copy.route(grid, course, sink);
+    for i in (0..grid.n).filter(|&i| pin[i] >= 0.5 && !sink[i]) {
+        let r = on_copy.receiver[i] as usize;
+        // Every receiver is lower on `f`, so the network stays a tree.
+        if r != i && (f[r] < f[i] || sink[r]) {
+            net.receiver[i] = r as u32;
+        }
+    }
 }
 
 impl Refined {
@@ -314,7 +366,7 @@ impl Refined {
             .filter(|&i| !ocean[i] && net.area[i] >= min_area)
             .map(|i| RiverSegment { from: grid.dir[i], to: grid.dir[net.receiver[i] as usize], area_km2: (net.area[i] * 1.0e-6) as f32 })
             .collect();
-        Refined { height_m, drainage_km2, flow_dir, lake_depth_m, rivers }
+        Refined { height_m, drainage_km2, flow_dir, lake_depth_m, rivers, course_m: None }
     }
 }
 

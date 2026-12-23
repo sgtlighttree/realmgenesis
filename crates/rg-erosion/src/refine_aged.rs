@@ -78,12 +78,21 @@ fn bury(grid: &Grid, h: &mut [f64], keep: &[bool], radius_m: f64) {
     }
 }
 
+/// Imported land at the output resolution.
+#[derive(Clone, Copy)]
+pub struct Import<'a> {
+    pub height_m: &'a CubeField<f32>,
+    /// The carved copy that guides its rivers (`refine::follow_course`).
+    pub course_m: Option<&'a CubeField<f32>>,
+    /// How much the import decides each sample, 0..1.
+    pub weight: &'a CubeField<f32>,
+}
+
 /// `fine_t`: tectonic heights at the output resolution (they decide the coast). `runoff` is
 /// relative (1 = the land mean); `lakes` = (runoff, open-water evaporation − rain), mm/yr.
-/// `import`: heights and weight (0..1) of imported land at the output resolution, already
-/// refined; it stays as it is. `on_round(k, of)` as in `solve_history`.
+/// `import`: imported land, already refined; it stays as it is. `on_round(k, of)` as in `solve_history`.
 #[allow(clippy::too_many_arguments)]
-pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeField<f32>>, lakes: Option<(&CubeField<f32>, &CubeField<f32>)>, import: Option<(&CubeField<f32>, &CubeField<f32>)>, radius_m: f64, p: &ErosionParams, on_round: &dyn Fn(u32, u32) -> bool) -> Option<Refined> {
+pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeField<f32>>, lakes: Option<(&CubeField<f32>, &CubeField<f32>)>, import: Option<Import>, radius_m: f64, p: &ErosionParams, on_round: &dyn Fn(u32, u32) -> bool) -> Option<Refined> {
     let (cg, grid) = (Grid::new(c.res), Grid::new(fine_t.res));
     let n = grid.n;
     let a = &p.ages;
@@ -97,7 +106,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     let node = |f: &CubeField<f32>, i: usize| f.data[grid.node_sample[i] as usize] as f64;
     let t = |i: usize| node(fine_t, i);
     let ocean: Vec<bool> = (0..n).map(|i| t(i) <= 0.0).collect();
-    let imported: Option<(Vec<f64>, Vec<f64>)> = import.map(|(h, w)| ((0..n).map(|i| node(h, i)).collect(), (0..n).map(|i| node(w, i).clamp(0.0, 1.0)).collect()));
+    let imported: Option<(Vec<f64>, Vec<f64>)> = import.map(|m| ((0..n).map(|i| node(m.height_m, i)).collect(), (0..n).map(|i| node(m.weight, i).clamp(0.0, 1.0)).collect()));
     let given = imported.as_ref().map(|(height_m, weight)| Given { height_m, weight });
     let held: Vec<bool> = (0..n).map(|i| !ocean[i] && given.is_some_and(|g| g.holds(i))).collect();
 
@@ -346,6 +355,12 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         if r != i && (f[r] < f[i] || sink[r]) {
             net.receiver[i] = r as u32;
         }
+    }
+    if let (Some(g), Some(course)) = (&given, import.and_then(|m| m.course_m)) {
+        // Hollows of the copy fill towards today's lakes and the sea.
+        let mut copy: Vec<f64> = (0..n).map(|i| if base_h[i] > 0.0 { level[i] } else if g.weight[i] > 0.0 { node(course, i) } else { f[i] }).collect();
+        priority_flood_fill_to(&grid, &mut copy, &sink, Some(&base_h));
+        crate::refine::follow_course(&grid, &mut net, &copy, &f, &sink, g.weight);
     }
     net.build_stack();
     net.accumulate(&wet, &sink);
