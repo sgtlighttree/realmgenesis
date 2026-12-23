@@ -1,6 +1,6 @@
 # Regional bakes (R4, "Gaea mode")
 
-2026-12-23. Status: **being built** (crate `rg-regional`, example `regional_bake`). Revises `regional-detail.md` (s02, before land with ages).
+2026-12-23. Status: **the bake works** (crate `rg-regional`, example `regional_bake`; results at the end). Storage, drawing and UI are specs only. Revises `regional-detail.md` (s02, before land with ages).
 
 **Goal.** Choose a window of 150-600 km anywhere on the planet and get a heightmap of 150-300 m cells with its own rivers, as a raster that can be stored, drawn and exported.
 
@@ -10,7 +10,7 @@
 |---|---|---|
 | Where relief comes from | noise per octave, then 1-16 Myr of cutting | the uplift history the planet was made from |
 | Young against old land | same recipe, different amplitude | follows from the history, as at every preset |
-| Time steps and cascade levels | 3 levels, about 30 steps, all tunable | none: 5-8 rounds of "route rivers, compute heights" |
+| Time steps and cascade levels | 3 levels, about 30 steps, all tunable | none: 8 rounds of "route rivers, compute heights" |
 | Agreement with the planet | pulled back after each level | the committed heights scale the uplift, so rivers still fall |
 | Code | a second erosion model to tune | `transient::Walk`, the one that is being tuned anyway |
 
@@ -72,3 +72,26 @@ By eye, at three kinds of land, next to Earth: sheer walls on divides, smooth do
 ## Not in version 1
 
 Finer coasts, new small lakes, glacial forms, deposits (fans, deltas), sharing texture between overlapping windows beyond the position-keyed noise.
+
+## Results (2026-12-23)
+
+Picture: `img/regional/first-bakes.jpg` (300 km windows, 293 m cells). Top: a high range of world 22, never used for tuning, as the planet has it and as baked. Bottom, world 4: the edge of a high plateau, and an old range.
+
+| Window (Ultra planet, 1025²) | Relief in 10 km squares, p50 / p90, m | Slope p50 / p99 | Uplift scale p50 | Hack exponent |
+|---|---|---|---|---|
+| World 22, high range (7° S 25° W) | 1442 / 2045 | 18.9° / 33.4° | 0.87 | 0.58 |
+| World 4, young range (38° S 164° W) | 1171 / 1535 | 12.5° / 26.0° | 0.95 | 0.53 |
+| The same place, 150 km at 146 m | 1120 / 1364 | 12.6° / 32.6° | 0.97 | 0.53 |
+| World 4, plateau edge (28° N 139° E) | 680 / 1399 | 3.8° / 24.2° | 1.26 | 0.55 |
+
+- **Uplift scale near 1** means that the window needs almost no correction in ranges: the same physics gives the planet's heights at 31 km, 11 km and 0.3 km cells. On high plateaus it goes up to 2.7-3.8 (p90), in plains down to 0.25-0.6.
+- 17-22 s per 1025² window on two cores, after about 15 s for the history.
+
+Found on the way, all in `bake.rs`:
+
+- **Late rivers** (`late_yr`) are known per 31 km cell. Used directly they made smooth ramps with sharp corners. The delay now stretches the rivers' travel times (`delays`), so the front runs up the valleys first.
+- **Filled flats** drained dead straight along the grid for 50 km. The flood now crosses ground of uneven difficulty (`flood`).
+- **Even slopes** kept parallel threads of water and became planes. A little unevenness while routing, less each round, gathers them into valleys (`GATHER`).
+- **Rock and uplift** change from one 31 km cell to the next along straight lines. They are read a few km to the side (`ASIDE_M`).
+
+Still artificial: plains and young plateaus are too even (10 km relief around 16 m on plains, with planes and straight divides when exaggerated); coasts and lake outlines are the planet's own, with straight pieces of 10-30 km; streams run star-shaped towards small closed lakes; the edge band is a visible soft frame in mountains; long side valleys still run rather parallel. Not compared with a real 300 m elevation model yet.
