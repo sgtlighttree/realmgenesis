@@ -35,3 +35,110 @@ For a world called `NAME`, one image grid (`width × width/2`, 8192 × 4096 by d
 
 - Unit tests: every pixel of both files against the world's sampler, at the position the JSON's formula gives; orientation; bit-exact EXR round trip.
 - The reference library (OpenEXR 3.5.5, Python) opens the 8192 × 4096 EXR. It differs from the PNG by at most 0.5 m, and the coast agrees at every pixel.
+
+## Blender
+
+Paste this into Blender's Scripting tab, set the path, and run it. It builds the globe, or a flat map with `FLAT = True`, at the planet's real proportions: 1 Blender unit is 1000 km, so an Earth-sized planet has a radius of 6.371.
+
+```python
+import bpy, json, math, os
+
+SIDECAR = "/path/to/NAME.json"
+EXAGGERATION = 20    # 1 = true scale (mountains are then almost invisible)
+FLAT_SEA = True      # False shows the sea floor
+FLAT = False         # True builds a flat map instead of a globe
+
+info = json.load(open(SIDECAR))
+folder = os.path.dirname(SIDECAR)
+unit_m = 1_000_000   # metres per Blender unit
+radius = info["radius_m"] / unit_m
+
+def sphere(cols, rows):
+    """A UV sphere. (Blender's own takes minutes at this size.)"""
+    point = lambda lon, lat: (radius * math.cos(lat) * math.cos(lon), radius * math.cos(lat) * math.sin(lon), radius * math.sin(lat))
+    verts = [(0, 0, radius), (0, 0, -radius)]
+    for r in range(1, rows):
+        verts += [point(math.tau * c / cols - math.pi, math.pi / 2 - math.pi * r / rows) for c in range(cols)]
+    at = lambda c, r: 2 + (r - 1) * cols + c % cols
+    faces, uvs = [], []
+    for c in range(cols):
+        u0, u1, um, dv = c / cols, (c + 1) / cols, (c + 0.5) / cols, 1 / rows
+        faces.append((0, at(c, 1), at(c + 1, 1)))
+        uvs += [um, 1, u0, 1 - dv, u1, 1 - dv]
+        faces.append((1, at(c + 1, rows - 1), at(c, rows - 1)))
+        uvs += [um, 0, u1, dv, u0, dv]
+        for r in range(1, rows - 1):
+            faces.append((at(c, r), at(c, r + 1), at(c + 1, r + 1), at(c + 1, r)))
+            v0, v1 = 1 - r * dv, 1 - (r + 1) * dv
+            uvs += [u0, v0, u0, v1, u1, v1, u1, v0]
+    mesh = bpy.data.meshes.new("Planet")
+    mesh.from_pydata(verts, [], faces)
+    mesh.uv_layers.new(name="UVMap").uv.foreach_set("vector", uvs)
+    obj = bpy.data.objects.new("Planet", mesh)
+    bpy.context.collection.objects.link(obj)
+    bpy.context.view_layer.objects.active = obj
+    obj.select_set(True)
+
+if FLAT:
+    bpy.ops.mesh.primitive_grid_add(x_subdivisions=1024, y_subdivisions=512, size=1, calc_uvs=True)
+    bpy.context.object.scale = (2 * math.pi * radius, math.pi * radius, 1)
+    bpy.ops.object.transform_apply(scale=True)
+else:
+    sphere(1024, 512)
+bpy.ops.object.shade_smooth()
+
+mat = bpy.data.materials.new("Planet")
+mat.use_nodes = True
+mat.displacement_method = "BOTH"   # real displacement, plus bump for detail finer than the mesh
+bpy.context.object.data.materials.append(mat)
+nodes, links = mat.node_tree.nodes, mat.node_tree.links
+bsdf = next(n for n in nodes if n.type == "BSDF_PRINCIPLED")
+output = next(n for n in nodes if n.type == "OUTPUT_MATERIAL")
+
+def image(file, color_space):
+    n = nodes.new("ShaderNodeTexImage")
+    n.image = bpy.data.images.load(os.path.join(folder, file))
+    n.image.colorspace_settings.name = color_space
+    n.extension = "EXTEND"         # "Repeat" makes a spike at each pole
+    return n
+
+links.new(image(info["albedo"]["file"], "sRGB").outputs["Color"], bsdf.inputs["Base Color"])
+bsdf.inputs["Roughness"].default_value = 0.9
+height = image(info["height_exr"]["file"], "Non-Color").outputs["Color"]
+if FLAT_SEA:
+    sea = nodes.new("ShaderNodeMath")
+    sea.operation = "MAXIMUM"
+    sea.inputs[1].default_value = 0.0
+    links.new(height, sea.inputs[0])
+    height = sea.outputs[0]
+disp = nodes.new("ShaderNodeDisplacement")
+disp.inputs["Midlevel"].default_value = 0.0
+disp.inputs["Scale"].default_value = EXAGGERATION / unit_m
+links.new(height, disp.inputs["Height"])
+links.new(disp.outputs["Displacement"], output.inputs["Displacement"])
+```
+
+The script handles these. If you build the material by hand, mind them:
+
+- **Poles:** set the Image Texture's extension to **Extend**. With the default Repeat, the top row blends with the bottom row and each pole gets a spike or a pit. The Environment Texture node has the same problem and no such setting. (Measured with a map that is +4000 m at one pole and −4000 m at the other.)
+- **Colour space:** set the height and mask images to **Non-Color**. Blender opens the height PNG as sRGB, which bends the heights. The EXR opens as linear, which is harmless. The albedo stays sRGB.
+- **Height PNG instead of the EXR:** Midlevel 0.5, Scale = `65535 · scale_m · exaggeration / 1000000` (0.032768 per unit of exaggeration at 0.5 m).
+- **Longitude:** 0° faces +X and 90° E faces +Y, north is +Z.
+- **Flat map:** the vertical scale is the same as the globe's. East–west distances stretch towards the poles, as in any equirectangular map.
+- **Lakes** show their beds, because the heights do.
+
+**Checked** in Blender 5.3.1 (as the `bpy` module, Cycles on the CPU) by running the script above on seed 1 at 8192 × 4096 and comparing the rendered surface positions with the EXR. The median height error was 2–4 m at the front, both poles, the 180° seam and on the flat map, with no spikes. The largest errors (about 1–2 km) are on steep slopes, which a 1024 × 512 mesh can't follow. The UV sphere primitive matches the map's longitude to 0.00002°. EEVEE and older Blender versions were not checked.
+
+## After Effects (not checked in the app)
+
+- **Albedo and masks** are ordinary PNGs: the albedo as sRGB, the masks as luma mattes. All images share one pixel grid, so they stack without alignment. An equirectangular map is what CC Sphere expects.
+- **Height EXR:** use a 32-bit project, and turn colour management off for the footage (Interpret Footage → Preserve RGB). The values are metres, so most of the image looks pure white or black until you scale it. After Effects' EXR plug-in reads a lone `Y` channel as greyscale (seen in its source, `fnordware/openexrAE`).
+- **Height PNG:** sea level is mid-grey, so it can drive displacement directly with sea level as "no shift". Use 16 or 32 bits per channel; 8 leaves 128 m steps.
+
+## Not built
+
+- The tile pyramid for game engines, and the Unreal, Unity and Godot recipes. Notes for whoever picks it up:
+  - Cut the six cube faces, not the equirectangular map: no pole pinch, and the tiles match `rg-geo`'s grid.
+  - Give each tile `cells + 1` corner-aligned samples, so neighbours share their edge row and parents are every second child sample.
+  - Build the edge directions from integer indices. `uv_to_dir(±1, v)` differs in the last bit between two faces, because `tan(π/4)` isn't exactly 1 in f64.
+- A button in the app. `export_rasters` has a progress callback and can be stopped, so it can run on a worker thread. The current heightmap button still writes the old stretched PNG.
