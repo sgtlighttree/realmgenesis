@@ -236,7 +236,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
     let regional = grid.coarse(64, |d| fbm(d, s_reg, 2.0, 3, 0.5) as f32);
     let belts = grid.coarse(64, |d| ridged(d + warp3(d, s_reg.wrapping_add(9), 1.6, 2) * 0.25, s_reg.wrapping_add(1), 2.3, 3, 0.5) as f32);
     let band_warp = grid.coarse(64, |d| fbm01(d, s_reg.wrapping_add(2), 5.0, 2) as f32);
-    let swell = grid.coarse(64, |d| fbm(d, s_reg.wrapping_add(3), lab("SF", 2.5), 3, 0.5) as f32);
+    let swell = grid.coarse(64, |d| fbm(d, s_reg.wrapping_add(3), 5.0, 3, 0.5) as f32);
     let plateau_n = grid.coarse(64, |d| fbm(d, s_reg.wrapping_add(5), 3.2, 3, 0.5) as f32);
     let sea: Vec<f64> = (0..n).filter(|&a| !cont[a]).map(|a| grid.lookup(&swell, a) as f64).collect();
     let mean = sea.iter().sum::<f64>() / sea.len().max(1) as f64;
@@ -335,16 +335,17 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
             let c = grid.dir[src as usize];
             o.young += young_w * folds(c + (d - c) * 4.0);
         }
-        o.old_total = o.old * p.old_belt_m * mscale + if old_w > 0.02 { old_w * folds(d) } else { 0.0 };
+        o.old_total = lab("OB", 1.0) * (o.old * p.old_belt_m * mscale + if old_w > 0.02 { old_w * folds(d) } else { 0.0 });
         let craton = smoothstep(500_000.0, 1_400_000.0, e) * (1.0 - young_w.max(old_w));
         o.table = smoothstep(0.12, 0.3, grid.lookup(&plateau_n, a) as f64) * smoothstep(0.0, 300_000.0, e);
-        o.table_total = p.plateaus * p.table_m * o.table * (1.0 - 0.5 * craton);
+        o.table_total = lab("TB", 1.0) * p.plateaus * p.table_m * o.table * (1.0 - 0.5 * craton);
         let ease = smoothstep(0.0, 300_000.0, e);
-        o.swell = lab("SA", 300.0) * (grid.lookup(&swell, a) as f64 - mean) / sd * ease;
+        o.swell = 500.0 * (grid.lookup(&swell, a) as f64 - mean) / sd * ease;
         let base = -130.0 + (1200.0 + 450.0 * reg + 500.0 * smoothstep(300_000.0, 1_600_000.0, e)) * ease;
         let general = rough * 850.0 * fbm(d, s_det, 12.0, oct, 0.55) * (0.3 + 0.7 * (1.0 - craton))
             + rough * 450.0 * (ridged(d, s_det.wrapping_add(77), 5.0, oct - 1, 0.6) - 0.35) * (1.0 - 0.6 * craton);
-        o.start_m = (base - sea_level + general).max(1.0);
+        let quiet = lab("QQ", 1.0) - 0.0 * (o.young / 1500.0).max(o.old).clamp(0.0, 1.0);
+        o.start_m = (base - sea_level + general * (1.0 - (1.0 - lab("GN", 1.0)) * quiet)).max(1.0);
         o
     });
 
@@ -420,6 +421,9 @@ pub struct Transient {
 /// Old bars, dunes and moraines, m: too low to see, but on a plain they decide where a river
 /// goes. Without them rivers cross plains along the grid's eight directions.
 pub fn uneven_ground(dir: DVec3, radius_m: f64, cell_m: f64, seed: u64) -> f64 {
+    lab("UG", 1.0) * uneven_ground_(dir, radius_m, cell_m, seed)
+}
+fn uneven_ground_(dir: DVec3, radius_m: f64, cell_m: f64, seed: u64) -> f64 {
     40.0 * crate::jitter::roughness_at(dir, radius_m, 400_000.0, 2.0 * cell_m, salt(seed, 73))
 }
 
@@ -432,6 +436,13 @@ pub fn bends(grid: &Grid, base: &[bool], radius_m: f64, cell_m: f64, seed: u64) 
 /// Time a change needs from a cell's river to its hilltops, years. Upstream area grows with
 /// the distance from the divide as l^(1/0.55) (Hack's law), so summing dl / (K·Q^m) from the
 /// stream head to the cell's full length gives the cell's own crossing time × this factor.
+/// Exponent m of a river's speed `K·Q^m`, and K to go with it, on ground of this `softness`.
+pub fn river_law(k: f64, softness: f64, p: &AgeParams) -> (f64, f64) {
+    let quiet = if p.craton_k < 1.0 { (softness.ln() / p.craton_k.ln()).clamp(0.0, 1.0) } else { 0.0 };
+    let less = lab("DM", 0.0) * quiet;
+    (k * (lab("Q0", 3.0e4) * 1.0e6).powf(less), p.m - less)
+}
+
 pub fn hilltop_yr(area: f64, wet: f64, k: f64, m: f64, stream_head_km2: f64) -> f64 {
     let e = 1.0 - m / 0.55;
     let factor = (1.0 - (stream_head_km2 * 1.0e6 / area).min(1.0).powf(0.55 * e)) / e;
@@ -488,7 +499,7 @@ impl Given<'_> {
 pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bool], hist: &History, runoff: Option<&[f64]>, net_evap: Option<&[f64]>, ep: &ErosionParams, p: &AgeParams, given: Option<Given>, on_round: &dyn Fn(u32, u32) -> bool) -> Option<Transient> {
     let n = grid.n;
     let held: Vec<bool> = (0..n).map(|i| !ocean[i] && given.is_some_and(|g| g.holds(i))).collect();
-    let k: Vec<f64> = lithology(grid, radius_m, &ErosionParams { k: p.k, ..ep.clone() }).iter().zip(&hist.softness).map(|(k, s)| k * s).collect();
+    let (k, m): (Vec<f64>, Vec<f64>) = lithology(grid, radius_m, &ErosionParams { k: p.k, ..ep.clone() }).iter().zip(&hist.softness).map(|(k, &s)| river_law(k * s, s, p)).unzip();
     let area: Vec<f64> = grid.weight.iter().map(|&w| w as f64 * 4.0 * std::f64::consts::PI * radius_m * radius_m).collect();
     let wet: Vec<f64> = (0..n).map(|i| area[i] * runoff.map_or(1.0, |r| r[i])).collect();
     let epochs = hist.uplift.len();
@@ -515,7 +526,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
     let given_to = spread.as_ref().map(|b| b.over(grid, land.clone()));
     let history_wanted = bend.is_some() || spread.is_some();
     let (mut change_m, mut plain, mut response) = (Vec::new(), vec![false; n], vec![0.0; n]);
-    let inside: Vec<f64> = (0..n).map(|i| if ocean[i] || !p.cell_mean { 0.0 } else { hilltop_yr(area[i], wet[i], k[i], p.m, p.stream_head_km2) }).collect();
+    let inside: Vec<f64> = (0..n).map(|i| if ocean[i] || !p.cell_mean { 0.0 } else { hilltop_yr(area[i], wet[i], k[i], m[i], p.stream_head_km2) }).collect();
     let mut mean_h = h.clone();
     // How unevenly valleys eat into high ground, about -0.5 to 0.5, over some 200 km.
     let front: Vec<f32> = par_map(n, |i| fbm(grid.dir[i], salt(ep.seed, 72), 30.0, 3, 0.5) as f32);
@@ -542,7 +553,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         if let Some(pv) = &provinces {
             // Years per metre for a river with only the cell's own rain.
             // Some valleys eat into a plateau much faster than others.
-            let own_yr = |i: usize| (1.6 * front[i] as f64).exp() / (k[i] * wet[i].powf(p.m));
+            let own_yr = |i: usize| (1.6 * front[i] as f64).exp() / (k[i] * wet[i].powf(m[i]));
             // The first round has no response times yet: every river reaches the sea.
             let arrives = if round == 0 { vec![0.0; n] } else { pv.cut_arrives(grid, &|i| pv.inside[i] && !wet_out[i], &river_yr, &own_yr, radius_m) };
             for i in 0..n {
@@ -594,7 +605,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             }
         };
         let length: Vec<f64> = (0..n).map(|i| ((grid.dir[i] - grid.dir[net.receiver[i] as usize]).length() * radius_m).max(1.0)).collect();
-        let mut link: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else { length[i] / (k[i] * net.area[i].powf(p.m)) }).collect();
+        let mut link: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else { length[i] / (k[i] * net.area[i].powf(m[i])) }).collect();
         // Ground the sea's rivers reached only lately still stands about as high as if they had
         // not (uplift at a steady rate began twice its mean age ago). So a province's edge climbs
         // to its rim instead of ending in a cliff.
@@ -677,6 +688,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
 
         // Receivers first, so the plain rule can lean on the finished height below.
         let mut change = 0.0;
+        let mut inland = vec![false; n]; // rivers here end in an inland sea
         for &i in &net.stack {
             let i = i as usize;
             if ocean[i] {
@@ -689,6 +701,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             }
             if !closed[i] && inland_sea[i].is_finite() {
                 (h[i], mean_h[i], response[i], plain[i]) = (inland_sea[i], inland_sea[i], 0.0, true);
+                inland[i] = true;
                 continue;
             }
             if closed[i] {
@@ -696,7 +709,9 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
                 (h[i], mean_h[i], response[i], plain[i]) = (z[i].max(1.0), z[i].max(1.0), 0.0, false);
                 continue;
             }
-            let floor = if ocean[rcv] { 0.0 } else { h[rcv] } + plain_fall(p.plain_slope, net.area[i]) * length[i];
+            inland[i] = inland[rcv];
+            let slope = if inland[i] { INLAND_PLAIN } else { 1.0 } * p.plain_slope;
+            let floor = if ocean[rcv] { 0.0 } else { h[rcv] } + plain_fall(slope, net.area[i]) * length[i];
             plain[i] = z[i] <= floor;
             sag[i] = (floor - z[i]).max(0.0);
             let new = z[i].max(floor);
@@ -715,17 +730,13 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         {
             // The ground as it would stand without river sediment.
             let bare: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else if closed[i] { h[i] } else { h[i] - sag[i] }).collect();
-            let lakes = crate::lakes::compute(grid, &bare, ocean, runoff, net_evap, &area);
             // Over millions of years sediment levels a basin, so its rivers end in one place. On the
             // bare ground every dent of it would keep a lake of its own.
             let low: Vec<f64> = (0..n).map(|i| (!ocean[i] && !closed[i] && !held[i]) as u8 as f64).collect();
-            let levelled = smooth_on_sphere(grid, &(0..n).map(|i| low[i] * bare[i]).collect::<Vec<f64>>(), lab("LV", 80.0) * 1000.0, radius_m);
-            let share = smooth_on_sphere(grid, &low, lab("LV", 80.0) * 1000.0, radius_m);
+            let levelled = smooth_on_sphere(grid, &(0..n).map(|i| low[i] * bare[i]).collect::<Vec<f64>>(), LEVELLED_M, radius_m);
+            let share = smooth_on_sphere(grid, &low, LEVELLED_M, radius_m);
             let even: Vec<f64> = (0..n).map(|i| if low[i] > 0.0 { levelled[i] / share[i].max(1e-3) } else { bare[i] }).collect();
-            // Height of the pass each cell's basin would spill over.
-            let mut outlet = even.clone();
-            priority_flood_fill_to(grid, &mut outlet, ocean, None);
-            let lakes = if lab("LV", 80.0) > 0.0 { crate::lakes::compute(grid, &even, ocean, runoff, net_evap, &area) } else { lakes };
+            let lakes = crate::lakes::compute(grid, &even, ocean, runoff, net_evap, &area);
             // A small lake holds the rivers around it at one level only at the end of a wide basin
             // on quiet ground (Lake Chad, Lake Eyre). In rising mountains the land would grow
             // around it like a crater rim. The later lake step still finds the others.
@@ -738,26 +749,38 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             }
             let recent_rise = |i: usize| (0..epochs).filter(|&e| hist.edges_yr[e] < 40.0e6).map(|e| hist.uplift[e][i] as f64 * dt[e]).sum::<f64>();
             // A lake that covers much of its basin fills with sediment and spills over, and then its
-            // outlet cuts down. Earth's cover little: the Caspian 10%, the Aral Sea 5%, Chad 1%.
+            // outlet cuts down. (Earth's cover little: the Caspian 10%, the Aral Sea 5%, Chad 1%. This is
+            // the lake before its basin fills, which is larger than the one that is left.)
             let mut water = vec![0u32; n];
             for i in (0..n).filter(|&i| small[i]) {
                 water[lakes.end[i] as usize] += 1;
             }
             for i in (0..n).filter(|&i| small[i]) {
                 let b = lakes.end[i] as usize;
-                seas[i] &= water[b] as f64 <= lab("LS", 1.0) * catchment[b] as f64;
+                seas[i] &= water[b] as f64 <= MOST_LAKE * catchment[b] as f64;
             }
             for i in 0..n {
-                if small[i] && !seas[i] && (water[lakes.end[i] as usize] as f64) <= lab("LS", 1.0) * catchment[lakes.end[i] as usize] as f64 {
-                    seas[i] = catchment[lakes.end[i] as usize] >= lab("WB", 30.0) as u32 && recent_rise(i) < lab("QR", 600.0);
+                if small[i] && !seas[i] && (water[lakes.end[i] as usize] as f64) <= MOST_LAKE * catchment[lakes.end[i] as usize] as f64 {
+                    seas[i] = catchment[lakes.end[i] as usize] >= WIDE_BASIN && recent_rise(i) < QUIET_RISE_M;
                 }
             }
+            // Mean height of each lake's cells while their rivers still ran to the sea.
+            let mut drained = vec![0.0; n];
             for i in (0..n).filter(|&i| seas[i]) {
+                drained[lakes.end[i] as usize] += h[i];
+            }
+            let mut cells = vec![0.0f64; n];
+            for i in (0..n).filter(|&i| seas[i]) {
+                cells[lakes.end[i] as usize] += 1.0;
+            }
+            for i in (0..n).filter(|&i| seas[i]) {
+                let b = lakes.end[i] as usize;
                 // Land below the sea stays out of the model: a height above 0 is what makes it land.
-                // All the basin's sediment stays in it, so its floor rises towards its outlet
-                // (Tarim 800 m, Kalahari 900 m, Chad 250 m), and its lake is shallow.
-                inland_sea[i] = lakes.level[i].max(lab("FL", 0.5) * outlet[i]).max(5.0);
-                sea_bed[i] = inland_sea[i] - lab("DP", 0.3) * (lakes.level[i] - even[i]).max(0.0);
+                // All the basin's sediment stays in it, so its floor stands not far below
+                // where it would if they reached the sea (Tarim 800 m, Kalahari 900 m, Chad 250 m), and
+                // its lake is shallow.
+                inland_sea[i] = lakes.level[i].max(BASIN_FLOOR * drained[b] / cells[b]).max(5.0);
+                sea_bed[i] = inland_sea[i] - BASIN_LAKE_DEPTH * (lakes.level[i] - even[i]).max(0.0);
             }
         }
         let Some(past) = past else { continue };
@@ -852,6 +875,16 @@ pub(crate) const SMALLEST_PATCH: usize = 20;
 const SMALLEST_SEA: usize = 8;
 const WIDE_BASIN: u32 = 30;
 const QUIET_RISE_M: f64 = 600.0;
+/// Largest share of its basin a closed lake may cover.
+const MOST_LAKE: f64 = 0.3;
+/// Width (Gaussian σ) over which sediment levels a basin, m.
+const LEVELLED_M: f64 = 50_000.0;
+/// Height of a closed basin's floor, as a share of the height it would have if its rivers reached
+/// the sea, and depth of its lake as a share of the hollow that sediment filled.
+const BASIN_FLOOR: f64 = 0.4;
+const BASIN_LAKE_DEPTH: f64 = 0.3;
+/// Plains of closed basins fall this much more gently than others (Chad 0.1-0.3 m per km).
+pub(crate) const INLAND_PLAIN: f64 = 0.3;
 
 impl Provinced {
     fn new(grid: &Grid, ocean: &[bool], hist: &History, dt: &[f64], p: &AgeParams, radius_m: f64, front: &[f32]) -> Self {
@@ -1590,4 +1623,4 @@ mod tests {
     }
 }
 
-fn lab(k: &str, d: f64) -> f64 { std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d) }
+pub(crate) fn lab(k: &str, d: f64) -> f64 { std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d) }

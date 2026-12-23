@@ -138,14 +138,17 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         (smoothstep(0.05, 0.5, g[0]) * band(grid.dir[i], g[1], 0) + smoothstep(0.1, 0.7, g[2]) * band(grid.dir[i], g[3], 7)) as f32
     });
     let rock = lithology(&grid, radius_m, &ErosionParams { k: a.k, ..p.clone() });
-    let k: Vec<f64> = par_map(n, |i| {
+    let (k, m): (Vec<f64>, Vec<f64>) = par_map(n, |i| {
         if ocean[i] {
-            return a.k;
+            return (a.k, a.m);
         }
         let soft = read(i, &|a| c.softness[a] as f64);
         let patch = crate::jitter::roughness_at(grid.dir[i], radius_m, 80_000.0, 2.0 * cell_m, salt(p.seed, 75));
-        rock[i] * if soft > 0.0 { soft } else { 1.0 } * (PATCH_K * patch - BAND_K * bands[i] as f64).exp()
-    });
+        let soft = if soft > 0.0 { soft } else { 1.0 };
+        crate::transient::river_law(rock[i] * soft * (PATCH_K * patch - BAND_K * bands[i] as f64).exp(), soft, a)
+    })
+    .into_iter()
+    .unzip();
     drop(rock);
     let uplift = |i: usize, out: &mut [f64]| {
         let (at, w) = around(i);
@@ -167,7 +170,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     };
     let start_m: Vec<f64> = par_map(n, |i| if ocean[i] { 0.0 } else { read(i, &|a| c.start_m[a] as f64) });
     let late: Vec<f32> = par_map(n, |i| if ocean[i] { 0.0 } else { read(i, &|a| c.late_yr[a] as f64) as f32 });
-    let inside: Vec<f64> = par_map(n, |i| if ocean[i] { 0.0 } else { hilltop_yr(area[i], wet[i], k[i], a.m, a.stream_head_km2) });
+    let inside: Vec<f64> = par_map(n, |i| if ocean[i] { 0.0 } else { hilltop_yr(area[i], wet[i], k[i], m[i], a.stream_head_km2) });
     let uneven: Vec<f32> = par_map(n, |i| uneven_ground(grid.dir[i], radius_m, cell_m, p.seed) as f32);
 
     // Normal's heights, smoothly.
@@ -185,25 +188,16 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     // As small as Normal keeps them.
     let smallest = (crate::transient::SMALLEST_PATCH as f64 * (grid.res as f64 / c.res as f64).powi(2)) as usize;
     crate::transient::patches(&grid, &mut closed, smallest);
-    // Inland seas: the sunk ground below the water level that Normal found nearby.
+    // Inland seas: Normal's outlines, wandering within about one of its cells. (A lake of a single
+    // Normal cell keeps its middle, so its basin never drains to the sea.)
     let ground = |i: usize| read(i, &|a| c.bare_m[a] as f64) + uneven[i] as f64;
     let sea_m: Vec<f32> = par_map(n, |i| {
-        if ocean[i] || held[i] || closed[i] {
+        if ocean[i] || held[i] || closed[i] || read(i, &|a| c.inland_sea_m[a].is_finite() as u8 as f64) < 0.5 + 0.35 * (uneven[i] as f64 / 40.0).clamp(-1.0, 1.0) {
             return f32::NAN;
         }
         let (at, w) = around(i);
-        let level = (0..4).filter(|&k| w[k] > 0.0).map(|k| c.inland_sea_m[at[k]]).fold(f32::NAN, f32::max);
-        if ground(i) < level as f64 { level } else { f32::NAN }
+        (0..4).filter(|&k| w[k] > 0.0).map(|k| c.inland_sea_m[at[k]]).fold(f32::NAN, f32::max)
     });
-    // A lake of a cell or two could slip through between the fine ground's bumps, and its whole
-    // basin would drain to the sea.
-    let mut sea_m = sea_m;
-    for a in (0..cg.n).filter(|&a| c.inland_sea_m[a].is_finite() && !c.closed[a]) {
-        let i = grid.nearest_node(cg.dir[a]);
-        if !ocean[i] && !held[i] && !closed[i] {
-            sea_m[i] = c.inland_sea_m[a];
-        }
-    }
     // Ground in a province: Normal's, plus the ranges its cells are too coarse for.
     // Sediment lies level between them, so they rise out of flats.
     let octaves = (RANGES_APART_M / (2.0 * cell_m)).log2().floor().clamp(1.0, 6.0) as u32 + 1;
@@ -258,7 +252,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         net.build_stack();
         net.accumulate(&wet, &ocean);
         let length = |i: usize| ((grid.dir[i] - grid.dir[net.receiver[i] as usize]).length() * radius_m).max(1.0);
-        let mut link: Vec<f64> = par_map(n, |i| if fixed[i] { 0.0 } else { length(i) / (k[i] * net.area[i].powf(a.m)) });
+        let mut link: Vec<f64> = par_map(n, |i| if fixed[i] { 0.0 } else { length(i) / (k[i] * net.area[i].powf(m[i])) });
         // Rims of provinces the rivers reached only lately stand high (see `solve_history`).
         let mut reached = vec![0.0; n];
         for &i in &net.stack {
@@ -277,13 +271,16 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
             }
         };
         let (bed, average, _) = Walk { receiver: &net.receiver, base: &fixed, floor: &floor, link_yr: &link, inside_yr: &inside, edges_yr: &c.edges_yr, uplift: &uplift, start_m: &start_m }.heights(false);
+        let mut inland: Vec<bool> = (0..n).map(|i| ends[i] && !closed[i]).collect(); // rivers end in an inland sea
         for &i in &net.stack {
             let i = i as usize;
             if fixed[i] {
                 continue;
             }
             let r = net.receiver[i] as usize;
-            let plain = if ocean[r] { 0.0 } else { h[r] } + plain_fall(a.plain_slope, net.area[i]) * length(i);
+            inland[i] = inland[r];
+            let slope = if inland[i] { crate::transient::INLAND_PLAIN } else { 1.0 } * a.plain_slope;
+            let plain = if ocean[r] { 0.0 } else { h[r] } + plain_fall(slope, net.area[i]) * length(i);
             h[i] = crust_holds(bed[i]).max(plain);
             mean[i] = crust_holds(average[i]).max(h[i]);
         }
