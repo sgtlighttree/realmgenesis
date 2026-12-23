@@ -57,6 +57,8 @@ pub struct RefineInput<'a> {
     pub fine_tolerance: Option<&'a CubeField<f32>>,
     /// Lowest imported ground within each cell (`condition::valley_bed`).
     pub fine_valley: Option<&'a CubeField<f32>>,
+    /// 1 where the map has a lake of its own.
+    pub map_lake: Option<&'a CubeField<u8>>,
     /// Relative runoff (1 = land mean), any resolution, as the canonical solve used it.
     pub runoff: Option<&'a CubeField<f32>>,
 }
@@ -321,7 +323,8 @@ pub fn refine(inp: &RefineInput, radius_m: f64, p: &ErosionParams) -> Refined {
     net.build_stack();
     net.accumulate(&wet, &sink);
 
-    let depth: Vec<f64> = (0..n).map(|i| if lake[i] { (level[i] - h[i]).max(0.0) } else { 0.0 }).collect();
+    let mut depth: Vec<f64> = (0..n).map(|i| if lake[i] { (level[i] - h[i]).max(0.0) } else { 0.0 }).collect();
+    crate::condition::add_map_lakes(&grid, inp.map_lake, None, &ocean, &mut h, &mut depth);
     let mut out = Refined::new(&grid, &h, &depth, &ocean, &net, p);
     out.course_m = course.map(|c| {
         let mut field = CubeField::<f32>::new(res);

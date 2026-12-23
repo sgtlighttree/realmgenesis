@@ -143,11 +143,7 @@ pub(crate) struct Ground<'a> {
 
 impl<'a> Ground<'a> {
     pub(crate) fn new(world: &'a World) -> Self {
-        let lakes = world.hydrology.as_ref().map(|hy| {
-            let d = &hy.lake_depth_m;
-            layers::visible_lakes(d, layers::min_lake_nodes(d.res, world.params.tectonics.radius_m))
-        });
-        Self { world, sampler: crate::terrain_sampler(world), lakes }
+        Self { world, sampler: crate::terrain_sampler(world), lakes: layers::shown_lakes(world) }
     }
 
     pub(crate) fn height_m(&self, d: DVec3) -> f32 {

@@ -118,14 +118,29 @@ pub struct Elevation {
     /// upper half of the range are multiplied up to this at white; the lower half is
     /// untouched. 1 = off.
     pub peak_boost: f32,
+    /// Flat areas ringed by higher ground are lakes (s10): a height map shows a lake's surface
+    /// but not that it is water. For maps of real terrain in 16 bits; 8-bit steps are flat too.
+    pub flat_lakes: bool,
 }
+
+/// How level a lake's surface must be from one pixel to the next, m (on real elevation data
+/// lakes vary by under 0.1 m, the flattest deltas by 0.5).
+const LAKE_FLAT_M: f32 = 0.2;
+/// Share of a lake's outer edge that must stand higher than its surface...
+const LAKE_RINGED: f64 = 0.6;
+/// ...and that may lie clearly (this many m) below it: its way out. Resampled maps have noisy
+/// shores a little below the water (Lake Lanao: a quarter of its edge).
+const LAKE_BELOW_M: f32 = 2.0;
+const LAKE_OUTLET: f64 = 0.15;
+/// Share of its edge that may be sea; more is a flat on the coast.
+const LAKE_AT_SEA: f64 = 0.1;
 
 /// The guided tolerance before s08 made it a setting: ±10% of the imported height.
 pub const DEFAULT_TOLERANCE: f32 = 0.10;
 
 impl Default for Elevation {
     fn default() -> Self {
-        Self { max_m: 4000.0, gamma: 1.0, sea_floor: false, sea_depth_m: 4500.0, smooth_px: 0.0, freedom: 1.0, tolerance: DEFAULT_TOLERANCE, peak_boost: 1.0 }
+        Self { max_m: 4000.0, gamma: 1.0, sea_floor: false, sea_depth_m: 4500.0, smooth_px: 0.0, freedom: 1.0, tolerance: DEFAULT_TOLERANCE, peak_boost: 1.0, flat_lakes: false }
     }
 }
 
@@ -176,6 +191,8 @@ pub struct RasterMask {
     pub elevation: Option<Elevation>,
     /// The smoothed raw greys as a pyramid, for heights ([`RasterMask::build_heights`]).
     pub heights: Option<Arc<Pyramid>>,
+    /// 1 on the map's lakes, as a pyramid; `None` without `Elevation::flat_lakes`.
+    pub lakes: Option<Arc<Pyramid>>,
 }
 
 impl std::fmt::Debug for RasterMask {
@@ -359,13 +376,94 @@ impl RasterMask {
     /// (source pixels → raster pixels via `step`). No-op on a coastline layer.
     pub fn build_heights(&mut self) {
         let Some(e) = self.elevation else {
-            self.heights = None;
+            (self.heights, self.lakes) = (None, None);
             return;
         };
         let sigma = e.smooth_px as f64 / self.step.max(1) as f64;
         let wrap = matches!(self.place, Placement::WorldEquirect);
         let base = if sigma > 0.05 { gaussian_blur(&self.data, self.w as usize, self.h as usize, sigma, wrap) } else { (*self.data).clone() };
         self.heights = Some(Arc::new(Pyramid::build(&base, self.w, self.h)));
+        self.build_lakes();
+    }
+
+    /// Find the map's lakes again: they depend on its sea level and height scale.
+    pub fn build_lakes(&mut self) {
+        self.lakes = self.elevation.filter(|e| e.flat_lakes).map(|e| Arc::new(Pyramid::build(&self.find_lakes(&e), self.w, self.h)));
+    }
+
+    /// 1 on every flat patch at least 3 pixels wide whose edge is mostly higher ground, else 0.
+    /// The rest is a plain, a terrace, or a strip along the sea.
+    fn find_lakes(&self, e: &Elevation) -> Vec<f32> {
+        let (w, h) = (self.w as usize, self.h as usize);
+        // Height per pixel, NaN at sea.
+        let land: Vec<f32> = self
+            .data
+            .iter()
+            .map(|&raw| {
+                let g = if self.adjust.invert { 1.0 - raw } else { raw };
+                if g > self.adjust.threshold { e.height_m(g, self.adjust.threshold).unwrap_or(f32::NAN) } else { f32::NAN }
+            })
+            .collect();
+        let level = |a: usize, b: usize| (land[a] - land[b]).abs() <= LAKE_FLAT_M; // false for NaN
+        let sides = |i: usize| {
+            let (x, y) = (i % w, i / w);
+            [(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), (y + 1 < h).then(|| i + w)].into_iter().flatten()
+        };
+        let mut lake = vec![0.0f32; land.len()];
+        let mut seen = vec![false; land.len()];
+        for y in 1..h.max(1) - 1 {
+            for x in 1..w.max(1) - 1 {
+                let s = y * w + x;
+                // Start only from the middle of a flat 3 by 3 block.
+                if seen[s] || !(y - 1..=y + 1).all(|yy| (x - 1..=x + 1).all(|xx| level(s, yy * w + xx))) {
+                    continue;
+                }
+                seen[s] = true;
+                let mut patch = vec![s];
+                let (mut edge, mut higher, mut below, mut sea, mut at) = (0u32, 0u32, 0u32, 0u32, 0);
+                while at < patch.len() {
+                    let i = patch[at];
+                    at += 1;
+                    for j in sides(i) {
+                        // Compared with the start too, so a gentle plain can't creep along.
+                        if level(i, j) && level(s, j) {
+                            if !seen[j] {
+                                seen[j] = true;
+                                patch.push(j);
+                            }
+                        } else {
+                            edge += 1;
+                            higher += (land[j] > land[s]) as u32;
+                            below += (land[j] < land[s] - LAKE_BELOW_M) as u32;
+                            sea += land[j].is_nan() as u32;
+                        }
+                    }
+                }
+                let at_most = |count: u32, share: f64| count as f64 <= share * edge as f64;
+                if edge > 0 && !at_most(higher, LAKE_RINGED) && at_most(below, LAKE_OUTLET) && at_most(sea, LAKE_AT_SEA) {
+                    for i in patch {
+                        lake[i] = 1.0;
+                    }
+                }
+            }
+        }
+        lake
+    }
+
+    /// Is a cell `spacing_m` wide around `d` one of the map's own lakes? A third of it is
+    /// enough: lakes are long and narrow, and at one half Laguna de Bay had not a single cell.
+    pub fn is_lake(&self, d: DVec3, radius_m: f64, spacing_m: f64) -> bool {
+        let Some(lakes) = &self.lakes else { return false };
+        let Some((px, py)) = self.pixel(d, radius_m) else { return false };
+        0.33 < lakes.sample(px, py, spacing_m / self.pixel_m(radius_m).max(1e-9), matches!(self.place, Placement::WorldEquirect))
+    }
+
+    /// Size of one raster pixel, m.
+    fn pixel_m(&self, radius_m: f64) -> f64 {
+        match self.place {
+            Placement::WorldEquirect => 2.0 * PI * radius_m / self.w as f64,
+            Placement::Patch { km_per_px, .. } => km_per_px * 1000.0,
+        }
     }
 
     /// Imported height (m) at `d` for a sample `spacing_m` wide, or `None` outside the patch,
@@ -373,10 +471,7 @@ impl RasterMask {
     pub fn height_m(&self, d: DVec3, radius_m: f64, spacing_m: f64) -> Option<f32> {
         let (e, pyr) = (self.elevation?, self.heights.as_ref()?);
         let (px, py) = self.pixel(d, radius_m)?;
-        let px_m = match self.place {
-            Placement::WorldEquirect => 2.0 * PI * radius_m / self.w as f64,
-            Placement::Patch { km_per_px, .. } => km_per_px * 1000.0,
-        };
+        let px_m = self.pixel_m(radius_m);
         let raw = pyr.sample(px, py, spacing_m / px_m.max(1e-9), matches!(self.place, Placement::WorldEquirect));
         let g = if self.adjust.invert { 1.0 - raw } else { raw };
         e.height_m(g, self.adjust.threshold)
@@ -387,10 +482,7 @@ impl RasterMask {
     pub fn lowest_land_m(&self, d: DVec3, radius_m: f64, spacing_m: f64) -> Option<f32> {
         let (e, pyr) = (self.elevation?, self.heights.as_ref()?);
         let (px, py) = self.pixel(d, radius_m)?;
-        let px_m = match self.place {
-            Placement::WorldEquirect => 2.0 * PI * radius_m / self.w as f64,
-            Placement::Patch { km_per_px, .. } => km_per_px * 1000.0,
-        };
+        let px_m = self.pixel_m(radius_m);
         let half = 0.5 * spacing_m / px_m.max(1e-9);
         // At most ~32 samples a side, from a coarser level where the cell holds more pixels.
         let level = ((half / 16.0).max(1.0).log2().ceil() as usize).min(pyr.levels.len() - 1);
@@ -569,6 +661,8 @@ pub struct Imported {
     /// Lowest imported land within the node's cell, m; NaN where `h` is. Valleys are narrower
     /// than a cell, and its average dams them with their own sides.
     pub valley: Vec<f32>,
+    /// The cell is a lake of the map's own ([`RasterMask::is_lake`]).
+    pub lake: Vec<bool>,
 }
 
 /// Feather width at a heightmap patch's edge: 150 km, or a tenth of the patch's shorter
@@ -585,7 +679,7 @@ pub fn imported_heights(grid: &Grid, p: &Params) -> Option<Imported> {
     }
     let r = p.radius_m;
     let spacing_m = grid.spacing_rad() * r;
-    let per_node: Vec<(f32, f32, f32, f32, f32)> = par_map(grid.n, |a| {
+    let per_node: Vec<(f32, f32, f32, f32, f32, bool)> = par_map(grid.n, |a| {
         let d = grid.dir[a];
         // As in `land_cover`: the topmost layer that covers here, where a heightmap covers
         // only with its land; failing that, the topmost heightmap (its sea floor).
@@ -594,10 +688,10 @@ pub fn imported_heights(grid: &Grid, p: &Params) -> Option<Imported> {
             None => false,
         };
         let Some(m) = layers.iter().rev().find(covers).or_else(|| layers.iter().rev().find(|m| m.pixel(d, r).is_some())) else {
-            return (f32::NAN, 0.0, 0.0, DEFAULT_TOLERANCE, f32::NAN);
+            return (f32::NAN, 0.0, 0.0, DEFAULT_TOLERANCE, f32::NAN, false);
         };
         let Some(e) = m.elevation else {
-            return (f32::NAN, 0.0, 0.0, DEFAULT_TOLERANCE, f32::NAN);
+            return (f32::NAN, 0.0, 0.0, DEFAULT_TOLERANCE, f32::NAN, false);
         };
         let pin = match m.place {
             Placement::WorldEquirect => 1.0,
@@ -611,7 +705,7 @@ pub fn imported_heights(grid: &Grid, p: &Params) -> Option<Imported> {
         };
         let h = m.height_m(d, r, spacing_m).unwrap_or(f32::NAN);
         let valley = m.lowest_land_m(d, r, spacing_m).map_or(h, |low| low.min(h));
-        (h, pin, e.freedom.clamp(0.0, 1.0), e.tolerance.clamp(0.0, 1.0), valley)
+        (h, pin, e.freedom.clamp(0.0, 1.0), e.tolerance.clamp(0.0, 1.0), valley, pin > 0.5 && m.is_lake(d, r, spacing_m))
     });
     Some(Imported {
         h: per_node.iter().map(|v| v.0).collect(),
@@ -619,6 +713,7 @@ pub fn imported_heights(grid: &Grid, p: &Params) -> Option<Imported> {
         guided: per_node.iter().map(|v| v.2).collect(),
         tolerance: per_node.iter().map(|v| v.3).collect(),
         valley: per_node.iter().map(|v| v.4).collect(),
+        lake: per_node.iter().map(|v| v.5).collect(),
     })
 }
 
@@ -698,7 +793,36 @@ mod tests {
             step: 1,
             elevation: None,
             heights: None,
+            lakes: None,
         }
+    }
+
+    /// s10: only a flat patch with higher ground around it is a lake.
+    #[test]
+    fn flat_areas_in_hollows_are_lakes() {
+        let w = 60usize;
+        // Metres: rough hills, and in them a lake, a flat table on a hill, and a flat at the sea.
+        let patch = |x: usize, y: usize, x0: usize, y0: usize| (x0..x0 + 6).contains(&x) && (y0..y0 + 6).contains(&y);
+        let metres = |x: usize, y: usize| match () {
+            _ if x < 10 => -1.0,
+            _ if patch(x, y, 10, 20) => 2.0,
+            _ if patch(x, y, 25, 25) => 40.0,
+            _ if patch(x, y, 45, 40) => 900.0,
+            _ => 100.0 + 13.0 * ((x * 7 + y * 5) % 11) as f32,
+        };
+        let e = Elevation { max_m: 1000.0, flat_lakes: true, ..Default::default() };
+        let mut m = test_mask(w as u32, w as u32, Placement::WorldEquirect);
+        m.adjust = MaskAdjust { threshold: 0.1, invert: false };
+        m.data = Arc::new((0..w * w).map(|i| metres(i % w, i / w)).map(|v| if v < 0.0 { 0.0 } else { 0.1 + 0.9 * v / 1000.0 }).collect());
+        m.elevation = Some(e);
+        m.build_heights();
+        let found = &m.lakes.as_ref().unwrap().levels[0].0;
+        for (i, &v) in found.iter().enumerate() {
+            assert_eq!(v > 0.5, patch(i % w, i / w, 25, 25), "pixel {}, {}", i % w, i / w);
+        }
+        m.elevation = Some(Elevation { flat_lakes: false, ..e });
+        m.build_heights();
+        assert!(m.lakes.is_none());
     }
 
     /// `pixel` and `dir_of_pixel` invert each other: the gate for dragging a patch.

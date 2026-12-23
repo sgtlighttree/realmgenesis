@@ -99,10 +99,7 @@ impl Equirect {
     /// Bake one layer to RGBA8 sRGB bytes.
     pub fn bake(&self, world: &World, layer: Layer) -> Vec<u8> {
         let (w, h) = (self.width, self.height);
-        let lakes = world.hydrology.as_ref().map(|hy| {
-            let d = &hy.lake_depth_m;
-            visible_lakes(d, min_lake_nodes(d.res, world.params.tectonics.radius_m))
-        });
+        let lakes = shown_lakes(world);
         let mut out = vec![0u8; (w * h * 4) as usize];
         par_rows(&mut out, w as usize * 4, |y, row| {
             let lat = lat_of_row(y as u32, h);
@@ -158,14 +155,32 @@ impl Equirect {
 const MIN_LAKE_KM2: f64 = rg_erosion::refine::MIN_VISIBLE_LAKE_KM2;
 
 /// `MIN_LAKE_KM2` in nodes of a cube grid with `res` cells per face edge (mean cell size).
-pub(crate) fn min_lake_nodes(res: u32, radius_m: f64) -> usize {
+fn min_lake_nodes(res: u32, radius_m: f64) -> usize {
     let cell_km = std::f64::consts::FRAC_PI_2 * radius_m * 1e-3 / res.max(1) as f64;
     (MIN_LAKE_KM2 / (cell_km * cell_km)).ceil().max(1.0) as usize
 }
 
+/// The lakes to draw: no speckle, but the lakes an imported map has itself are kept at any size
+/// (Laguna de Bay has 900 km²).
+pub(crate) fn shown_lakes(world: &World) -> Option<rg_geo::CubeField<f32>> {
+    let depth = &world.hydrology.as_ref()?.lake_depth_m;
+    let t = &world.params.tectonics;
+    let mut out = visible_lakes(depth, min_lake_nodes(depth.res, t.radius_m));
+    let maps: Vec<_> = t.conditioning.masks.iter().filter(|m| m.enabled && m.lakes.is_some()).collect();
+    if !maps.is_empty() {
+        let cell_m = std::f64::consts::FRAC_PI_2 * t.radius_m / depth.res as f64;
+        for (k, _, _, _, d) in depth.iter_samples() {
+            if depth.data[k] > 0.0 && out.data[k] <= 0.0 && maps.iter().any(|m| m.is_lake(d, t.radius_m, cell_m)) {
+                out.data[k] = depth.data[k];
+            }
+        }
+    }
+    Some(out)
+}
+
 /// `depth` with every lake of fewer than `min_nodes` nodes set to 0. Lakes are flooded per
 /// cube face (4-neighbours), so a lake cut by a cube edge is judged per side.
-pub(crate) fn visible_lakes(depth: &rg_geo::CubeField<f32>, min_nodes: usize) -> rg_geo::CubeField<f32> {
+fn visible_lakes(depth: &rg_geo::CubeField<f32>, min_nodes: usize) -> rg_geo::CubeField<f32> {
     let mut out = depth.clone();
     let n = depth.samples_per_edge() as i64;
     let mut seen = vec![false; depth.data.len()];

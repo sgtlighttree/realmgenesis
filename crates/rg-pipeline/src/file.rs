@@ -187,6 +187,7 @@ pub fn from_file(f: &WorldFile) -> Result<World, String> {
         guided: None,
         guided_tolerance: None,
         valley_m: None,
+        map_lake: None,
     };
     let ch = &h["climate"];
     let (cw, chh) = (num(ch, "width")? as u32, num(ch, "height")? as u32);

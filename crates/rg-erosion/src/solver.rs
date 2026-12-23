@@ -1053,6 +1053,7 @@ pub fn erode_climate_with_progress(
         }
         f
     };
+    crate::condition::add_map_lakes(&grid, tectonic.map_lake.as_ref(), valley.as_deref(), &ocean, &mut h, &mut lake);
     let delta: Vec<f64> = (0..n).map(|i| h[i] - h0[i]).collect();
     let delta_f = to_field(&delta);
     let height_m = if res >= tectonic_h.res {

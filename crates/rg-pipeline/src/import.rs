@@ -23,41 +23,65 @@ pub fn png_size(bytes: &[u8]) -> Result<(u32, u32), String> {
     Ok((rd.info().width, rd.info().height))
 }
 
-/// Calls `f(y, row)` for each decoded row (8-bit samples, `samples` per pixel) until it
+/// What a PNG's rows hold.
+#[derive(Clone, Copy)]
+struct PngRows {
+    w: u32,
+    h: u32,
+    /// Samples per pixel.
+    ch: usize,
+    has_alpha: bool,
+    /// The value of white: 255, or 65,535 for 16 bits (which were cut to 8 until s10: steps of
+    /// 13 m on a 3000 m map, so plains became terraces).
+    white: f32,
+}
+
+/// Calls `f(y, row)` for each decoded row (samples from 0 to `white`) until it
 /// returns false. Rows stream one at a time, so a huge map never needs a whole-frame buffer
 /// (s07: Klerga V2 is 11200×5600 RGBA, 250 MB). Interlaced PNGs (rare) fall back to one
-/// frame. Returns (width, height, samples per pixel, has alpha).
-fn for_each_png_row(bytes: &[u8], mut f: impl FnMut(u32, &[u8]) -> bool) -> Result<(u32, u32, usize, bool), String> {
+/// frame.
+fn for_each_png_row(bytes: &[u8], mut f: impl FnMut(u32, &[f32]) -> bool) -> Result<PngRows, String> {
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
-    dec.set_transformations(png::Transformations::normalize_to_color8());
+    dec.set_transformations(png::Transformations::EXPAND);
     let mut rd = dec.read_info().map_err(|e| format!("PNG: {e}"))?;
     let (w, h) = (rd.info().width, rd.info().height);
     if w == 0 || h == 0 {
         return Err("PNG: empty image".into());
     }
-    let color = rd.output_color_type().0;
+    let (color, depth) = rd.output_color_type();
+    let wide = depth == png::BitDepth::Sixteen;
     let ch = color.samples();
     let has_alpha = matches!(color, png::ColorType::GrayscaleAlpha | png::ColorType::Rgba);
-    let line = w as usize * ch;
+    let line = w as usize * ch * if wide { 2 } else { 1 };
+    let mut samples: Vec<f32> = Vec::with_capacity(w as usize * ch);
+    let mut give = |y: u32, row: &[u8]| {
+        samples.clear();
+        if wide {
+            samples.extend(row.chunks_exact(2).map(|b| u16::from_be_bytes([b[0], b[1]]) as f32));
+        } else {
+            samples.extend(row.iter().map(|&b| b as f32));
+        }
+        f(y, &samples)
+    };
     if rd.info().interlaced {
         let mut buf = vec![0u8; rd.output_buffer_size().ok_or("PNG: image too large")?];
         let info = rd.next_frame(&mut buf).map_err(|e| format!("PNG: {e}"))?;
         for y in 0..h {
             let at = y as usize * info.line_size;
-            if !f(y, &buf[at..at + line]) {
+            if !give(y, &buf[at..at + line]) {
                 break;
             }
         }
     } else {
         let mut y = 0;
         while let Some(row) = rd.next_row().map_err(|e| format!("PNG: {e}"))? {
-            if !f(y, &row.data()[..line]) {
+            if !give(y, &row.data()[..line]) {
                 break;
             }
             y += 1;
         }
     }
-    Ok((w, h, ch, has_alpha))
+    Ok(PngRows { w, h, ch, has_alpha, white: if wide { 65535.0 } else { 255.0 } })
 }
 
 /// Decode a PNG into raw values 0..1 (see [`coverage_from_png`] for `channel`), keeping the
@@ -68,13 +92,13 @@ fn for_each_png_row(bytes: &[u8], mut f: impl FnMut(u32, &[u8]) -> bool) -> Resu
 pub fn raw_from_png(bytes: &[u8], channel: Channel, crop: Option<[u32; 4]>, step: u32) -> Result<(Vec<f32>, u32, u32, Channel), String> {
     let step = step.max(1) as usize;
     // The header pass: size and layout (the closure stops at once).
-    let (w, h, ch, has_alpha) = for_each_png_row(bytes, |_, _| false)?;
+    let PngRows { w, h, ch, has_alpha, white } = for_each_png_row(bytes, |_, _| false)?;
     let use_alpha = match channel {
         Channel::Alpha => has_alpha,
         Channel::Brightness => false,
         // Alpha only if it varies somewhere: a pass that stores nothing and stops early.
         Channel::Auto => {
-            let mut first: Option<u8> = None;
+            let mut first: Option<f32> = None;
             let mut varies = false;
             if has_alpha {
                 for_each_png_row(bytes, |_, row| {
@@ -110,11 +134,11 @@ pub fn raw_from_png(bytes: &[u8], channel: Channel, crop: Option<[u32; 4]>, step
         for rx in 0..cw {
             let p = &row[(x0 + rx) * ch..(x0 + rx + 1) * ch];
             let v = if use_alpha {
-                p[ch - 1] as f32 / 255.0
+                p[ch - 1] / white
             } else if ch >= 3 {
-                (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) / 255.0
+                (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / white
             } else {
-                p[0] as f32 / 255.0
+                p[0] / white
             };
             acc[rx / step] += v as f64;
         }
@@ -223,6 +247,7 @@ pub fn layer_from_bytes(
         step,
         elevation,
         heights: None,
+        lakes: None,
     };
     if step > 1 {
         m.place = raster_placement(&m, m.place.clone());
@@ -428,6 +453,9 @@ fn mask_json(m: &RasterMask) -> Value {
         if e.tolerance != Elevation::default().tolerance {
             v["elevation"]["tolerance"] = json!(e.tolerance);
         }
+        if e.flat_lakes {
+            v["elevation"]["flat_lakes"] = json!(true);
+        }
     }
     v
 }
@@ -465,6 +493,7 @@ fn mask_from_json(v: &Value, bytes: Vec<u8>) -> Result<RasterMask, String> {
             freedom: f("freedom", if ev["fidelity"].as_str() == Some("exact") { 0.0 } else { 1.0 }),
             tolerance: f("tolerance", d.tolerance),
             peak_boost: f("peak_boost", d.peak_boost),
+            flat_lakes: ev["flat_lakes"].as_bool().unwrap_or(d.flat_lakes),
         }
     });
     let step = ev["step"].as_u64().map(|s| s as u32);
@@ -566,6 +595,23 @@ mod tests {
         assert_eq!((w, h), (8, 4));
         assert_eq!(cov[0], 1.0);
         assert_eq!(cov[7], 0.0);
+    }
+
+    /// s10: 16-bit maps keep all their levels (they were cut to 256).
+    #[test]
+    fn sixteen_bit_heights_keep_their_levels() {
+        let mut bytes = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut bytes, 300, 1);
+            enc.set_color(png::ColorType::Grayscale);
+            enc.set_depth(png::BitDepth::Sixteen);
+            let data: Vec<u8> = (0..300u16).flat_map(|v| (20_000 + v).to_be_bytes()).collect();
+            enc.write_header().unwrap().write_image_data(&data).unwrap();
+        }
+        let (v, w, h, _) = raw_from_png(&bytes, Channel::Auto, None, 1).unwrap();
+        assert_eq!((w, h), (300, 1));
+        assert!(v.windows(2).all(|p| p[1] > p[0]), "neighbouring levels merged");
+        assert!((v[0] - 20_000.0 / 65_535.0).abs() < 1e-7);
     }
 
     /// An RGBA PNG with pseudo-random colours; alpha 255 except where `alpha` says.
@@ -1006,7 +1052,7 @@ mod tests {
     fn projection_freedom_tolerance_round_trip() {
         let place = Placement::Patch { center_deg: [10.0, 5.0], km_per_px: 20.0, rotation_deg: 10.0, projection: Projection::Equirect };
         let adjust = MaskAdjust { threshold: 0.2, invert: false };
-        let e = Elevation { max_m: 3000.0, freedom: 0.4, tolerance: 0.25, ..Default::default() };
+        let e = Elevation { max_m: 3000.0, freedom: 0.4, tolerance: 0.25, flat_lakes: true, ..Default::default() };
         let m = layer_from_bytes(dome_png(32), "png", place.clone(), DecodeOpts::default(), adjust, Some(e), Some(2)).unwrap();
         assert_eq!(user_placement(&m), place, "the projection survives the step rescale");
         let j = mask_json(&m);
@@ -1021,8 +1067,52 @@ mod tests {
             let m = layer_from_bytes(dome_png(32), "png", old.clone(), DecodeOpts::default(), adjust, Some(e), None).unwrap();
             let j = mask_json(&m);
             assert!(j["placement"].get("projection").is_none() && j["elevation"].get("freedom").is_none() && j["elevation"].get("tolerance").is_none());
+            assert!(j["elevation"].get("flat_lakes").is_none());
             assert_eq!(j["elevation"]["fidelity"], word);
             assert_eq!(mask_from_json(&j, (*m.source).clone()).unwrap().elevation, m.elevation);
+        }
+    }
+
+    /// s10: with "flat areas are lakes", a level hollow in the map is a lake in the world, also
+    /// after refinement; without it the hollow stays dry land.
+    #[test]
+    fn a_map_can_bring_its_own_lakes() {
+        // A dome with a flat-floored hollow, 128 pixels of 50 km: lake 800 km wide.
+        let mut png = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png, 128, 128);
+            enc.set_color(png::ColorType::Grayscale);
+            enc.set_depth(png::BitDepth::Sixteen);
+            let grey = |i: usize| {
+                let (x, y) = ((i % 128) as f64 - 63.5, (i / 128) as f64 - 63.5);
+                let r = x.hypot(y);
+                if r > 50.0 { 0 } else if r < 8.0 { 25_000 } else { (30_000.0 + 400.0 * (50.0 - r) + 90.0 * (x * 0.9).sin() * (y * 1.1).cos()) as u16 }
+            };
+            let data: Vec<u8> = (0..128 * 128).flat_map(|i| grey(i).to_be_bytes()).collect();
+            enc.write_header().unwrap().write_image_data(&data).unwrap();
+        }
+        let centre = rg_tectonics::mask::dir_of(5.0, 20.0);
+        for (res, canon) in [(96, 0), (96, 48)] {
+            for flat_lakes in [true, false] {
+                let place = Placement::Patch { center_deg: [5.0, 20.0], km_per_px: 50.0, rotation_deg: 0.0, projection: Projection::Azimuthal };
+                let e = Elevation { max_m: 3000.0, freedom: 0.0, flat_lakes, ..Default::default() };
+                let m = layer_from_bytes(png.clone(), "png", place, DecodeOpts::default(), MaskAdjust { threshold: 0.2, invert: false }, Some(e), None).unwrap();
+                let found = m.lakes.as_ref().map_or(0, |l| l.levels[0].0.iter().filter(|&&v| v > 0.5).count());
+                assert_eq!(found > 150, flat_lakes, "{found} lake pixels");
+                let mut params = crate::WorldParams::default();
+                (params.tectonics.res, params.erosion.canonical_res) = (res, canon);
+                let c = &mut params.tectonics.conditioning;
+                (c.strict, c.outside_procedural, c.islands) = (true, false, false);
+                c.masks = vec![Arc::new(m)];
+                let world = crate::generate(&params);
+                if flat_lakes {
+                    let depth = world.hydrology.as_ref().unwrap().lake_depth_m.sample(centre);
+                    assert!(depth > 2.0, "res {res}/{canon}: {depth} m of water");
+                    assert!(crate::layers::shown_lakes(&world).unwrap().sample(centre) > 2.0, "res {res}/{canon}: the lake is hidden");
+                } else {
+                    assert!(world.tectonics.map_lake.is_none());
+                }
+            }
         }
     }
 

@@ -137,6 +137,8 @@ pub struct TectonicSnapshot {
     /// Lowest imported land within each cell, m (NaN off the import): its rivers and lakes follow
     /// this. Same lifetime.
     pub valley_m: Option<CubeField<f32>>,
+    /// 1 where the import has a lake of its own. Same lifetime.
+    pub map_lake: Option<CubeField<u8>>,
 }
 
 /// Area-weighted fraction of a height field above 0 (cube-sphere cells near face corners are
@@ -213,6 +215,7 @@ pub fn generate_with_model(p: &TectonicsParams) -> (TectonicSnapshot, plates::Pl
         guided: imported.as_ref().map(|_| CubeField::new(p.res)),
         guided_tolerance: imported.as_ref().map(|_| CubeField::new(p.res)),
         valley_m: imported.as_ref().map(|_| CubeField::new(p.res)),
+        map_lake: imported.as_ref().filter(|im| im.lake.contains(&true)).map(|_| CubeField::new(p.res)),
     };
     for (s, &node) in grid.sample_node.iter().enumerate() {
         let a = node as usize;
@@ -243,6 +246,9 @@ pub fn generate_with_model(p: &TectonicsParams) -> (TectonicSnapshot, plates::Pl
         }
         if let (Some(f), Some(im)) = (snap.valley_m.as_mut(), imported.as_ref()) {
             f.data[s] = im.valley[a];
+        }
+        if let (Some(f), Some(im)) = (snap.map_lake.as_mut(), imported.as_ref()) {
+            f.data[s] = im.lake[a] as u8;
         }
     }
     (snap, pm, stats)
@@ -532,6 +538,7 @@ mod tests {
             step: 1,
             elevation: Some(e),
             heights: None,
+            lakes: None,
         };
         m.build_heights();
         let mut p = TectonicsParams { res: 64, ..Default::default() };

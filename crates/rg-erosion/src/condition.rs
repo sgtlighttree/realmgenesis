@@ -18,6 +18,7 @@
 //!
 //! The angles are keyed to the position on the globe, not to the node index, so every
 //! resolution bends the same rivers the same way (Normal and Ultra must agree, s04).
+use rg_geo::CubeField;
 use crate::jitter::roughness_at;
 use crate::solver::priority_flood_fill_eps;
 use rg_tectonics::grid::Grid;
@@ -82,6 +83,21 @@ pub fn valley_bed(grid: &Grid, h: &[f64], valley: Option<&[f64]>, ocean: &[bool]
         }
     }
     fill_shallow_pits(grid, &bed, ocean, pin, PIT_M)
+}
+
+/// How deep a map's own lakes are taken to be, m: the map shows only their surface. Drawn at
+/// depths over 2 m, so the shore lies halfway between a lake cell and a dry one.
+const MAP_LAKE_DEPTH_M: f64 = 4.0;
+
+/// Fill the lakes the map itself has (`lake`), each level with its own surface.
+pub fn add_map_lakes(grid: &Grid, lake: Option<&CubeField<u8>>, valley: Option<&[f64]>, ocean: &[bool], h: &mut [f64], depth: &mut [f64]) {
+    let Some(lake) = lake else { return };
+    for i in (0..grid.n).filter(|&i| !ocean[i] && lake.data[grid.node_sample[i] as usize] > 0) {
+        // The cell's average includes some shore; its lowest ground is the water.
+        let water = valley.map_or(h[i], |v| h[i].min(v[i]));
+        depth[i] = depth[i].max(MAP_LAKE_DEPTH_M);
+        h[i] = (water - depth[i]).max(1.0);
+    }
 }
 
 /// The heightmap's weight where the drawing is smooth inside a cell, 0 where it has valleys.

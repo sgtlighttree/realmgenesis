@@ -7,6 +7,7 @@
 //! `MAX_M`, default 3000 m) placed by `PLACE=<lat>,<lon>,<km per pixel>` of its centre.
 //! - `COAST=1`: use only its coastline, so ranges, rivers and lakes are the generator's own.
 //! - `FREEDOM=<0..1>`: with heights, how far erosion may reshape them (0 = exact).
+//! - `LAKES=1`: with heights, flat areas ringed by higher ground are lakes.
 //! - `ACTIVE=<lat>,<lon>,<lat>,<lon>[;...]`: brush strokes that mark coasts as active.
 //! - `ALONE=1`: no other continents.
 //!
@@ -31,6 +32,7 @@ fn main() {
     (p.tectonics.res, p.tectonics.seed) = (a[1].parse().unwrap(), a[2].parse().unwrap());
     let heights = mask::Elevation {
         max_m: env("MAX_M").map_or(3000.0, |v| v.parse().unwrap()),
+        flat_lakes: env("LAKES").is_some(),
         freedom: env("FREEDOM").map_or(0.0, |v| v.parse().unwrap()),
         ..Default::default()
     };

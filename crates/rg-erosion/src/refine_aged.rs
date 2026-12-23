@@ -86,6 +86,8 @@ pub struct Import<'a> {
     pub course_m: Option<&'a CubeField<f32>>,
     /// Lowest imported ground within each cell (`condition::valley_bed`).
     pub valley_m: Option<&'a CubeField<f32>>,
+    /// 1 where the map has a lake of its own.
+    pub map_lake: Option<&'a CubeField<u8>>,
     /// How much the import decides each sample, 0..1.
     pub weight: &'a CubeField<f32>,
 }
@@ -373,7 +375,8 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     }
     net.build_stack();
     net.accumulate(&wet, &sink);
-    let depth: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else { (level[i] - bed[i].max(h[i])).max(0.0) }).collect();
+    let mut depth: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else { (level[i] - bed[i].max(h[i])).max(0.0) }).collect();
+    crate::condition::add_map_lakes(&grid, import.and_then(|m| m.map_lake), valley.as_deref(), &ocean, &mut h, &mut depth);
     Some(Refined::new(&grid, &h, &depth, &ocean, &net, p))
 }
 
