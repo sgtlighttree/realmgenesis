@@ -383,13 +383,13 @@ fn detail_picker(ui: &mut egui::Ui, res: &mut u32, radius_m: f64) {
 }
 
 /// Rough generation time on Matt's M1 Air. The app took 3.0 s at 320 and 40.5 s at 1024 there with
-/// the old land (background thread at utility QoS, s02, n=1 each); land with ages takes 2.2 and 1.5
-/// times as long in the cloud container (s10), so this expects 6.6 s and 61 s. Not yet measured on
+/// the old land (background thread at utility QoS, s02, n=1 each); land with ages takes 2.2 and 1.7
+/// times as long in the cloud container (s10), so this expects 6.6 s and 70 s. Not yet measured on
 /// the Mac. The web build is single-threaded, so it's several times slower.
 fn estimate_generate_s(res: u32) -> f64 {
     let r = (res as f64 / 320.0).powf(2.3);
     let eroded = res >= rg_pipeline::WorldParams::default().erosion.canonical_res;
-    let native = if eroded { 2.6 + 4.0 * r } else { 3.0 * r };
+    let native = if eroded { 1.9 + 4.7 * r } else { 3.0 * r };
     if cfg!(target_arch = "wasm32") { native * 3.0 } else { native }
 }
 

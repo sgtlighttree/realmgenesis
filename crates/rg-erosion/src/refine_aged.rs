@@ -54,7 +54,7 @@ const RANGE_M: f64 = 1900.0;
 /// The same everywhere else: rock varies without a direction.
 const PATCH_K: f64 = 0.2;
 /// Rounds of "route rivers, then compute heights". Normal's valleys are the first guess.
-const ROUNDS: u32 = 4;
+const ROUNDS: u32 = 3;
 /// Steps higher than this over 11 km let the lower river capture the ground above, m.
 const CAPTURE_M: f64 = 450.0;
 
@@ -178,12 +178,15 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     // Ground in a province: Normal's, plus the ranges its cells are too coarse for.
     // Sediment lies level between them, so they rise out of flats.
     let octaves = (RANGES_APART_M / (2.0 * cell_m)).log2().floor().clamp(1.0, 6.0) as u32 + 1;
-    let floor_m = |i: usize| {
+    let ranges_m = |i: usize| {
         // Crests 0.7-1 over most of a range, 0.2-0.5 between them.
         let crest = ridged(grid.dir[i], salt(p.seed, 76), radius_m / RANGES_APART_M, octaves, 0.7);
         let fold = crest - 0.45 + 0.25 * bands[i] as f64;
-        normal[i] as f64 + RANGE_M * (fold.max(0.12 * fold) - 0.08)
+        RANGE_M * (fold.max(0.12 * fold) - 0.08)
     };
+    let floor_m = |i: usize| normal[i] as f64 + ranges_m(i);
+    // Rivers that came only lately have hardly touched the ranges yet.
+    let old_ranges: Vec<f32> = par_map(n, |i| if ocean[i] || closed[i] || late[i] <= 4.0e6 || sea_m[i].is_finite() { 0.0 } else { (smoothstep(4.0e6, 30.0e6, late[i] as f64) * ranges_m(i)) as f32 });
     let mut h: Vec<f64> = par_map(n, |i| if ocean[i] { normal[i] as f64 } else if closed[i] { floor_m(i).max(1.0) } else if sea_m[i].is_finite() { sea_m[i] as f64 } else { normal[i] as f64 });
     wear_rims(&grid, &mut h, &closed, &ocean, a.rim_slope * radius_m);
     if let Some(g) = &given {
@@ -269,7 +272,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     let sigma = 1.5 * std::f64::consts::FRAC_PI_2 * radius_m / c.res as f64;
     let (shift, share) = (smooth_on_sphere(&grid, &off, sigma, radius_m), smooth_on_sphere(&grid, &land, sigma, radius_m));
     for i in (0..n).filter(|&i| !fixed[i]) {
-        mean[i] = crust_holds(mean[i] - shift[i] / share[i].max(0.3)).max(1.0);
+        mean[i] = crust_holds(mean[i] - shift[i] / share[i].max(0.3) + old_ranges[i] as f64).max(1.0);
     }
     drop((shift, share, off, land, normal, uneven));
     landslides(&grid, &mut mean, &held, radius_m, STEEPEST_M);
