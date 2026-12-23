@@ -53,10 +53,30 @@ const RANGES_APART_M: f64 = 90_000.0;
 const RANGE_M: f64 = 1900.0;
 /// The same everywhere else: rock varies without a direction.
 const PATCH_K: f64 = 0.2;
+/// See [`bury`].
+const BURY_WITHIN_M: f64 = 22_000.0;
+const BURY_M: f64 = 30.0;
 /// Rounds of "route rivers, then compute heights". Normal's valleys are the first guess.
 const ROUNDS: u32 = 3;
 /// Steps higher than this over 11 km let the lower river capture the ground above, m.
 const CAPTURE_M: f64 = 450.0;
+
+/// Sediment and soil creep level small bumps and dips and leave real hills alone: Earth's lowlands
+/// are flat with a few hills, not evenly bumpy. A height `d` above (or below) the land within
+/// [`BURY_WITHIN_M`] shrinks to `d²/(d + BURY_M)`: 30 m becomes 15, 300 m becomes 273. Without
+/// it our lowlands were 30-40% rougher than Earth's over 11 km. `keep` cells stay as they are.
+fn bury(grid: &Grid, h: &mut [f64], keep: &[bool], radius_m: f64) {
+    let land: Vec<f64> = keep.iter().map(|&k| !k as u8 as f64).collect();
+    let high: Vec<f64> = h.iter().zip(&land).map(|(h, l)| h * l).collect();
+    let (high, share) = (smooth_on_sphere(grid, &high, BURY_WITHIN_M, radius_m), smooth_on_sphere(grid, &land, BURY_WITHIN_M, radius_m));
+    for i in (0..grid.n).filter(|&i| !keep[i]) {
+        let around = high[i] / share[i].max(1e-6);
+        let d = h[i] - around;
+        // Sediment gathers in low country; high ranges shed it.
+        let depth = BURY_M * (1.0 - smoothstep(800.0, 2500.0, around));
+        h[i] = (around + d * d.abs() / (d.abs() + depth).max(1e-6)).max(1.0);
+    }
+}
 
 /// `fine_t`: tectonic heights at the output resolution (they decide the coast). `runoff` is
 /// relative (1 = the land mean); `lakes` = (runoff, open-water evaporation − rain), mm/yr.
@@ -275,6 +295,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         mean[i] = crust_holds(mean[i] - shift[i] / share[i].max(0.3) + old_ranges[i] as f64).max(1.0);
     }
     drop((shift, share, off, land, normal, uneven));
+    bury(&grid, &mut mean, &fixed, radius_m);
     landslides(&grid, &mut mean, &held, radius_m, STEEPEST_M);
     // Rivers still run downhill: heights are averages, so valleys can take the difference.
     if let Some(g) = &given {
@@ -320,4 +341,24 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     net.accumulate(&wet, &sink);
     let depth: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else { level[i] - bed[i] }).collect();
     Some(Refined::new(&grid, &h, &depth, &ocean, &net, p))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Small bumps shrink, a mountain and the kept cells stay.
+    #[test]
+    fn sediment_buries_bumps_not_hills() {
+        let (g, radius) = (Grid::new(128), 6.371e6);
+        let keep: Vec<bool> = (0..g.n).map(|i| g.dir[i].z > 0.5).collect();
+        let peak = g.nearest_node(DVec3::X);
+        let start: Vec<f64> = (0..g.n).map(|i| if i == peak { 3000.0 } else { 200.0 + 10.0 * (i % 3) as f64 }).collect();
+        let mut h = start.clone();
+        bury(&g, &mut h, &keep, radius);
+        let spread = |h: &[f64]| (0..g.n).filter(|&i| g.dir[i].x < 0.0 && !keep[i]).map(|i| (h[i] - 210.0).abs()).sum::<f64>();
+        assert!(spread(&h) < 0.5 * spread(&start), "bumps: {:.0} -> {:.0}", spread(&start), spread(&h));
+        assert!(h[peak] > 2900.0, "peak {:.0}", h[peak]);
+        assert!((0..g.n).all(|i| !keep[i] || h[i] == start[i]), "kept cells moved");
+    }
 }

@@ -11,7 +11,7 @@ mod land_scores;
 use glam::DVec3;
 use land_scores::{audit_scores, earth_cells, high_plateaus, read_earth, relief, Surface};
 use rg_tectonics::grid::Grid;
-use std::io::Write;
+use rg_tectonics::util::par_map;
 
 fn row(name: &str, g: &Grid, s: &Surface, lakes: f64, closed: f64, note: &str) -> [f64; 11] {
     let land: Vec<usize> = (0..g.n).filter(|&i| s.h[i] > 0.0 && !s.skip[i]).collect();
@@ -69,20 +69,19 @@ fn main() {
         (ages.k, ages.plain_slope, ages.background_mm_yr) = (env("K").unwrap_or(ages.k), env("PLAIN").unwrap_or(ages.plain_slope), env("BACK").unwrap_or(ages.background_mm_yr));
         let w = rg_pipeline::generate(&p);
         let s = rg_pipeline::terrain_sampler(&w);
-        let h: Vec<f64> = g.dir.iter().map(|&d| s.macro_height(d)).collect();
+        // Averages over each cell, as for Earth: single points of a finer preset show relief that
+        // the averages don't have, so plateaus and plains came out too rare.
+        let map: Vec<f32> = par_map(1800 * 3600, |p| {
+            let (lat, lon) = ((90.0 - ((p / 3600) as f64 + 0.5) * 0.1).to_radians(), (((p % 3600) as f64 + 0.5) * 0.1 - 180.0).to_radians());
+            s.macro_height(DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin())) as f32
+        });
+        let h = earth_cells(&g, &map, true).h;
         let hy = w.hydrology.as_ref().unwrap();
         let time = format!("{:.1} s of erosion, {} river reaches", w.timings.erosion_ms / 1000.0, hy.rivers.len());
         all.push(row(seed, &g, &Surface { h, skip: vec![false; g.n] }, hy.stats.lake_fraction * 100.0, hy.stats.endorheic_fraction * 100.0, &time));
         if let Some(dir) = a.get(2) {
-            let mut out = std::io::BufWriter::new(std::fs::File::create(format!("{dir}/{seed}-{res}.f32")).unwrap());
-            for y in 0..1800 {
-                let lat = (90.0 - (y as f64 + 0.5) * 0.1).to_radians();
-                for x in 0..3600 {
-                    let lon = ((x as f64 + 0.5) * 0.1 - 180.0).to_radians();
-                    let h = s.macro_height(DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin())) as f32;
-                    out.write_all(&h.to_le_bytes()).unwrap();
-                }
-            }
+            let bytes: Vec<u8> = map.iter().flat_map(|h| h.to_le_bytes()).collect();
+            std::fs::write(format!("{dir}/{seed}-{res}.f32"), bytes).unwrap();
         }
     }
     print_row("average", &std::array::from_fn(|c| all.iter().map(|v| v[c]).sum::<f64>() / all.len() as f64), "");

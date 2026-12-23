@@ -118,7 +118,7 @@ impl Default for AgeParams {
         Self {
             // Fitted to Earth's land with `background_mm_yr` on seeds 1-6: mean height 665 m
             // (Earth 654), median 341 (381). Seeds 13-18, never used for fitting: 706 and 374.
-            k: 3.7e-6,
+            k: 3.9e-6,
             m: 0.45,
             quiet_myr: 0.0,
             belt_width: 1.0,
@@ -135,9 +135,9 @@ impl Default for AgeParams {
             stream_head_km2: 1.0,
             iterations: 20,
             plain_slope: 8.0e-4,
-            closed_above_m: 2000.0,
+            closed_above_m: 1670.0,
             closed_lake_share: 0.1,
-            table_m: 1600.0,
+            table_m: 1920.0,
             table_oldest_myr: 40.0,
             closed_soft_m: 4000.0,
             closed_relief: 1.8,
@@ -938,10 +938,10 @@ pub(crate) fn wear_rims(grid: &Grid, h: &mut [f64], closed: &[bool], ocean: &[bo
     }
 }
 
-pub(crate) const STEEPEST_M: f64 = 1700.0;
+pub(crate) const STEEPEST_M: f64 = 1300.0;
 
-/// Landslides: no cell stands more than about 1.7 km above one 11 km away (the most on Earth's
-/// 11 km averages is 1.85 km; less than one step in 10,000 passes 1.5 km). Without this, sheer
+/// Landslides: no cell stands more than about 1.3 km above one 11 km away (on Earth's 11 km
+/// averages the most is 1.85 km, but only one step in 100,000 passes 1.5 km). Without this, sheer
 /// walls of 3-4 km ran along divides between a high plateau's rivers and the sea's. Cells in
 /// `keep` stay as they are. `most_m`: the limit over 11 km ([`STEEPEST_M`]).
 pub(crate) fn landslides(grid: &Grid, h: &mut [f64], keep: &[bool], radius_m: f64, most_m: f64) {
@@ -1446,7 +1446,7 @@ mod tests {
                 steepest = steepest.max((h[i] - h[j as usize]) / (far / 11_000.0).powf(0.6));
             }
         }
-        assert!((1600.0..1701.0).contains(&steepest), "steepest {steepest:.0} m over 11 km");
+        assert!((STEEPEST_M - 100.0..STEEPEST_M + 1.0).contains(&steepest), "steepest {steepest:.0} m over 11 km");
     }
 
     /// Worlds with drawn coasts start from old land as low as ordinary worlds do.
