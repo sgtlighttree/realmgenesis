@@ -168,8 +168,8 @@ fn stats(b: &Bake, planet: &[f32]) -> serde_json::Value {
         }
     }
     relief.sort_by(f64::total_cmp);
-    // River steps by direction, 0 = north, clockwise: a grid-bound network would show it in
-    // the turns between steps two cells apart, so count dead straight runs instead.
+    // Rivers bound to the grid run dead straight: the share of river cells with twelve equal
+    // steps ahead of them.
     let next = |i: usize| b.receiver[i] as usize;
     let (mut straight, mut all) = (0usize, 0usize);
     for &i in land.iter().filter(|&&i| b.drainage_km2[i] > 20.0) {
@@ -179,6 +179,34 @@ fn stats(b: &Bake, planet: &[f32]) -> serde_json::Value {
         all += 1;
         straight += (run == 12) as usize;
     }
+    // Hack's law: river length grows as area^0.55-0.6 on Earth. Longest way down to each cell,
+    // for basins of 10-1000 km² that lie wholly inside the window.
+    let mut donors = vec![0u32; n * n];
+    (0..n * n).filter(|&i| next(i) != i).for_each(|i| donors[next(i)] += 1);
+    let mut whole = vec![true; n * n];
+    b.crossings.iter().filter(|c| c.to.is_none()).for_each(|c| whole[c.at] = false);
+    let mut ready: Vec<usize> = (0..n * n).filter(|&i| donors[i] == 0).collect();
+    let mut length = vec![0.0f64; n * n];
+    let mut points: Vec<(f64, f64)> = Vec::new();
+    while let Some(i) = ready.pop() {
+        let r = next(i);
+        if (10.0..1000.0).contains(&b.drainage_km2[i]) && whole[i] && planet[i] > 0.0 {
+            points.push(((b.drainage_km2[i] as f64).ln(), length[i].max(cell).ln()));
+        }
+        if r != i {
+            let step = if r.abs_diff(i) == 1 || r.abs_diff(i) == n { cell } else { cell * std::f64::consts::SQRT_2 };
+            length[r] = length[r].max(length[i] + step);
+            whole[r] &= whole[i];
+            donors[r] -= 1;
+            if donors[r] == 0 {
+                ready.push(r);
+            }
+        }
+    }
+    let m = points.len().max(1) as f64;
+    let (ax, ay) = points.iter().fold((0.0, 0.0), |s, p| (s.0 + p.0 / m, s.1 + p.1 / m));
+    let (xx, xy) = points.iter().fold((0.0, 0.0), |s, p| (s.0 + (p.0 - ax).powi(2), s.1 + (p.0 - ax) * (p.1 - ay)));
+
     let mut scales: Vec<f32> = land.iter().map(|&i| b.scale[i]).collect();
     scales.sort_by(f32::total_cmp);
     let scale = |q: f64| scales.get(((scales.len() as f64 - 1.0) * q).max(0.0) as usize);
@@ -186,8 +214,9 @@ fn stats(b: &Bake, planet: &[f32]) -> serde_json::Value {
         "land_share": land.len() as f64 / (n * n) as f64,
         "mean_m": mean(&|i| b.height_m[i] as f64), "planet_mean_m": mean(&|i| planet[i] as f64),
         "max_m": b.height_m.iter().fold(f32::MIN, |a, &v| a.max(v)),
-        "slope_deg": { "p50": share(0.5), "p90": share(0.9), "p99": share(0.99) },
+        "slope_deg": { "p50": share(0.5), "p90": share(0.9), "p99": share(0.99), "max": share(1.0) },
         "relief_10km_m": { "p50": relief.get(relief.len() / 2), "p90": relief.get(relief.len() * 9 / 10) },
+        "hack_exponent": xy / xx,
         "straight_river_share": straight as f64 / all.max(1) as f64,
         "uplift_scale": { "p10": scale(0.1), "p50": scale(0.5), "p90": scale(0.9) },
         "corrected_rms_m": b.corrected_m,

@@ -3,6 +3,7 @@
 
 use crate::planet::{roughness, Crossing, Planet};
 use crate::window::Window;
+use glam::DVec3;
 use rg_erosion::transient::{bends, crust_holds, landslides, plain_fall, uneven_ground, Walk, STEEPEST_M};
 use rg_erosion::Network;
 use rg_noise::salt;
@@ -120,10 +121,17 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         .collect();
 
     // --- Rock and uplift ---
-    let band: Vec<f32> = par_map(n, |i| if sea[i] { 0.0 } else { planet.band(grid.dir[i]) as f32 });
-    let k: Vec<f64> = par_map(n, |i| planet.erodibility(grid.dir[i], band[i] as f64, 2.0 * cell));
-    let start_m: Vec<f32> = par_map(n, |i| planet.start_m(grid.dir[i]) as f32);
-    let late: Vec<f32> = par_map(n, |i| planet.late_yr(grid.dir[i]) as f32);
+    // The history's cells are 31 km wide and read linearly, so a change of rock from one to the
+    // next showed as a straight line on the map. Looking a few km to the side bends it.
+    let under: Vec<DVec3> = par_map(n, |i| {
+        let d = grid.dir[i];
+        let aside = |k: u32| ASIDE_M / radius * roughness(d, radius, 60_000.0, 2_000.0, salt(seed, 82).wrapping_add(100 * k));
+        (d + DVec3::new(aside(0), aside(1), aside(2))).normalize()
+    });
+    let band: Vec<f32> = par_map(n, |i| if sea[i] { 0.0 } else { planet.band(under[i]) as f32 });
+    let k: Vec<f64> = par_map(n, |i| planet.erodibility(under[i], band[i] as f64, 2.0 * cell));
+    let start_m: Vec<f32> = par_map(n, |i| planet.start_m(under[i]) as f32);
+    let late: Vec<f32> = par_map(n, |i| planet.late_yr(under[i]) as f32);
     let uneven: Vec<f32> = par_map(n, |i| uneven_ground(grid.dir[i], radius, cell, seed) as f32);
     // Above the stream heads nothing cuts deeper than the smallest stream would.
     let head = ages.stream_head_km2 * 1.0e6;
@@ -131,6 +139,9 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
     // --- Rounds ---
     // How hard flat ground is to cross, 1/8 to 8: rivers wind through the easy parts.
     let rough: Vec<f32> = par_map(n, |i| 8f64.powf(2.0 * roughness(grid.dir[i], radius, 12_000.0, 2.0 * cell, salt(seed, 79))) as f32);
+    // Small unevenness, −1..1. On an even slope water would run in parallel threads that never
+    // meet, and the slope would stay a smooth plane; real slopes gather it into valleys.
+    let uneven_slope: Vec<f32> = par_map(n, |i| roughness(grid.dir[i], radius, GATHER_M, 2.0 * cell, salt(seed, 81)) as f32);
     let guided = guide(planet, w, &near, &surface);
     let mut h: Vec<f64> = (0..n).map(|i| if given[i] { stands[i] } else { guided[i].max(0.5) }).collect();
     drop(guided);
@@ -150,7 +161,18 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         if !on_round(round + 1, p.rounds) {
             return None;
         }
-        let mut ground: Vec<f64> = (0..n).map(|i| if given[i] { stands[i] } else { h[i] + uneven[i] as f64 }).collect();
+        // From the second round on: as high as the slope falls over a share of GATHER_M, and
+        // less every round, so that the rivers settle.
+        let steps = if round > 0 { GATHER * GATHER_M / cell * (1.0 - round as f64 / p.rounds as f64) } else { 0.0 };
+        let mut ground: Vec<f64> = (0..n)
+            .map(|i| {
+                if given[i] {
+                    return stands[i];
+                }
+                let fall = (h[i] - h[net.receiver[i] as usize].max(0.0)).max(0.0);
+                h[i] + uneven[i] as f64 + steps * fall * uneven_slope[i] as f64
+            })
+            .collect();
         flood(&grid, &mut ground, &sink, &stands, &rough);
         net.route(&grid, &ground, &sea);
         for i in (0..n).filter(|&i| sink[i]) {
@@ -182,7 +204,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
             }
         };
         let uplift = |i: usize, out: &mut [f64]| {
-            planet.uplift(grid.dir[i], band[i] as f64, surface[i], out);
+            planet.uplift(under[i], band[i] as f64, surface[i], out);
             out.iter_mut().for_each(|u| *u *= scale[i]);
         };
         let start: Vec<f64> = (0..n).map(|i| start_m[i] as f64 * scale[i]).collect();
@@ -315,6 +337,14 @@ fn flood(grid: &Grid, h: &mut [f64], sink: &[bool], stands: &[f64], rough: &[f32
     }
 }
 
+/// Longest wave of the unevenness that gathers water into valleys, m, and its height as a share
+/// of the slope's own fall over that length.
+const GATHER_M: f64 = 8_000.0;
+const GATHER: f64 = 0.3;
+
+/// How far aside rock and uplift are read, m, at most.
+const ASIDE_M: f64 = 25_000.0;
+
 /// Every cell stands at least this much above the next one downstream, m.
 const LEAST_FALL_M: f64 = 0.02;
 
@@ -374,7 +404,7 @@ fn guide(planet: &Planet, w: &Window, near: &[usize], surface: &[f64]) -> Vec<f6
         let (x, y) = (i % n, i / n);
         let (l, r_, t, b) = (x.saturating_sub(1), (x + 1).min(n - 1), y.saturating_sub(1), (y + 1).min(n - 1));
         let slope = (surface[y * n + r_] - surface[y * n + l]).hypot(surface[b * n + x] - surface[t * n + x]) / 2.0;
-        surface[i] + (10.0 + 0.3 * slope * reach) * roughness(w.dir(x as f64, y as f64), r, 2.0 * planet.cell_m(), 2.0 * cell, salt(seed, 80))
+        surface[i] + (10.0 + 0.6 * slope * reach) * roughness(w.dir(x as f64, y as f64), r, 2.0 * planet.cell_m(), 2.0 * cell, salt(seed, 80))
     });
     for &a in near {
         let Some(b) = planet.receiver(a) else { continue };
