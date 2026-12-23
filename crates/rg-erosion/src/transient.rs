@@ -219,8 +219,9 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
         }
     }
     let rad = |m: f64| (m / r) as f32;
-    let near_cc = grid.nearest_source(&cc, rad(1_900_000.0));
-    let near_sub = grid.nearest_source(&sub, rad(1_300_000.0));
+    let wider = p.belt_width.max(1.0);
+    let near_cc = grid.nearest_source(&cc, rad(1_900_000.0 * wider));
+    let near_sub = grid.nearest_source(&sub, rad(1_300_000.0 * wider));
     let near_rift = grid.nearest_source(&rift, rad(600_000.0));
     let spread = |near: &rg_tectonics::grid::Nearest| -> Vec<f64> {
         let v: Vec<f64> = (0..n).map(|a| if near.src[a] == u32::MAX { 0.0 } else { strength[near.src[a] as usize] }).collect();
@@ -327,8 +328,8 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
         // Ridges inside the belts, stretched along strike as in relief.rs.
         let young_w = ((positive - 500.0) / 2200.0).clamp(0.0, 1.0);
         let old_w = (0.5 * o.old * mscale).min(0.7);
-        // The old belts' own noise climbs from 0 to 1 over some 600 km.
-        o.grain = [young_w as f32, (from_border * bw) as f32, (o.old * (1.0 - young_w)) as f32, grid.lookup(&belts, a) * 600_000.0];
+        // The old belts' own noise climbs from 0 to 1 over some 600 km (on Earth's radius).
+        o.grain = [young_w as f32, (from_border * bw) as f32, (o.old * (1.0 - young_w)) as f32, grid.lookup(&belts, a) * (600_000.0 * r / 6.371e6) as f32];
         let folds = |q: DVec3| rough * 2100.0 * (ridged(q, s_rid, 8.0, oct, 0.6) - 0.32);
         if young_w > 0.02 {
             let c = grid.dir[src as usize];
@@ -442,6 +443,14 @@ pub(crate) fn plain_fall(slope: f64, area: f64) -> f64 {
     (slope * (area / 1.0e9).max(0.5).powf(-0.4)).max(1.0e-5)
 }
 
+/// The bed of an inland sea, m: below its water, in the same order as the real `ground`, but
+/// above the ocean's level, because a height above 0 is what makes a cell land. (Stored flat at
+/// the water level, the final lake step found no hollow there and the sea dried up.)
+pub(crate) fn under_water(ground: f64, level: f64) -> f64 {
+    let depth = (level - ground).max(0.0);
+    level - (level - 1.0) * depth / (depth + level)
+}
+
 /// Lower river cells until every cell drains into the next one downstream. `h` holds cell
 /// averages, which can rise along a river even though its bed falls; the bed is lower still,
 /// so this never digs below it. `closed` cells are the end of their rivers.
@@ -521,6 +530,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
     // Sinking ground too dry to overflow keeps an inland sea or salt flat (Caspian, Chad): its
     // water level, else NaN. Decided once, when the rivers have roughly settled.
     let mut inland_sea = vec![f64::NAN; n];
+    let mut sea_bed = vec![f64::NAN; n]; // the ground below that water
     let mut sag = vec![0.0; n];
     let mut late_yr = vec![0.0; n];
     let cell_m = std::f64::consts::FRAC_PI_2 * radius_m / grid.res as f64;
@@ -702,6 +712,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             for i in (0..n).filter(|&i| lakes.closed_lake[i] && !closed[i] && !held[i]) {
                 // Land below the sea stays out of the model: a height above 0 is what makes it land.
                 inland_sea[i] = lakes.level[i].max(5.0);
+                sea_bed[i] = bare[i];
             }
         }
         let Some(past) = past else { continue };
@@ -744,9 +755,17 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             mean_h[i] += (g.height_m[i] - mean_h[i]) * g.weight[i];
         }
     }
-    let keep: Vec<bool> = (0..n).map(|i| closed[i] || held[i]).collect();
+    let is_sea = |i: usize| inland_sea[i].is_finite() && !closed[i] && !held[i];
+    for i in (0..n).filter(|&i| is_sea(i)) {
+        mean_h[i] = under_water(sea_bed[i], inland_sea[i]);
+    }
+    let keep: Vec<bool> = (0..n).map(|i| closed[i] || held[i] || is_sea(i)).collect();
     drain_along(&net.stack, &net.receiver, ocean, &keep, &mut mean_h);
-    let bare_m = (0..n).map(|i| if ocean[i] { 0.0 } else { h[i] - sag[i] }).collect();
+    // A river from low imported land could end up below the sea.
+    for i in (0..n).filter(|&i| !ocean[i] && !held[i]) {
+        mean_h[i] = mean_h[i].max(1.0);
+    }
+    let bare_m = (0..n).map(|i| if ocean[i] { 0.0 } else if is_sea(i) { sea_bed[i] } else { h[i] - sag[i] }).collect();
     Some(Transient { height_m: mean_h, bed_m: h, response_myr: response, area_m2: net.area, plain, change_m, closed, receiver: net.receiver, uplift: total, inland_sea_m: inland_sea, bare_m, late_yr })
 }
 
@@ -780,7 +799,7 @@ const FRAYED_M: f64 = 1500.0;
 const YOUNG_YR: f64 = 80.0e6;
 
 /// Closed patches smaller than this many cells (~140 km across) open up.
-const SMALLEST_PATCH: usize = 20;
+pub(crate) const SMALLEST_PATCH: usize = 20;
 
 impl Provinced {
     fn new(grid: &Grid, ocean: &[bool], hist: &History, dt: &[f64], p: &AgeParams, radius_m: f64, front: &[f32]) -> Self {
@@ -1336,6 +1355,31 @@ mod tests {
         assert!((1..n).all(|i| (mean[i] - z[i] - 100.0).abs() < 0.01));
         let recent = &past.unwrap().eroded[0];
         assert!((1..n).all(|i| (recent[i] - 10_000.0).abs() < 1.0));
+    }
+
+    /// An inland sea still holds water when the final lake step gets a little less inflow than
+    /// the solver did. (With the bed stored flat at the water level it dried up completely.)
+    #[test]
+    fn inland_seas_keep_their_water() {
+        let g = Grid::new(48);
+        let from = |i: usize| g.dir[i].z.clamp(-1.0, 1.0).acos();
+        let ocean: Vec<bool> = (0..g.n).map(|i| from(i) > 1.0).collect();
+        let sea = |i: usize| from(i) < 0.25;
+        let level = 60.0;
+        let area = vec![1.0; g.n];
+        let cells = (0..g.n).filter(|&i| sea(i)).count() as f64;
+        // The land rises from the sea to a ridge at 0.6 and falls to the ocean beyond it.
+        let catchment = (0..g.n).filter(|&i| from(i) < 0.6).count() as f64;
+        // Inflow for four fifths of the sea's cells.
+        let (runoff, evaporation) = (vec![0.8 * cells / catchment; g.n], vec![1.0; g.n]);
+        let covered = |bed: &dyn Fn(f64) -> f64| {
+            let h: Vec<f64> = (0..g.n).map(|i| if ocean[i] { -100.0 } else if sea(i) { bed(-300.0 + 1200.0 * from(i)) } else { level + 400.0 * (from(i) - 0.2).min(1.0 - from(i)) }).collect();
+            let lakes = crate::lakes::compute(&g, &h, &ocean, &runoff, &evaporation, &area);
+            (0..g.n).filter(|&i| sea(i) && lakes.level[i] > h[i]).count() as f64
+        };
+        assert_eq!(covered(&|_| level), 0.0, "the flat bed's fault is gone: is this test still needed?");
+        let share = covered(&|ground| under_water(ground, level)) / cells;
+        assert!((0.6..=1.0).contains(&share), "{:.0}% of the sea has water", share * 100.0);
     }
 
     /// Worlds with drawn coasts start from old land as low as ordinary worlds do.

@@ -16,7 +16,7 @@
 
 use crate::refine::Refined;
 use crate::solver::{lithology, priority_flood_fill_to, ErosionParams, Network};
-use crate::transient::{corners, crust_holds, drain_along, hilltop_yr, plain_fall, uneven_ground, wear_rims, Given, Walk};
+use crate::transient::{corners, crust_holds, drain_along, hilltop_yr, plain_fall, under_water, uneven_ground, wear_rims, Given, Walk};
 use crate::uplift::smooth_on_sphere;
 use glam::DVec3;
 use rg_geo::CubeField;
@@ -52,8 +52,6 @@ const BAND_UPLIFT: f64 = 0.25;
 const RANGE_M: f64 = 700.0;
 /// The same everywhere else: rock varies without a direction.
 const PATCH_K: f64 = 0.2;
-/// Closed provinces smaller than this open up (as small as Normal keeps them).
-const SMALLEST_PROVINCE_M2: f64 = 2.0e10;
 /// Rounds of "route rivers, then compute heights". Normal's valleys are the first guess.
 const ROUNDS: u32 = 3;
 
@@ -158,16 +156,18 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     for (i, c) in closed.iter_mut().enumerate() {
         *c &= grid.neighbors(i).iter().all(|&j| !ocean[j as usize]);
     }
-    crate::transient::patches(&grid, &mut closed, (SMALLEST_PROVINCE_M2 / (cell_m * cell_m)) as usize);
+    // As small as Normal keeps them.
+    let smallest = (crate::transient::SMALLEST_PATCH as f64 * (grid.res as f64 / c.res as f64).powi(2)) as usize;
+    crate::transient::patches(&grid, &mut closed, smallest);
     // Inland seas: the sunk ground below the water level that Normal found nearby.
+    let ground = |i: usize| read(i, &|a| c.bare_m[a] as f64) + uneven[i];
     let sea_m: Vec<f32> = par_map(n, |i| {
         if ocean[i] || held[i] || closed[i] {
             return f32::NAN;
         }
         let (at, w) = around(i);
         let level = (0..4).filter(|&k| w[k] > 0.0).map(|k| c.inland_sea_m[at[k]]).fold(f32::NAN, f32::max);
-        let ground = read(i, &|a| c.bare_m[a] as f64) + uneven[i];
-        if ground < level as f64 { level } else { f32::NAN }
+        if ground(i) < level as f64 { level } else { f32::NAN }
     });
     // Ground in a province: Normal's, plus the ranges its cells are too coarse for.
     // Sediment lies level between them, so they rise out of flats.
@@ -244,7 +244,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         }
     }
     for i in (0..n).filter(|&i| ends[i] || held[i]) {
-        mean[i] = h[i];
+        mean[i] = if sea_m[i].is_finite() { under_water(ground(i), sea_m[i] as f64) } else { h[i] };
     }
 
     // The same world at every preset: what differs from Normal over ~3 of its cells goes.
