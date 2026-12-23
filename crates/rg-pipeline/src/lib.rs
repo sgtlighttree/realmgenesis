@@ -9,6 +9,7 @@ pub mod file;
 pub mod import;
 pub mod layers;
 pub mod legend;
+pub mod regional;
 pub mod river_lines;
 mod palette;
 pub mod svg;

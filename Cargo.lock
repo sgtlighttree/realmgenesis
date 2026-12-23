@@ -2773,6 +2773,7 @@ dependencies = [
  "rg-names",
  "rg-noise",
  "rg-realms",
+ "rg-regional",
  "rg-settle",
  "rg-tectonics",
  "rg-terrain",
@@ -2789,6 +2790,18 @@ dependencies = [
  "rg-climate",
  "rg-geo",
  "rg-tectonics",
+]
+
+[[package]]
+name = "rg-regional"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "rg-erosion",
+ "rg-geo",
+ "rg-noise",
+ "rg-tectonics",
+ "rg-terrain",
 ]
 
 [[package]]

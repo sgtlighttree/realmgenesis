@@ -1,0 +1,15 @@
+[package]
+name = "rg-regional"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rg-geo.workspace = true
+rg-noise.workspace = true
+rg-tectonics = { path = "../rg-tectonics" }
+rg-erosion = { path = "../rg-erosion" }
+# The displayed surface of the planet: what a window must agree with.
+rg-terrain = { path = "../rg-terrain" }
+glam.workspace = true

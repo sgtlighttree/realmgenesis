@@ -229,7 +229,7 @@ pub struct ErosionResult {
 
 /// Per-node erodibility: `K · exp(σ · z)`, with z a smooth noise field of unit variance and
 /// correlation length `lithology_scale_km` (log-normal, as rock strength data are).
-pub(crate) fn lithology(grid: &Grid, radius_m: f64, p: &ErosionParams) -> Vec<f64> {
+pub fn lithology(grid: &Grid, radius_m: f64, p: &ErosionParams) -> Vec<f64> {
     if p.k_variability <= 0.0 {
         return vec![p.k; grid.n];
     }

@@ -1,0 +1,441 @@
+//! The solve: route the window's own rivers, give every cell the exact height at its place on
+//! its river, repeat until the rivers settle (`refine_aged` one level further down).
+
+use crate::planet::{roughness, Crossing, Planet};
+use crate::window::Window;
+use rg_erosion::transient::{bends, crust_holds, landslides, plain_fall, uneven_ground, Walk, STEEPEST_M};
+use rg_erosion::Network;
+use rg_noise::salt;
+use rg_tectonics::grid::Grid;
+use rg_tectonics::util::{par_map, smoothstep};
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BakeParams {
+    /// Rounds of "route rivers, then compute heights".
+    pub rounds: u32,
+    /// Width of the edge band in which the window fades to the planet, in planet cells (but at
+    /// most an eighth of the window).
+    pub band_cells: f64,
+    /// Heights averaged over this many planet cells (Gaussian σ) agree with the planet's.
+    pub agree_cells: f64,
+}
+
+impl Default for BakeParams {
+    fn default() -> Self {
+        Self { rounds: 8, band_cells: 1.0, agree_cells: 1.0 }
+    }
+}
+
+/// A baked window, `n × n` samples per raster, row by row from the north-west corner.
+pub struct Bake {
+    pub window: Window,
+    /// Ground, m above sea level (lake and sea beds included).
+    pub height_m: Vec<f32>,
+    /// Water level of lakes, m; NaN where there is none.
+    pub lake_level_m: Vec<f32>,
+    /// Upstream area, km² (weighted by runoff, as the planet's); 0 at sea.
+    pub drainage_km2: Vec<f32>,
+    /// The sample each one's water flows to (itself at the end of a river).
+    pub receiver: Vec<u32>,
+    /// The committed rivers that enter and leave.
+    pub crossings: Vec<Crossing>,
+    /// Width of the edge band, m.
+    pub band_m: f64,
+    /// Mean height change between rounds, m: shows whether the rivers have settled.
+    pub change_m: Vec<f64>,
+    /// How much the uplift had to be scaled to agree with the planet (1 = not at all).
+    pub scale: Vec<f32>,
+    /// Root mean square of what was left to correct at the end, m (smoothed heights).
+    pub corrected_m: f64,
+}
+
+impl Bake {
+    /// Whether node `i` lies inside the edge band, where the raster is all the window's own.
+    pub fn from_band(&self, i: usize) -> bool {
+        self.window.from_edge(i) as f64 * self.window.cell_m() >= self.band_m
+    }
+}
+
+/// Bake one window. The same planet, window and parameters always give the same bytes.
+/// `on_round(k, of)` returns false to stop (then the result is None).
+pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, u32) -> bool) -> Option<Bake> {
+    let grid = w.grid();
+    let n = grid.n;
+    let ages = &planet.input.erosion.ages;
+    let seed = planet.input.erosion.seed;
+    let radius = w.radius_m;
+    let cell = w.cell_m();
+    let edges = &planet.input.history.edges_yr;
+    let epochs = edges.len() - 1;
+
+    // --- The planet under the window ---
+    let surface: Vec<f64> = par_map(n, |i| planet.surface.macro_height(grid.dir[i]));
+    let sea: Vec<bool> = surface.iter().map(|&h| h <= 0.0).collect();
+    let near = planet.nodes_near(w, 2.0 * planet.cell_m());
+    let Lakes { level, closed } = lakes(planet, w, &near, &surface);
+    let crossings = planet.crossings(w, &near);
+
+    // Rivers that enter bring their water along. Rivers that leave need a mouth; where two
+    // leave through one cell the bigger one decides.
+    let mut wet: Vec<f64> = par_map(n, |i| grid.weight[i] as f64 * 4.0 * std::f64::consts::PI * radius * radius * planet.runoff(grid.dir[i]));
+    let mut leaving: Vec<Crossing> = Vec::new();
+    for c in crossings.iter().filter(|c| !sea[c.at]) {
+        match (c.to, leaving.iter_mut().find(|l| l.at == c.at)) {
+            (None, _) => wet[c.at] += c.drainage_m2,
+            (Some(_), None) => leaving.push(*c),
+            (Some(_), Some(l)) if l.drainage_m2 < c.drainage_m2 => *l = *c,
+            _ => {}
+        }
+    }
+    let mouths = planet.mouths(w, &leaving);
+    let mut mouth_of = vec![u32::MAX; n];
+    for (k, c) in leaving.iter().enumerate() {
+        mouth_of[c.at] = k as u32;
+    }
+    let is_mouth = |i: usize| mouth_of[i] != u32::MAX;
+
+    // Where water leaves the picture, and where heights are given.
+    let mut sink: Vec<bool> = (0..n).map(|i| sea[i] || closed[i] || is_mouth(i)).collect();
+    // Committed rivers can also end on dry land (a closed basin whose lake has dried up).
+    for &a in &near {
+        if !planet.is_sea(a) && planet.receiver(a).is_none() && let Some((x, y)) = w.place(planet.rivers.dir[a]).filter(|&p| w.contains(p)) {
+            sink[y.round() as usize * w.n + x.round() as usize] = true;
+        }
+    }
+    let given: Vec<bool> = (0..n).map(|i| sink[i] || level[i].is_finite()).collect();
+    let stands: Vec<f64> = (0..n)
+        .map(|i| {
+            if sea[i] {
+                0.0
+            } else if is_mouth(i) {
+                mouths[mouth_of[i] as usize].past_m[0]
+            } else if level[i].is_finite() {
+                level[i] as f64
+            } else {
+                surface[i]
+            }
+        })
+        .collect();
+
+    // --- Rock and uplift ---
+    let band: Vec<f32> = par_map(n, |i| if sea[i] { 0.0 } else { planet.band(grid.dir[i]) as f32 });
+    let k: Vec<f64> = par_map(n, |i| planet.erodibility(grid.dir[i], band[i] as f64, 2.0 * cell));
+    let start_m: Vec<f32> = par_map(n, |i| planet.start_m(grid.dir[i]) as f32);
+    let late: Vec<f32> = par_map(n, |i| planet.late_yr(grid.dir[i]) as f32);
+    let uneven: Vec<f32> = par_map(n, |i| uneven_ground(grid.dir[i], radius, cell, seed) as f32);
+    // Above the stream heads nothing cuts deeper than the smallest stream would.
+    let head = ages.stream_head_km2 * 1.0e6;
+
+    // --- Rounds ---
+    // How hard flat ground is to cross, 1/8 to 8: rivers wind through the easy parts.
+    let rough: Vec<f32> = par_map(n, |i| 8f64.powf(2.0 * roughness(grid.dir[i], radius, 12_000.0, 2.0 * cell, salt(seed, 79))) as f32);
+    let guided = guide(planet, w, &near, &surface);
+    let mut h: Vec<f64> = (0..n).map(|i| if given[i] { stands[i] } else { guided[i].max(0.5) }).collect();
+    drop(guided);
+    let mut net = Network::new(n);
+    net.steer = Some(bends(&grid, &given, radius, cell, seed));
+    // How much the uplift is scaled so that the window agrees with the planet.
+    let mut scale = vec![1.0f64; n];
+    let agree = p.agree_cells * planet.cell_m() / cell;
+    let free: Vec<f64> = given.iter().map(|&g| !g as u8 as f64).collect();
+    let free_share = smooth(w.n, &free, agree);
+    let averaged = |v: &dyn Fn(usize) -> f64| -> Vec<f64> {
+        let masked: Vec<f64> = (0..n).map(|i| if given[i] { 0.0 } else { v(i) }).collect();
+        smooth(w.n, &masked, agree).iter().zip(&free_share).map(|(v, s)| v / s.max(1e-3)).collect()
+    };
+    let mut change_m = Vec::new();
+    for round in 0..p.rounds {
+        if !on_round(round + 1, p.rounds) {
+            return None;
+        }
+        let mut ground: Vec<f64> = (0..n).map(|i| if given[i] { stands[i] } else { h[i] + uneven[i] as f64 }).collect();
+        flood(&grid, &mut ground, &sink, &stands, &rough);
+        net.route(&grid, &ground, &sea);
+        for i in (0..n).filter(|&i| sink[i]) {
+            net.receiver[i] = i as u32;
+        }
+        net.build_stack();
+        net.accumulate(&wet, &sea);
+        let length = |i: usize| ((grid.dir[i] - grid.dir[net.receiver[i] as usize]).length() * radius).max(1.0);
+        let mut link: Vec<f64> = par_map(n, |i| if given[i] { 0.0 } else { length(i) / (k[i] * net.area[i].max(head).powf(ages.m)) });
+        // Ground the sea's rivers reached only lately (see `solve_history`). The planet knows this
+        // per 31 km cell; here the delay goes into the rivers, in proportion to their own travel
+        // times, so the front runs up the valleys first instead of being one smooth ramp.
+        let slower = delays(&net, &given, &link, &late, &|i| if is_mouth(i) { mouths[mouth_of[i] as usize].reached_yr } else { late[i] as f64 }, &averaged);
+        let mut foot = vec![0.0f64; n]; // the height at the end of each cell's river
+        for &i in &net.stack {
+            let i = i as usize;
+            if given[i] {
+                foot[i] = stands[i];
+                continue;
+            }
+            link[i] *= slower[i];
+            foot[i] = foot[net.receiver[i] as usize];
+        }
+        let floor = |i: usize, out: &mut Vec<f64>| {
+            if is_mouth(i) {
+                out.extend(&mouths[mouth_of[i] as usize].past_m);
+            } else if !sea[i] {
+                out.resize(epochs + 1, stands[i]);
+            }
+        };
+        let uplift = |i: usize, out: &mut [f64]| {
+            planet.uplift(grid.dir[i], band[i] as f64, surface[i], out);
+            out.iter_mut().for_each(|u| *u *= scale[i]);
+        };
+        let start: Vec<f64> = (0..n).map(|i| start_m[i] as f64 * scale[i]).collect();
+        let nothing = vec![0.0; n]; // a cell this small has no hilltops of its own
+        let (bed, _, _) = Walk { receiver: &net.receiver, base: &given, floor: &floor, link_yr: &link, inside_yr: &nothing, edges_yr: edges, uplift: &uplift, start_m: &start }.heights(false);
+        let before = h.clone();
+        for &i in &net.stack {
+            let i = i as usize;
+            if !given[i] {
+                let r = net.receiver[i] as usize;
+                h[i] = crust_holds(bed[i]).max(h[r].max(0.0) + plain_fall(ages.plain_slope, net.area[i]) * length(i));
+            }
+        }
+        landslides(&grid, &mut h, &given, radius, STEEPEST_M);
+        change_m.push((0..n).map(|i| (h[i] - before[i]).abs()).sum::<f64>() / n as f64);
+        if round + 1 < p.rounds {
+            // Relief above the river's end, wanted against solved.
+            let (solved, wanted) = (averaged(&|i| h[i] - foot[i]), averaged(&|i| surface[i] - foot[i]));
+            for i in 0..n {
+                let ratio = (wanted[i].max(5.0) / solved[i].max(5.0)).powf(0.7).clamp(0.5, 2.0);
+                scale[i] = (scale[i] * ratio).clamp(0.05, 20.0);
+            }
+        }
+    }
+
+    // --- The same planet: what still differs over about a planet cell goes ---
+    let off = averaged(&|i| h[i] - surface[i]);
+    let corrected_m = (off.iter().zip(&free).map(|(o, f)| o * o * f).sum::<f64>() / free.iter().sum::<f64>().max(1.0)).sqrt();
+    for i in (0..n).filter(|&i| !given[i]) {
+        h[i] = (h[i] - off[i]).max(1.0);
+    }
+    // Rivers have to keep falling. `lowest`: the least a cell can have above its river's end.
+    // Where a river cuts down through high ground it leaves a slot: the walls slide, and then
+    // the river carries that away too.
+    let mut lowest = stands.clone();
+    for &i in &net.stack {
+        let i = i as usize;
+        if !given[i] {
+            lowest[i] = lowest[net.receiver[i] as usize] + LEAST_FALL_M;
+        }
+    }
+    for pass in 0..2 {
+        if pass > 0 {
+            landslides(&grid, &mut h, &given, radius, STEEPEST_M);
+        }
+        (0..n).filter(|&i| !given[i]).for_each(|i| h[i] = h[i].max(lowest[i]));
+        for &i in net.stack.iter().rev() {
+            let i = i as usize;
+            let r = net.receiver[i] as usize;
+            if !given[r] {
+                h[r] = h[r].min(h[i] - LEAST_FALL_M).max(lowest[r]);
+            }
+        }
+    }
+    // Edge band, and beds under water: the planet's surface. Land stays land.
+    let band_m = (p.band_cells * planet.cell_m()).min(w.size_m / 8.0);
+    let height_m = (0..n)
+        .map(|i| {
+            if sea[i] || (level[i].is_finite() && !is_mouth(i)) {
+                return surface[i] as f32;
+            }
+            let own = smoothstep(0.0, 1.0, w.from_edge(i) as f64 * cell / band_m);
+            (surface[i] + (h[i] - surface[i]) * own).max(surface[i].min(0.5)) as f32
+        })
+        .collect();
+    Some(Bake {
+        window: *w,
+        height_m,
+        lake_level_m: level,
+        drainage_km2: net.area.iter().map(|a| (a * 1.0e-6) as f32).collect(),
+        receiver: net.receiver,
+        crossings,
+        band_m,
+        change_m,
+        scale: scale.iter().map(|&s| s as f32).collect(),
+        corrected_m,
+    })
+}
+
+/// Per-node values in, their averages over about a planet cell out.
+type Averaged<'a> = dyn Fn(&dyn Fn(usize) -> f64) -> Vec<f64> + 'a;
+
+/// By how much each link's travel time is stretched so that, on average, changes arrive as late
+/// as the planet says. `from_yr`: arrival at a river's end.
+fn delays(net: &Network, given: &[bool], link: &[f64], late: &[f32], from_yr: &dyn Fn(usize) -> f64, averaged: &Averaged) -> Vec<f64> {
+    let n = link.len();
+    if late.iter().all(|&l| l <= 0.0) {
+        return vec![1.0; n];
+    }
+    let (mut own, mut from) = (vec![0.0; n], vec![0.0; n]);
+    for &i in &net.stack {
+        let i = i as usize;
+        if given[i] {
+            from[i] = from_yr(i);
+        } else {
+            let r = net.receiver[i] as usize;
+            own[i] = own[r] + link[i];
+            from[i] = from[r];
+        }
+    }
+    let (usual, wanted) = (averaged(&|i| own[i]), averaged(&|i| (late[i] as f64 - from[i]).max(0.0)));
+    (0..n).map(|i| (wanted[i] / usual[i].max(1.0e4)).clamp(1.0, 50.0)).collect()
+}
+
+/// Fill hollows so that every cell drains to a sink (Priority-Flood, Barnes et al. 2014, as
+/// `rg_erosion::priority_flood_fill`). The fall across filled ground varies with `rough`, so
+/// the way out winds; with the same fall everywhere it ran dead straight along the grid.
+fn flood(grid: &Grid, h: &mut [f64], sink: &[bool], stands: &[f64], rough: &[f32]) {
+    // Whole tenths of a micrometre: a heap needs an exact order.
+    let key = |h: f64| Reverse((h * 1.0e7) as i64);
+    let mut done = sink.to_vec();
+    let mut heap: BinaryHeap<(Reverse<i64>, Reverse<u32>)> = BinaryHeap::new();
+    let mut height = h.to_vec();
+    for i in (0..grid.n).filter(|&i| sink[i] && grid.neighbors(i).iter().any(|&j| !sink[j as usize])) {
+        height[i] = stands[i];
+        heap.push((key(stands[i]), Reverse(i as u32)));
+    }
+    while let Some((_, Reverse(c))) = heap.pop() {
+        for &j in grid.neighbors(c as usize) {
+            let j = j as usize;
+            if !std::mem::replace(&mut done[j], true) {
+                let far = (grid.dir[c as usize] - grid.dir[j]).length();
+                height[j] = height[j].max(height[c as usize] + FLAT_FALL * far * rough[j] as f64);
+                heap.push((key(height[j]), Reverse(j as u32)));
+            }
+        }
+    }
+    for i in (0..grid.n).filter(|&i| !sink[i]) {
+        h[i] = height[i];
+    }
+}
+
+/// Every cell stands at least this much above the next one downstream, m.
+const LEAST_FALL_M: f64 = 0.02;
+
+/// Fall across filled ground, m per radian: about 1 mm per km.
+const FLAT_FALL: f64 = 6_371.0e-3;
+
+struct Lakes {
+    /// Water level, m; NaN = dry.
+    level: Vec<f32>,
+    /// Lakes without an outflow.
+    closed: Vec<bool>,
+}
+
+/// The committed lakes: ground below the water level of the planet cells around it, where
+/// those cells are mostly lake.
+fn lakes(planet: &Planet, w: &Window, near: &[usize], surface: &[f64]) -> Lakes {
+    let n = surface.len();
+    let any = near.iter().any(|&a| !planet.is_sea(a) && planet.lake_depth(a) > 0.0);
+    if !any {
+        return Lakes { level: vec![f32::NAN; n], closed: vec![false; n] };
+    }
+    let found: Vec<(f32, u8)> = par_map(n, |i| {
+        if surface[i] <= 0.0 {
+            return (f32::NAN, 0);
+        }
+        let (at, [x, y]) = rg_erosion::transient::corners(&planet.rivers, w.dir((i % w.n) as f64, (i / w.n) as f64));
+        let share = [(1.0 - x) * (1.0 - y), x * (1.0 - y), (1.0 - x) * y, x * y];
+        let (mut wet, mut level, mut ends) = (0.0, f64::MIN, 0);
+        for (&a, s) in at.iter().zip(share) {
+            let a = a as usize;
+            if !planet.is_sea(a) && planet.lake_depth(a) > 0.0 {
+                wet += s;
+                level = level.max(planet.height(a) + planet.lake_depth(a));
+                ends |= planet.receiver(a).is_none() as u8;
+            }
+        }
+        if wet > 0.5 && surface[i] < level { (level as f32, ends) } else { (f32::NAN, 0) }
+    });
+    Lakes { level: found.iter().map(|f| f.0).collect(), closed: found.iter().map(|f| f.1 != 0).collect() }
+}
+
+/// The first ground to route on: the planet's surface, drawn down to the committed rivers near
+/// them. The lines are bent by noise, because they run along the planet's own grid.
+fn guide(planet: &Planet, w: &Window, near: &[usize], surface: &[f64]) -> Vec<f64> {
+    let cell = w.cell_m();
+    let reach = planet.cell_m() / cell;
+    let (r, seed) = (w.radius_m, planet.input.erosion.seed);
+    let sway = 0.45 * reach;
+    let bend: Vec<(f64, f64)> = par_map(surface.len(), |i| {
+        let d = w.dir((i % w.n) as f64, (i / w.n) as f64);
+        let one = |k: u32| sway * roughness(d, r, 3.0 * planet.cell_m(), 2.0 * cell, salt(seed, 78).wrapping_add(100 * k));
+        (one(0), one(1))
+    });
+    // Hills of its own, in proportion to the planet's slope: something for streams to start in.
+    let n = w.n;
+    let mut out: Vec<f64> = par_map(surface.len(), |i| {
+        let (x, y) = (i % n, i / n);
+        let (l, r_, t, b) = (x.saturating_sub(1), (x + 1).min(n - 1), y.saturating_sub(1), (y + 1).min(n - 1));
+        let slope = (surface[y * n + r_] - surface[y * n + l]).hypot(surface[b * n + x] - surface[t * n + x]) / 2.0;
+        surface[i] + (10.0 + 0.3 * slope * reach) * roughness(w.dir(x as f64, y as f64), r, 2.0 * planet.cell_m(), 2.0 * cell, salt(seed, 80))
+    });
+    for &a in near {
+        let Some(b) = planet.receiver(a) else { continue };
+        if planet.drainage_m2(a) < 3.0 * planet.cell_m().powi(2) {
+            continue;
+        }
+        let (Some(p), Some(q)) = (w.place(planet.rivers.dir[a]), w.place(planet.rivers.dir[b])) else { continue };
+        let (from, to) = (planet.height(a), planet.height(b).max(0.0));
+        let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+        let range = |a: f64, b: f64| {
+            let last = (w.n - 1) as f64;
+            ((a.min(b) - reach - sway).clamp(0.0, last) as usize)..=((a.max(b) + reach + sway).clamp(0.0, last) as usize)
+        };
+        for y in range(p.1, q.1) {
+            for x in range(p.0, q.0) {
+                let i = y * w.n + x;
+                let (px, py) = (x as f64 + bend[i].0 - p.0, y as f64 + bend[i].1 - p.1);
+                let along = ((px * dx + py * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+                let away = (px - along * dx).hypot(py - along * dy) / reach;
+                if away < 1.0 {
+                    let line = from + (to - from) * along;
+                    let pull = (1.0 - away) * (1.0 - away);
+                    let start = out[i];
+                    out[i] = start.min(start + (line - start) * pull);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Gaussian smoothing (three box averages) of an `n × n` raster; `sigma` in cells. Outside the
+/// raster counts as 0: divide by the smoothed mask.
+fn smooth(n: usize, v: &[f64], sigma: f64) -> Vec<f64> {
+    // Three boxes of half-width r have variance r(r + 1).
+    let r = ((sigma * sigma + 0.25).sqrt() - 0.5).round().max(1.0) as usize;
+    let mut now = v.to_vec();
+    for _ in 0..3 {
+        for _axis in 0..2 {
+            // Average along rows and write transposed, so two passes do both directions.
+            let rows: Vec<Vec<f64>> = par_map(n, |y| {
+                let row = &now[y * n..(y + 1) * n];
+                let mut sum: f64 = row[..r.min(n)].iter().sum();
+                (0..n)
+                    .map(|x| {
+                        if x + r < n {
+                            sum += row[x + r];
+                        }
+                        if x > r {
+                            sum -= row[x - r - 1];
+                        }
+                        sum / (2 * r + 1) as f64
+                    })
+                    .collect()
+            });
+            for (y, row) in rows.iter().enumerate() {
+                for (x, v) in row.iter().enumerate() {
+                    now[x * n + y] = *v;
+                }
+            }
+        }
+    }
+    now
+}
