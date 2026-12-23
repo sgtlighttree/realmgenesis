@@ -159,6 +159,12 @@ impl<'a> Ground<'a> {
         height_m > 0.0 && self.lakes.as_ref().is_some_and(|l| l.sample(d) > 2.0)
     }
 
+    /// How far `d` is inside a lake, m: positive exactly where [`Self::is_lake`] says so. For
+    /// tracing outlines, which need a value on both sides.
+    pub(crate) fn lake_margin(&self, d: DVec3) -> f64 {
+        self.lakes.as_ref().map_or(-1.0, |l| (l.sample(d) - 2.0).min(self.height_m(d)) as f64)
+    }
+
     /// The satellite layer's colour. It has no hillshade; the renderer lights it separately.
     pub(crate) fn color(&self, lat: f64, lon: f64, height_m: f32, lake: bool) -> Rgb {
         if lake {

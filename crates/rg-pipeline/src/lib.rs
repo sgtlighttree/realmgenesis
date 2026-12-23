@@ -12,6 +12,7 @@ pub mod legend;
 pub mod river_lines;
 mod palette;
 pub mod svg;
+pub mod vector;
 /// The coast mask types (R3), re-exported for the app.
 pub use rg_tectonics::mask;
 
