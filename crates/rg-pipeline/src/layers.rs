@@ -24,10 +24,12 @@ pub enum Layer {
     TempJanuary,
     TempJuly,
     PrecipAnnual,
+    /// False colours for finding flaws, see [`height_bands`].
+    HeightBands,
 }
 
 impl Layer {
-    pub const ALL: [Layer; 9] = [
+    pub const ALL: [Layer; 10] = [
         Layer::Satellite,
         Layer::Elevation,
         Layer::Plates,
@@ -37,6 +39,7 @@ impl Layer {
         Layer::TempJanuary,
         Layer::TempJuly,
         Layer::PrecipAnnual,
+        Layer::HeightBands,
     ];
 
     pub fn label(self) -> &'static str {
@@ -50,6 +53,7 @@ impl Layer {
             Layer::TempJanuary => "Temperature · January",
             Layer::TempJuly => "Temperature · July",
             Layer::PrecipAnnual => "Precipitation · year",
+            Layer::HeightBands => "Height bands · check",
         }
     }
 }
@@ -110,6 +114,7 @@ impl Equirect {
                     Layer::Elevation => palette::elevation(hf),
                     Layer::Plates => plates_color(world, lat, lon, hf),
                     Layer::Margins => margins_color(world, lat, lon, hf),
+                    Layer::HeightBands => height_bands(&self.heights, w as usize, x, y),
                     _ => {
                         let s = ClimateSample::at_with_noise(world, lat, lon, hf, self.polar[i]);
                         match layer {
@@ -125,7 +130,7 @@ impl Equirect {
                             Layer::TempJanuary => palette::temperature(s.t[0]),
                             Layer::TempJuly => palette::temperature(s.t[6]),
                             Layer::PrecipAnnual => palette::precipitation(s.p.iter().sum()),
-                            Layer::Elevation | Layer::Plates | Layer::Margins => unreachable!(),
+                            Layer::Elevation | Layer::Plates | Layer::Margins | Layer::HeightBands => unreachable!(),
                         }
                     }
                 };
@@ -410,6 +415,28 @@ fn plates_color(world: &World, lat: f64, lon: f64, h: f32) -> Rgb {
 
 /// Margin colours (R3): active coasts (trench + cordillera or arc) and passive ones (wide
 /// shelf, sediment wedge).
+/// Perfectly flat ground, and sea less than 2 m deep, in [`Layer::HeightBands`].
+pub const BANDS_FLAT: Rgb = [255, 0, 255];
+pub const BANDS_SHALLOW: Rgb = [255, 255, 0];
+
+/// Land in colours that repeat every 200 m, so gentle slopes, steps, square patches and pits show
+/// that natural colours hide. Normal scores missed what this view found: shelves 1 m deep all
+/// over, and high ground that was rough everywhere.
+fn height_bands(heights: &[f32], width: usize, x: usize, y: usize) -> Rgb {
+    let h = heights[y * width + x];
+    if h <= 0.0 {
+        let grey = (120.0 + h / 50.0).clamp(10.0, 120.0) as u8;
+        return if h > -2.0 { BANDS_SHALLOW } else { [grey; 3] };
+    }
+    let last = heights.len() / width - 1;
+    let near = [(x + 2, y), (x + width - 2, y), (x, (y + 2).min(last)), (x, y.saturating_sub(2))];
+    if near.iter().all(|&(x, y)| (heights[y * width + x % width] - h).abs() < 0.1) {
+        return BANDS_FLAT;
+    }
+    // Low land darker, so the same colour on a plain and on a plateau can be told apart.
+    palette::mix([0, 0, 0], palette::height_band(h), (0.7 + h / 5000.0).min(1.0))
+}
+
 pub const MARGIN_ACTIVE: Rgb = [222, 84, 52];
 pub const MARGIN_PASSIVE: Rgb = [70, 170, 190];
 

@@ -47,6 +47,20 @@ pub fn elevation(h: f32) -> Rgb {
     ramp(STOPS, h)
 }
 
+/// Hue that runs from red to violet over 200 m of height and then starts again.
+pub fn height_band(h: f32) -> Rgb {
+    const STOPS: &[(f32, Rgb)] = &[
+        (0.0, [255, 25, 25]),
+        (40.0, [255, 255, 25]),
+        (80.0, [25, 255, 25]),
+        (120.0, [25, 255, 255]),
+        (160.0, [25, 25, 255]),
+        (200.0, [230, 25, 255]),
+    ];
+    // 200 itself stays at the end of the scale, for the legend.
+    ramp(STOPS, if h == 200.0 { h } else { h.rem_euclid(200.0) })
+}
+
 /// Temperature, °C: diverging blue–white–red.
 pub fn temperature(t: f32) -> Rgb {
     const STOPS: &[(f32, Rgb)] = &[

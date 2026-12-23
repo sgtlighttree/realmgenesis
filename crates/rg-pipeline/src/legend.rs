@@ -73,6 +73,14 @@ pub fn legend(layer: Layer) -> Legend {
                 ([30, 70, 170], "Divergent boundary (ridge, rift)".to_string()),
             ],
         },
+        Layer::HeightBands => Legend::Ramp {
+            title: "Height, repeating every 200 m",
+            unit: "m",
+            min: 0.0,
+            max: 200.0,
+            ticks: vec![0.0, 50.0, 100.0, 150.0, 200.0],
+            colour_at: palette::height_band,
+        },
         Layer::Plates => {
             Legend::Caption("Plate colours are arbitrary. Boundaries: red convergent, blue divergent, green transform.")
         }

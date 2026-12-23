@@ -752,6 +752,29 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             (h[i], mean_h[i]) = (inland_sea[i], inland_sea[i]);
         }
         change_m.push(change / land_area);
+        // Basins change once their rivers end inland. One whose lake now spills over, or covers too
+        // much of it, drains to the sea after all: a spilling lake cuts its outlet down.
+        if let (Some(runoff), Some(net_evap)) = (runoff, net_evap)
+            && (round + 1 == p.iterations * 5 / 8 || round + 1 == p.iterations * 3 / 4)
+        {
+            let ground: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else if !closed[i] && !held[i] && inland_sea[i].is_finite() { under_water(sea_bed[i], inland_sea[i]) } else { mean_h[i] }).collect();
+            let lakes = crate::lakes::compute(grid, &ground, ocean, runoff, net_evap, &area);
+            let (mut water, mut catchment) = (vec![0u32; n], vec![0u32; n]);
+            for i in (0..n).filter(|&i| lakes.end[i] != u32::MAX) {
+                catchment[lakes.end[i] as usize] += 1;
+                water[lakes.end[i] as usize] += lakes.closed_lake[i] as u32;
+            }
+            let mut seas: Vec<bool> = inland_sea.iter().map(|z| z.is_finite()).collect();
+            let id = patches(grid, &mut seas, 1);
+            let mut stays = vec![false; id.iter().max().map_or(0, |&m| m as usize) + 1];
+            for i in (0..n).filter(|&i| seas[i] && lakes.closed_lake[i]) {
+                let b = lakes.end[i] as usize;
+                stays[id[i] as usize] |= water[b] as f64 <= MOST_LAKE_LEFT * catchment[b] as f64;
+            }
+            for i in (0..n).filter(|&i| seas[i] && !stays[id[i] as usize]) {
+                (inland_sea[i], sea_bed[i]) = (f64::NAN, f64::NAN);
+            }
+        }
         if let (Some(runoff), Some(net_evap)) = (runoff, net_evap)
             && round + 1 == p.iterations / 2
         {
@@ -776,8 +799,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             }
             let recent_rise = |i: usize| (0..epochs).filter(|&e| hist.edges_yr[e] < 40.0e6).map(|e| hist.uplift[e][i] as f64 * dt[e]).sum::<f64>();
             // A lake that covers much of its basin fills with sediment and spills over, and then its
-            // outlet cuts down. (Earth's cover little: the Caspian 10%, the Aral Sea 5%, Chad 1%. This is
-            // the lake before its basin fills, which is larger than the one that is left.)
+            // outlet cuts down.
             let mut water = vec![0u32; n];
             for i in (0..n).filter(|&i| small[i]) {
                 water[lakes.end[i] as usize] += 1;
@@ -902,8 +924,10 @@ pub(crate) const SMALLEST_PATCH: usize = 20;
 const SMALLEST_SEA: usize = 8;
 const WIDE_BASIN: u32 = 30;
 const QUIET_RISE_M: f64 = 600.0;
-/// Largest share of its basin a closed lake may cover.
+/// Largest share of its basin a closed lake may cover before sediment fills the basin, and after
+/// (Titicaca 15%, the Caspian 10%, the Aral Sea 5%, Chad 1%).
 const MOST_LAKE: f64 = 0.3;
+const MOST_LAKE_LEFT: f64 = 0.15;
 /// Width (Gaussian σ) over which sediment levels a basin, m.
 const LEVELLED_M: f64 = 50_000.0;
 /// Height of a closed basin's floor, as a share of the height it would have if its rivers reached

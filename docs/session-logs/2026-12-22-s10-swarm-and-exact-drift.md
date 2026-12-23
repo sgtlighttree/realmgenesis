@@ -239,7 +239,7 @@ Matt restarted the terrain work ("resume") and suggested a **high-contrast false
 
 1. **Shelves were flat.** 42-49% of all shelf lay at exactly -1 m: uplift near coasts pushed the sea floor above 0 and a clamp cut it off. `raise_sea_floor` (`rg-tectonics/src/relief.rs`) lets a rise take at most 60% of a shelf's depth. Median shelf depth 1 m -> 35 m (Earth 60).
 2. **High ground was always rough.** Land at 500-1000 m had 440-450 m of relief within 55 km (Earth 262), and almost none of it was smooth. One river exponent for all land ties height to roughness. Now `river_law`: on quiet land m is 0.3 lower (`quiet_m_less`) and rock is harder (`craton_k` 0.3 -> 0.07). Result 296-349 m; uplands 1-2 km 465-566 m (Earth 502, was 733-805). High plateaus at Ultra came right with it.
-3. **Inland drainage** 3-5% -> 9-12% at Normal, 13% at Ultra (Earth 17-20%). Continental swells are stronger and tighter (500 m, noise frequency 5), small lakes can end wide quiet basins, sediment levels basins over 50 km and holds their floors at 40% of the drained height, and their plains are gentler. A first version reached 17% but with some twenty tiny pans per basin: false colours showed it, the score did not.
+3. **Inland drainage** 3-5% -> 8-11% at Normal, 11% at Ultra (Earth 17-20%). Continental swells are stronger and tighter (500 m, noise frequency 5), small lakes can end wide quiet basins, sediment levels basins over 50 km and holds their floors at 40% of the drained height, and their plains are gentler. A first version reached 17% but with some twenty tiny pans per basin: false colours showed it, the score did not.
 4. **Landslide limit 1300 m** (was 1700): drops over 1.5 km in 11 km went from 0.7 to 0.06 per 10,000 (Earth 0.12); mountains as rough as before.
 5. Lakes never stand above their own shore (`down_to_shore`).
 6. Belts x0.85 and plateaus back to 1540 m, because less is worn away now.
@@ -247,12 +247,13 @@ Matt restarted the terrain work ("resume") and suggested a **high-contrast false
 | Mean over worlds | mean m | median m | >1 km % | >2 km % | >4 km % | plains % | broad plateaus % | high plateaus % | lakes % | inland % |
 |---|---|---|---|---|---|---|---|---|---|---|
 | Earth | 654 | 381 | 19.8 | 5.5 | 1.9 | 16.6 | 3.2 | 1.2 | ~1.3 | 17-20 |
-| Normal, seeds 1-6 (tuned on) | 671 | 373 | 23.8 | 6.9 | 0.7 | 19.5 | 1.6 | 1.1 | 0.8 | 9.0 |
-| Normal, seeds 29-34 (not tuned on) | 705 | 383 | 25.6 | 8.0 | 0.8 | 19.2 | 2.1 | 1.6 | 0.8 | 11.7 |
-| Ultra, 1, 28, 30, 32 | 678 | 380 | 24.5 | 7.0 | 0.7 | 20.8 | 2.3 | 1.2 | 1.0 | 12.7 |
+| Normal, seeds 1-6 (tuned on) | 678 | 381 | 24.0 | 6.9 | 0.7 | 18.5 | 1.7 | 1.1 | 0.4 | 8.0 |
+| Normal, seeds 29-34 (not tuned on) | 711 | 389 | 25.8 | 8.1 | 0.9 | 18.2 | 2.1 | 1.7 | 0.5 | 10.8 |
+| Ultra, 1, 28, 30, 32 | 683 | 389 | 24.8 | 7.0 | 0.6 | 20.2 | 2.4 | 1.2 | 0.6 | 11.3 |
 
-The unseen and Ultra rows were scored just before the settings were made permanent; seeds 1-6 were scored again afterwards (674/376 before, 671/373 after).
+7. **Basins are checked again later.** In the app, world 30 had an overflowing lake of some 900 x 800 km in the wet tropics. Basins whose lake spills over, or covers over 15% of them, now drain to the sea after all.
+8. **New layer "Height bands · check"** in the app (`Layer::HeightBands`, number 10 in the list, no key): the false colours, with flat ground in magenta and sea under 2 m deep in yellow.
 
-**Still off:** land above 4 km 0.7% (Earth 1.9%); too much land below 200 m (34-37%, Earth 23%); land at 200-500 m still rougher (177-196 m, Earth 106); inland drainage; trench gate. Regional bakes use the new river law but not the gentler plains of closed basins.
+**Still off:** land above 4 km 0.6-0.9% (Earth 1.9%); lakes 0.4-0.6% (Earth ~1.3%); too much land below 200 m (34-37%, Earth 23%); land at 200-500 m still rougher (177-196 m, Earth 106); inland drainage; trench gate. Regional bakes use the new river law but not the gentler plains of closed basins.
 **Tried without effect:** erodibility K alone (moves every height together); removing old belts, tablelands or the start surface's noise one at a time (relief of high ground hardly changed).
 
