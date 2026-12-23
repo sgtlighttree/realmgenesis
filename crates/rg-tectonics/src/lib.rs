@@ -18,6 +18,7 @@
 //! maps. It uses threads only on native targets (see `util::par_map`),
 //! where they change the speed but never the result, so it runs the same on wasm.
 
+pub mod arcs;
 pub mod coast;
 mod crust;
 pub mod fit;
@@ -423,6 +424,28 @@ mod tests {
             }
         }
         assert!(st.rms_residual_mm_yr.is_finite() && st.wrong_sign_share < 0.4, "{st:?}");
+    }
+
+    /// s10 (Matt: "what are these dark lines along the water?"): a trench lies along an active
+    /// coast or on the round side of an island arc, never on a bare border in the open ocean.
+    #[test]
+    fn trenches_stay_at_coasts_and_arcs() {
+        for seed in 1..=4 {
+            let p = TectonicsParams { res: 96, seed, ..Default::default() };
+            let (s, pm, _) = generate_with_model(&p);
+            let g = grid::Grid::new(96);
+            let cont: Vec<u32> = (0..g.n as u32).filter(|&a| s.crust.data[g.node_sample[a as usize] as usize] == 1).collect();
+            let near = g.nearest_source(&cont, std::f32::consts::PI);
+            let mut arc = 0;
+            for b in pm.bnodes.iter().filter(|b| b.kind == plates::Kind::Subduction) {
+                let km = near.dist_rad[b.node as usize] as f64 * p.radius_m / 1000.0;
+                assert!(!b.over_cont || km < 450.0, "seed {seed}: a coast's trench {km:.0} km out to sea");
+                if !b.over_cont && km > 300.0 {
+                    arc += 1;
+                }
+            }
+            assert!(arc > 10, "seed {seed}: no island arc in the open ocean");
+        }
     }
 
     /// R3.1b gate 1 (tectonic half): with strict coasts the committed height's sign is the

@@ -17,6 +17,7 @@
 //! seeds and solves the motion, so plates are identical at every resolution) and on the
 //! generation grid (which only re-draws the same plates with finer borders).
 
+use crate::arcs::{self, Arc};
 use crate::coast::{self, Classification, NONE, SeawayClass, margin};
 use crate::crust::Crust;
 use crate::grid::Grid;
@@ -31,6 +32,11 @@ use std::f64::consts::PI;
 /// Distance from an active coast (the crust edge) to the plate boundary; the trench axis lies
 /// 30 km beyond it (`relief.rs`).
 pub const TRENCH_OFFSET_M: f64 = 120_000.0;
+/// A border farther than this from the coast is no longer that coast's trench. Trenches fade out
+/// over the last stretch. (Until s10 such borders ran on as trenches into the open ocean, in
+/// straight lines: the points equally far from the active and the passive coast.)
+const TRENCH_FADES_M: f64 = 160_000.0;
+const TRENCH_ENDS_M: f64 = 280_000.0;
 /// A passive coast's plate meets an oceanic plate here as a transform (lateral boundary).
 pub const LATERAL_TRANSFORM_M: f64 = 400_000.0;
 /// Unclaimed ocean pieces smaller than this join a neighbouring plate instead of getting one.
@@ -91,6 +97,8 @@ struct Layout {
     n_cont: usize,
     /// Landmass of each continental plate.
     plate_land: Vec<u16>,
+    /// The island-arc plates and their ids (after every other plate).
+    arcs: Vec<(u16, Arc)>,
 }
 
 fn layout(cls: &Classification) -> Layout {
@@ -102,7 +110,7 @@ fn layout(cls: &Classification) -> Layout {
             plate_land.push(l as u16);
         }
     }
-    Layout { base, n_cont: plate_land.len(), plate_land }
+    Layout { base, n_cont: plate_land.len(), plate_land, arcs: Vec::new() }
 }
 
 fn plate_cost(grid: &Grid, seed: u64) -> Vec<f32> {
@@ -428,7 +436,12 @@ fn borders(grid: &Grid, plate_of: &[u16], cont: &[bool], region: &[u16]) -> Vec<
 
 /// The kind the classification prescribes at a border, and (for subduction) the diving plate.
 /// `None`: free, decided by the motion.
-fn prescribe(b: &Border, geo: &Geometry, cls: &Classification, lay: &Layout, cont: &[bool]) -> Option<(Kind, u16)> {
+fn prescribe(b: &Border, d: DVec3, geo: &Geometry, cls: &Classification, lay: &Layout, cont: &[bool]) -> Option<(Kind, u16)> {
+    if let Some((id, arc)) = lay.arcs.iter().find(|(id, _)| *id == b.own || *id == b.other) {
+        let outer = if *id == b.own { b.other } else { b.own };
+        return Some(if arc.trench(d).is_some() { (Kind::Subduction, outer) } else { (Kind::Transform, b.own) });
+    }
+    let at_coast = (geo.coast_dist_m[b.node] as f64) < TRENCH_ENDS_M;
     let land = |pl: u16| if (pl as usize) < lay.n_cont { lay.plate_land[pl as usize] } else { NONE };
     let (lp, lq) = (land(b.own), land(b.other));
     let a = b.node;
@@ -443,7 +456,9 @@ fn prescribe(b: &Border, geo: &Geometry, cls: &Classification, lay: &Layout, con
                 // One-sided seaway: both plates in the active side's region; the other
                 // landmass's plate dives.
                 let x = geo.region[a];
-                if lp != x {
+                if !at_coast {
+                    Some((Kind::Transform, b.own))
+                } else if lp != x {
                     Some((Kind::Subduction, b.own))
                 } else if lq != x {
                     Some((Kind::Subduction, b.other))
@@ -457,7 +472,7 @@ fn prescribe(b: &Border, geo: &Geometry, cls: &Classification, lay: &Layout, con
             if b.across {
                 Some((Kind::Ridge, b.own))
             } else if geo.margin[a] == margin::ACTIVE {
-                Some((Kind::Subduction, ocean))
+                Some(if at_coast { (Kind::Subduction, ocean) } else { (Kind::Transform, b.own) })
             } else if (geo.coast_dist_m[a] as f64) < LATERAL_TRANSFORM_M {
                 Some((Kind::Transform, b.own))
             } else {
@@ -466,6 +481,20 @@ fn prescribe(b: &Border, geo: &Geometry, cls: &Classification, lay: &Layout, con
         }
         (false, false) => b.across.then_some((Kind::Ridge, b.own)),
     }
+}
+
+/// How much of a trench is left at a subduction border: 1 along it, 0 where it ends.
+fn trench_fade(b: &Border, d: DVec3, geo: &Geometry, lay: &Layout) -> f64 {
+    match lay.arcs.iter().find(|(id, _)| *id == b.own || *id == b.other) {
+        Some((_, arc)) => arc.trench(d).unwrap_or(0.0),
+        None => 1.0 - smoothstep(TRENCH_FADES_M, TRENCH_ENDS_M, geo.coast_dist_m[b.node] as f64),
+    }
+}
+
+/// Give every node inside an arc to that arc's plate.
+fn add_arcs(grid: &Grid, plate_of: &mut [u16], arcs: &[(u16, Arc)]) {
+    let ids = par_map(grid.n, |a| arcs.iter().find(|(_, arc)| arc.contains(grid.dir[a])).map_or(plate_of[a], |x| x.0));
+    plate_of.copy_from_slice(&ids);
 }
 
 /// Target convergence rate (mm/yr, > 0 closing) and row weight per kind.
@@ -567,7 +596,7 @@ pub fn build(grid: &Grid, p: &Params, crust: &Crust, cls: &Classification) -> (P
     let tm = std::time::Instant::now();
     let lap = |what: &str| if std::env::var_os("RG_TIMING").is_some() { eprintln!("    fit {what}: {} ms", tm.elapsed().as_millis()) };
     let mm_per_yr = r * 1e-3; // rad/Myr -> mm/yr
-    let lay = layout(cls);
+    let mut lay = layout(cls);
     let mut rng = Rng::new(p.seed, STREAM_FIT);
 
     // --- on the classification grid: oceanic seeds and the motion solve.
@@ -577,8 +606,14 @@ pub fn build(grid: &Grid, p: &Params, crust: &Crust, cls: &Classification) -> (P
     let cland = land_plates(cg, &cgeo, cls, &lay, &ccost);
     let cclaim = claims(cg, &cgeo, cls, &lay, &cland, &ccost);
     let seeds = ocean_seeds(cg, p, &cgeo, &cclaim, lay.n_cont, &mut rng);
-    let cplate = partition(cg, &cgeo, &cclaim, &seeds, lay.n_cont, &ccost);
-    let k = lay.n_cont + seeds.len();
+    let mut cplate = partition(cg, &cgeo, &cclaim, &seeds, lay.n_cont, &ccost);
+    let first_arc = lay.n_cont + seeds.len();
+    // Distance out to sea: 0 on every continent and on its shelf.
+    let offshore_m: Vec<f32> = (0..cg.n).map(|a| if cls.crust.cont[a] || cgeo.landmass_of[a] != NONE { 0.0 } else { cgeo.coast_dist_m[a] }).collect();
+    let chosen = arcs::choose(cg, r, p.seed, cls.active_share, &cplate, &offshore_m, &cgeo.coast_src);
+    let k = first_arc + chosen.len();
+    lay.arcs = chosen.into_iter().enumerate().map(|(i, arc)| ((first_arc + i) as u16, arc)).collect();
+    add_arcs(cg, &mut cplate, &lay.arcs);
 
     let mut area = vec![0.0f64; k];
     let mut cont_area = vec![0.0f64; k];
@@ -601,7 +636,7 @@ pub fn build(grid: &Grid, p: &Params, crust: &Crust, cls: &Classification) -> (P
     let cborders = borders(cg, &cplate, &cls.crust.cont, &cgeo.region);
     let rows: Vec<(usize, u16, u16, DVec3, Kind)> = cborders
         .iter()
-        .filter_map(|b| prescribe(b, &cgeo, cls, &lay, &cls.crust.cont).map(|(kind, _)| (b.node, b.own, b.other, b.normal, kind)))
+        .filter_map(|b| prescribe(b, cg.dir[b.node], &cgeo, cls, &lay, &cls.crust.cont).map(|(kind, _)| (b.node, b.own, b.other, b.normal, kind)))
         .collect();
     let u = solve_motion(cg, &rows, &u0, &area);
     lap("classification grid + solve");
@@ -640,6 +675,7 @@ pub fn build(grid: &Grid, p: &Params, crust: &Crust, cls: &Classification) -> (P
     let claim = claims(grid, &geo, cls, &lay, &land, &cost);
     lap("claims");
     let mut plate_of = partition(grid, &geo, &claim, &seeds, lay.n_cont, &cost);
+    add_arcs(grid, &mut plate_of, &lay.arcs);
     lap("partition");
 
     // Compact away plates the generation grid didn't reproduce (rare; tiny pieces).
@@ -682,6 +718,7 @@ pub fn build(grid: &Grid, p: &Params, crust: &Crust, cls: &Classification) -> (P
         base: lay.base.iter().map(|&b| remap[b as usize]).collect(),
         n_cont: kept.iter().filter(|&&pl| pl < lay.n_cont).count(),
         plate_land: kept.iter().filter(|&&pl| pl < lay.n_cont).map(|&pl| lay.plate_land[pl]).collect(),
+        arcs: lay.arcs.iter().filter(|(id, _)| remap[*id as usize] != NONE).map(|(id, arc)| (remap[*id as usize], arc.clone())).collect(),
     };
 
     // --- boundaries: prescribed kinds, rates from the solved motion.
@@ -697,7 +734,7 @@ pub fn build(grid: &Grid, p: &Params, crust: &Crust, cls: &Classification) -> (P
         let rel = velocity(po, pa) - velocity(pt, pa);
         let speed_mm = rel.length() * mm_per_yr;
         let c = rel.dot(b.normal) * mm_per_yr; // > 0: converging
-        let (kind, mut sub_plate, prescribed) = match prescribe(&b, &geo, cls, &fine_lay, &crust.cont) {
+        let (kind, mut sub_plate, prescribed) = match prescribe(&b, pa, &geo, cls, &fine_lay, &crust.cont) {
             Some((kind, sub)) => (kind, sub, true),
             None => {
                 let ratio = if speed_mm > 0.0 { c / speed_mm } else { 0.0 };
@@ -745,13 +782,15 @@ pub fn build(grid: &Grid, p: &Params, crust: &Crust, cls: &Classification) -> (P
             _ => (rate / 55.0).clamp(0.3, 1.4),
         };
         let along_strike = 0.55 + 0.9 * fbm01(pa, s_strength, 4.0, 3);
+        let fade = if kind == Kind::Subduction && prescribed { trench_fade(&b, pa, &geo, &fine_lay) } else { 1.0 };
         bnodes.push(BoundaryNode {
             node: a as u32,
             kind,
-            strength: (rate_factor * along_strike) as f32,
+            strength: (rate_factor * along_strike * fade) as f32,
             speed_mm_yr: speed_mm.max(rate) as f32,
             sub_plate,
             over_cont,
+            fade: fade as f32,
         });
     }
     lap("boundaries");

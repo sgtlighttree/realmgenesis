@@ -183,6 +183,7 @@ pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Compo
     let mut speed = vec![0f32; n];
     let mut sub_plate = vec![0u16; n];
     let mut over_cont = vec![false; n];
+    let mut fade = vec![1f32; n];
     let (mut cc, mut sub, mut ridge, mut rift) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for b in &pm.bnodes {
         let a = b.node as usize;
@@ -190,6 +191,7 @@ pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Compo
         speed[a] = b.speed_mm_yr;
         sub_plate[a] = b.sub_plate;
         over_cont[a] = b.over_cont;
+        fade[a] = b.fade;
         match b.kind {
             Kind::Collision => cc.push(b.node),
             Kind::Subduction => sub.push(b.node),
@@ -338,8 +340,9 @@ pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Compo
                 // Trench: a narrow flexural V (Earth: ~50–100 km wide, > 7 km only along the
                 // deepest tens of km; > 7 km is 0.13% of the ocean floor). A 75 km Gaussian
                 // gave 6–8× too much > 7 km floor (s01 probe_bathymetry).
-                tect -= (2800.0 + 1300.0 * s) * bell(dist - 30_000.0, 40_000.0) * ocean_w;
-                tect += 250.0 * bell(dist - 170_000.0, 70_000.0) * ocean_w;
+                let fade = fade[src] as f64;
+                tect -= (1700.0 * fade + 1100.0 * s) * bell(dist - 30_000.0, 40_000.0) * ocean_w;
+                tect += 250.0 * fade * bell(dist - 170_000.0, 70_000.0) * ocean_w;
             } else if over_cont[src] {
                 let w = 0.4 + 0.6 * smoothstep(-80_000.0, 80_000.0, e);
                 let cordillera = 2900.0 * s * bell(dist - 170_000.0, 100_000.0);
@@ -348,11 +351,12 @@ pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Compo
                 uplift += (cordillera + altiplano) * w;
                 range_src = near_sub.src[a];
             } else {
-                // Island arc: discontinuous volcanic chain, strongest where the noise says so.
+                // Island arc: a broad submarine ridge carrying a broken chain of volcanoes, some
+                // of which reach the surface (Izu-Bonin, the Aleutians).
                 let sd = grid.dir[src];
-                let chain = 0.15 + 1.25 * fbm01(sd, s_arc, 16.0, 2);
-                let arc = 4900.0 * s * chain * bell(dist - 160_000.0, 48_000.0);
-                let back_arc = -500.0 * bell(dist - 380_000.0, 130_000.0);
+                let chain = 0.2 + 1.2 * smoothstep(0.42, 0.72, fbm01(sd, s_arc, 22.0, 2));
+                let arc = 1500.0 * fade[src] as f64 * bell(dist - 180_000.0, 110_000.0) + 5000.0 * s * chain * bell(dist - 160_000.0, 45_000.0);
+                let back_arc = -500.0 * fade[src] as f64 * bell(dist - 380_000.0, 130_000.0);
                 tect += arc + back_arc;
                 uplift += arc;
             }

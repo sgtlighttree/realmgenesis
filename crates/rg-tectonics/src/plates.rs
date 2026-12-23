@@ -40,6 +40,8 @@ pub struct BoundaryNode {
     pub sub_plate: u16,
     /// For subduction: is the overriding plate continental there?
     pub over_cont: bool,
+    /// 1 along a trench, falling to 0 where it ends.
+    pub fade: f32,
 }
 
 pub struct PlateModel {
