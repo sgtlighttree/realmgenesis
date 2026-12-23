@@ -318,3 +318,31 @@ Final pictures and figures come from `b3f17c9` (coast-only panels: seed 2; "brus
 - Known fault: Lanao drains south here, really north (the Agus).
 - **Rivers ran uphill on coarse maps** (broken in `232cad0`, found by the test above): where a map's pixels are about as large as the cells, "the lowest ground in the cell" was the next pixel's. `lowest_land_m` now needs three pixels per cell; below that the cell's own height counts, as before.
 - Full suite on this code (16:56-17:04): clippy clean, 248 passed, 0 failed. Read the verdict from the run itself; the old `full.txt` is gone.
+
+## Great plateaus: land above 4 km (2026-12-23)
+
+**Fault:** the land above 2 km was right, but only 0.6% stood above 4 km (Earth 1.9, without Antarctica). Every collision belt was about equally strong, so no world had one dominant plateau; the largest patch above 3.5 km was mostly 0.2-0.7 million km2 (Tibet 2.5).
+
+**Changes:**
+- `history`: collisions now differ a lot. Ordinary belts get half the old uplift, the strongest ("great") up to 1.8 times over a belt up to 600 km wider.
+- Erosion `k` 4.4e-6 -> 4.8e-6, because the mean height had risen.
+- `refine_aged`: ranges inside closed plateaus run along the belt and vary in height. Before, they were noise without a direction and looked like a brain from above.
+
+| share of land, % | >2 km | >3 | >4 | >4.5 | >5 |
+|---|---|---|---|---|---|
+| Earth | 6.3 | 3.1 | 1.9 | 1.3 | 0.5 |
+| Normal, seeds 1-6 | 6.4 | 2.6 | 1.5 | 1.1 | 0.4 |
+| Normal, seeds 29-34 | 7.3 | 2.7 | 1.3 | 0.9 | 0.5 |
+| Ultra, seeds 1, 28, 30, 32 | 6.2 | 2.2 | 1.1 | 0.8 | 0.4 |
+
+Seeds 29-34 are not fully unseen: 30 and 32 were in the tuning set. Mean heights: Normal 660 and 690 m, Ultra 646 (Earth 654).
+
+Relief inside the plateau of world 1 at Ultra against Tibet: 79/90/178 m at about 35/70/140 km (Tibet 78/86/173).
+
+**Worlds differ a lot, on purpose:** world 1 has a Tibet of 2.8 million km2, worlds 6 and 32 have almost nothing above 4 km. Land above 4 km is still about a third short on average, more at Ultra.
+
+**Tried and dropped:** lowering coastal belts by 15% (hardly moved the mean, would only flatten the Andes).
+
+**Known faults:** some plateau rims are smooth for hundreds of km (world 1, east side). Strict coasts, seeds 1-6 at Normal: mean 697 m, 1.8% above 4 km.
+
+Pictures: `docs/design/img/ages/great-plateaus-worlds-1-30.jpg`, `great-plateaus-vs-tibet.png` (that one was drawn before the change of `k`). Full suite on this code (18:16-18:25): clippy clean, 248 passed, 0 failed; gates 0.852 / 0.031 / 0.735.

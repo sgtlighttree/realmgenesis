@@ -49,6 +49,8 @@ pub const BAND_M: f64 = 38_000.0;
 pub const BAND_K: f64 = 0.9;
 pub const BAND_UPLIFT: f64 = 0.25;
 const RANGES_APART_M: f64 = 90_000.0;
+/// How long they run along the belt before they change, m.
+const RANGES_LONG_M: f64 = 210_000.0;
 /// Height of ranges inside closed provinces above their basins, m.
 const RANGE_M: f64 = 1900.0;
 /// The same everywhere else: rock varies without a direction.
@@ -216,9 +218,15 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     let octaves = (RANGES_APART_M / (2.0 * cell_m)).log2().floor().clamp(1.0, 6.0) as u32 + 1;
     let ranges_m = |i: usize| {
         // Crests 0.7-1 over most of a range, 0.2-0.5 between them.
-        let crest = ridged(grid.dir[i], salt(p.seed, 76), radius_m / RANGES_APART_M, octaves, 0.7);
+        // They run along the belt, like Tibet's: noise without a direction looked like a brain.
+        let d = grid.dir[i];
+        let across = read(i, &|a| c.grain[a][1] as f64) + 110_000.0 * fbm(d, salt(p.seed, 78), radius_m / 260_000.0, 3, 0.55);
+        let q = d * (radius_m / RANGES_LONG_M) + DVec3::splat(across / RANGES_APART_M / 3f64.sqrt());
+        let crest = ridged(q, salt(p.seed, 76), 1.0, octaves, 0.7);
         let fold = crest - 0.45 + 0.25 * bands[i] as f64;
-        RANGE_M * (fold.max(0.12 * fold) - 0.08)
+        // Some country is mostly basins, some mostly mountains.
+        let hilly = 0.45 + 1.1 * smoothstep(-0.3, 0.3, fbm(d, salt(p.seed, 79), radius_m / 500_000.0, 2, 0.5));
+        RANGE_M * hilly * (fold.max(0.12 * fold) - 0.08)
     };
     let floor_m = |i: usize| normal[i] as f64 + ranges_m(i);
     // Rivers that came only lately have hardly touched the ranges yet.

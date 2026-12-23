@@ -121,10 +121,10 @@ pub struct AgeParams {
 impl Default for AgeParams {
     fn default() -> Self {
         Self {
-            // Fitted to Earth's land with `craton_k`, `quiet_m_less` and `background_mm_yr` on world 28
-            // and seeds 1-6 (mean height 650 m, median 365; Earth 654 and 381). Seeds 29-34, never
-            // used for fitting: 678 and 379.
-            k: 4.4e-6,
+            // Fitted to Earth's land with `craton_k`, `quiet_m_less` and `background_mm_yr`: mean
+            // height on seeds 1-6 is 660 m and the median 348 (Earth 654 and 381); on seeds 29-34,
+            // 690 and 367. Raised from 4.4e-6 when great collisions came in (see `history`).
+            k: 4.8e-6,
             m: 0.45,
             quiet_myr: 0.0,
             belt_width: 1.0,
@@ -327,7 +327,12 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
             let w = 0.35 + 0.65 * smoothstep(-100_000.0, 100_000.0, e);
             // A block of thickened crust that ends at a front, with the main range on it. The
             // plate bends down under the load, so a trough lies in front (the Ganges plain).
-            let front = 230_000.0 + 330_000.0 * reach;
+            // Collisions differ far more than their speeds do: Earth has one Tibet (2.5 million km²
+            // above 3.5 km) and many modest belts. With equal belts our worlds had enough land
+            // above 2 km, but only 0.6% above 4 km (Earth 1.9).
+            let great = smoothstep(0.6, 0.95, reach);
+            let s = s * (0.5 + 1.3 * great);
+            let front = 230_000.0 + 330_000.0 * reach + 600_000.0 * great;
             let high = 2700.0 * s * (1.0 - smoothstep(front - 60_000.0, front + 60_000.0, dist)) + 1800.0 * s * bell(dist, 120_000.0);
             o.young += (high - 500.0 * s * bell(dist - front - 150_000.0, 70_000.0)) * w;
             positive += high * w;
