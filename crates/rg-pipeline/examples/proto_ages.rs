@@ -267,6 +267,7 @@ fn main() {
     // Runoff from today's finished climate, relative to the land mean, clamped as in the solver.
     let wb = rg_pipeline::water_balance(&w.params.planet, &w.climate, &w.tectonics.height_m);
     let runoff: Vec<f64> = g.dir.iter().map(|&d| (wb.runoff_mm.sample(d) as f64 / wb.mean_land_runoff_mm.max(1.0)).clamp(env("MIN_RUNOFF").unwrap_or(0.02), 6.0)).collect();
+    let net_evap: Vec<f64> = g.dir.iter().map(|&d| (wb.pet_mm.sample(d) - wb.precip_mm.sample(d)) as f64 / wb.mean_land_runoff_mm.max(1.0)).collect();
     let ep = rg_erosion::ErosionParams { seed, ..Default::default() };
     println!("seed {seed}, sea level offset {:.0} m", snap.sea_level_offset_m);
 
@@ -278,6 +279,7 @@ fn main() {
         craton_k: env("CRATON_K").unwrap_or(AgeParams::default().craton_k),
         crust_limit_m: env("LIMIT_M").unwrap_or(AgeParams::default().crust_limit_m),
         cell_mean: env("BEDS").is_none(),
+        closed_lake_share: env("CLOSED").unwrap_or(AgeParams::default().closed_lake_share),
         flexure_km: env("FLEX_KM").unwrap_or(AgeParams::default().flexure_km),
         ..Default::default()
     };
@@ -324,7 +326,7 @@ fn main() {
         let u: Vec<f32> = at_nodes(w.hydrology.as_ref().unwrap().uplift_mm_yr.as_ref().unwrap()).iter().map(|u| (u * 1e-3) as f32).collect();
         let constant = History { edges_yr: vec![0.0, 30.0e6], uplift: vec![u], start_m: tectonic.iter().map(|h| h.max(0.0)).collect(), softness: vec![1.0; g.n] };
         let p = AgeParams { k: ep.k, rebound: 0.0, crust_limit_m: 0.0, cell_mean: false, ..base.clone() };
-        let r = solve_history(&g, radius, &tectonic, &ocean, &constant, Some(&runoff), &ep, &p);
+        let r = solve_history(&g, radius, &tectonic, &ocean, &constant, Some(&runoff), Some(&net_evap), &ep, &p);
         let mean = |h: &[f64]| (0..g.n).filter(|&i| land[i]).map(|i| h[i] * g.weight[i] as f64).sum::<f64>();
         let f = mean(&now) / mean(&r.height_m);
         let h: Vec<f64> = (0..g.n).map(|i| if land[i] { r.height_m[i] * f } else { now[i] }).collect();
@@ -335,7 +337,7 @@ fn main() {
         for &k in &ks {
             let p = AgeParams { k, rebound, ..base.clone() };
             let t = Instant::now();
-            let r = solve_history(&g, radius, &tectonic, &ocean, &hist, Some(&runoff), &ep, &p);
+            let r = solve_history(&g, radius, &tectonic, &ocean, &hist, Some(&runoff), Some(&net_evap), &ep, &p);
             let secs = t.elapsed().as_secs_f64();
             let h: Vec<f64> = (0..g.n).map(|i| if land[i] { r.height_m[i] } else { now[i] }).collect();
             sc.row(&format!("ages K {k:.1e} rebound {rebound:.2}"), &h);
@@ -344,6 +346,9 @@ fn main() {
             let plain = 100.0 * (0..g.n).filter(|&i| r.plain[i]).count() as f64 / tau.len() as f64;
             let ch = |i: usize| r.change_m.get(i).copied().unwrap_or(f64::NAN);
             println!("    {secs:.1} s; response time p50 {:.0} p95 {:.0} Myr; held plains {plain:.1}%; change per round 5/10/last: {:.0}/{:.0}/{:.0} m", tau[tau.len() / 2], tau[tau.len() * 95 / 100], ch(4), ch(9), ch(r.change_m.len() - 1));
+            let mut floors: Vec<f64> = (0..g.n).filter(|&i| r.closed[i]).map(|i| r.height_m[i]).collect();
+            floors.sort_by(f64::total_cmp);
+            println!("    closed basins: {}; median floor {:.0} m", floors.len(), floors.get(floors.len() / 2).copied().unwrap_or(0.0));
             if env("PNG").is_none() {
                 continue;
             }

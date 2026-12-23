@@ -33,7 +33,7 @@
 //! river is held just above it), and any change of the river network over time (today's
 //! network is used for the whole history).
 
-use crate::solver::{lithology, priority_flood_fill, ErosionParams, Network};
+use crate::solver::{lithology, priority_flood_fill_to, ErosionParams, Network};
 use crate::uplift::smooth_on_sphere;
 use glam::DVec3;
 use rg_geo::{CubeFace, CubeField};
@@ -80,6 +80,9 @@ pub struct AgeParams {
     /// Slope given to ground that would otherwise lie below its own river (a stand-in for
     /// sediment plains).
     pub plain_slope: f64,
+    /// A dry basin stays closed while a lake on at most this share of its catchment can
+    /// evaporate all its inflow (0 = no closed basins: every river reaches the sea).
+    pub closed_lake_share: f64,
 }
 
 impl Default for AgeParams {
@@ -101,6 +104,7 @@ impl Default for AgeParams {
             stream_head_km2: 1.0,
             iterations: 20,
             plain_slope: 5.0e-5,
+            closed_lake_share: 0.1,
         }
     }
 }
@@ -343,12 +347,15 @@ pub struct Transient {
     pub plain: Vec<bool>,
     /// Mean height change on land in each round, m: shows whether the rivers have settled.
     pub change_m: Vec<f64>,
+    /// The outlets of closed basins: water ends here and the floor keeps its height.
+    pub closed: Vec<bool>,
 }
 
 /// Land heights from an uplift history. `runoff` is relative (1 = the land mean).
-/// `ep` gives the rock-strength pattern and the Rho8 seed, so both match today's solver.
+/// `net_evap` is open-water evaporation minus rain in the same unit; without it no basin can
+/// close. `ep` gives the rock-strength pattern and the Rho8 seed, so both match today's solver.
 #[allow(clippy::too_many_arguments)]
-pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bool], hist: &History, runoff: Option<&[f64]>, ep: &ErosionParams, p: &AgeParams) -> Transient {
+pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bool], hist: &History, runoff: Option<&[f64]>, net_evap: Option<&[f64]>, ep: &ErosionParams, p: &AgeParams) -> Transient {
     let n = grid.n;
     let k: Vec<f64> = lithology(grid, radius_m, &ErosionParams { k: p.k, ..ep.clone() }).iter().zip(&hist.softness).map(|(k, s)| k * s).collect();
     let area: Vec<f64> = grid.weight.iter().map(|&w| w as f64 * 4.0 * std::f64::consts::PI * radius_m * radius_m).collect();
@@ -360,7 +367,13 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
     let mut h: Vec<f64> = (0..n)
         .map(|i| if ocean[i] { tectonic_h[i].min(-1.0) } else { (hist.start_m[i] + (0..epochs).map(|e| hist.uplift[e][i] as f64 * dt[e]).sum::<f64>()).max(1.0) })
         .collect();
-    priority_flood_fill(grid, &mut h, ocean);
+    // Closed basins (Tibet, the Altiplano) keep high ground flat: their rivers end at the basin
+    // floor, not at the sea, so nothing cuts them from below. Every hollow of the raised land
+    // starts as a candidate. It is dropped for good once a neighbour is lower (a river from
+    // outside has cut in) or its catchment brings more water than a lake there can evaporate.
+    let mut closed: Vec<bool> = (0..n)
+        .map(|i| net_evap.is_some() && p.closed_lake_share > 0.0 && !ocean[i] && grid.neighbors(i).iter().all(|&j| h[j as usize] > h[i]))
+        .collect();
 
     let mut net = Network::new(n);
     net.rho8_seed = ep.rho8.then_some(ep.seed);
@@ -386,17 +399,62 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
     let mut mean_h = h.clone();
     let land_area: f64 = (0..n).filter(|&i| !ocean[i]).map(|i| area[i]).sum::<f64>().max(1.0);
     for round in 0..p.iterations {
-        if net.route(grid, &h, ocean) > 0 {
-            priority_flood_fill(grid, &mut h, ocean);
+        // Drop basins until all that are left can stay; each one dropped may overfill the next.
+        loop {
+            let base: Vec<bool> = (0..n).map(|i| ocean[i] || closed[i]).collect();
+            let base_h: Vec<f64> = (0..n).map(|i| if closed[i] { h[i] } else { 0.0 }).collect();
+            priority_flood_fill_to(grid, &mut h, &base, Some(&base_h));
             net.route(grid, &h, ocean);
+            net.build_stack();
+            net.accumulate(&wet, ocean);
+            let mut catchment = area.clone(); // plain area; `net.area` is weighted by runoff
+            for &i in net.stack.iter().rev() {
+                let r = net.receiver[i as usize] as usize;
+                if r != i as usize {
+                    catchment[r] += catchment[i as usize];
+                }
+            }
+            let must_go = |i: usize| {
+                let cut_open = net.receiver[i] as usize != i;
+                let evaporates = net_evap.map_or(0.0, |e| e[i].max(0.0)) * p.closed_lake_share * catchment[i];
+                cut_open || net.area[i] > evaporates
+            };
+            let drop: Vec<usize> = (0..n).filter(|&i| closed[i] && must_go(i)).collect();
+            if drop.is_empty() {
+                break;
+            }
+            for i in drop {
+                closed[i] = false;
+            }
         }
-        net.build_stack();
-        net.accumulate(&wet, ocean);
         let length: Vec<f64> = (0..n).map(|i| ((grid.dir[i] - grid.dir[net.receiver[i] as usize]).length() * radius_m).max(1.0)).collect();
         let link: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else { length[i] / (k[i] * net.area[i].powf(p.m)) }).collect();
         let last = round + 1 == p.iterations;
-        let walk = Walk { receiver: &net.receiver, base: ocean, link_yr: &link, inside_yr: &inside, edges_yr: &hist.edges_yr, uplift: &total, start_m: &hist.start_m };
-        let (z, mean, past) = walk.heights(history_wanted && !last);
+        let base: Vec<bool> = (0..n).map(|i| ocean[i] || closed[i]).collect();
+        // A closed basin's floor rises with the land under it: its height at each epoch edge.
+        let floors: Vec<Vec<f64>> = (0..n)
+            .map(|i| {
+                if !closed[i] {
+                    return Vec::new();
+                }
+                let mut z = vec![hist.start_m[i]; epochs + 1];
+                for e in (0..epochs).rev() {
+                    z[e] = z[e + 1] + total[e][i] as f64 * dt[e];
+                }
+                z
+            })
+            .collect();
+        let walk = Walk { receiver: &net.receiver, base: &base, floors: &floors, link_yr: &link, inside_yr: &inside, edges_yr: &hist.edges_yr, uplift: &total, start_m: &hist.start_m };
+        let (mut z, mut mean, mut past) = walk.heights(history_wanted && !last);
+
+        for i in (0..n).filter(|&i| closed[i]) {
+            (z[i], mean[i]) = (floors[i][0], floors[i][0]);
+            if let Some(past) = &mut past {
+                for e in 0..epochs {
+                    past.height[e][i] = (0.5 * (floors[i][e] + floors[i][e + 1])) as f32;
+                }
+            }
+        }
 
         // Receivers first, so the plain rule can lean on the finished height below.
         let mut change = 0.0;
@@ -406,6 +464,11 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
                 continue;
             }
             let rcv = net.receiver[i] as usize;
+            if closed[i] {
+                change += (z[i] - h[i]).abs() * area[i];
+                (h[i], mean_h[i], response[i], plain[i]) = (z[i].max(1.0), z[i].max(1.0), 0.0, false);
+                continue;
+            }
             let floor = if ocean[rcv] { 0.0 } else { h[rcv] } + p.plain_slope * length[i];
             plain[i] = z[i] <= floor;
             let new = z[i].max(floor);
@@ -443,13 +506,15 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             }
         }
     }
-    Transient { height_m: mean_h, bed_m: h, response_myr: response, area_m2: net.area, plain, change_m }
+    Transient { height_m: mean_h, bed_m: h, response_myr: response, area_m2: net.area, plain, change_m, closed }
 }
 
 /// The exact solution on one river tree (see the module docs).
 struct Walk<'a> {
     receiver: &'a [u32],
     base: &'a [bool],
+    /// Per closed-basin outlet, its height at each epoch edge; empty = the sea, at 0 m.
+    floors: &'a [Vec<f64>],
     /// Travel time across the link from each node to its receiver, years.
     link_yr: &'a [f64],
     /// Travel time from each node's river to the hilltops of its cell, years.
@@ -471,14 +536,16 @@ struct Past {
 const INSIDE: [f64; 3] = [1.0 / 6.0, 0.5, 5.0 / 6.0];
 
 /// The path from the sea to the current node: entry 0 is the outlet.
-struct Path {
+struct Path<'a> {
+    /// The outlet's height at each epoch edge (empty = sea level throughout).
+    floor: &'a [f64],
     tau: Vec<f64>,
     start_m: Vec<f64>,
     /// Running sums ∫U dτ, `epochs` values per entry.
     sums: Vec<f64>,
 }
 
-impl Path {
+impl Path<'_> {
     /// The entry at or below travel time `t`, searching entries up to `hi`, and how far `t`
     /// lies towards the next entry (0..1).
     fn place(&self, t: f64, hi: usize) -> (usize, f64) {
@@ -529,10 +596,14 @@ impl Walk<'_> {
         let block = |b: usize| -> Vec<f32> {
             let nodes = &order[cuts[b]..cuts[b + 1]];
             let mut out = vec![0.0f32; nodes.len() * width];
-            let mut path = Path { tau: vec![0.0], start_m: vec![0.0], sums: vec![0.0; epochs] };
+            let mut path = Path { floor: &[], tau: vec![0.0], start_m: vec![0.0], sums: vec![0.0; epochs] };
             let mut z = vec![0.0f64; epochs + 1];
             for (&(i, depth), out) in nodes.iter().zip(out.chunks_mut(width)) {
                 let (i, d) = (i as usize, depth as usize);
+                if d == 1 {
+                    path.floor = &self.floors[self.receiver[i] as usize];
+                    path.start_m[0] = path.floor.last().copied().unwrap_or(0.0);
+                }
                 path.tau.truncate(d);
                 path.start_m.truncate(d);
                 path.sums.truncate(d * epochs);
@@ -599,7 +670,10 @@ impl Walk<'_> {
             // During epoch e the wave climbed from `lower` to `upper`.
             let t = tau - (self.edges_yr[e + 1] - self.edges_yr[k]);
             if t <= 0.0 {
-                return z + sum_at(upper, e); // it left the coast within this epoch
+                // It left the outlet within this epoch, from the height that had at the time.
+                let ago = (self.edges_yr[k] + tau - self.edges_yr[e]) / (self.edges_yr[e + 1] - self.edges_yr[e]);
+                let outlet = if path.floor.is_empty() { 0.0 } else { path.floor[e] + (path.floor[e + 1] - path.floor[e]) * ago };
+                return z + sum_at(upper, e) + outlet;
             }
             let lower = path.place(t, (upper.0 + 1).min(hi));
             z += sum_at(upper, e) - sum_at(lower, e);
@@ -702,8 +776,8 @@ mod tests {
         let (k, m, len) = (1.0e-6, 0.45, 30_000.0);
         let n = receiver.len();
         let link: Vec<f64> = (0..n).map(|i| if base[i] { 0.0 } else { len / (k * area[i].powf(m)) }).collect();
-        let none = vec![0.0; n];
-        let walk = Walk { receiver: &receiver, base: &base, link_yr: &link, inside_yr: &none, edges_yr: &edges, uplift: &uplift, start_m: &start };
+        let (none, floors) = (vec![0.0; n], vec![Vec::new(); n]);
+        let walk = Walk { receiver: &receiver, base: &base, floors: &floors, link_yr: &link, inside_yr: &none, edges_yr: &edges, uplift: &uplift, start_m: &start };
         let (exact, _, _) = walk.heights(false);
 
         // The same river with every link cut into pieces, marched in small steps.
@@ -747,8 +821,8 @@ mod tests {
         let n = receiver.len();
         let link: Vec<f64> = (0..n).map(|i| if base[i] { 0.0 } else { 1.0e5 }).collect();
         let (edges, uplift) = (vec![0.0, 10.0e6, 20.0e6], vec![vec![1.0e-3f32; n]; 2]);
-        let inside = vec![2.0e5; n];
-        let walk = Walk { receiver: &receiver, base: &base, link_yr: &link, inside_yr: &inside, edges_yr: &edges, uplift: &uplift, start_m: &start };
+        let (inside, floors) = (vec![2.0e5; n], vec![Vec::new(); n]);
+        let walk = Walk { receiver: &receiver, base: &base, floors: &floors, link_yr: &link, inside_yr: &inside, edges_yr: &edges, uplift: &uplift, start_m: &start };
         let (z, mean, past) = walk.heights(true);
         // z = U·τ: 100 m per link, whatever the start; and erosion balances uplift.
         for (i, z) in z.iter().enumerate().take(25) {
@@ -758,5 +832,22 @@ mod tests {
         assert!((1..n).all(|i| (mean[i] - z[i] - 100.0).abs() < 0.01));
         let recent = &past.unwrap().eroded[0];
         assert!((1..n).all(|i| (recent[i] - 10_000.0).abs() < 1.0));
+    }
+
+    /// A closed basin whose floor rises with its land has nothing to cut down to: once the
+    /// start is forgotten, everything in it lies level with the floor.
+    #[test]
+    fn a_rising_closed_basin_goes_flat() {
+        let (receiver, base, _, _, _, start) = river(24);
+        let n = receiver.len();
+        let link: Vec<f64> = (0..n).map(|i| if base[i] { 0.0 } else { 1.0e5 }).collect();
+        let (edges, uplift) = (vec![0.0, 10.0e6, 20.0e6], vec![vec![2.0e-4f32; n]; 2]);
+        let inside = vec![2.0e5; n];
+        let floors: Vec<Vec<f64>> = (0..n).map(|i| if base[i] { vec![4500.0, 2500.0, 500.0] } else { Vec::new() }).collect();
+        let walk = Walk { receiver: &receiver, base: &base, floors: &floors, link_yr: &link, inside_yr: &inside, edges_yr: &edges, uplift: &uplift, start_m: &start };
+        let (z, mean, _) = walk.heights(false);
+        for i in (0..n).filter(|&i| !base[i]) {
+            assert!((z[i] - 4500.0).abs() < 1.0 && (mean[i] - 4500.0).abs() < 1.0, "node {i}: {} / {}", z[i], mean[i]);
+        }
     }
 }
