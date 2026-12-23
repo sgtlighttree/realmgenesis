@@ -133,7 +133,8 @@ log), but we have not isolated it.
 
 ## 6. Known limits
 
-- **Lake towns are untested on real worlds.** None of the three seeds has one; only a unit test covers them.
+- **Lake towns are untested on real worlds.** They round to 0.0% on all three seeds (at most one town each); a unit
+  test covers them.
 - **Harbour means "a coast where harbours are likely".** Shelter only sees shapes at grid spacing (12.5 km steps),
   not a real cove.
 - Hot desert habitability (0.11–0.14) looks high. Few people end up there (0% rounded).
