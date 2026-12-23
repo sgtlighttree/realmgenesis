@@ -122,3 +122,13 @@ Lakes can stand above their own spill point. Default worlds at Normal: 35 of 205
 
 **Matt circled the dark lines in the ocean (seed 3): trenches, badly drawn** (`docs/design/img/proto-ages/trenches-seed3.png`). Beside coasts they are right; in open ocean they are not. In `relief.rs` every ocean-ocean subduction boundary gets a trench at least 2.8 km deep however slow it is, along the bare plate border: straight, sharp-cornered, stopping dead, and doubled around narrow plates. Fix as part of `seafloor`: curve the borders, drop sliver plates, let depth follow speed and fade at the ends, and give each trench its island arc.
 
+
+**Open-ocean trenches fixed (Matt: "Sure go for it").** Pictures: `docs/design/img/proto-ages/trenches-fixed-seed{1,3}.png`; tool: `rg-tectonics/examples/probe_seafloor.rs`.
+
+- **Correction to the diagnosis above:** they were not ocean-ocean borders. All of them were borders of *continental* plates far out at sea, still classed as that continent's active coast. The straight lines are the points equally far from its active and passive coasts. 28,000-82,000 km of them per world (seeds 1-5); Earth's trenches total about 55,000 km.
+- **A coast's trench now ends with the coast:** fades from 160 to 280 km out, plain sliding border beyond.
+- **Island arcs are new** (`arcs.rs`): up to ~6 crescent-shaped plates per world, chosen on the fixed classification grid so every resolution gets the same ones. Curved trench on the round side, volcano chain behind it, fading at the tips; the straight side has no relief. Only where there is room: 450 km from any land, 200 km from other borders. World 3 fits three.
+- **Trenches are shallower:** floor below 6 km 0.8-1.3% (was 2.0-2.4, Earth 1.0), below 7 km 0.2-0.5% (was 0.9-1.1, Earth 0.13).
+- **Fresh review** found four defects, all fixed: a step at the arcs' straight side, small islands ignored when placing arcs, a coast's trench raising an arc plate, and free ocean borders that could still become trenches.
+- `halving_dt_converges` failed on an in-between version (0.91 against a limit of 0.8). That figure is noise from world to world: 0.27-0.69 over seeds 1-8, average 0.44 before and 0.47 after. The test now checks three worlds and averages only that figure (limit 0.7).
+- **Left:** coastal trenches still total 72,000-92,000 km, more than all of Earth's. Sea-floor plateaus have hard edges (`seafloor` brief).
