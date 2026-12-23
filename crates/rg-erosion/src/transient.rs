@@ -109,9 +109,9 @@ pub struct AgeParams {
 impl Default for AgeParams {
     fn default() -> Self {
         Self {
-            // Fitted to Earth's land with `background_mm_yr` on seeds 1-6: mean height 682 m
-            // (Earth 656), median 380 (382).
-            k: 3.2e-6,
+            // Fitted to Earth's land with `background_mm_yr` on seeds 1-6: mean height 665 m
+            // (Earth 654), median 341 (381). Seeds 13-18, never used for fitting: 706 and 374.
+            k: 3.7e-6,
             m: 0.45,
             edges_myr: vec![0.0, 5.0, 10.0, 15.0, 20.0, 30.0, 40.0, 50.0, 60.0, 80.0, 100.0, 130.0, 170.0, 220.0, 280.0, 340.0, 400.0],
             rebound: 2800.0 / 3300.0,
