@@ -54,6 +54,19 @@ pub fn audit_scores(grid: &Grid, s: &Surface) -> (f64, f64, f64, f64) {
     (share(&|i| relief[i] < 100.0), share(&|i| h[i] > 1000.0 && relief[i] < 400.0), fabric(grid, h, &s.skip, &relief), v[v.len() / 2])
 }
 
+/// High plateaus, % of land: above 2000 m with under 800 m of relief. Earth: ~1.2%, mostly
+/// Tibet (the audit's plateau score, above 1000 m and under 400 m, is mostly Africa).
+pub fn high_plateaus(grid: &Grid, s: &Surface) -> f64 {
+    let relief = relief(grid, &s.h);
+    let (mut high, mut all) = (0.0, 0.0);
+    for i in (0..grid.n).filter(|&i| s.h[i] > 0.0 && !s.skip[i]) {
+        let w = grid.weight[i] as f64;
+        all += w;
+        high += if s.h[i] > 2000.0 && relief[i] < 800.0 { w } else { 0.0 };
+    }
+    100.0 * high / all
+}
+
 /// How parallel the relief is in rugged land: mean structure-tensor coherence within ~200 km
 /// (0 = no preferred direction, 1 = one direction). Fold belts and long ranges score high.
 fn fabric(grid: &Grid, h: &[f64], skip: &[bool], relief: &[f64]) -> f64 {

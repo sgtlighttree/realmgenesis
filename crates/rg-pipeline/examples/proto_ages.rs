@@ -13,7 +13,7 @@
 #[path = "common/land_scores.rs"]
 mod land_scores;
 use glam::DVec3;
-use land_scores::{audit_scores, earth_cells, read_earth, relief, Surface};
+use land_scores::{high_plateaus, audit_scores, earth_cells, read_earth, relief, Surface};
 use rg_erosion::transient::{history, solve_history, AgeParams, History, Provinces};
 use rg_geo::CubeField;
 use rg_pipeline::{World, WorldParams};
@@ -96,7 +96,7 @@ struct Scene<'a> {
 
 impl Scene<'_> {
     fn header() {
-        println!("{:<26} mean median  >1km  >2km  >4km    max | mean height / relief across 150 km, m: young, old, table, quiet | plains% plateau% parallel veins | r(tectonic) r(coast, quiet)", "");
+        println!("{:<26} mean median  >1km  >2km  >4km    max | mean height / relief across 150 km, m: young, old, table, quiet | plains% plateau% high% parallel veins | r(tectonic) r(coast, quiet)", "");
     }
     fn row(&self, name: &str, h: &[f64]) {
         let g = self.g;
@@ -108,7 +108,9 @@ impl Scene<'_> {
         let median = v.iter().find(|x| { acc += x.1; acc >= 0.5 * total }).unwrap().0;
         let above = |t: f64| 100.0 * v.iter().filter(|x| x.0 > t).map(|x| x.1).sum::<f64>() / total;
         let relief = relief(g, h);
-        let (plains, plateau, parallel, veins) = audit_scores(g, &Surface { h: h.to_vec(), skip: vec![false; g.n] });
+        let surface = Surface { h: h.to_vec(), skip: vec![false; g.n] };
+        let (plains, plateau, parallel, veins) = audit_scores(g, &surface);
+        let high = high_plateaus(g, &surface);
         let by: Vec<String> = (0..4)
             .map(|c| {
                 let (mut w, mut sh, mut sr) = (0.0, 0.0, 0.0);
@@ -120,7 +122,7 @@ impl Scene<'_> {
             })
             .collect();
         println!(
-            "{name:<26} {mean:4.0} {median:5.0} {:5.1} {:5.1} {:5.1} {:6.0} | {} | {plains:4.1} {plateau:4.1} {parallel:.2} {veins:.3} | {:.2} {:.2}",
+            "{name:<26} {mean:4.0} {median:5.0} {:5.1} {:5.1} {:5.1} {:6.0} | {} | {plains:4.1} {plateau:4.1} {high:4.1} {parallel:.2} {veins:.3} | {:.2} {:.2}",
             above(1000.0), above(2000.0), above(4000.0), v.last().unwrap().0, by.join(" "),
             correlation(g, h, self.tectonic, |i| self.land[i]),
             correlation(g, h, self.coast_m, |i| self.cl.of[i] == Some(3)),
@@ -200,7 +202,7 @@ fn close_up(s: &TerrainSampler, up: DVec3) -> Vec<[u8; 3]> {
 fn earth(g: &Grid, path: &str, dir: &Path, sampler: &dyn Fn(&[f64]) -> TerrainSampler) {
     let e = earth_cells(g, &read_earth(path), true);
     let (plains, plateau, parallel, veins) = audit_scores(g, &e);
-    println!("Earth: plains {plains:.1}% plateau {plateau:.1}% parallel {parallel:.2} veins {veins:.3}");
+    println!("Earth: plains {plains:.1}% plateau {plateau:.1}% high {:.1}% parallel {parallel:.2} veins {veins:.3}", high_plateaus(g, &e));
     let rel = relief(g, &e.h);
     // Rough boxes (south, north, west, east) drawn by hand around well-known belts.
     let boxes = [
@@ -267,6 +269,15 @@ fn main() {
     // Runoff from today's finished climate, relative to the land mean, clamped as in the solver.
     let wb = rg_pipeline::water_balance(&w.params.planet, &w.climate, &w.tectonics.height_m);
     let runoff: Vec<f64> = g.dir.iter().map(|&d| (wb.runoff_mm.sample(d) as f64 / wb.mean_land_runoff_mm.max(1.0)).clamp(env("MIN_RUNOFF").unwrap_or(0.02), 6.0)).collect();
+    // Stand-in for the rain shadow a high plateau makes for itself (the climate here is that of
+    // today's land, which has none): SHADOW=x caps the runoff inside high ground at x.
+    let runoff: Vec<f64> = match env("SHADOW") {
+        None => runoff,
+        Some(x) => {
+            let high: Vec<bool> = tectonic.iter().map(|&h| h > 2000.0).collect();
+            (0..g.n).map(|i| if high[i] && g.neighbors(i).iter().all(|&j| high[j as usize]) { runoff[i].min(x) } else { runoff[i] }).collect()
+        }
+    };
     let net_evap: Vec<f64> = g.dir.iter().map(|&d| (wb.pet_mm.sample(d) - wb.precip_mm.sample(d)) as f64 / wb.mean_land_runoff_mm.max(1.0)).collect();
     let ep = rg_erosion::ErosionParams { seed, ..Default::default() };
     println!("seed {seed}, sea level offset {:.0} m", snap.sea_level_offset_m);
@@ -279,7 +290,9 @@ fn main() {
         craton_k: env("CRATON_K").unwrap_or(AgeParams::default().craton_k),
         crust_limit_m: env("LIMIT_M").unwrap_or(AgeParams::default().crust_limit_m),
         cell_mean: env("BEDS").is_none(),
-        closed_lake_share: env("CLOSED").unwrap_or(AgeParams::default().closed_lake_share),
+        closed_above_m: env("CLOSED").unwrap_or(AgeParams::default().closed_above_m),
+        closed_lake_share: env("LAKE_SHARE").unwrap_or(AgeParams::default().closed_lake_share),
+        closed_relief: env("KEEP_RELIEF").unwrap_or(AgeParams::default().closed_relief),
         flexure_km: env("FLEX_KM").unwrap_or(AgeParams::default().flexure_km),
         ..Default::default()
     };
@@ -346,9 +359,8 @@ fn main() {
             let plain = 100.0 * (0..g.n).filter(|&i| r.plain[i]).count() as f64 / tau.len() as f64;
             let ch = |i: usize| r.change_m.get(i).copied().unwrap_or(f64::NAN);
             println!("    {secs:.1} s; response time p50 {:.0} p95 {:.0} Myr; held plains {plain:.1}%; change per round 5/10/last: {:.0}/{:.0}/{:.0} m", tau[tau.len() / 2], tau[tau.len() * 95 / 100], ch(4), ch(9), ch(r.change_m.len() - 1));
-            let mut floors: Vec<f64> = (0..g.n).filter(|&i| r.closed[i]).map(|i| r.height_m[i]).collect();
-            floors.sort_by(f64::total_cmp);
-            println!("    closed basins: {}; median floor {:.0} m", floors.len(), floors.get(floors.len() / 2).copied().unwrap_or(0.0));
+            let inland: Vec<usize> = (0..g.n).filter(|&i| r.closed[i]).collect();
+            println!("    closed provinces: {:.1}% of land, mean height {:.0} m", 100.0 * inland.len() as f64 / tau.len() as f64, inland.iter().map(|&i| h[i]).sum::<f64>() / inland.len().max(1) as f64);
             if env("PNG").is_none() {
                 continue;
             }

@@ -398,8 +398,11 @@ mod tests {
                 let water = inland.len() as f64 * runoff;
                 let lost = inland.iter().filter(|&&i| !l.level[i].is_nan()).count() as f64 * 0.8;
                 // Lakes grow by whole cells, so each closed lake may be up to one cell too big.
-                let lakes = inland.iter().filter(|&&i| grid.neighbors(i).iter().all(|&j| h[j as usize] > h[i])).count() as f64;
-                assert!(lost >= water - 1e-6 && lost <= water + 0.8 * lakes, "seed {seed}, runoff {runoff}: {water:.0} flows in, {lost:.0} evaporates, {lakes} hollows");
+                let mut levels: Vec<u64> = inland.iter().filter(|&&i| l.closed_lake[i]).map(|&i| l.level[i].to_bits()).collect();
+                levels.sort_unstable();
+                levels.dedup();
+                let lakes = levels.len() as f64;
+                assert!(lost >= water - 1e-6 && lost <= water + 0.8 * lakes, "seed {seed}, runoff {runoff}: {water:.0} flows in, {lost:.0} evaporates, {lakes} closed lakes");
             }
         }
     }
