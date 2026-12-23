@@ -144,3 +144,23 @@ Lakes can stand above their own spill point. Default worlds at Normal: 35 of 205
 - New tests: `rims_wear_back_to_a_slope`, `a_levelled_province_keeps_its_ranges`. rg-erosion 27 pass, workspace clippy clean; full suite left to CI (nothing else calls this code).
 
 **Next:** (1) speed (~31 s alone); (2) land 11-23% too high and the 9 km cell; (3) wire into the pipeline after a fresh review of the plan.
+
+**Ages prototype: height and speed fixed (Matt: "Go for it").**
+
+- **Speed: 34 s -> 6-7 s per solve** (today's erosion ~4 s; 4 cores, nothing else running). 28 of the 34 s went into smoothing the whole planet, sea included, over 100 times a round. `Bend::over` now prepares a `Blur` for just the land (or just the closed cells), and epochs run in parallel. `blur_matches_smooth_on_sphere` checks it against the old smoothing. Past heights use one point per cell instead of three.
+- **Height:** K 2.0e-6 -> 2.5e-6, and the "reached only lately" floor now acts mostly at the rim (`2x^2` of the age instead of `x + x^2`).
+- **Highest cells:** ground just outside a rim reached 9.6 km (seed 4). `crust_holds` squeezes everything over 5 km into 5-6.5 km.
+- Seeds 4-6 were not used for tuning. Picture: `docs/design/img/proto-ages/unseen-seeds-4-5-6.png`.
+
+| | Earth | Seeds 1/2/3 | Unseen 4/5/6 |
+|---|---|---|---|
+| Mean m | 656 | 633/677/722 | 600/725/519 |
+| Median m | 382 | 358/350/437 | 232/412/304 |
+| >2 km % | 5.6 | 6.6/7.7/8.2 | 7.3/8.9/3.2 |
+| >4 km % | 1.9 | 0.7/1.3/0.6 | 1.0/1.1/0.0 |
+| Plains % | 16.6 | 24.3/23.1/20.4 | 33.8/20.0/26.5 |
+| High plateaus % | ~1.2 | 0.6/1.0/1.2 | 0.4/0.4/0.1 |
+
+**Still off:** too many plains (all six worlds), too little land over 4 km, few high plateaus on the unseen worlds. Heights still move ~10 m a round at the end (up to 20 m on seed 4): rivers settling.
+
+**Next:** plan for putting it into the pipeline (climate order, lakes, `refine.rs`, imports), reviewed fresh before any code.

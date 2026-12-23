@@ -526,6 +526,13 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             }
         }
 
+        // Crust can't hold up more than about 6.5 km over a whole cell (Earth's highest 30 km
+        // averages); without this, ground just outside a closed province's rim reached 9.6 km.
+        // It keeps the order of heights, so rivers still run downhill.
+        for i in (0..n).filter(|&i| !ocean[i] && !closed[i]) {
+            (z[i], mean[i]) = (crust_holds(z[i]), crust_holds(mean[i]));
+        }
+
         // Receivers first, so the plain rule can lean on the finished height below.
         let mut change = 0.0;
         for &i in &net.stack {
@@ -602,6 +609,13 @@ struct Provinced {
 
 /// Ranges and basins are what differs from the mean height over this distance (Gaussian σ), m.
 const RANGE_MEAN_M: f64 = 90_000.0;
+
+/// Heights above 5 km squeezed into 5-6.5 km.
+fn crust_holds(h: f64) -> f64 {
+    const FREE_M: f64 = 5000.0;
+    const ROOM_M: f64 = 1500.0;
+    if h <= FREE_M { h } else { FREE_M + ROOM_M * (1.0 - (-(h - FREE_M) / ROOM_M).exp()) }
+}
 
 /// No range stands higher than this above its province, m (as the average of a cell).
 const RANGES_M: f64 = 1500.0;
@@ -1232,5 +1246,13 @@ mod tests {
                 assert!((got[k] - want[i as usize]).abs() < 0.01, "node {i}: {} against {}", got[k], want[i as usize]);
             }
         }
+    }
+
+    #[test]
+    fn crust_holds_at_most_six_and_a_half_km() {
+        assert_eq!(crust_holds(4000.0), 4000.0);
+        let heights: Vec<f64> = (0..100).map(|k| crust_holds(k as f64 * 100.0)).collect();
+        assert!(heights.windows(2).all(|w| w[0] < w[1]), "a river would run uphill");
+        assert!(heights[99] < 6500.0);
     }
 }
