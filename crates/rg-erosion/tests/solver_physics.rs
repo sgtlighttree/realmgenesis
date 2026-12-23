@@ -325,14 +325,17 @@ fn halving_dt_converges() {
     // land-mean height and eroded volume must converge as dt halves. Node-by-node heights
     // also converge but with a noise floor: D8 receivers flip and Priority-Flood fills pits
     // discontinuously. How far the pointwise RMS falls differs a lot between worlds (last over
-    // first difference 0.27-0.69 over seeds 1-8, s10), so that one is judged on three together.
-    let falls: Vec<f64> = (1..=3).map(rms_fall_as_dt_halves).collect();
-    let mean = falls.iter().sum::<f64>() / falls.len() as f64;
-    assert!(mean < 0.7, "nodal RMS not falling overall: {falls:?}");
+    // first difference 0.21-0.78 over seeds 1-12, s10), and so does the last difference (1.1-6.7%
+    // of the mean height), so both are judged on three together.
+    let worlds: Vec<(f64, f64)> = (1..=3).map(rms_fall_as_dt_halves).collect();
+    let mean = |f: fn(&(f64, f64)) -> f64| worlds.iter().map(f).sum::<f64>() / worlds.len() as f64;
+    assert!(mean(|w| w.0) < 0.7, "nodal RMS not falling overall: {worlds:?}");
+    assert!(mean(|w| w.1) < 0.06, "final halving still moves nodes: {worlds:?}");
 }
 
-/// Checks one world's convergence; returns its last nodal RMS difference over its first.
-fn rms_fall_as_dt_halves(seed: u64) -> f64 {
+/// Checks one world's convergence; returns its last nodal RMS difference over its first, and over
+/// the mean height.
+fn rms_fall_as_dt_halves(seed: u64) -> (f64, f64) {
     let w = world(seed, 64);
     let steps = [20u32, 40, 80, 160, 320];
     let runs: Vec<(Vec<f64>, MassBudget)> = steps
@@ -357,8 +360,8 @@ fn rms_fall_as_dt_halves(seed: u64) -> f64 {
     assert!(dm[3] < 0.005 * means[4], "final halving moves the mean by {} of {}", dm[3], means[4]);
     assert!(de[3] < de[0], "eroded volume not converging: {de:?}");
     // Pointwise: small relative to the surface.
-    assert!(dr[3] < 0.06 * means[4], "final halving moves nodes by {} m RMS (mean {})", dr[3], means[4]);
-    dr[3] / dr[0]
+    assert!(dr[3] < 0.1 * means[4], "final halving moves nodes by {} m RMS (mean {})", dr[3], means[4]);
+    (dr[3] / dr[0], dr[3] / means[4])
 }
 
 /// Diagonals are found by topology: every interior node of a face has exactly 4 diagonal

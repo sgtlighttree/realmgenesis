@@ -41,6 +41,7 @@ pub fn to_file(w: &World) -> WorldFile {
             "land_fraction": t.land_fraction, "continent_count_hint": t.continent_count_hint,
             "mountain_scale": t.mountain_scale, "roughness": t.roughness,
             "active_share": t.active_share,
+            "inland_seas": t.inland_seas,
         },
         "planet": {
             "axial_tilt_deg": p.axial_tilt_deg, "rotation_hours": p.rotation_hours,
@@ -126,6 +127,7 @@ pub fn from_file(f: &WorldFile) -> Result<World, String> {
         roughness: num(th, "roughness")? as f32,
         // Schema < 5 predates R3; regenerating such a world uses today's default.
         active_share: th["active_share"].as_f64().unwrap_or(0.25) as f32,
+        inland_seas: th["inland_seas"].as_f64().unwrap_or(0.15) as f32,
         conditioning: crate::import::conditioning_from_file(&h["conditioning"], f)?,
     };
     let ph = &h["planet"];

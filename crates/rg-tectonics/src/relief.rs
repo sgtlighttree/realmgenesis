@@ -457,6 +457,64 @@ fn raise_sea_floor(depth: f64, rise: f64) -> f64 {
     rise - depth
 }
 
+/// Lift most seas that are cut off from the ocean above the sea `level`; true if any were. Rivers
+/// fill such basins (the Tarim, Kazakhstan's lowlands). Left alone, our worlds had 9-26 cut-off
+/// seas of over 50,000 km² each, 2-7% of the land's area (Earth: 2 and 1%). `stays` marks the seas
+/// that an earlier call left in place.
+pub fn fill_inland_seas(grid: &Grid, p: &Params, c: &mut Composed, level: f32, stays: &mut [bool]) -> bool {
+    // Connected parts of the sea, largest first: the first is the world ocean.
+    let mut seen: Vec<bool> = c.parts.iter().map(|h| h[3] > level).collect();
+    let mut seas: Vec<Vec<u32>> = Vec::new();
+    for s in 0..grid.n {
+        if std::mem::replace(&mut seen[s], true) {
+            continue;
+        }
+        let mut found = vec![s as u32];
+        let mut at = 0;
+        while at < found.len() {
+            for &b in grid.neighbors(found[at] as usize) {
+                if !std::mem::replace(&mut seen[b as usize], true) {
+                    found.push(b);
+                }
+            }
+            at += 1;
+        }
+        seas.push(found);
+    }
+    seas.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    let mut filled = false;
+    for sea in seas.iter().skip(1) {
+        // Drawn from noise at its middle, so it hardly depends on the grid.
+        let middle = sea.iter().map(|&a| grid.dir[a as usize]).sum::<DVec3>().normalize_or(grid.dir[sea[0] as usize]);
+        let draw = (fbm(middle, salt(p.seed, STREAM_RELIEF + 5), 40.0, 1, 0.5) * 1000.0).rem_euclid(1.0);
+        if draw < p.inland_seas as f64 || sea.iter().any(|&a| stays[a as usize]) {
+            sea.iter().for_each(|&a| stays[a as usize] = true);
+            continue;
+        }
+        filled = true;
+        // Its shores rise with it, less and less over four nodes. Otherwise the sea level, which
+        // ends up a little higher, floods them and leaves a ring-shaped lake.
+        let mut ring = sea.clone();
+        let mut lift = FILLED_M;
+        while lift > 0.0 {
+            for &a in &ring {
+                // Keeps some of its shape: on dead flat ground rivers have no way to go.
+                let h = c.parts[a as usize][3] - level;
+                let shape = if h < 0.0 { 0.4 * lift * h / (300.0 - h) } else { 0.2 * h };
+                c.parts[a as usize][3] = (level + lift + shape).max(level + h);
+            }
+            lift -= 40.0;
+            let next = |&a: &u32| grid.neighbors(a as usize).iter().copied().filter(|&b| c.parts[b as usize][3] > level && c.parts[b as usize][3] < level + lift).collect::<Vec<_>>();
+            ring = ring.iter().flat_map(next).collect();
+        }
+    }
+    filled
+}
+
+/// Height of a filled inland sea, m: enough to stay dry when the sea level is found again. (The
+/// erosion works out its own heights on land.)
+const FILLED_M: f32 = 150.0;
+
 /// Shift by the sea level and rebuild the sea floor near coasts.
 ///
 /// Before the sea-level solve nobody knows where the coast is, so `compose` only sketches
@@ -527,7 +585,9 @@ pub fn finish(grid: &Grid, p: &Params, crust: &Crust, c: &Composed, offset: f32,
             let var = 0.7 + 0.6 * c.margin_w[a] as f64;
             let shelf_w = lerp(120_000.0, 30_000.0, act) * var * if cont_src { 1.0 } else { 0.25 };
             let slope_w = lerp(260_000.0, 100_000.0, act) * var * if cont_src { 1.0 } else { 0.5 };
-            let basin_depth = (-(c.basin[a] as f64)).max(330.0);
+            // Seas on continental crust stay shallow (Hudson Bay, the Baltic).
+            let on_land = if crust.cont[a] && !strict { smoothstep(250_000.0, 500_000.0, crust.edge_m[a] as f64) } else { 0.0 };
+            let basin_depth = lerp((-(c.basin[a] as f64)).max(330.0), 200.0, on_land);
             let depth = if dc < shelf_w {
                 8.0 + 122.0 * (dc / shelf_w).powf(1.3)
             } else {

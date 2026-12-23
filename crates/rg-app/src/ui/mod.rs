@@ -143,6 +143,14 @@ fn controls(app: &mut RealmApp, ui: &mut egui::Ui) {
             }
         });
         ui.add(egui::Slider::new(&mut t.continent_count_hint, 1..=12).text("continents"));
+        let mut seas = t.inland_seas * 100.0;
+        if ui
+            .add(egui::Slider::new(&mut seas, 0.0..=100.0).text("inland seas %").integer())
+            .on_hover_text("Share of the basins inside continents that stay seas (the Caspian, the Baltic). The rest are low plains. At 15% there are about as many as on Earth. Drawn coasts ignore it.")
+            .changed()
+        {
+            t.inland_seas = seas / 100.0;
+        }
         ui.add(egui::Slider::new(&mut t.mountain_scale, 0.3..=2.0).text("mountains"));
         ui.add(egui::Slider::new(&mut t.roughness, 0.3..=2.0).text("roughness"));
         detail_picker(ui, &mut t.res, t.radius_m);

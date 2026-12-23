@@ -55,6 +55,9 @@ pub struct TectonicsParams {
     /// Target share of continental coast length that is active (trench + cordillera or arc).
     /// Earth: ~0.23 (Bradley 2008; design doc). 0 = every seaway opening ("all passive").
     pub active_share: f32,
+    /// Share of the seas cut off from the ocean that stay, 0..1. The rest fill with sediment and
+    /// become low plains (see `relief::fill_inland_seas`). Drawn coasts ignore it.
+    pub inland_seas: f32,
     /// Where the coasts come from (R3): procedural and emergent (default), procedural strict,
     /// or an imported mask; plus brush strokes.
     pub conditioning: mask::Conditioning,
@@ -72,6 +75,7 @@ impl Default for TectonicsParams {
             mountain_scale: 1.0,
             roughness: 1.0,
             active_share: 0.25,
+            inland_seas: 0.15,
             conditioning: mask::Conditioning::default(),
         }
     }
@@ -181,7 +185,7 @@ pub fn generate_with_model(p: &TectonicsParams) -> (TectonicSnapshot, plates::Pl
     let (pm, stats) = fit::build(&grid, p, &crust, &cls);
     lap("fit");
     crust.activity = fit::activity(&grid, &cls);
-    let composed = relief::compose(&grid, p, &crust, &pm);
+    let mut composed = relief::compose(&grid, p, &crust, &pm);
     lap("relief");
 
     // Sea level: the offset at which `land_fraction` of the area is above water.
@@ -190,7 +194,16 @@ pub fn generate_with_model(p: &TectonicsParams) -> (TectonicSnapshot, plates::Pl
         0.0
     } else {
         let target = p.land_fraction.clamp(0.0, 1.0) as f64;
-        util::solve_threshold(&composed.raw(), &grid.weight, target)
+        let mut offset = util::solve_threshold(&composed.raw(), &grid.weight, target);
+        // More land raises the sea a little, which can cut off new bays.
+        let mut stays = vec![false; grid.n];
+        for _ in 0..4 {
+            if !relief::fill_inland_seas(&grid, p, &mut composed, offset, &mut stays) {
+                break;
+            }
+            offset = util::solve_threshold(&composed.raw(), &grid.weight, target);
+        }
+        offset
     };
     // Heightmap layers (s07): imported heights and their pin weights.
     let imported = if strict { mask::imported_heights(&grid, p) } else { None };
@@ -292,6 +305,39 @@ mod tests {
             let m = land_fraction_of(&q.height_m);
             assert!((m - target).abs() < 0.005, "target {target} measured {m}");
         }
+    }
+
+    /// Area of the sea that isn't connected to the world ocean, as a share of the sphere.
+    fn cut_off_sea(s: &TectonicSnapshot) -> f64 {
+        let g = grid::Grid::new(s.height_m.res);
+        let mut seen: Vec<bool> = (0..g.n).map(|a| s.height_m.data[g.node_sample[a] as usize] > 0.0).collect();
+        let mut areas = Vec::new();
+        for start in 0..g.n {
+            if std::mem::replace(&mut seen[start], true) {
+                continue;
+            }
+            let (mut open, mut area) = (vec![start], 0.0);
+            while let Some(a) = open.pop() {
+                area += g.weight[a] as f64;
+                for &b in g.neighbors(a) {
+                    if !std::mem::replace(&mut seen[b as usize], true) {
+                        open.push(b as usize);
+                    }
+                }
+            }
+            areas.push(area);
+        }
+        areas.iter().sum::<f64>() - areas.iter().fold(0.0, |m: f64, &a| m.max(a))
+    }
+
+    #[test]
+    fn inland_seas_fill_as_asked() {
+        let world = |inland_seas: f32| generate(&TectonicsParams { inland_seas, ..Default::default() });
+        let (none, all) = (world(0.0), world(1.0));
+        let (dry, wet) = (cut_off_sea(&none), cut_off_sea(&all));
+        assert!(wet > 0.005, "world 1 has inland seas to fill: {wet}");
+        assert!(dry < 0.05 * wet, "left {dry} of {wet}");
+        assert!((none.land_fraction - all.land_fraction).abs() < 0.005, "the land share holds");
     }
 
     #[test]
