@@ -7,7 +7,6 @@
 //! pole down (the layout of the Earth grid). `EARTH=<that grid>` scores Earth first. `STEADY=1`
 //! uses the steady solver; `K=`, `PLAIN=`, `BACK=` override `AgeParams`.
 #[path = "common/land_scores.rs"]
-#[allow(dead_code)]
 mod land_scores;
 use glam::DVec3;
 use land_scores::{audit_scores, earth_cells, high_plateaus, read_earth, relief, Surface};

@@ -1,0 +1,263 @@
+//! Finer presets of land with ages (`docs/design/ages-pipeline.md`, step 3).
+//!
+//! Normal decides how the crust moved: uplift through time with rebound and spreading, which
+//! provinces are closed, where inland seas lie. All of that is smooth over many cells. A finer
+//! preset solves the *land* again on its own grid with that same history: it routes its own
+//! rivers and gives every cell the exact height at its place on its river (`transient::Walk`).
+//! So a finer grid shows more of the same physics instead of noise on top of a blurred map.
+//!
+//! What a finer grid adds:
+//! - its own valleys, ridges and river plains;
+//! - bands of hard and soft rock along mountain belts, too narrow for Normal's cells. Rivers
+//!   follow the soft ones, which gives ranges their parallel ridges.
+//!
+//! The heights averaged over about three of Normal's cells are kept, so every preset is the
+//! same world.
+
+use crate::refine::Refined;
+use crate::solver::{lithology, priority_flood_fill_to, ErosionParams, Network};
+use crate::transient::{corners, crust_holds, drain_along, hilltop_yr, plain_fall, uneven_ground, wear_rims, Walk};
+use crate::uplift::smooth_on_sphere;
+use glam::DVec3;
+use rg_geo::CubeField;
+use rg_noise::salt;
+use rg_tectonics::grid::Grid;
+use rg_tectonics::util::{fbm, par_map, smoothstep};
+
+/// What Normal's solve hands on, per node of its grid.
+pub struct AgedLand {
+    pub res: u32,
+    pub ocean: Vec<bool>,
+    /// Land height, m.
+    pub height_m: Vec<f32>,
+    pub edges_yr: Vec<f64>,
+    /// Uplift with rebound and spreading, m/yr, all epochs of a node together.
+    pub uplift: Vec<f32>,
+    pub softness: Vec<f32>,
+    pub start_m: Vec<f32>,
+    pub late_yr: Vec<f32>,
+    pub grain: Vec<[f32; 4]>,
+    pub closed: Vec<bool>,
+    /// Water level of inland seas (NaN elsewhere) and the ground without river sediment, m.
+    pub inland_sea_m: Vec<f32>,
+    pub bare_m: Vec<f32>,
+}
+
+/// Width of the rock bands along belts, m, and how much they change the rock's hardness (in
+/// ln K) and the uplift (as a share).
+const BAND_M: f64 = 38_000.0;
+const BAND_K: f64 = 0.9;
+const BAND_UPLIFT: f64 = 0.25;
+/// The same everywhere else: rock varies without a direction.
+const PATCH_K: f64 = 0.35;
+/// Rounds of "route rivers, then compute heights". Normal's valleys are the first guess.
+const ROUNDS: u32 = 3;
+
+/// `fine_t`: tectonic heights at the output resolution (they decide the coast). `runoff` is
+/// relative (1 = the land mean); `lakes` = (runoff, open-water evaporation − rain), mm/yr.
+/// `on_round(k, of)` as in `solve_history`.
+#[allow(clippy::too_many_arguments)]
+pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeField<f32>>, lakes: Option<(&CubeField<f32>, &CubeField<f32>)>, radius_m: f64, p: &ErosionParams, on_round: &dyn Fn(u32, u32) -> bool) -> Option<Refined> {
+    let (cg, grid) = (Grid::new(c.res), Grid::new(fine_t.res));
+    let n = grid.n;
+    let a = &p.ages;
+    let epochs = c.edges_yr.len() - 1;
+    let sphere = 4.0 * std::f64::consts::PI * radius_m * radius_m;
+    let cell_m = std::f64::consts::FRAC_PI_2 * radius_m / grid.res as f64;
+    let area: Vec<f64> = grid.weight.iter().map(|&w| w as f64 * sphere).collect();
+    let wet: Vec<f64> = par_map(n, |i| area[i] * runoff.map_or(1.0, |r| r.sample(grid.dir[i]).clamp(0.02, 6.0) as f64));
+    let t: Vec<f64> = (0..n).map(|i| fine_t.data[grid.node_sample[i] as usize] as f64).collect();
+    let ocean: Vec<bool> = t.iter().map(|&t| t <= 0.0).collect();
+
+    // Shares of Normal's four nodes around a node, sea nodes left out. All zero on an island too
+    // small for Normal.
+    let around = |i: usize| -> ([usize; 4], [f64; 4]) {
+        let (at, [x, y]) = corners(&cg, grid.dir[i]);
+        let (x, y) = (x as f64, y as f64);
+        let at = at.map(|a| a as usize);
+        let mut w = [(1.0 - x) * (1.0 - y), x * (1.0 - y), (1.0 - x) * y, x * y];
+        for k in 0..4 {
+            w[k] = if c.ocean[at[k]] { 0.0 } else { w[k] + 1e-9 };
+        }
+        let sum: f64 = w.iter().sum();
+        (at, if sum > 0.0 { w.map(|v| v / sum) } else { w })
+    };
+    let read = |i: usize, f: &dyn Fn(usize) -> f64| -> f64 {
+        let (at, w) = around(i);
+        (0..4).filter(|&k| w[k] > 0.0).map(|k| w[k] * f(at[k])).sum()
+    };
+
+    // Rock bands: noise that is stretched along the belt.
+    let s_band = salt(p.seed, 74);
+    let band = |d: DVec3, place: f64, k: u32| {
+        // Along the belt it changes over ~300 km, across it over BAND_M.
+        let q = d * (radius_m / 300_000.0) + DVec3::splat(place / BAND_M / 3f64.sqrt());
+        (1.8 * fbm(q, s_band.wrapping_add(k), 1.0, 2, 0.5)).clamp(-1.0, 1.0)
+    };
+    let bands: Vec<f32> = par_map(n, |i| {
+        if ocean[i] {
+            return 0.0;
+        }
+        let g: [f64; 4] = std::array::from_fn(|k| read(i, &|a| c.grain[a][k] as f64));
+        (smoothstep(0.05, 0.5, g[0]) * band(grid.dir[i], g[1], 0) + smoothstep(0.1, 0.7, g[2]) * band(grid.dir[i], g[3], 7)) as f32
+    });
+    let rock = lithology(&grid, radius_m, &ErosionParams { k: a.k, ..p.clone() });
+    let k: Vec<f64> = par_map(n, |i| {
+        if ocean[i] {
+            return a.k;
+        }
+        let soft = read(i, &|a| c.softness[a] as f64);
+        let patch = crate::jitter::roughness_at(grid.dir[i], radius_m, 80_000.0, 2.0 * cell_m, salt(p.seed, 75));
+        rock[i] * if soft > 0.0 { soft } else { 1.0 } * (PATCH_K * patch - BAND_K * bands[i] as f64).exp()
+    });
+    let uplift = |i: usize, out: &mut [f64]| {
+        let (at, w) = around(i);
+        out.fill(0.0);
+        if w.iter().all(|&w| w == 0.0) {
+            // An island of its own: as in `history`, it rose over the last 20 Myr.
+            for (o, e) in out.iter_mut().zip(c.edges_yr.windows(2)) {
+                *o = if e[1] <= 20.0e6 { t[i] / 20.0e6 } else { 0.0 };
+            }
+            return;
+        }
+        for q in (0..4).filter(|&q| w[q] > 0.0) {
+            for (o, &u) in out.iter_mut().zip(&c.uplift[at[q] * epochs..]) {
+                *o += w[q] * u as f64;
+            }
+        }
+        let fold = 1.0 + BAND_UPLIFT * bands[i] as f64;
+        out.iter_mut().for_each(|o| *o *= if *o > 0.0 { fold } else { 1.0 });
+    };
+    let start_m: Vec<f64> = par_map(n, |i| if ocean[i] { 0.0 } else { read(i, &|a| c.start_m[a] as f64) });
+    let late: Vec<f64> = par_map(n, |i| if ocean[i] { 0.0 } else { read(i, &|a| c.late_yr[a] as f64) });
+    let inside: Vec<f64> = par_map(n, |i| if ocean[i] { 0.0 } else { hilltop_yr(area[i], wet[i], k[i], a.m, a.stream_head_km2) });
+    let uneven: Vec<f64> = par_map(n, |i| uneven_ground(grid.dir[i], radius_m, cell_m, p.seed));
+
+    // Normal's heights, smoothly.
+    let mut field = CubeField::<f32>::new(c.res);
+    for (s, &a) in field.data.iter_mut().zip(&cg.sample_node) {
+        *s = c.height_m[a as usize].max(0.0);
+    }
+    let normal: Vec<f64> = par_map(n, |i| if ocean[i] { t[i].min(-1.0) } else { field.sample_smooth(grid.dir[i]).max(1.0) });
+
+    // Closed provinces, with an outline that wanders within a Normal cell or two.
+    let mut closed: Vec<bool> = par_map(n, |i| !ocean[i] && read(i, &|a| c.closed[a] as u8 as f64) > 0.5 + 0.25 * (uneven[i] / 40.0) - 0.15 * bands[i] as f64);
+    for (i, c) in closed.iter_mut().enumerate() {
+        *c &= grid.neighbors(i).iter().all(|&j| !ocean[j as usize]);
+    }
+    // Inland seas: the sunk ground below the water level that Normal found nearby.
+    let sea_m: Vec<f32> = par_map(n, |i| {
+        if ocean[i] || closed[i] {
+            return f32::NAN;
+        }
+        let (at, w) = around(i);
+        let level = (0..4).filter(|&k| w[k] > 0.0).map(|k| c.inland_sea_m[at[k]]).fold(f32::NAN, f32::max);
+        let ground = read(i, &|a| c.bare_m[a] as f64) + uneven[i];
+        if ground < level as f64 { level } else { f32::NAN }
+    });
+    // Ground in a province: Normal's, plus the ranges its cells are too coarse for.
+    let floor_m = |i: usize| normal[i] + 260.0 * bands[i] as f64 + 4.0 * uneven[i];
+    let mut h: Vec<f64> = par_map(n, |i| if ocean[i] { normal[i] } else if closed[i] { floor_m(i).max(1.0) } else if sea_m[i].is_finite() { sea_m[i] as f64 } else { normal[i] });
+    wear_rims(&grid, &mut h, &closed, &ocean, a.rim_slope * radius_m);
+
+    let ends: Vec<bool> = (0..n).map(|i| closed[i] || sea_m[i].is_finite()).collect();
+    let base: Vec<bool> = (0..n).map(|i| ocean[i] || ends[i]).collect();
+    let mut net = Network::new(n);
+    net.rho8_seed = p.rho8.then_some(p.seed);
+    let mut mean = h.clone();
+    let mut length = vec![0.0f64; n];
+    for round in 0..ROUNDS {
+        if !on_round(round + 1, ROUNDS) {
+            return None;
+        }
+        let base_h: Vec<f64> = (0..n).map(|i| if ends[i] { h[i] } else { 0.0 }).collect();
+        let mut ground: Vec<f64> = (0..n).map(|i| if base[i] { h[i] } else { h[i] + uneven[i] }).collect();
+        priority_flood_fill_to(&grid, &mut ground, &base, Some(&base_h));
+        net.route(&grid, &ground, &ocean);
+        for i in (0..n).filter(|&i| ends[i]) {
+            net.receiver[i] = i as u32;
+        }
+        net.build_stack();
+        net.accumulate(&wet, &ocean);
+        let link: Vec<f64> = par_map(n, |i| ((grid.dir[i] - grid.dir[net.receiver[i] as usize]).length() * radius_m).max(1.0));
+        length.copy_from_slice(&link);
+        let mut link: Vec<f64> = par_map(n, |i| if base[i] { 0.0 } else { length[i] / (k[i] * net.area[i].powf(a.m)) });
+        // Rims of provinces the rivers reached only lately stand high (see `solve_history`).
+        let mut reached = vec![0.0; n];
+        for &i in &net.stack {
+            let i = i as usize;
+            if base[i] {
+                continue;
+            }
+            let r = net.receiver[i] as usize;
+            reached[i] = (reached[r] + link[i]).max(late[i]);
+            link[i] = reached[i] - reached[r];
+        }
+        let floor = |i: usize, out: &mut Vec<f64>| {
+            if ends[i] {
+                out.resize(epochs + 1, h[i]);
+            }
+        };
+        let (bed, average, _) = Walk { receiver: &net.receiver, base: &base, floor: &floor, link_yr: &link, inside_yr: &inside, edges_yr: &c.edges_yr, uplift: &uplift, start_m: &start_m }.heights(false);
+        for &i in &net.stack {
+            let i = i as usize;
+            if base[i] {
+                continue;
+            }
+            let r = net.receiver[i] as usize;
+            let plain = if ocean[r] { 0.0 } else { h[r] } + plain_fall(a.plain_slope, net.area[i]) * length[i];
+            h[i] = crust_holds(bed[i]).max(plain);
+            mean[i] = crust_holds(average[i]).max(h[i]);
+        }
+    }
+    for i in (0..n).filter(|&i| ends[i]) {
+        mean[i] = h[i];
+    }
+
+    // The same world at every preset: what differs from Normal over ~3 of its cells goes.
+    let land: Vec<f64> = (0..n).map(|i| (!base[i]) as u8 as f64).collect();
+    let off: Vec<f64> = (0..n).map(|i| if base[i] { 0.0 } else { mean[i] - normal[i] }).collect();
+    if let Ok(v) = std::env::var("LAB") {
+        let (mut s, mut q, mut w) = (0.0, 0.0, 0.0);
+        for i in (0..n).filter(|&i| !base[i]) { s += off[i] * area[i]; q += off[i] * off[i] * area[i]; w += area[i]; }
+        eprintln!("LAB{v} fine minus normal: mean {:.0} rms {:.0}", s / w, (q / w).sqrt());
+    }
+    let sigma = 1.5 * std::f64::consts::FRAC_PI_2 * radius_m / c.res as f64;
+    let (shift, share) = (smooth_on_sphere(&grid, &off, sigma, radius_m), smooth_on_sphere(&grid, &land, sigma, radius_m));
+    for i in (0..n).filter(|&i| !base[i]) {
+        mean[i] = (mean[i] - shift[i] / share[i].max(1e-6)).max(1.0);
+    }
+    // Rivers still run downhill: heights are averages, so valleys can take the difference.
+    drain_along(&net.stack, &net.receiver, &ocean, &ends, &mut mean);
+    let mut h = mean;
+    for v in h.iter_mut().zip(&ocean).filter(|(_, o)| !**o).map(|(v, _)| v) {
+        *v = v.max(1.0);
+    }
+
+    // Lakes and the final rivers, as at Normal.
+    let mut level: Vec<f64> = h.clone();
+    let mut sink = ocean.clone();
+    if let Some((ro, ev)) = lakes {
+        let (ro, ev): (Vec<f64>, Vec<f64>) = (par_map(n, |i| ro.sample(grid.dir[i]) as f64 * 1e-3), par_map(n, |i| ev.sample(grid.dir[i]) as f64 * 1e-3));
+        let lk = crate::lakes::compute(&grid, &h, &ocean, &ro, &ev, &area);
+        for i in (0..n).filter(|&i| !ocean[i]) {
+            level[i] = h[i].max(if lk.level[i].is_nan() { h[i] } else { lk.level[i] });
+            sink[i] = lk.closed_lake[i];
+        }
+    }
+    let base_h: Vec<f64> = (0..n).map(|i| if !ocean[i] && level[i] > h[i] { level[i] } else { 0.0 }).collect();
+    let mut f = level.clone();
+    priority_flood_fill_to(&grid, &mut f, &sink, Some(&base_h));
+    let own = net.receiver.clone();
+    net.route(&grid, &f, &sink);
+    for i in (0..n).filter(|&i| !sink[i]) {
+        let r = own[i] as usize;
+        if r != i && (f[r] < f[i] || sink[r]) {
+            net.receiver[i] = r as u32;
+        }
+    }
+    net.build_stack();
+    net.accumulate(&wet, &sink);
+    let depth: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else { level[i] - h[i] }).collect();
+    Some(Refined::new(&grid, &h, &depth, &ocean, &net, p))
+}

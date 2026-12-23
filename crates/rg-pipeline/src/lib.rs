@@ -160,7 +160,7 @@ pub fn generate_with_progress(params: &WorldParams, on: &dyn Fn(Progress) -> boo
 
     let t1 = web_time::Instant::now();
     let hydrology = if erode_now {
-        let (r, _) = erode_canonical(&params, &tectonics, &plates, on)?;
+        let (r, _, _) = erode_canonical(&params, &tectonics, &plates, on)?;
         tectonics.height_m = r.height_m;
         Some(Hydrology {
             drainage_km2: r.drainage_km2,
@@ -190,10 +190,14 @@ pub fn generate_with_progress(params: &WorldParams, on: &dyn Fn(Progress) -> boo
     })
 }
 
+/// The erosion result, the relative runoff it used, and (runoff, open-water evaporation − rain)
+/// in mm/yr when lakes are on.
+type Eroded = (rg_erosion::ErosionResult, CubeField<f32>, Option<(CubeField<f32>, CubeField<f32>)>);
+
 /// Climate pre-pass → erosion: climate on the tectonic surface gives runoff, so rivers carve
 /// with discharge and rain shadows and deserts erode less. Returns the eroded snapshot,
 /// the erosion result and the relative runoff the solve used.
-fn erode_canonical(params: &WorldParams, tectonics: &TectonicSnapshot, plates: &PlateModel, on: &dyn Fn(Progress) -> bool) -> Option<(rg_erosion::ErosionResult, CubeField<f32>)> {
+fn erode_canonical(params: &WorldParams, tectonics: &TectonicSnapshot, plates: &PlateModel, on: &dyn Fn(Progress) -> bool) -> Option<Eroded> {
     let stage = |stage: Stage| on(Progress { stage, step: 0, steps: 0 });
     let mut ep = params.erosion.clone();
     // The "mountains" setting scales the target heights (Earth = 1; steady land only: land
@@ -214,7 +218,8 @@ fn erode_canonical(params: &WorldParams, tectonics: &TectonicSnapshot, plates: &
     }
     let on_step = |step, steps| on(Progress { stage: Stage::Erosion, step, steps });
     let r = rg_erosion::erode_climate_with_progress(tectonics, params.tectonics.radius_m, &ep, Some(&runoff), lakes, Some((&params.tectonics, plates)), &on_step)?;
-    Some((r, runoff))
+    let lakes = lakes.is_some().then_some((wb.runoff_mm, net_evap));
+    Some((r, runoff, lakes))
 }
 
 /// A world finer than the canonical resolution: the canonical world (Normal) is generated
@@ -233,24 +238,28 @@ fn generate_refined(params: WorldParams, canon: u32, on: &dyn Fn(Progress) -> bo
 
     let t1 = web_time::Instant::now();
     let canon_params = WorldParams { tectonics: canon_tp, ..params.clone() };
-    let (r, runoff) = erode_canonical(&canon_params, &canon_tect, &plates, on)?;
+    let (r, runoff, lakes) = erode_canonical(&canon_params, &canon_tect, &plates, on)?;
     if !stage(Stage::Refine) {
         return None;
     }
-    let input = rg_erosion::refine::RefineInput {
-        canon_h: &r.height_m,
-        canon_t: &canon_tect.height_m,
-        canon_lake_m: &r.lake_depth_m,
-        canon_closed: &r.closed_lake,
-        fine_t: &fine.height_m,
-        height_scale: r.height_scale.unwrap_or(1.0),
-        fine_pin: fine.pin.as_ref(),
-        runoff: Some(&runoff),
-        softness: r.softness.as_ref(),
+    let refined = if let Some(aged) = &r.aged {
+        let on_round = |step, steps| on(Progress { stage: Stage::Refine, step, steps });
+        rg_erosion::refine_aged::refine_aged(aged, &fine.height_m, Some(&runoff), lakes.as_ref().map(|(r, e)| (r, e)), params.tectonics.radius_m, &params.erosion, &on_round)?
+    } else {
+        let input = rg_erosion::refine::RefineInput {
+            canon_h: &r.height_m,
+            canon_t: &canon_tect.height_m,
+            canon_lake_m: &r.lake_depth_m,
+            canon_closed: &r.closed_lake,
+            fine_t: &fine.height_m,
+            height_scale: r.height_scale.unwrap_or(1.0),
+            fine_pin: fine.pin.as_ref(),
+            runoff: Some(&runoff),
+        };
+        let mut ep = params.erosion.clone();
+        ep.hypsometry_scale = params.tectonics.mountain_scale as f64 * params.erosion.hypsometry_scale;
+        rg_erosion::refine::refine(&input, params.tectonics.radius_m, &ep)
     };
-    let mut ep = params.erosion.clone();
-    ep.hypsometry_scale = params.tectonics.mountain_scale as f64 * params.erosion.hypsometry_scale;
-    let refined = rg_erosion::refine::refine(&input, params.tectonics.radius_m, &ep);
     fine.height_m = refined.height_m;
     // Uplift is the canonical rate, sampled onto the hydrology grid.
     let mut uplift = CubeField::<f32>::new(refined.drainage_km2.res);

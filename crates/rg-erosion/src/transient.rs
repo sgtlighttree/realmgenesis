@@ -147,6 +147,9 @@ pub struct History {
     pub start_m: Vec<f64>,
     /// Erodibility relative to K (see [`AgeParams::craton_k`]).
     pub softness: Vec<f64>,
+    /// For rock bands along mountain belts (`refine_aged`): `[strength, place]` in young belts,
+    /// then in old ones. `place` (m) runs across the belt, so its contours follow the belt.
+    pub grain: Vec<[f32; 4]>,
 }
 
 /// Where each kind of land is and how old it is, for pictures and statistics.
@@ -250,6 +253,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
         swell: f64,
         island: f64,
         start_m: f64,
+        grain: [f32; 4],
     }
     let shapes: Vec<Shape> = par_map(n, |a| {
         if ocean[a] {
@@ -274,6 +278,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
         let reach = grid.lookup(&reach_n, a) as f64;
         let mut positive = 0.0;
         let mut src = u32::MAX;
+        let mut from_border = 0.0;
         if near_cc.src[a] != u32::MAX {
             let dist = near_cc.dist_rad[a] as f64 * r * bw;
             let s = s_cc[a] * mscale;
@@ -285,6 +290,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
             o.young += (high - ev("FD", 500.0) * s * bell(dist - front - 150_000.0, 70_000.0)) * w;
             positive += high * w;
             src = near_cc.src[a];
+            from_border = near_cc.dist_rad[a] as f64 * r;
         }
         // Only the plate on top is raised, not the one that dives.
         if near_sub.src[a] != u32::MAX && pm.plate_of[a] != diving[near_sub.src[a] as usize] {
@@ -296,6 +302,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
             o.young += (high - 0.7 * ev("FD", 500.0) * s * bell(dist - front - 130_000.0, 60_000.0)) * w;
             positive += high * w;
             src = near_sub.src[a];
+            from_border = near_sub.dist_rad[a] as f64 * r;
         }
         if near_rift.src[a] != u32::MAX {
             let dist = near_rift.dist_rad[a] as f64 * r * bw;
@@ -305,6 +312,8 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
         // Ridges inside the belts, stretched along strike as in relief.rs.
         let young_w = ((positive - 500.0) / 2200.0).clamp(0.0, 1.0);
         let old_w = (0.5 * o.old * mscale).min(0.7);
+        // The old belts' own noise climbs from 0 to 1 over some 600 km.
+        o.grain = [young_w as f32, (from_border * bw) as f32, (o.old * (1.0 - young_w)) as f32, grid.lookup(&belts, a) * 600_000.0];
         let folds = |q: DVec3| rough * 2100.0 * (ridged(q, s_rid, 8.0, oct, 0.6) - 0.32);
         if young_w > 0.02 {
             let c = grid.dir[src as usize];
@@ -352,7 +361,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
     // 1 in belts and islands, `craton_k` on quiet land, blended evenly in log K.
     let softness = shapes.iter().map(|s| p.craton_k.powf(1.0 - (s.young / 1500.0).max(s.old).max(s.island).clamp(0.0, 1.0))).collect();
     (
-        History { edges_yr, uplift, start_m: col(|s| s.start_m), softness },
+        History { edges_yr, uplift, start_m: col(|s| s.start_m), softness, grain: shapes.iter().map(|s| s.grain).collect() },
         Provinces {
             young_m: col(|s| s.young),
             young_start: col(|s| s.young_start),
@@ -383,12 +392,32 @@ pub struct Transient {
     pub closed: Vec<bool>,
     /// The node each node's river flows to (itself at sea and in closed provinces).
     pub receiver: Vec<u32>,
-    /// Uplift today including rebound, m/yr.
-    pub uplift_m_yr: Vec<f64>,
+    /// Uplift including rebound and spreading, `[epoch][node]`, m/yr.
+    pub uplift: Vec<Vec<f32>>,
+    /// Water level of inland seas (NaN elsewhere), and the ground without river sediment, m.
+    pub inland_sea_m: Vec<f64>,
+    pub bare_m: Vec<f64>,
+    /// How late the sea's rivers reached this ground (see `newly_cut`), years.
+    pub late_yr: Vec<f64>,
+}
+
+/// Old bars, dunes and moraines, m: too low to see, but on a plain they decide where a river
+/// goes. Without them rivers cross plains along the grid's eight directions.
+pub(crate) fn uneven_ground(dir: DVec3, radius_m: f64, cell_m: f64, seed: u64) -> f64 {
+    40.0 * crate::jitter::roughness_at(dir, radius_m, 400_000.0, 2.0 * cell_m, salt(seed, 73))
+}
+
+/// Time a change needs from a cell's river to its hilltops, years. Upstream area grows with
+/// the distance from the divide as l^(1/0.55) (Hack's law), so summing dl / (K·Q^m) from the
+/// stream head to the cell's full length gives the cell's own crossing time × this factor.
+pub(crate) fn hilltop_yr(area: f64, wet: f64, k: f64, m: f64, stream_head_km2: f64) -> f64 {
+    let e = 1.0 - m / 0.55;
+    let factor = (1.0 - (stream_head_km2 * 1.0e6 / area).min(1.0).powf(0.55 * e)) / e;
+    factor * area.sqrt() / (k * wet.powf(m))
 }
 
 /// Slope of a river plain (see [`AgeParams::plain_slope`]); `area` weighted by runoff, m².
-fn plain_fall(slope: f64, area: f64) -> f64 {
+pub(crate) fn plain_fall(slope: f64, area: f64) -> f64 {
     (slope * (area / 1.0e9).powf(-0.4)).clamp(1.0e-5, 5.0e-3)
 }
 
@@ -434,19 +463,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
     let given_to = spread.as_ref().map(|b| b.over(grid, land.clone()));
     let history_wanted = bend.is_some() || spread.is_some();
     let (mut change_m, mut plain, mut response) = (Vec::new(), vec![false; n], vec![0.0; n]);
-    // Travel time from a cell's river to its hilltops. Upstream area grows with the distance
-    // from the divide as l^(1/0.55) (Hack's law), so summing dl / (K·Q^m) from the stream head
-    // to the cell's full length L gives the cell's own crossing time × this factor.
-    let inside: Vec<f64> = (0..n)
-        .map(|i| {
-            if ocean[i] || !p.cell_mean {
-                return 0.0;
-            }
-            let e = 1.0 - p.m / 0.55;
-            let factor = (1.0 - (p.stream_head_km2 * 1.0e6 / area[i]).min(1.0).powf(0.55 * e)) / e;
-            factor * area[i].sqrt() / (k[i] * wet[i].powf(p.m))
-        })
-        .collect();
+    let inside: Vec<f64> = (0..n).map(|i| if ocean[i] || !p.cell_mean { 0.0 } else { hilltop_yr(area[i], wet[i], k[i], p.m, p.stream_head_km2) }).collect();
     let mut mean_h = h.clone();
     // How unevenly valleys eat into high ground, about -0.5 to 0.5, over some 200 km.
     let front: Vec<f32> = par_map(n, |i| fbm(grid.dir[i], salt(ep.seed, 72), 30.0, 3, 0.5) as f32);
@@ -462,6 +479,9 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
     // water level, else NaN. Decided once, when the rivers have roughly settled.
     let mut inland_sea = vec![f64::NAN; n];
     let mut sag = vec![0.0; n];
+    let mut late_yr = vec![0.0; n];
+    let cell_m = std::f64::consts::FRAC_PI_2 * radius_m / grid.res as f64;
+    let uneven: Vec<f64> = par_map(n, |i| uneven_ground(grid.dir[i], radius_m, cell_m, ep.seed));
     for round in 0..p.iterations {
         if !on_round(round + 1, p.iterations) {
             return None;
@@ -486,8 +506,9 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             let ends = |i: usize| closed[i] || inland_sea[i].is_finite();
             let base: Vec<bool> = (0..n).map(|i| ocean[i] || ends(i)).collect();
             let base_h: Vec<f64> = (0..n).map(|i| if ends(i) { h[i] } else { 0.0 }).collect();
-            priority_flood_fill_to(grid, &mut h, &base, Some(&base_h));
-            net.route(grid, &h, ocean);
+            let mut ground: Vec<f64> = (0..n).map(|i| if base[i] { h[i] } else { h[i] + uneven[i] }).collect();
+            priority_flood_fill_to(grid, &mut ground, &base, Some(&base_h));
+            net.route(grid, &ground, ocean);
             for i in (0..n).filter(|&i| ends(i)) {
                 net.receiver[i] = i as u32;
             }
@@ -528,6 +549,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
                 continue;
             }
             let late = provinces.as_ref().map_or(0.0, |pv| 2.0 * pv.age_yr[i] * newly_cut[i] * newly_cut[i]);
+            late_yr[i] = late;
             river_yr[i] = link[i] + if ocean[rcv] { 0.0 } else { river_yr[rcv] };
             reached_yr[i] = (reached_yr[rcv] + link[i]).max(if newly_cut[i] > 0.0 { late } else { 0.0 });
             link[i] = reached_yr[i] - reached_yr[rcv];
@@ -554,7 +576,9 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         for i in (0..n).filter(|&i| !closed[i] && inland_sea[i].is_finite()) {
             floors[i] = vec![inland_sea[i]; epochs + 1];
         }
-        let walk = Walk { receiver: &net.receiver, base: &base, floors: &floors, link_yr: &link, inside_yr: &inside, edges_yr: &hist.edges_yr, uplift: &total, start_m: &hist.start_m };
+        let floor = |i: usize, out: &mut Vec<f64>| out.extend_from_slice(&floors[i]);
+        let uplift = |i: usize, out: &mut [f64]| out.iter_mut().zip(&total).for_each(|(o, t)| *o = t[i] as f64);
+        let walk = Walk { receiver: &net.receiver, base: &base, floor: &floor, link_yr: &link, inside_yr: &inside, edges_yr: &hist.edges_yr, uplift: &uplift, start_m: &hist.start_m };
         let (mut z, mut mean, mut past) = walk.heights(history_wanted && !last);
 
         for i in (0..n).filter(|&i| closed[i]) {
@@ -651,8 +675,8 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         }
     }
     drain_along(&net.stack, &net.receiver, ocean, &closed, &mut mean_h);
-    let uplift_m_yr = total[0].iter().map(|&u| u as f64).collect();
-    Some(Transient { height_m: mean_h, bed_m: h, response_myr: response, area_m2: net.area, plain, change_m, closed, receiver: net.receiver, uplift_m_yr })
+    let bare_m = (0..n).map(|i| if ocean[i] { 0.0 } else { h[i] - sag[i] }).collect();
+    Some(Transient { height_m: mean_h, bed_m: h, response_myr: response, area_m2: net.area, plain, change_m, closed, receiver: net.receiver, uplift: total, inland_sea_m: inland_sea, bare_m, late_yr })
 }
 
 /// High ground that can lose its way out to the sea.
@@ -669,7 +693,7 @@ struct Provinced {
 const RANGE_MEAN_M: f64 = 90_000.0;
 
 /// Heights above 5 km squeezed into 5-6.5 km.
-fn crust_holds(h: f64) -> f64 {
+pub(crate) fn crust_holds(h: f64) -> f64 {
     const FREE_M: f64 = 5000.0;
     const ROOM_M: f64 = 1500.0;
     if h <= FREE_M { h } else { FREE_M + ROOM_M * (1.0 - (-(h - FREE_M) / ROOM_M).exp()) }
@@ -789,7 +813,7 @@ impl Leveller<'_> {
 
 /// Lower the edges of closed ground until it falls no steeper than `slope` (m per unit of arc)
 /// towards the land around it.
-fn wear_rims(grid: &Grid, h: &mut [f64], closed: &[bool], ocean: &[bool], slope: f64) {
+pub(crate) fn wear_rims(grid: &Grid, h: &mut [f64], closed: &[bool], ocean: &[bool], slope: f64) {
     let mut heap: BinaryHeap<Reverse<(u64, u32)>> = (0..grid.n)
         .filter(|&i| !closed[i] && !ocean[i] && grid.neighbors(i).iter().any(|&j| closed[j as usize]))
         .map(|i| Reverse(((h[i] * 1.0e3) as u64, i as u32))) // mm: a heap needs whole numbers
@@ -841,22 +865,24 @@ fn patches(grid: &Grid, closed: &mut [bool]) -> Vec<u32> {
 }
 
 /// The exact solution on one river tree (see the module docs).
-struct Walk<'a> {
-    receiver: &'a [u32],
-    base: &'a [bool],
-    /// Per closed-basin outlet, its height at each epoch edge; empty = the sea, at 0 m.
-    floors: &'a [Vec<f64>],
+pub(crate) struct Walk<'a> {
+    pub receiver: &'a [u32],
+    pub base: &'a [bool],
+    /// Writes an outlet's height at each epoch edge; leaving it empty = the sea, at 0 m.
+    pub floor: &'a (dyn Fn(usize, &mut Vec<f64>) + Sync),
     /// Travel time across the link from each node to its receiver, years.
-    link_yr: &'a [f64],
+    pub link_yr: &'a [f64],
     /// Travel time from each node's river to the hilltops of its cell, years.
-    inside_yr: &'a [f64],
-    edges_yr: &'a [f64],
-    uplift: &'a [Vec<f32>],
-    start_m: &'a [f64],
+    pub inside_yr: &'a [f64],
+    pub edges_yr: &'a [f64],
+    /// Writes a node's uplift in every epoch, m/yr. A function, because a fine grid would need
+    /// gigabytes to store it.
+    pub uplift: &'a (dyn Fn(usize, &mut [f64]) + Sync),
+    pub start_m: &'a [f64],
 }
 
 /// What happened in each epoch, `[epoch][node]`, m.
-struct Past {
+pub(crate) struct Past {
     /// Rock removed during the epoch.
     eroded: Vec<Vec<f32>>,
     /// Height (cell mean) halfway through it, as the average of its start and end.
@@ -867,16 +893,16 @@ struct Past {
 const INSIDE: [f64; 3] = [1.0 / 6.0, 0.5, 5.0 / 6.0];
 
 /// The path from the sea to the current node: entry 0 is the outlet.
-struct Path<'a> {
+struct Path {
     /// The outlet's height at each epoch edge (empty = sea level throughout).
-    floor: &'a [f64],
+    floor: Vec<f64>,
     tau: Vec<f64>,
     start_m: Vec<f64>,
     /// Running sums ∫U dτ, `epochs` values per entry.
     sums: Vec<f64>,
 }
 
-impl Path<'_> {
+impl Path {
     /// The entry at or below travel time `t`, searching entries up to `hi`, and how far `t`
     /// lies towards the next entry (0..1).
     fn place(&self, t: f64, hi: usize) -> (usize, f64) {
@@ -887,9 +913,9 @@ impl Path<'_> {
 
 impl Walk<'_> {
     /// River beds and cell means today and, if asked, the past (m).
-    fn heights(&self, with_past: bool) -> (Vec<f64>, Vec<f64>, Option<Past>) {
+    pub fn heights(&self, with_past: bool) -> (Vec<f64>, Vec<f64>, Option<Past>) {
         let n = self.receiver.len();
-        let epochs = self.uplift.len();
+        let epochs = self.edges_yr.len() - 1;
         // Depth-first order: a node's ancestors are then always the current path.
         let mut start = vec![0u32; n + 1];
         for i in (0..n).filter(|&i| !self.base[i]) {
@@ -927,27 +953,30 @@ impl Walk<'_> {
         let block = |b: usize| -> Vec<f32> {
             let nodes = &order[cuts[b]..cuts[b + 1]];
             let mut out = vec![0.0f32; nodes.len() * width];
-            let mut path = Path { floor: &[], tau: vec![0.0], start_m: vec![0.0], sums: vec![0.0; epochs] };
+            let mut path = Path { floor: Vec::new(), tau: vec![0.0], start_m: vec![0.0], sums: vec![0.0; epochs] };
             let mut z = vec![0.0f64; epochs + 1];
+            let mut up = vec![0.0f64; epochs];
             for (&(i, depth), out) in nodes.iter().zip(out.chunks_mut(width)) {
                 let (i, d) = (i as usize, depth as usize);
                 if d == 1 {
-                    path.floor = &self.floors[self.receiver[i] as usize];
+                    path.floor.clear();
+                    (self.floor)(self.receiver[i] as usize, &mut path.floor);
                     path.start_m[0] = path.floor.last().copied().unwrap_or(0.0);
                 }
+                (self.uplift)(i, &mut up);
                 path.tau.truncate(d);
                 path.start_m.truncate(d);
                 path.sums.truncate(d * epochs);
                 path.tau.push(path.tau[d - 1] + self.link_yr[i]);
                 path.start_m.push(self.start_m[i]);
-                for e in 0..epochs {
-                    path.sums.push(path.sums[(d - 1) * epochs + e] + self.uplift[e][i] as f64 * self.link_yr[i]);
+                for (e, up) in up.iter().enumerate() {
+                    path.sums.push(path.sums[(d - 1) * epochs + e] + up * self.link_yr[i]);
                 }
                 // One more entry for the cell's own hilltops: same uplift, further up.
                 path.tau.push(path.tau[d] + self.inside_yr[i]);
                 path.start_m.push(self.start_m[i]);
-                for e in 0..epochs {
-                    path.sums.push(path.sums[d * epochs + e] + self.uplift[e][i] as f64 * self.inside_yr[i]);
+                for (e, up) in up.iter().enumerate() {
+                    path.sums.push(path.sums[d * epochs + e] + up * self.inside_yr[i]);
                 }
                 let (tau, inside) = (path.tau[d], self.inside_yr[i]);
                 let mean = |k: usize| {
@@ -962,7 +991,7 @@ impl Walk<'_> {
                     *z = self.height(&path, tau + 0.5 * inside, if inside > 0.0 { d + 1 } else { d }, k);
                 }
                 for e in 0..epochs_used {
-                    let raised = self.uplift[e][i] as f64 * (self.edges_yr[e + 1] - self.edges_yr[e]);
+                    let raised = up[e] * (self.edges_yr[e + 1] - self.edges_yr[e]);
                     out[2 + e] = (raised - (z[e] - z[e + 1])).max(0.0) as f32;
                     out[2 + epochs + e] = (0.5 * (z[e] + z[e + 1])) as f32;
                 }
@@ -992,7 +1021,7 @@ impl Walk<'_> {
     /// Height at travel time `tau` on the path (searching entries up to `hi`), at the moment
     /// `edges_yr[k]` ago.
     fn height(&self, path: &Path, tau: f64, hi: usize, k: usize) -> f64 {
-        let epochs = self.uplift.len();
+        let epochs = self.edges_yr.len() - 1;
         let sum_at = |(j, f): (usize, f64), e: usize| {
             let a = path.sums[j * epochs + e];
             if f > 0.0 { a + (path.sums[(j + 1) * epochs + e] - a) * f } else { a }
@@ -1090,19 +1119,22 @@ impl Bend {
             ring = end;
         }
         cells.sort_unstable();
-        let probe = CubeField::<u8>::new(c.res);
-        let read = par_map(nodes.len(), |k| {
-            // The corners and shares of `CubeField::sample`.
-            let (face, u, v) = CubeFace::from_dir(grid.dir[nodes[k] as usize]);
-            let r = c.res as f64;
-            let at = |t: f64| ((t + 1.0) * 0.5 * r).clamp(0.0, r);
-            let (x, y) = (at(u), at(v));
-            let (i, j) = ((x.floor() as u32).min(c.res - 1), (y.floor() as u32).min(c.res - 1));
-            let corner = |di: u32, dj: u32| c.sample_node[probe.index(face, i + di, j + dj)];
-            ([corner(0, 0), corner(1, 0), corner(0, 1), corner(1, 1)], [(x - i as f64) as f32, (y - j as f64) as f32])
-        });
+        let read = par_map(nodes.len(), |k| corners(c, grid.dir[nodes[k] as usize]));
         Blur { bend: self, share: nodes.iter().map(|&a| grid.weight[a as usize] as f64).collect(), nodes, cells, read }
     }
+}
+
+/// The four nodes of the coarser grid `c` around `dir`, and where it lies between them: the
+/// corners and shares of `CubeField::sample`, but as node numbers.
+pub(crate) fn corners(c: &Grid, dir: DVec3) -> ([u32; 4], [f32; 2]) {
+    let (face, u, v) = CubeFace::from_dir(dir);
+    let r = c.res as f64;
+    let at = |t: f64| ((t + 1.0) * 0.5 * r).clamp(0.0, r);
+    let (x, y) = (at(u), at(v));
+    let (i, j) = ((x.floor() as u32).min(c.res - 1), (y.floor() as u32).min(c.res - 1));
+    let index = CubeField::<u8> { res: c.res, data: Vec::new() };
+    let corner = |di: u32, dj: u32| c.sample_node[index.index(face, i + di, j + dj)];
+    ([corner(0, 0), corner(1, 0), corner(0, 1), corner(1, 1)], [(x - i as f64) as f32, (y - j as f64) as f32])
 }
 
 /// [`Bend`] for one set of nodes (see [`Bend::over`]). Works on one thread: callers run many at
@@ -1174,7 +1206,9 @@ mod tests {
         let n = receiver.len();
         let link: Vec<f64> = (0..n).map(|i| if base[i] { 0.0 } else { len / (k * area[i].powf(m)) }).collect();
         let (none, floors) = (vec![0.0; n], vec![Vec::new(); n]);
-        let walk = Walk { receiver: &receiver, base: &base, floors: &floors, link_yr: &link, inside_yr: &none, edges_yr: &edges, uplift: &uplift, start_m: &start };
+        let floor = |i: usize, out: &mut Vec<f64>| out.extend_from_slice(&floors[i]);
+        let at = |i: usize, out: &mut [f64]| out.iter_mut().zip(&uplift).for_each(|(o, u)| *o = u[i] as f64);
+        let walk = Walk { receiver: &receiver, base: &base, floor: &floor, link_yr: &link, inside_yr: &none, edges_yr: &edges, uplift: &at, start_m: &start };
         let (exact, _, _) = walk.heights(false);
 
         // The same river with every link cut into pieces, marched in small steps.
@@ -1219,7 +1253,9 @@ mod tests {
         let link: Vec<f64> = (0..n).map(|i| if base[i] { 0.0 } else { 1.0e5 }).collect();
         let (edges, uplift) = (vec![0.0, 10.0e6, 20.0e6], vec![vec![1.0e-3f32; n]; 2]);
         let (inside, floors) = (vec![2.0e5; n], vec![Vec::new(); n]);
-        let walk = Walk { receiver: &receiver, base: &base, floors: &floors, link_yr: &link, inside_yr: &inside, edges_yr: &edges, uplift: &uplift, start_m: &start };
+        let floor = |i: usize, out: &mut Vec<f64>| out.extend_from_slice(&floors[i]);
+        let at = |i: usize, out: &mut [f64]| out.iter_mut().zip(&uplift).for_each(|(o, u)| *o = u[i] as f64);
+        let walk = Walk { receiver: &receiver, base: &base, floor: &floor, link_yr: &link, inside_yr: &inside, edges_yr: &edges, uplift: &at, start_m: &start };
         let (z, mean, past) = walk.heights(true);
         // z = U·τ: 100 m per link, whatever the start; and erosion balances uplift.
         for (i, z) in z.iter().enumerate().take(25) {
@@ -1258,7 +1294,7 @@ mod tests {
     fn a_levelled_province_keeps_its_ranges() {
         let g = Grid::new(128);
         let radius = 6.371e6;
-        let hist = History { edges_yr: vec![0.0, 10.0e6], uplift: vec![vec![7.0e-4; g.n]], start_m: vec![0.0; g.n], softness: vec![1.0; g.n] };
+        let hist = History { edges_yr: vec![0.0, 10.0e6], uplift: vec![vec![7.0e-4; g.n]], start_m: vec![0.0; g.n], softness: vec![1.0; g.n], grain: Vec::new() };
         let p = AgeParams::default();
         let pv = Provinced::new(&g, &vec![false; g.n], &hist, &[10.0e6], &p, radius, &vec![0.0; g.n]);
         // Ranges 500 m high, about 400 km apart.
@@ -1281,7 +1317,9 @@ mod tests {
         let (edges, uplift) = (vec![0.0, 10.0e6, 20.0e6], vec![vec![2.0e-4f32; n]; 2]);
         let inside = vec![2.0e5; n];
         let floors: Vec<Vec<f64>> = (0..n).map(|i| if base[i] { vec![4500.0, 2500.0, 500.0] } else { Vec::new() }).collect();
-        let walk = Walk { receiver: &receiver, base: &base, floors: &floors, link_yr: &link, inside_yr: &inside, edges_yr: &edges, uplift: &uplift, start_m: &start };
+        let floor = |i: usize, out: &mut Vec<f64>| out.extend_from_slice(&floors[i]);
+        let at = |i: usize, out: &mut [f64]| out.iter_mut().zip(&uplift).for_each(|(o, u)| *o = u[i] as f64);
+        let walk = Walk { receiver: &receiver, base: &base, floor: &floor, link_yr: &link, inside_yr: &inside, edges_yr: &edges, uplift: &at, start_m: &start };
         let (z, mean, _) = walk.heights(false);
         for i in (0..n).filter(|&i| !base[i]) {
             assert!((z[i] - 4500.0).abs() < 1.0 && (mean[i] - 4500.0).abs() < 1.0, "node {i}: {} / {}", z[i], mean[i]);

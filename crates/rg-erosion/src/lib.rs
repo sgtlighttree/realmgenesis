@@ -56,6 +56,7 @@ pub mod hypsometry;
 pub mod lakes;
 mod jitter;
 pub mod refine;
+pub mod refine_aged;
 mod solver;
 pub mod stats;
 pub mod transient;

@@ -49,8 +49,6 @@ pub struct RefineInput<'a> {
     pub fine_pin: Option<&'a CubeField<f32>>,
     /// Relative runoff (1 = land mean), any resolution, as the canonical solve used it.
     pub runoff: Option<&'a CubeField<f32>>,
-    /// `ErosionResult::softness`: with it, valleys are carved with `ages.k` times this.
-    pub softness: Option<&'a CubeField<f32>>,
 }
 
 /// The refined fields, all at the fine resolution.
@@ -196,13 +194,7 @@ pub fn refine(inp: &RefineInput, radius_m: f64, p: &ErosionParams) -> Refined {
     let base: Vec<bool> = (0..n).map(|i| ocean[i] || flooded[i]).collect();
     let mut base_h: Vec<f64> = (0..n).map(|i| if flooded[i] { level[i] } else { 0.0 }).collect();
 
-    let k = match inp.softness {
-        Some(s) => {
-            let k = lithology(&grid, radius_m, &ErosionParams { k: p.ages.k, ..p.clone() });
-            par_map(n, |i| k[i] * s.sample(grid.dir[i]) as f64)
-        }
-        None => lithology(&grid, radius_m, p),
-    };
+    let k = lithology(&grid, radius_m, p);
     let wet: Vec<f64> = match inp.runoff {
         Some(r) => (0..n).map(|i| area_m2[i] * r.sample(grid.dir[i]).clamp(0.02, 6.0) as f64).collect(),
         None => area_m2.clone(),
@@ -290,31 +282,40 @@ pub fn refine(inp: &RefineInput, radius_m: f64, p: &ErosionParams) -> Refined {
     net.build_stack();
     net.accumulate(&wet, &sink);
 
-    let to_field = |vals: &dyn Fn(usize) -> f32| -> CubeField<f32> {
-        let mut out = CubeField::<f32>::new(res);
-        for (k, v) in out.data.iter_mut().enumerate() {
-            *v = vals(grid.sample_node[k] as usize);
+    let depth: Vec<f64> = (0..n).map(|i| if lake[i] { level[i] - h[i] } else { 0.0 }).collect();
+    Refined::new(&grid, &h, &depth, &ocean, &net, p)
+}
+
+impl Refined {
+    /// The committed fields from node values: land heights, lake depth, and the river network.
+    pub(crate) fn new(grid: &Grid, h: &[f64], depth: &[f64], ocean: &[bool], net: &Network, p: &ErosionParams) -> Self {
+        let (n, res) = (grid.n, grid.res);
+        let to_field = |vals: &dyn Fn(usize) -> f32| -> CubeField<f32> {
+            let mut out = CubeField::<f32>::new(res);
+            for (k, v) in out.data.iter_mut().enumerate() {
+                *v = vals(grid.sample_node[k] as usize);
+            }
+            out
+        };
+        let height_m = to_field(&|i| h[i] as f32);
+        let drainage_km2 = to_field(&|i| if ocean[i] { 0.0 } else { (net.area[i] * 1.0e-6) as f32 });
+        let lake_depth_m = to_field(&|i| depth[i] as f32);
+        let mut flow_dir = CubeField::<[f32; 3]>::new(res);
+        for (kk, v) in flow_dir.data.iter_mut().enumerate() {
+            let i = grid.sample_node[kk] as usize;
+            let r = net.receiver[i] as usize;
+            if !ocean[i] && r != i {
+                let d = grid.dir[r] - grid.dir[i];
+                *v = (d - grid.dir[i] * d.dot(grid.dir[i])).normalize_or_zero().as_vec3().to_array();
+            }
         }
-        out
-    };
-    let height_m = to_field(&|i| h[i] as f32);
-    let drainage_km2 = to_field(&|i| if ocean[i] { 0.0 } else { (net.area[i] * 1.0e-6) as f32 });
-    let lake_depth_m = to_field(&|i| if lake[i] { (level[i] - h[i]) as f32 } else { 0.0 });
-    let mut flow_dir = CubeField::<[f32; 3]>::new(res);
-    for (kk, v) in flow_dir.data.iter_mut().enumerate() {
-        let i = grid.sample_node[kk] as usize;
-        let r = net.receiver[i] as usize;
-        if !ocean[i] && r != i {
-            let d = grid.dir[r] - grid.dir[i];
-            *v = (d - grid.dir[i] * d.dot(grid.dir[i])).normalize_or_zero().as_vec3().to_array();
-        }
+        let min_area = p.river_min_area_km2 * 1.0e6;
+        let rivers = (0..n)
+            .filter(|&i| !ocean[i] && net.area[i] >= min_area)
+            .map(|i| RiverSegment { from: grid.dir[i], to: grid.dir[net.receiver[i] as usize], area_km2: (net.area[i] * 1.0e-6) as f32 })
+            .collect();
+        Refined { height_m, drainage_km2, flow_dir, lake_depth_m, rivers }
     }
-    let min_area = p.river_min_area_km2 * 1.0e6;
-    let rivers = (0..n)
-        .filter(|&i| !ocean[i] && net.area[i] >= min_area)
-        .map(|i| RiverSegment { from: grid.dir[i], to: grid.dir[net.receiver[i] as usize], area_km2: (net.area[i] * 1.0e-6) as f32 })
-        .collect();
-    Refined { height_m, drainage_km2, flow_dir, lake_depth_m, rivers }
 }
 
 /// The water surface of every hollow inside `region` that can fill without the water

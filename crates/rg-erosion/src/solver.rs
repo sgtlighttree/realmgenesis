@@ -219,9 +219,8 @@ pub struct ErosionResult {
     /// 1 where a closed (terminal) lake stands at the end, at the erosion grid's resolution.
     /// Not committed; refinement uses it to keep closed basins closed.
     pub closed_lake: CubeField<u8>,
-    /// Erodibility relative to `ages.k`, with land values carried one cell out to sea
-    /// ([`LandModel::Ages`] only): refinement carves with it.
-    pub softness: Option<CubeField<f32>>,
+    /// With [`LandModel::Ages`]: what finer presets are made from.
+    pub aged: Option<crate::refine_aged::AgedLand>,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -810,7 +809,7 @@ pub fn erode_climate_with_progress(
     let mut filled_steps = 0u32;
     let mut budget = MassBudget::default();
     // Land with ages, where it can be used (see `LandModel::Ages`).
-    let mut aged: Option<(crate::transient::Transient, Vec<f64>)> = None;
+    let mut aged: Option<(crate::transient::Transient, crate::transient::History)> = None;
     let mixed = ocean.contains(&true) && ocean.contains(&false);
     if let (Some((tp, plates)), true) = (plates, p.enabled && p.land == LandModel::Ages && mixed && pin.is_none() && jitter_offsets.is_none())
         && tp.res == res
@@ -828,9 +827,9 @@ pub fn erode_climate_with_progress(
         let t = crate::transient::solve_history(&grid, radius_m, &h0, &ocean, &hist, runoff_w.as_deref(), net_evap.as_deref(), p, &p.ages, on_step)?;
         for i in (0..n).filter(|&i| !ocean[i]) {
             h[i] = t.height_m[i];
-            uplift[i] = t.uplift_m_yr[i];
+            uplift[i] = t.uplift[0][i] as f64;
         }
-        aged = Some((t, hist.softness));
+        aged = Some((t, hist));
     }
     // Any land at all (pinned heightmap land too; `land_h` holds free land only).
     if aged.is_none() && p.enabled && ocean.iter().any(|&o| !o) {
@@ -1114,11 +1113,25 @@ pub fn erode_climate_with_progress(
 
     let closed_f = to_field(&closed_nodes.iter().map(|&c| c as u8 as f64).collect::<Vec<_>>());
     let closed_lake = CubeField { res: closed_f.res, data: closed_f.data.iter().map(|&v| (v > 0.5) as u8).collect() };
-    let softness = aged.map(|(_, s)| {
-        let near = |i: usize| grid.neighbors(i).iter().map(|&j| j as usize).filter(|&j| !ocean[j]).map(|j| s[j]).fold(0.0, f64::max);
-        to_field(&(0..n).map(|i| if ocean[i] && near(i) > 0.0 { near(i) } else { s[i] }).collect::<Vec<_>>())
+    let aged = aged.map(|(t, hist)| {
+        let f32s = |v: &[f64]| v.iter().map(|&v| v as f32).collect::<Vec<f32>>();
+        let epochs = t.uplift.len();
+        crate::refine_aged::AgedLand {
+            res,
+            height_m: f32s(&h),
+            edges_yr: hist.edges_yr,
+            uplift: (0..n * epochs).map(|k| t.uplift[k % epochs][k / epochs]).collect(),
+            softness: f32s(&hist.softness),
+            start_m: f32s(&hist.start_m),
+            late_yr: f32s(&t.late_yr),
+            grain: hist.grain,
+            closed: t.closed,
+            inland_sea_m: f32s(&t.inland_sea_m),
+            bare_m: f32s(&t.bare_m),
+            ocean,
+        }
     });
-    Some(ErosionResult { height_m, drainage_km2, flow_dir, lake_depth_m, uplift_mm_yr, height_scale, rivers, stats, closed_lake, softness })
+    Some(ErosionResult { height_m, drainage_km2, flow_dir, lake_depth_m, uplift_mm_yr, height_scale, rivers, stats, closed_lake, aged })
 }
 
 /// The drainage network: receivers, the topological stack and drainage areas.
