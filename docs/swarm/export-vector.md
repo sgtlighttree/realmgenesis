@@ -1,6 +1,6 @@
 # export-vector: R5b SVG and GeoJSON exports
 
-Status: **not started** (cut off while reading, 2026-12-22; nothing written).
+Status: **landed** (2026-12-23), see `docs/design/exports-vector.md`. Open: cutting states with the coastline, labels, the app button.
 
 ## Brief
 
