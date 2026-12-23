@@ -51,13 +51,17 @@ fn run(app: &mut RealmApp, c: &Command, rs: &egui_wgpu::RenderState) -> Result<S
             app.after_world_changed(rs, true);
             Ok(format!("Loaded {}", latest.display()))
         }
-        Command::ExportHeightmap => {
+        Command::ExportMaps => {
+            if let Some(job) = &app.export_job {
+                job.cancel();
+                return Ok("Stopping the export".into());
+            }
             let w = app.world.as_ref().ok_or("nothing to export yet")?;
-            let ex = rg_pipeline::export::heightmap_png(w, 4096)?;
-            let base = dir.join(format!("heightmap-{}", w.params.tectonics.seed));
-            fs::write(base.with_extension("png"), &ex.png).map_err(|e| e.to_string())?;
-            fs::write(base.with_extension("json"), &ex.sidecar).map_err(|e| e.to_string())?;
-            Ok(format!("Exported {}.png (+ .json)", base.display()))
+            let seed = w.params.tectonics.seed;
+            let folder = dir.join(format!("export-{seed}"));
+            let msg = format!("Exporting maps to {}", folder.display());
+            app.export_job = Some(crate::exporting::ExportJob::spawn(w.clone(), crate::exporting::WIDTH, folder, format!("world-{seed}"))?);
+            Ok(msg)
         }
         _ => Ok(String::new()),
     }

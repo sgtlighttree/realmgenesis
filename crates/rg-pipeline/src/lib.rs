@@ -4,7 +4,6 @@
 //! calls into stepped `Job`s (ARCHITECTURE §5b). For the MVP they're plain functions
 //! run between frames.
 
-pub mod export;
 pub mod export_raster;
 pub mod file;
 pub mod import;
@@ -42,6 +41,7 @@ pub struct Timings {
 
 /// A generated world: the committed fields plus derived data.
 /// Hydrology from the erosion stage (committed with the world).
+#[derive(Clone)]
 pub struct Hydrology {
     /// Upstream drainage area, km² (erosion grid resolution).
     pub drainage_km2: CubeField<f32>,
@@ -58,6 +58,7 @@ pub struct Hydrology {
     pub stats: ErosionStats,
 }
 
+#[derive(Clone)]
 pub struct World {
     pub params: WorldParams,
     /// `tectonics.height_m` holds the **eroded** macro heights (the committed surface).

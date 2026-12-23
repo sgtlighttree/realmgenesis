@@ -30,8 +30,9 @@ pub enum Command {
     SaveWorld,
     /// Load the most recent world file.
     LoadWorld,
-    /// Write a 16-bit equirectangular heightmap PNG.
-    ExportHeightmap,
+    /// Write the maps for Blender and After Effects (`docs/design/exports-raster.md`): heights,
+    /// colour and masks. Sent again while it runs, it stops the export.
+    ExportMaps,
     /// Save the planet view as a PNG in `~/RealmGenesis/shots/` (F12). Rendered by the app
     /// itself, so it needs no screen-recording permission.
     SaveScreenshot,

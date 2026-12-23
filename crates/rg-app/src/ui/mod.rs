@@ -248,8 +248,10 @@ fn controls(app: &mut RealmApp, ui: &mut egui::Ui) {
                 app.push(Command::LoadWorld);
             }
         });
-        if ui.button("Export heightmap").on_hover_text("16-bit PNG + JSON sidecar, 4096×2048").clicked() {
-            app.push(Command::ExportHeightmap);
+        let export = if app.exporting() { "Stop export" } else { "Export maps" };
+        let hint = "For Blender and After Effects, 8192×4096: heights (16-bit PNG and EXR), colour, land, lake and river masks. Goes to ~/RealmGenesis/export-<seed>/";
+        if ui.button(export).on_hover_text(hint).clicked() {
+            app.push(Command::ExportMaps);
         }
     });
 

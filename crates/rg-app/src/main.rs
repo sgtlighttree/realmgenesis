@@ -3,6 +3,7 @@
 mod app;
 mod commands;
 mod console;
+mod exporting;
 mod files;
 mod history;
 mod normals;

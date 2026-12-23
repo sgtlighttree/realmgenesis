@@ -1,5 +1,6 @@
 use crate::commands::Command;
 use crate::console::Console;
+use crate::exporting::ExportJob;
 use crate::worldgen::{GenJob, Poll};
 use crate::ui;
 use rg_pipeline::{Equirect, Layer, World, WorldParams};
@@ -201,6 +202,8 @@ pub struct RealmApp {
     close_requested: bool,
     /// World generation running on a background thread (native only; see `worldgen.rs`).
     gen_job: Option<GenJob>,
+    /// Maps being written on a background thread (native only; see `exporting.rs`).
+    pub(crate) export_job: Option<ExportJob>,
     renderer: Option<PlanetRenderer>,
     feeder: TileFeeder,
     /// Terrain sampler for the current world (camera clearance, hover heights).
@@ -247,6 +250,7 @@ impl RealmApp {
             ui_shot_due: None,
             ui_shot_done: Default::default(),
             gen_job: None,
+            export_job: None,
             renderer: None,
             feeder: TileFeeder::new(),
             terrain: None,
@@ -434,6 +438,11 @@ impl RealmApp {
         self.gen_job.is_some()
     }
 
+    /// True while maps are being written in the background (native).
+    pub fn exporting(&self) -> bool {
+        self.export_job.is_some()
+    }
+
     /// A live one-line description of ongoing work for the status bar, or `None` when idle.
     /// The spinner frame and elapsed time come from the clock, so the line visibly ticks even
     /// inside a long step.
@@ -451,6 +460,9 @@ impl RealmApp {
                 return Some(format!("{frame} Cancelling · finishing {what} · {elapsed:.1} s"));
             }
             return Some(format!("{frame} Generating world · {what} · {elapsed:.1} s · Esc to cancel"));
+        }
+        if let Some(job) = &self.export_job {
+            return Some(format!("{frame} Exporting maps · {}%", job.percent()));
         }
         if self.view == ViewMode::Globe && self.stats.tiles_in_flight > 0 {
             return Some(format!(
@@ -508,7 +520,7 @@ impl RealmApp {
                     Err(e) => self.log(format!("⚠ {e}")),
                 }
             }
-            Command::SaveWorld | Command::LoadWorld | Command::ExportHeightmap => {
+            Command::SaveWorld | Command::LoadWorld | Command::ExportMaps => {
                 crate::files::handle(self, c, rs);
             }
         }
@@ -579,6 +591,22 @@ impl RealmApp {
                 self.log("⚠ World generation failed (its thread stopped). The previous world is still shown.");
             }
         }
+    }
+
+    /// Report a finished export (native).
+    fn poll_export(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.export_job else { return };
+        let Some(result) = job.poll() else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            return;
+        };
+        let msg = match result {
+            Ok(files) => format!("Exported {files} files to {}", job.folder.display()),
+            Err(e) => format!("⚠ {e}"),
+        };
+        self.export_job = None;
+        self.log(msg.clone());
+        self.status = msg;
     }
 
     fn run_deferred(&mut self, c: Command, rs: &egui_wgpu::RenderState) {
@@ -899,6 +927,7 @@ impl eframe::App for RealmApp {
             return;
         };
         self.poll_generation(&rs, ui.ctx());
+        self.poll_export(ui.ctx());
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_normals(&rs, ui.ctx());
         // Deferred (slow) commands queued last frame run now, after their busy message
