@@ -52,3 +52,7 @@ Too many plains, too little land above 4 km, too few high plateaus. Then picture
 ## Step 5: controls
 
 Sliders that mean something in the new model: mountains (height), mountain age (young and sharp to old and worn), erosion strength (K), belt width, plateaus (closed provinces, 0 = none), roughness. "Maturity", "uplift blend" and "plateau dryness" go, or map onto these.
+
+## After the first look in the app (s10)
+
+Added to the fine presets: a limit on cliffs (`landslides`), river capture below walls, sharper ranges on plateaus and on ground rivers reached lately, and a smallest size for inland seas. Why, and the numbers: end of `docs/session-logs/2026-12-22-s10-swarm-and-exact-drift.md`. Pictures: `img/ages/ultra-vs-earth-closeups.jpg` (top row Earth), `img/ages/ultra-unseen-worlds-21-23.jpg`.

@@ -191,3 +191,30 @@ Fine relief at Ultra (rms height step over 11 km, worlds 1/5, before K 3.7e-6): 
 **Found with that picture: every world with drawn coasts had ragged mesas.** The old land surface subtracts the world's sea-level shift (~1300 m), and drawn coasts have none, so it started at 1350 m instead of 145 m and a third of it closed off as plateau. Test: `drawn_coasts_start_from_the_same_low_land`.
 
 **Trench gate:** active coast with a trench 0.852 (gate 0.90), unchanged since s06.
+
+## Review, then a look in the real app: five more fixes
+
+**Fresh reviewer's findings (all fixed):** inland seas dried up at finer presets; land after low imports could sink to 0 m; smallest plateau size and old-belt rock bands didn't scale with the planet's radius; ragged inland seas at finer presets; memory at 2048 (9.5 -> 6.9 GB).
+
+**The app at Ultra showed what the averages hid:**
+
+- **Sheer walls of 3-4 km** along divides between a plateau's rivers and the sea's (Earth's largest step over 11 km is 1.85 km). `landslides` limits a step to ~1.7 km over 11 km, and rivers below a wall now capture the ground above it (`CAPTURE_M`). Steps over 2 km: 0.3-1.3 -> 0.01 per 10,000.
+- **Flat-topped plateaus:** ranges inside closed provinces are higher and sharper (`RANGE_M` 1900, 90 km apart).
+- **Crater rings, 5 km high.** Two wrong fixes first; tracing the river showed a one-cell "inland sea" at 2,858 m held as a fixed river mouth for the whole history. Seas under 8 Normal cells no longer do that (`SMALLEST_SEA`).
+- **Smooth domes** where rivers arrived only lately: they get the plateau ranges too, by how late the rivers came.
+- Tried a fourth solver round: same picture, 6 s slower. Kept three.
+
+| | Earth | 1-6, Normal | 21-26, Normal (never used) | 21-23, Ultra (never used) | 1-6 drawn coasts |
+|---|---|---|---|---|---|
+| Mean / median, m | 654 / 381 | 660 / 345 | 691 / 366 | 709 / 356 | 620 / 337 |
+| >2 km / >4 km, % | 5.5 / 1.9 | 7.0 / 1.2 | 8.4 / 1.2 | 9.4 / 1.3 | 5.8 / 0.6 |
+| Plains / high plateaus, % | 16.6 / 1.2 | 18.9 / 0.7 | 17.9 / 0.7 | 16.9 / 0.2 | 21.0 / 0.2 |
+| Lakes, % | ~2.5 | 1.1 | 1.2 | 1.1 | 2.0 |
+
+(1-6 at Normal were scored before the last two changes, which only touch finer presets.)
+
+**Time and memory in the cloud container (4 cores):** the app makes Normal in 13 s, Ultra in 57-60 s; peaks 0.7 GB at 320, 1.0 at 640, 2.0 at 1024, 6.9 at 2048 (measured before these fixes). The app's estimates for the M1 are the old M1 timings times the slowdown measured here; **not measured on the Mac.**
+
+**Checks on 89df2a4:** 212 tests pass, clippy clean. Trench gate 0.852 (wanted 0.90), same as before.
+
+**Still off:** lowlands ~40% rougher than Earth's at Ultra; too little land over 4 km and too few high plateaus, most of all at Ultra (0.2%) and on drawn coasts (0.2%); lakes about half of Earth's; "exact" imports still get fine carving above Normal. **Seen, not terrain:** snow edges are blocky up close, and dry plateaus stay bare inside a ring of snow (climate colouring).
