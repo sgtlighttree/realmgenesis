@@ -134,6 +134,9 @@ pub struct TectonicSnapshot {
     pub guided: Option<CubeField<f32>>,
     /// That layer's guided tolerance (fraction of the imported height; s08). Same lifetime.
     pub guided_tolerance: Option<CubeField<f32>>,
+    /// Lowest imported land within each cell, m (NaN off the import): its rivers and lakes follow
+    /// this. Same lifetime.
+    pub valley_m: Option<CubeField<f32>>,
 }
 
 /// Area-weighted fraction of a height field above 0 (cube-sphere cells near face corners are
@@ -209,6 +212,7 @@ pub fn generate_with_model(p: &TectonicsParams) -> (TectonicSnapshot, plates::Pl
         pin: imported.as_ref().map(|_| CubeField::new(p.res)),
         guided: imported.as_ref().map(|_| CubeField::new(p.res)),
         guided_tolerance: imported.as_ref().map(|_| CubeField::new(p.res)),
+        valley_m: imported.as_ref().map(|_| CubeField::new(p.res)),
     };
     for (s, &node) in grid.sample_node.iter().enumerate() {
         let a = node as usize;
@@ -236,6 +240,9 @@ pub fn generate_with_model(p: &TectonicsParams) -> (TectonicSnapshot, plates::Pl
         }
         if let (Some(f), Some(im)) = (snap.guided_tolerance.as_mut(), imported.as_ref()) {
             f.data[s] = im.tolerance[a];
+        }
+        if let (Some(f), Some(im)) = (snap.valley_m.as_mut(), imported.as_ref()) {
+            f.data[s] = im.valley[a];
         }
     }
     (snap, pm, stats)

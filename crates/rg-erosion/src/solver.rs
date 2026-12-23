@@ -891,10 +891,10 @@ pub fn erode_climate_with_progress(
     let mut closed_nodes = vec![false; n];
     // Heightmap land (s09): lakes and rivers see a copy without the drawing's shallow pits,
     // and rivers are steered (`condition`). The committed heights stay as they are.
-    let routed_h: Option<Vec<f64>> = pin.as_ref().map(|w| {
-        net.steer = Some(crate::condition::steering(&grid, radius_m, w, p.seed));
-        crate::condition::fill_shallow_pits(&grid, &h, &ocean, w, crate::condition::PIT_M)
-    });
+    let valley: Option<Vec<f64>> = tectonic.valley_m.as_ref().map(|f| (0..n).map(|i| f.data[grid.node_sample[i] as usize] as f64).collect());
+    let smooth: Option<Vec<f64>> = pin.as_ref().map(|w| crate::condition::smooth_part(&h, valley.as_deref(), w));
+    let routed_h: Option<Vec<f64>> = pin.as_ref().map(|w| crate::condition::valley_bed(&grid, &h, valley.as_deref(), &ocean, w));
+    net.steer = smooth.as_ref().map(|w| crate::condition::steering(&grid, radius_m, w, p.seed));
     let mut lake: Vec<f64> = match &lake_in {
         Some(li) => {
             let hr: &[f64] = routed_h.as_deref().unwrap_or(&h);
@@ -906,7 +906,7 @@ pub fn erode_climate_with_progress(
             let mut f: Vec<f64> = (0..n).map(|i| if sub[i] { lk.level[i] } else { hr[i] }).collect();
             priority_flood_fill_to(&grid, &mut f, &sink, Some(&base_h));
             net.route(&grid, &f, &sink);
-            if let Some(w) = &pin {
+            if let Some(w) = &smooth {
                 // Rivers on a smooth drawn slope run side by side and never meet: it's the
                 // carving that lets one capture its neighbours. So carve a copy for a while,
                 // as refinement does with the real surface (same time and steps), and let a
@@ -961,7 +961,8 @@ pub fn erode_climate_with_progress(
             let land: f64 = (0..n).filter(|&i| !ocean[i]).map(|i| area_m2[i]).sum::<f64>().max(1.0);
             endorheic_frac = (0..n).filter(|&i| !ocean[i] && lk.endorheic[i]).map(|i| area_m2[i]).sum::<f64>() / land;
             lake_frac = (0..n).filter(|&i| sub[i]).map(|i| area_m2[i]).sum::<f64>() / land;
-            (0..n).map(|i| if sub[i] { lk.level[i] - hr[i] } else { 0.0 }).collect()
+            // Water below a cell's average ground stays in its valley, too narrow to show.
+            (0..n).map(|i| if sub[i] { (lk.level[i] - hr[i].max(h[i])).max(0.0) } else { 0.0 }).collect()
         }
         None => {
             let pre_fill = h.clone();

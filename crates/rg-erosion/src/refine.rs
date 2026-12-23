@@ -55,6 +55,8 @@ pub struct RefineInput<'a> {
     /// Imported land's erosion freedom (0 = exact) and guided tolerance on the fine grid.
     pub fine_freedom: Option<&'a CubeField<f32>>,
     pub fine_tolerance: Option<&'a CubeField<f32>>,
+    /// Lowest imported ground within each cell (`condition::valley_bed`).
+    pub fine_valley: Option<&'a CubeField<f32>>,
     /// Relative runoff (1 = land mean), any resolution, as the canonical solve used it.
     pub runoff: Option<&'a CubeField<f32>>,
 }
@@ -285,6 +287,7 @@ pub fn refine(inp: &RefineInput, radius_m: f64, p: &ErosionParams) -> Refined {
 
     // Imported land: back to the map, keeping the carved copy for the rivers.
     let pin: Option<Vec<f64>> = inp.fine_pin.map(|f| (0..n).map(|i| if ocean[i] { 0.0 } else { f.data[grid.node_sample[i] as usize].clamp(0.0, 1.0) as f64 }).collect());
+    let mut follow = None; // where rivers may take the carved copy's course
     let course = pin.as_ref().map(|_| routed(&h, &level, &base_h));
     if let Some(pin) = &pin {
         let at = |f: Option<&CubeField<f32>>, i: usize, or: f64| f.map_or(or, |f| f.data[grid.node_sample[i] as usize].clamp(0.0, 1.0) as f64);
@@ -297,13 +300,23 @@ pub fn refine(inp: &RefineInput, radius_m: f64, p: &ErosionParams) -> Refined {
 
     // Final surface: drained everywhere except under lakes (the bed stays the bed) and on
     // imported land, whose pits are the map's.
-    let f = routed(&h, &level, &base_h);
+    let bed = match &pin {
+        Some(pin) => {
+            let valley: Option<Vec<f64>> = inp.fine_valley.map(|f| (0..n).map(|i| f.data[grid.node_sample[i] as usize] as f64).collect());
+            let smooth = crate::condition::smooth_part(&h, valley.as_deref(), pin);
+            net.steer = Some(crate::condition::steering(&grid, radius_m, &smooth, p.seed));
+            follow = Some(smooth);
+            crate::condition::valley_bed(&grid, &h, valley.as_deref(), &ocean, pin)
+        }
+        None => h.clone(),
+    };
+    let f = routed(&bed, &level, &base_h);
     for i in (0..n).filter(|&i| !base[i]) {
         h[i] += (f[i] - h[i]) * (1.0 - pin.as_ref().map_or(0.0, |p| p[i]));
     }
     net.route(&grid, &f, &sink);
-    if let (Some(pin), Some(course)) = (&pin, &course) {
-        follow_course(&grid, &mut net, course, &f, &sink, pin);
+    if let (Some(follow), Some(course)) = (&follow, &course) {
+        follow_course(&grid, &mut net, course, &f, &sink, follow);
     }
     net.build_stack();
     net.accumulate(&wet, &sink);

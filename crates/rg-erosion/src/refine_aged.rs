@@ -84,6 +84,8 @@ pub struct Import<'a> {
     pub height_m: &'a CubeField<f32>,
     /// The carved copy that guides its rivers (`refine::follow_course`).
     pub course_m: Option<&'a CubeField<f32>>,
+    /// Lowest imported ground within each cell (`condition::valley_bed`).
+    pub valley_m: Option<&'a CubeField<f32>>,
     /// How much the import decides each sample, 0..1.
     pub weight: &'a CubeField<f32>,
 }
@@ -331,8 +333,9 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
 
     // Lakes and the final rivers, as at Normal.
     // On imported land they see a copy without the drawing's shallow pits, as at Normal.
+    let valley: Option<Vec<f64>> = import.and_then(|m| m.valley_m).map(|f| (0..n).map(|i| node(f, i)).collect());
     let bed = match &given {
-        Some(g) => crate::condition::fill_shallow_pits(&grid, &h, &ocean, g.weight, crate::condition::PIT_M),
+        Some(g) => crate::condition::valley_bed(&grid, &h, valley.as_deref(), &ocean, g.weight),
         None => h.clone(),
     };
     let mut level: Vec<f64> = bed.clone();
@@ -349,22 +352,28 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     let mut f = level.clone();
     priority_flood_fill_to(&grid, &mut f, &sink, Some(&base_h));
     let own = net.receiver.clone();
+    let smooth = given.as_ref().map(|g| crate::condition::smooth_part(&h, valley.as_deref(), g.weight));
+    if let (Some(steer), Some(g), Some(smooth)) = (&mut net.steer, &given, &smooth) {
+        for i in (0..n).filter(|&i| g.weight[i] >= 0.5 && smooth[i] < 0.5) {
+            steer[i] = f64::NAN;
+        }
+    }
     net.route(&grid, &f, &sink);
-    for i in (0..n).filter(|&i| !sink[i]) {
+    for i in (0..n).filter(|&i| !sink[i] && given.as_ref().is_none_or(|g| g.weight[i] < 0.5)) {
         let r = own[i] as usize;
         if r != i && (f[r] < f[i] || sink[r]) {
             net.receiver[i] = r as u32;
         }
     }
-    if let (Some(g), Some(course)) = (&given, import.and_then(|m| m.course_m)) {
+    if let (Some(g), Some(smooth), Some(course)) = (&given, &smooth, import.and_then(|m| m.course_m)) {
         // Hollows of the copy fill towards today's lakes and the sea.
         let mut copy: Vec<f64> = (0..n).map(|i| if base_h[i] > 0.0 { level[i] } else if g.weight[i] > 0.0 { node(course, i) } else { f[i] }).collect();
         priority_flood_fill_to(&grid, &mut copy, &sink, Some(&base_h));
-        crate::refine::follow_course(&grid, &mut net, &copy, &f, &sink, g.weight);
+        crate::refine::follow_course(&grid, &mut net, &copy, &f, &sink, smooth);
     }
     net.build_stack();
     net.accumulate(&wet, &sink);
-    let depth: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else { level[i] - bed[i] }).collect();
+    let depth: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else { (level[i] - bed[i].max(h[i])).max(0.0) }).collect();
     Some(Refined::new(&grid, &h, &depth, &ocean, &net, p))
 }
 

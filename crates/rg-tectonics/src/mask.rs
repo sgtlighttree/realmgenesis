@@ -382,6 +382,39 @@ impl RasterMask {
         e.height_m(g, self.adjust.threshold)
     }
 
+    /// The lowest land (m) of the map within a cell `spacing_m` wide around `d`; `None` outside
+    /// the patch or without land there.
+    pub fn lowest_land_m(&self, d: DVec3, radius_m: f64, spacing_m: f64) -> Option<f32> {
+        let (e, pyr) = (self.elevation?, self.heights.as_ref()?);
+        let (px, py) = self.pixel(d, radius_m)?;
+        let px_m = match self.place {
+            Placement::WorldEquirect => 2.0 * PI * radius_m / self.w as f64,
+            Placement::Patch { km_per_px, .. } => km_per_px * 1000.0,
+        };
+        let half = 0.5 * spacing_m / px_m.max(1e-9);
+        // At most ~32 samples a side, from a coarser level where the cell holds more pixels.
+        let level = ((half / 16.0).max(1.0).log2().ceil() as usize).min(pyr.levels.len() - 1);
+        let (data, w, h) = &pyr.levels[level];
+        let (w, h, f) = (*w as i64, *h as i64, (1u64 << level) as f64);
+        let span = |p: f64| (((p - half + 0.5) / f).floor() as i64, ((p + half + 0.5) / f).floor() as i64);
+        let ((x0, x1), (y0, y1)) = (span(px), span(py));
+        let wrap = matches!(self.place, Placement::WorldEquirect);
+        let mut lowest = f32::INFINITY;
+        for y in y0.max(0)..=y1.min(h - 1) {
+            for x in x0..=x1 {
+                let x = if wrap { x.rem_euclid(w) } else { x };
+                if (0..w).contains(&x) {
+                    let raw = data[(y * w + x) as usize];
+                    let g = if self.adjust.invert { 1.0 - raw } else { raw };
+                    if g > self.adjust.threshold {
+                        lowest = lowest.min(g);
+                    }
+                }
+            }
+        }
+        if lowest.is_finite() { e.height_m(lowest, self.adjust.threshold) } else { None }
+    }
+
     /// The direction at fractional pixel `(px, py)`: the inverse of [`Self::pixel`].
     pub fn dir_of_pixel(&self, px: f64, py: f64, radius_m: f64) -> DVec3 {
         let (w, h) = (self.w as f64, self.h as f64);
@@ -533,6 +566,9 @@ pub struct Imported {
     /// The deciding layer's tolerance (fraction of the imported height); the default where
     /// none decides, so interpolating the field near a patch edge doesn't tighten it.
     pub tolerance: Vec<f32>,
+    /// Lowest imported land within the node's cell, m; NaN where `h` is. Valleys are narrower
+    /// than a cell, and its average dams them with their own sides.
+    pub valley: Vec<f32>,
 }
 
 /// Feather width at a heightmap patch's edge: 150 km, or a tenth of the patch's shorter
@@ -549,7 +585,7 @@ pub fn imported_heights(grid: &Grid, p: &Params) -> Option<Imported> {
     }
     let r = p.radius_m;
     let spacing_m = grid.spacing_rad() * r;
-    let per_node: Vec<(f32, f32, f32, f32)> = par_map(grid.n, |a| {
+    let per_node: Vec<(f32, f32, f32, f32, f32)> = par_map(grid.n, |a| {
         let d = grid.dir[a];
         // As in `land_cover`: the topmost layer that covers here, where a heightmap covers
         // only with its land; failing that, the topmost heightmap (its sea floor).
@@ -558,10 +594,10 @@ pub fn imported_heights(grid: &Grid, p: &Params) -> Option<Imported> {
             None => false,
         };
         let Some(m) = layers.iter().rev().find(covers).or_else(|| layers.iter().rev().find(|m| m.pixel(d, r).is_some())) else {
-            return (f32::NAN, 0.0, 0.0, DEFAULT_TOLERANCE);
+            return (f32::NAN, 0.0, 0.0, DEFAULT_TOLERANCE, f32::NAN);
         };
         let Some(e) = m.elevation else {
-            return (f32::NAN, 0.0, 0.0, DEFAULT_TOLERANCE);
+            return (f32::NAN, 0.0, 0.0, DEFAULT_TOLERANCE, f32::NAN);
         };
         let pin = match m.place {
             Placement::WorldEquirect => 1.0,
@@ -573,13 +609,16 @@ pub fn imported_heights(grid: &Grid, p: &Params) -> Option<Imported> {
                 (t * t * (3.0 - 2.0 * t)) as f32
             }
         };
-        (m.height_m(d, r, spacing_m).unwrap_or(f32::NAN), pin, e.freedom.clamp(0.0, 1.0), e.tolerance.clamp(0.0, 1.0))
+        let h = m.height_m(d, r, spacing_m).unwrap_or(f32::NAN);
+        let valley = m.lowest_land_m(d, r, spacing_m).map_or(h, |low| low.min(h));
+        (h, pin, e.freedom.clamp(0.0, 1.0), e.tolerance.clamp(0.0, 1.0), valley)
     });
     Some(Imported {
         h: per_node.iter().map(|v| v.0).collect(),
         pin: per_node.iter().map(|v| v.1).collect(),
         guided: per_node.iter().map(|v| v.2).collect(),
         tolerance: per_node.iter().map(|v| v.3).collect(),
+        valley: per_node.iter().map(|v| v.4).collect(),
     })
 }
 

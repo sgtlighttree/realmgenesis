@@ -195,6 +195,7 @@ pub struct Provinces {
 /// | rift valleys and shoulders | over the last 25 Myr |
 /// | broad swells and sags | over the last 40 Myr |
 /// | islands on oceanic crust | over the last 20 Myr |
+/// | ranges of islands on continental crust | over the last 40 Myr |
 ///
 /// Everything else in `relief.rs` (the continent's base height and its general noise) is the
 /// surface the history starts from. The ranges of years are assumptions, not measurements.
@@ -237,6 +238,20 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
     };
     let (s_cc, s_sub, s_rift) = (spread(&near_cc), spread(&near_sub), spread(&near_rift));
 
+    // How much of an island each land node lies on: 1 up to Luzon's size, 0 from Sumatra's.
+    let island = {
+        let mut land: Vec<bool> = ocean.iter().map(|&o| !o).collect();
+        let id = patches(grid, &mut land, 1);
+        let mut km2 = vec![0.0; id.iter().max().map_or(0, |&m| m as usize) + 1];
+        for a in 0..n {
+            km2[id[a] as usize] += grid.weight[a] as f64 * 4.0 * std::f64::consts::PI * (r / 1000.0).powi(2);
+        }
+        move |a: usize| 1.0 - smoothstep(120_000.0, 450_000.0, km2[id[a] as usize])
+    };
+    let sea_nodes: Vec<u32> = (0..n as u32).filter(|&a| ocean[a as usize]).collect();
+    let near_sea = grid.nearest_source(&sea_nodes, rad(400_000.0));
+    let s_isle = salt(tp.seed, 76);
+
     // relief.rs's smooth fields, same streams and frequencies.
     let s_reg = salt(tp.seed, 40);
     let (s_det, s_rid) = (salt(tp.seed, 41), salt(tp.seed, 42));
@@ -278,6 +293,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
         rift: f64,
         swell: f64,
         island: f64,
+        isle: f64,
         start_m: f64,
         grain: [f32; 4],
     }
@@ -349,6 +365,15 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
         let craton = smoothstep(500_000.0, 1_400_000.0, e) * (1.0 - young_w.max(old_w));
         o.table = smoothstep(0.12, 0.3, grid.lookup(&plateau_n, a) as f64) * smoothstep(0.0, 300_000.0, e);
         o.table_total = p.plateaus * p.table_m * o.table * (1.0 - 0.5 * craton);
+        // The shapes above and below need hundreds of km of land to build up, so islands came out
+        // flat: 50-160 m on average, where Earth's of 60-200,000 km² have 330 m and peaks of 1700.
+        let isle = island(a);
+        if isle > 0.0 {
+            let from_sea = if near_sea.src[a] == u32::MAX { 1.0 } else { smoothstep(0.0, 70_000.0, near_sea.dist_rad[a] as f64 * r) };
+            let some_higher = 0.6 + 0.9 * smoothstep(0.2, 0.8, fbm01(d, s_isle, 8.0, 2));
+            let ranges = 0.25 + 2.0 * ridged(d, s_isle.wrapping_add(1), 14.0, 3, 0.5).powi(2);
+            o.isle = isle * ISLAND_M * mscale * some_higher * ranges * (0.2 + 0.8 * from_sea) * (1.0 - young_w);
+        }
         let ease = smoothstep(0.0, 300_000.0, e);
         o.swell = 500.0 * (grid.lookup(&swell, a) as f64 - mean) / sd * ease;
         let base = -130.0 + (1200.0 + 450.0 * reg + 500.0 * smoothstep(300_000.0, 1_600_000.0, e)) * ease;
@@ -379,13 +404,14 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
                     + rate(s.rift, 25.0, 0.0)
                     + rate(s.swell, 40.0, 0.0)
                     + rate(s.island, 20.0, 0.0)
+                    + rate(s.isle, 40.0, 0.0)
                     + background_mm_yr * 1.0e-3) as f32
             })
         })
         .collect();
     let col = |f: fn(&Shape) -> f64| shapes.iter().map(f).collect::<Vec<f64>>();
     // 1 in belts and islands, `craton_k` on quiet land, blended evenly in log K.
-    let softness = shapes.iter().map(|s| p.craton_k.powf(1.0 - (s.young / 1500.0).max(s.old).max(s.island).clamp(0.0, 1.0))).collect();
+    let softness = shapes.iter().map(|s| p.craton_k.powf(1.0 - (s.young / 1500.0).max(s.old).max(s.island).max(s.isle / 1000.0).clamp(0.0, 1.0))).collect();
     (
         History { edges_yr, uplift, start_m: col(|s| s.start_m), softness, grain: shapes.iter().map(|s| s.grain).collect() },
         Provinces {
@@ -919,6 +945,10 @@ struct Provinced {
 
 /// Ranges and basins are what differs from the mean height over this distance (Gaussian σ), m.
 const RANGE_MEAN_M: f64 = 90_000.0;
+
+/// Uplift of an island's ranges over 40 Myr, m; most of it is worn off again. Fitted to the mean
+/// heights of Earth's islands.
+const ISLAND_M: f64 = 3200.0;
 
 /// Heights above 5 km squeezed into 5-6.5 km.
 pub fn crust_holds(h: f64) -> f64 {

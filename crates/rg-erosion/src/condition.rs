@@ -11,6 +11,11 @@
 //!    downhill direction ([`steering`]). `Network::route` follows that bent direction as
 //!    closely as the lattice allows and still only ever steps to a lower neighbour.
 //!
+//! 3. **Real valleys win:** where the map itself is hilly inside a cell, rivers follow its lowest
+//!    ground ([`valley_bed`]) and are not steered ([`smooth_part`]). A cell's average dams a
+//!    gorge with its own sides: a real map of the Philippines had a lake in the Cagayan valley
+//!    and no Agusan mouth (s10).
+//!
 //! The angles are keyed to the position on the globe, not to the node index, so every
 //! resolution bends the same rivers the same way (Normal and Ultra must agree, s04).
 use crate::jitter::roughness_at;
@@ -62,6 +67,27 @@ pub fn fill_shallow_pits(grid: &Grid, h: &[f64], ocean: &[bool], pin: &[f64], pi
         }
     }
     out
+}
+
+/// A cell whose average lies this far above its lowest ground (m) has a valley of its own.
+const HAS_VALLEY_M: f64 = 50.0;
+
+/// What rivers and lakes see on heightmap land: the lowest ground of each cell (`valley`, NaN
+/// where unknown), with shallow pits filled. Elsewhere `h`.
+pub fn valley_bed(grid: &Grid, h: &[f64], valley: Option<&[f64]>, ocean: &[bool], pin: &[f64]) -> Vec<f64> {
+    let mut bed = h.to_vec();
+    if let Some(valley) = valley {
+        for i in (0..grid.n).filter(|&i| !ocean[i] && pin[i] >= 0.5) {
+            bed[i] = h[i].min(valley[i]).max(1.0); // `min` skips NaN
+        }
+    }
+    fill_shallow_pits(grid, &bed, ocean, pin, PIT_M)
+}
+
+/// The heightmap's weight where the drawing is smooth inside a cell, 0 where it has valleys.
+pub fn smooth_part(h: &[f64], valley: Option<&[f64]>, pin: &[f64]) -> Vec<f64> {
+    let Some(valley) = valley else { return pin.to_vec() };
+    (0..h.len()).map(|i| if h[i] - valley[i] > HAS_VALLEY_M { 0.0 } else { pin[i] }).collect()
 }
 
 /// Per node, the angle (radians, + = left) between a river's course and straight downhill.

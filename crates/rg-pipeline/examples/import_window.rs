@@ -11,7 +11,8 @@
 //! - `ALONE=1`: no other continents.
 //!
 //! Writes `<out>.f32` (heights, m) and `<out>-lakes.f32` (lake depth, m) at the map's own pixels,
-//! and `<out>-rivers.txt` with one river reach per line: from lat lon, to lat lon, km² upstream.
+//! and `<out>-rivers.txt` with one river reach per line: from lat lon, to lat lon, km² upstream
+//! (weighted by rain).
 use glam::DVec3;
 use rg_pipeline::{import, mask};
 use rg_tectonics::util::par_map;
@@ -45,7 +46,7 @@ fn main() {
         c.strokes.push(mask::Stroke::new(path, 150.0, mask::StrokeOp::Active));
     }
 
-    p.erosion.river_min_area_km2 = 500.0; // the app's 20,000 would leave an archipelago two rivers
+    p.erosion.river_min_area_km2 = 0.0; // every reach, so basins can be measured
 
     let radius_m = p.tectonics.radius_m;
     let world = rg_pipeline::generate(&p);
