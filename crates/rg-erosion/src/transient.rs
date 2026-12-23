@@ -88,6 +88,13 @@ pub struct AgeParams {
     /// Such a province stays closed only while a lake on at most this share of its catchment
     /// can evaporate all its inflow.
     pub closed_lake_share: f64,
+    /// Height of tablelands (broad raised blocks such as southern Africa), m, and the longest
+    /// time since they began to rise, Myr. Older ones have been worn down again.
+    pub table_m: f64,
+    pub table_oldest_myr: f64,
+    /// Crust this high starts to flow sideways, so closed provinces level off about 1 km above
+    /// it (Tibet stands at ~5 km).
+    pub closed_soft_m: f64,
     /// Share of its raised relief a closed province keeps; its own sediment levels the rest.
     pub closed_relief: f64,
 }
@@ -95,14 +102,14 @@ pub struct AgeParams {
 impl Default for AgeParams {
     fn default() -> Self {
         Self {
-            // The one fitted number: gives seed 1 Earth's mean land height (656 m).
-            k: 1.2e-6,
+            // Fitted by eye and by Earth's statistics on seeds 1-3: 2-15% above its mean height (656 m).
+            k: 2.0e-6,
             m: 0.45,
             edges_myr: vec![0.0, 5.0, 10.0, 15.0, 20.0, 30.0, 40.0, 50.0, 60.0, 80.0, 100.0, 130.0, 170.0, 220.0, 280.0, 340.0, 400.0],
             rebound: 2800.0 / 3300.0,
             flexure_km: 100.0,
             flat_collisions: false,
-            craton_k: 1.0,
+            craton_k: 0.3,
             crust_limit_m: 7000.0,
             spread_km: 200.0,
             background_mm_yr: 0.0,
@@ -113,7 +120,10 @@ impl Default for AgeParams {
             plain_slope: 5.0e-5,
             closed_above_m: 2000.0,
             closed_lake_share: 0.1,
-            closed_relief: 0.3,
+            table_m: 1600.0,
+            table_oldest_myr: 40.0,
+            closed_soft_m: 4000.0,
+            closed_relief: 0.6,
         }
     }
 }
@@ -238,7 +248,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
         let mut o = Shape {
             young_start: 8.0 + 52.0 * grid.lookup(&age_y, a) as f64,
             old_end: 60.0 + 240.0 * grid.lookup(&age_o, a) as f64,
-            table_start: 15.0 + 65.0 * grid.lookup(&age_t, a) as f64,
+            table_start: 15.0 + (p.table_oldest_myr - 15.0) * grid.lookup(&age_t, a) as f64,
             ..Shape::default()
         };
         if !cont[a] {
@@ -290,7 +300,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
         o.old_total = o.old * p.old_belt_m * mscale + if old_w > 0.02 { old_w * folds(d) } else { 0.0 };
         let craton = smoothstep(500_000.0, 1_400_000.0, e) * (1.0 - young_w.max(old_w));
         o.table = smoothstep(0.12, 0.3, grid.lookup(&plateau_n, a) as f64) * smoothstep(0.0, 300_000.0, e);
-        o.table_total = 650.0 * o.table * (1.0 - 0.5 * craton);
+        o.table_total = p.table_m * o.table * (1.0 - 0.5 * craton);
         let ease = smoothstep(0.0, 300_000.0, e);
         o.swell = 300.0 * (grid.lookup(&swell, a) as f64 - mean) / sd * ease;
         let base = -130.0 + (1200.0 + 450.0 * reg + 500.0 * smoothstep(300_000.0, 1_600_000.0, e)) * ease;
@@ -401,13 +411,19 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
     let provinces = (net_evap.is_some() && p.closed_above_m > 0.0).then(|| Provinced::new(grid, ocean, hist, &dt, p, radius_m));
     let mut wet_out = vec![false; n]; // left a province because it was too wet to stay closed
     let mut closed = vec![false; n];
+    // How late the sea's rivers reached a cell of a province, 0 (at once) to 1 (only today).
+    let mut newly_cut = vec![0.0; n];
     let land_area: f64 = (0..n).filter(|&i| !ocean[i]).map(|i| area[i]).sum::<f64>().max(1.0);
     for round in 0..p.iterations {
         if let Some(pv) = &provinces {
             // How long a river needs to cut through a cell with only the cell's own rain.
             let own_yr = |i: usize| grid.spacing_rad() * radius_m / (k[i] * wet[i].powf(p.m));
             // The first round has no response times yet: every river reaches the sea.
-            closed = if round == 0 { vec![false; n] } else { pv.not_yet_cut(grid, &response, &own_yr) };
+            let arrives = if round == 0 { vec![0.0; n] } else { pv.cut_arrives(grid, &response, &own_yr) };
+            for i in 0..n {
+                closed[i] = pv.inside[i] && arrives[i].is_infinite();
+                newly_cut[i] = if pv.inside[i] && !closed[i] { arrives[i] / pv.age_yr[i].max(1.0) } else { 0.0 };
+            }
             for i in 0..n {
                 closed[i] &= !wet_out[i];
             }
@@ -446,7 +462,14 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             }
         };
         let length: Vec<f64> = (0..n).map(|i| ((grid.dir[i] - grid.dir[net.receiver[i] as usize]).length() * radius_m).max(1.0)).collect();
-        let link: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else { length[i] / (k[i] * net.area[i].powf(p.m)) }).collect();
+        // Ground reached only lately was cut by a small young stream for most of its time, not by
+        // today's river. So the edge of a province climbs to its rim instead of ending in a cliff.
+        let link: Vec<f64> = (0..n)
+            .map(|i| {
+                let water = net.area[i].powf(1.0 - newly_cut[i]) * wet[i].powf(newly_cut[i]);
+                if ocean[i] { 0.0 } else { length[i] / (k[i] * water.powf(p.m)) }
+            })
+            .collect();
         let last = round + 1 == p.iterations;
         let base: Vec<bool> = (0..n).map(|i| ocean[i] || closed[i]).collect();
         // A closed province's ground at each epoch edge: no rock leaves, so it is what was raised
@@ -454,12 +477,12 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         let mut floors: Vec<Vec<f64>> = vec![Vec::new(); n];
         if let Some(pv) = provinces.as_ref().filter(|_| closed.contains(&true)) {
             let mut raised: Vec<f64> = hist.start_m.clone();
-            let mut levels = vec![pv.level(grid, &raised, &closed, &patch, &area, p.closed_relief)];
+            let mut levels = vec![pv.level(grid, &raised, &closed, &patch, &area, p)];
             for e in (0..epochs).rev() {
                 for i in 0..n {
                     raised[i] += total[e][i] as f64 * dt[e];
                 }
-                levels.push(pv.level(grid, &raised, &closed, &patch, &area, p.closed_relief));
+                levels.push(pv.level(grid, &raised, &closed, &patch, &area, p));
             }
             levels.reverse();
             for i in (0..n).filter(|&i| closed[i]) {
@@ -558,9 +581,9 @@ impl Provinced {
         Self { inside, age_yr, smooth }
     }
 
-    /// The part of each province no river from outside has reached yet. A cut arrives at an
-    /// outside cell after that cell's response time, then crosses the province cell by cell.
-    fn not_yet_cut(&self, grid: &Grid, response_myr: &[f64], own_yr: &dyn Fn(usize) -> f64) -> Vec<bool> {
+    /// When rivers from outside reach each cell, years after the uplift (infinite = not yet).
+    /// They reach an outside cell after its response time, then cross the province cell by cell.
+    fn cut_arrives(&self, grid: &Grid, response_myr: &[f64], own_yr: &dyn Fn(usize) -> f64) -> Vec<f64> {
         let mut arrives = vec![f64::INFINITY; grid.n];
         let mut heap = BinaryHeap::new();
         for i in (0..grid.n).filter(|&i| !self.inside[i] && grid.neighbors(i).iter().any(|&j| self.inside[j as usize])) {
@@ -581,15 +604,15 @@ impl Provinced {
                 }
             }
         }
-        (0..grid.n).map(|i| self.inside[i] && arrives[i].is_infinite()).collect()
+        arrives
     }
 
     /// `raised` levelled within each closed patch: broad differences stay, `keep` of the local
-    /// relief stays, and each patch keeps its volume.
-    fn level(&self, grid: &Grid, raised: &[f64], closed: &[bool], patch: &[u32], area: &[f64], keep: f64) -> Vec<f64> {
+    /// relief stays, and each patch keeps its volume up to the height where crust flows away.
+    fn level(&self, grid: &Grid, raised: &[f64], closed: &[bool], patch: &[u32], area: &[f64], p: &AgeParams) -> Vec<f64> {
         let part = |f: &dyn Fn(usize) -> f64| self.smooth.smooth(grid, &(0..grid.n).map(|i| if closed[i] { f(i) as f32 } else { 0.0 }).collect::<Vec<f32>>());
         let (sum, share) = (part(&|i| raised[i]), part(&|_| 1.0));
-        let mut out: Vec<f64> = (0..grid.n).map(|i| if closed[i] { let mean = sum[i] / share[i].max(1.0e-6); mean + keep * (raised[i] - mean) } else { 0.0 }).collect();
+        let mut out: Vec<f64> = (0..grid.n).map(|i| if closed[i] { let mean = sum[i] / share[i].max(1.0e-6); mean + p.closed_relief * (raised[i] - mean) } else { 0.0 }).collect();
         let count = patch.iter().max().map_or(0, |&m| m as usize) + 1;
         let (mut off, mut size) = (vec![0.0; count], vec![0.0; count]);
         for i in (0..grid.n).filter(|&i| closed[i]) {
@@ -598,6 +621,10 @@ impl Provinced {
         }
         for i in (0..grid.n).filter(|&i| closed[i]) {
             out[i] += off[patch[i] as usize] / size[patch[i] as usize];
+            let over = out[i] - p.closed_soft_m;
+            if over > 0.0 {
+                out[i] = p.closed_soft_m + 1000.0 * (1.0 - (-over / 1000.0).exp());
+            }
         }
         out
     }

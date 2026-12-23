@@ -83,3 +83,38 @@ Lakes can stand above their own spill point. Default worlds at Normal: 35 of 205
 - **Why plateaus fail (untested explanation):** rivers cut them from below. Tibet and the Altiplano are mostly closed basins; this solver lets none close.
 - **Lead's view of the pictures (seeds 1 and 3):** the clearest step forward at world scale so far, but not shippable without plateaus, and the flattest plains look blank.
 - **Next, if Matt says go:** (1) high dry basins as river outlets, stop and rethink if plateaus stay under ~1.5%; (2) harder rock in continental interiors; (3) speed; then lakes (with the spill fix above), imports and refinement, behind a versioned default.
+
+## 2026-12-23: go for the overhaul; plateaus; lake fix
+**Matt's decisions:** go ahead with land with ages. Backwards compatibility may be broken freely (he has no saved worlds), so new worlds may look different and old files need not load.
+
+**Correction: the "plateau" score is not about Tibet.** Found by a fresh reviewer, confirmed on a separate grid: 65-72% of Earth's 3.2% is southern and eastern Africa, Tibet 6-8%. New second score `high%` (above 2000 m, relief under 800 m): Earth ~1.1-1.2%, 73% of it Tibet. By that score today's land was never bad (0.8-1.2%).
+
+**What did not work:** single closed cells (0.3%); locking them shut; drying the interior by hand (`SHADOW`). That last one matched Earth's score with a sheer, ruler-straight white slab: the mask made the cliffs. Always look at the picture. Don't use `SHADOW` to judge looks.
+
+**What works (in `transient.rs`, defaults set):**
+- Closed provinces: ground raised over 2000 m (200 km mean) in the last 80 Myr, dry enough, at least 20 cells, not yet reached by rivers from the rim. They keep their rock and level off near 5 km.
+- Ground reached late is cut by a small stream, not today's river, so rims slope.
+- Broad tablelands 1600 m high, at most 40 Myr old; harder rock in quiet interiors (`craton_k` 0.3); K 2.0e-6.
+- `RAISED=1`: climate of the raised land, as in the pipeline's first pass. Use this one.
+
+| 20 rounds, seeds 1/2/3 | Earth | Today | Before | Now |
+|---|---|---|---|---|
+| Mean m | 656 | forced | 655/658/673 | 700/737/753 |
+| Median m | 382 | 307/303/335 | 301/298/342 | 425/419/503 |
+| >2 km % | 5.6 | 7.8/8.4/7.5 | 8.5/9.0/8.9 | 7.8/8.8/8.4 |
+| >4 km % | 1.9 | 1.8/1.2/0.8 | 1.0/0.8/0.3 | 0.7/1.1/0.2 |
+| Plains % | 16.6 | 16.9/14.9/9.8 | 28.8/24.6/24.3 | 21.9/19.4/18.9 |
+| Broad plateaus % | 3.2 | 0.4/1.0/0.9 | 0.2/0.3/0.1 | 1.1/1.6/1.2 |
+| High plateaus % | ~1.2 | 1.2/0.8/1.1 | seed 1: ~0.3 | 0.8/1.2/1.0 |
+| Parallel ranges | 0.64 | 0.38/0.38/0.37 | 0.48/0.46/0.47 | 0.48/0.48/0.48 |
+
+**Still wrong:** closed plateaus look like smooth slabs with a ledge (seed 2's is the worst): the uplift under them is smooth, so `closed_relief` barely helps. They need ranges and basins of their own. Land is 7-15% too high on average. ~31 s per solve. Tuned on these three seeds only.
+
+**Lakes, fixed in the app too (new worlds change):** three causes. Overflow into a full basin merged the wrong basins and dropped the lower way out; merged lakes counted passed-on water twice (651 units evaporated of 568 flowing in); a closed lake's level could sit above its own pass. New tests `no_lake_stands_above_its_way_out` and `closed_lakes_evaporate_what_flows_in` fail on the old overflow logic. On real worlds, lake nodes above their spill point: seed 1 35 → 0, seed 3 45 → 0, stand-in import 1,381 → 0.
+
+**Checks:** 202 tests pass, clippy 0 warnings.
+
+**Swarm:** `settle` and `export-raster` done. Export: heights as 16-bit PNG and EXR, albedo, masks, checked in Blender 5.3.1; not checked in After Effects; engine tiles not built. macOS CI on 800ea82 was dropped for lack of a runner, not a build failure.
+
+**Next:** (1) ranges and basins inside closed plateaus; (2) speed; (3) wire into the pipeline with lakes, `refine.rs` and imports, after a fresh review of the plan.
+

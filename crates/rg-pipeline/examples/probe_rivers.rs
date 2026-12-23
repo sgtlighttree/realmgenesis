@@ -126,8 +126,8 @@ fn main() {
     rises.sort_by(f64::total_cmp);
     let over = |m: f64| rises.iter().filter(|&&r| r > m).count();
     println!("uphill steps on the stored surface: {} over 1 m, {} over 40 m, {} over 100 m of {}; worst {:.0} m", over(1.0), over(40.0), over(100.0), rises.len(), rises.last().copied().unwrap_or(0.0));
-    // s10: a lake can't stand above the lowest way out of its hollow (known fault in
-    // `lakes::compute`: merging with a basin that already spills elsewhere drops that outlet).
+    // s10: a lake can't stand above the lowest way out of its hollow (fixed 2026-12-23;
+    // before that `lakes::compute` lost outlets when it merged basins).
     {
         let grid = rg_tectonics::grid::Grid::new(hm.res);
         let at = |i: usize| grid.node_sample[i] as usize;

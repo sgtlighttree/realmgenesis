@@ -1,5 +1,7 @@
 # Prototype: land with ages (clean-sheet steps 1 and 2)
 
+> **Update 2026-12-23:** the plateau, tableland and hardness results below are superseded. Newer defaults, numbers and dead ends are in the s10 session log under "2026-12-23". The "plateaus" score used here mostly measures Africa-type highlands, not Tibet.
+
 2026-12-22. This tests one idea from [clean-sheet-terrain.md](clean-sheet-terrain.md) (sections 5.2, 5.6 and 13): give every mountain belt an age, and make erosion slow enough to remember it. Nothing in the pipeline calls this code, so worlds are unchanged.
 
 ## 1. Verdict: go, with changes

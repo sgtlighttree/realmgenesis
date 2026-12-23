@@ -267,7 +267,17 @@ fn main() {
     let coast: Vec<u32> = (0..g.n as u32).filter(|&i| ocean[i as usize] && g.neighbors(i as usize).iter().any(|&j| land[j as usize])).collect();
     let coast_m: Vec<f64> = g.nearest_source(&coast, std::f32::consts::PI).dist_rad.iter().map(|&d| d as f64 * radius).collect();
     // Runoff from today's finished climate, relative to the land mean, clamped as in the solver.
-    let wb = rg_pipeline::water_balance(&w.params.planet, &w.climate, &w.tectonics.height_m);
+    // RAISED=1: the climate of the raised land before erosion, as the pipeline's first climate
+    // pass has it. Its high ground makes its own rain shadow.
+    let wb = if env("RAISED").is_some() {
+        let mut raised = existing(seed, 30.0, dir);
+        raised.tectonics.height_m = snap.height_m.clone();
+        let planet = raised.params.planet;
+        rg_pipeline::rerun_climate(&mut raised, &planet);
+        rg_pipeline::water_balance(&planet, &raised.climate, &raised.tectonics.height_m)
+    } else {
+        rg_pipeline::water_balance(&w.params.planet, &w.climate, &w.tectonics.height_m)
+    };
     let runoff: Vec<f64> = g.dir.iter().map(|&d| (wb.runoff_mm.sample(d) as f64 / wb.mean_land_runoff_mm.max(1.0)).clamp(env("MIN_RUNOFF").unwrap_or(0.02), 6.0)).collect();
     // Stand-in for the rain shadow a high plateau makes for itself (the climate here is that of
     // today's land, which has none): SHADOW=x caps the runoff inside high ground at x.
@@ -290,6 +300,8 @@ fn main() {
         craton_k: env("CRATON_K").unwrap_or(AgeParams::default().craton_k),
         crust_limit_m: env("LIMIT_M").unwrap_or(AgeParams::default().crust_limit_m),
         cell_mean: env("BEDS").is_none(),
+        table_m: env("TABLE_M").unwrap_or(AgeParams::default().table_m),
+        table_oldest_myr: env("TABLE_AGE").unwrap_or(AgeParams::default().table_oldest_myr),
         closed_above_m: env("CLOSED").unwrap_or(AgeParams::default().closed_above_m),
         closed_lake_share: env("LAKE_SHARE").unwrap_or(AgeParams::default().closed_lake_share),
         closed_relief: env("KEEP_RELIEF").unwrap_or(AgeParams::default().closed_relief),
