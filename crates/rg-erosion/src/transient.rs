@@ -111,7 +111,7 @@ impl Default for AgeParams {
             stream_head_km2: 1.0,
             iterations: 20,
             plain_slope: 5.0e-5,
-            closed_above_m: 2500.0,
+            closed_above_m: 2000.0,
             closed_lake_share: 0.1,
             closed_relief: 0.3,
         }
@@ -406,7 +406,8 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         if let Some(pv) = &provinces {
             // How long a river needs to cut through a cell with only the cell's own rain.
             let own_yr = |i: usize| grid.spacing_rad() * radius_m / (k[i] * wet[i].powf(p.m));
-            closed = if round == 0 { pv.inside.clone() } else { pv.not_yet_cut(grid, &response, &own_yr) };
+            // The first round has no response times yet: every river reaches the sea.
+            closed = if round == 0 { vec![false; n] } else { pv.not_yet_cut(grid, &response, &own_yr) };
             for i in 0..n {
                 closed[i] &= !wet_out[i];
             }
@@ -538,13 +539,17 @@ struct Provinced {
     smooth: Bend,
 }
 
+/// Older uplift than this (years) can't hold a closed province up.
+const YOUNG_YR: f64 = 80.0e6;
+
 /// Closed patches smaller than this many cells (~140 km across) open up.
 const SMALLEST_PATCH: usize = 20;
 
 impl Provinced {
     fn new(grid: &Grid, ocean: &[bool], hist: &History, dt: &[f64], p: &AgeParams, radius_m: f64) -> Self {
         let smooth = Bend::new(grid, p.spread_km * 1.0e3, radius_m);
-        let up = |i: usize, e: usize| hist.uplift[e][i].max(0.0) as f64 * dt[e];
+        // Only uplift young enough to survive: older belts have long been cut from the sea.
+        let up = |i: usize, e: usize| if hist.edges_yr[e + 1] <= YOUNG_YR { hist.uplift[e][i].max(0.0) as f64 * dt[e] } else { 0.0 };
         let sum: Vec<f64> = (0..grid.n).map(|i| if ocean[i] { 0.0 } else { (0..dt.len()).map(|e| up(i, e)).sum() }).collect();
         let raised: Vec<f32> = (0..grid.n).map(|i| if ocean[i] { 0.0 } else { (hist.start_m[i] + sum[i]) as f32 }).collect();
         let age_yr = (0..grid.n).map(|i| (0..dt.len()).map(|e| up(i, e) * 0.5 * (hist.edges_yr[e] + hist.edges_yr[e + 1])).sum::<f64>() / sum[i].max(1.0)).collect();
