@@ -141,4 +141,4 @@ The script handles these. If you build the material by hand, mind them:
   - Cut the six cube faces, not the equirectangular map: no pole pinch, and the tiles match `rg-geo`'s grid.
   - Give each tile `cells + 1` corner-aligned samples, so neighbours share their edge row and parents are every second child sample.
   - Build the edge directions from integer indices. `uv_to_dir(±1, v)` differs in the last bit between two faces, because `tan(π/4)` isn't exactly 1 in f64.
-- A button in the app. `export_rasters` has a progress callback and can be stopped, so it can run on a worker thread. The current heightmap button still writes the old stretched PNG.
+- Done 2026-12-23: the app's "Export maps" button runs this at 8192 px on a worker thread.
