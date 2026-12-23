@@ -407,6 +407,12 @@ pub(crate) fn uneven_ground(dir: DVec3, radius_m: f64, cell_m: f64, seed: u64) -
     40.0 * crate::jitter::roughness_at(dir, radius_m, 400_000.0, 2.0 * cell_m, salt(seed, 73))
 }
 
+/// How far each river leaves the straight way down, radians (`Network::steer`): on even slopes
+/// rivers would otherwise run along the grid for hundreds of km.
+pub(crate) fn bends(grid: &Grid, base: &[bool], radius_m: f64, cell_m: f64, seed: u64) -> Vec<f64> {
+    par_map(grid.n, |i| if base[i] { f64::NAN } else { 50f64.to_radians() * crate::jitter::roughness_at(grid.dir[i], radius_m, 300_000.0, 2.0 * cell_m, salt(seed, 77)) })
+}
+
 /// Time a change needs from a cell's river to its hilltops, years. Upstream area grows with
 /// the distance from the divide as l^(1/0.55) (Hack's law), so summing dl / (K·Q^m) from the
 /// stream head to the cell's full length gives the cell's own crossing time × this factor.
@@ -418,7 +424,7 @@ pub(crate) fn hilltop_yr(area: f64, wet: f64, k: f64, m: f64, stream_head_km2: f
 
 /// Slope of a river plain (see [`AgeParams::plain_slope`]); `area` weighted by runoff, m².
 pub(crate) fn plain_fall(slope: f64, area: f64) -> f64 {
-    (slope * (area / 1.0e9).powf(-0.4)).clamp(1.0e-5, 5.0e-3)
+    (slope * (area / 1.0e9).max(0.5).powf(-0.4)).max(1.0e-5)
 }
 
 /// Lower river cells until every cell drains into the next one downstream. `h` holds cell
@@ -454,6 +460,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         .collect();
     let mut net = Network::new(n);
     net.rho8_seed = ep.rho8.then_some(ep.seed);
+    net.steer = Some(bends(grid, ocean, radius_m, std::f64::consts::FRAC_PI_2 * radius_m / grid.res as f64, ep.seed));
     let mut total = hist.uplift.clone(); // tectonic uplift + rebound
     let mut rebound = vec![vec![0.0f32; n]; epochs];
     let bend = (p.rebound > 0.0).then(|| Bend::new(grid, p.flexure_km * 1.0e3, radius_m));
@@ -502,7 +509,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         }
         // A province too wet to stay closed drains to the sea, which can add water to the next.
         let patch = loop {
-            let patch = patches(grid, &mut closed);
+            let patch = patches(grid, &mut closed, SMALLEST_PATCH);
             let ends = |i: usize| closed[i] || inland_sea[i].is_finite();
             let base: Vec<bool> = (0..n).map(|i| ocean[i] || ends(i)).collect();
             let base_h: Vec<f64> = (0..n).map(|i| if ends(i) { h[i] } else { 0.0 }).collect();
@@ -834,7 +841,7 @@ pub(crate) fn wear_rims(grid: &Grid, h: &mut [f64], closed: &[bool], ocean: &[bo
 }
 
 /// Number the connected closed patches from 1 (0 = open), opening those that are too small.
-fn patches(grid: &Grid, closed: &mut [bool]) -> Vec<u32> {
+pub(crate) fn patches(grid: &Grid, closed: &mut [bool], smallest: usize) -> Vec<u32> {
     let mut patch = vec![0u32; grid.n];
     let mut next = 1;
     for s in 0..grid.n {
@@ -853,7 +860,7 @@ fn patches(grid: &Grid, closed: &mut [bool]) -> Vec<u32> {
             }
             at += 1;
         }
-        if found.len() < SMALLEST_PATCH {
+        if found.len() < smallest {
             for i in found {
                 (closed[i], patch[i]) = (false, 0);
             }
