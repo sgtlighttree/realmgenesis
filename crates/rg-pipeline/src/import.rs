@@ -456,6 +456,9 @@ fn mask_json(m: &RasterMask) -> Value {
         if e.flat_lakes {
             v["elevation"]["flat_lakes"] = json!(true);
         }
+        if e.own_rivers {
+            v["elevation"]["own_rivers"] = json!(true);
+        }
     }
     v
 }
@@ -494,6 +497,7 @@ fn mask_from_json(v: &Value, bytes: Vec<u8>) -> Result<RasterMask, String> {
             tolerance: f("tolerance", d.tolerance),
             peak_boost: f("peak_boost", d.peak_boost),
             flat_lakes: ev["flat_lakes"].as_bool().unwrap_or(d.flat_lakes),
+            own_rivers: ev["own_rivers"].as_bool().unwrap_or(d.own_rivers),
         }
     });
     let step = ev["step"].as_u64().map(|s| s as u32);
@@ -1052,7 +1056,7 @@ mod tests {
     fn projection_freedom_tolerance_round_trip() {
         let place = Placement::Patch { center_deg: [10.0, 5.0], km_per_px: 20.0, rotation_deg: 10.0, projection: Projection::Equirect };
         let adjust = MaskAdjust { threshold: 0.2, invert: false };
-        let e = Elevation { max_m: 3000.0, freedom: 0.4, tolerance: 0.25, flat_lakes: true, ..Default::default() };
+        let e = Elevation { max_m: 3000.0, freedom: 0.4, tolerance: 0.25, flat_lakes: true, own_rivers: true, ..Default::default() };
         let m = layer_from_bytes(dome_png(32), "png", place.clone(), DecodeOpts::default(), adjust, Some(e), Some(2)).unwrap();
         assert_eq!(user_placement(&m), place, "the projection survives the step rescale");
         let j = mask_json(&m);
@@ -1067,7 +1071,7 @@ mod tests {
             let m = layer_from_bytes(dome_png(32), "png", old.clone(), DecodeOpts::default(), adjust, Some(e), None).unwrap();
             let j = mask_json(&m);
             assert!(j["placement"].get("projection").is_none() && j["elevation"].get("freedom").is_none() && j["elevation"].get("tolerance").is_none());
-            assert!(j["elevation"].get("flat_lakes").is_none());
+            assert!(j["elevation"].get("flat_lakes").is_none() && j["elevation"].get("own_rivers").is_none());
             assert_eq!(j["elevation"]["fidelity"], word);
             assert_eq!(mask_from_json(&j, (*m.source).clone()).unwrap().elevation, m.elevation);
         }

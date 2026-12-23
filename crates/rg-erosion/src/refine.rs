@@ -59,6 +59,8 @@ pub struct RefineInput<'a> {
     pub fine_valley: Option<&'a CubeField<f32>>,
     /// 1 where the map has a lake of its own.
     pub map_lake: Option<&'a CubeField<u8>>,
+    /// The next node down the map's own rivers (`condition::follow_map`).
+    pub map_downstream: Option<&'a CubeField<u32>>,
     /// Relative runoff (1 = land mean), any resolution, as the canonical solve used it.
     pub runoff: Option<&'a CubeField<f32>>,
 }
@@ -321,6 +323,9 @@ pub fn refine(inp: &RefineInput, radius_m: f64, p: &ErosionParams) -> Refined {
         follow_course(&grid, &mut net, course, &f, &sink, follow);
     }
     net.build_stack();
+    if let Some(pin) = &pin {
+        crate::condition::follow_map(&grid, &mut net, inp.map_downstream, pin, &sink);
+    }
     net.accumulate(&wet, &sink);
 
     let mut depth: Vec<f64> = (0..n).map(|i| if lake[i] { (level[i] - h[i]).max(0.0) } else { 0.0 }).collect();

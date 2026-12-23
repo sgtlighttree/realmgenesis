@@ -403,3 +403,13 @@ Picture: `docs/design/img/ages/inland-seas-before-after.jpg` (world 1 before and
 - Range means and crest lines as before or slightly better. Lakes identical. Basins, km2: Cagayan 28,000, Mindanao 21,800, Agusan 12,500, Pampanga 9,600, Agno 5,100, Abra 3,500, Panay 1,800 (known 27,300 / 23,200 / 11,900 / 10,400 / 5,950 / 5,100 / 1,850). Worse: Tagum-Libuganon 5,700 (3,100), Ilog-Hilabangan 800 (1,950). Bicol still missing.
 - Affects every imported heightmap at every preset where a cell holds more than 1.5 pixels.
 - Full suite (20:13-20:20): clippy clean, 249 passed, 0 failed; after it one test was added (`a_cell_keeps_a_narrow_ridge`, passes) and nothing else changed.
+
+## Imported maps: rivers follow the map's own valleys (2026-12-23)
+
+- **Problem:** rivers saw each cell's lowest ground, but nothing said whether two neighbouring low spots connect, so they cut through ridges narrower than a cell (Bicol to the wrong sea, Lake Lanao draining south).
+- **Now:** `rg_tectonics::map_rivers` floods the map at its full detail and hands every cell its true downstream cell (effective area method, Yamazaki et al. 2009). `rg_erosion::condition::follow_map` applies it last, at Normal and finer; circles with other rivers are broken; a mouth in a bay narrower than a cell goes to the nearest sea within three cells. Needs at least 2 map pixels per cell. Heights and lakes don't change.
+- **A switch, off by default:** `Elevation::own_rivers`, "rivers follow the map's valleys" beside "flat areas are lakes" (not yet seen on screen). Drawn maps have no valleys. Off = rivers identical, byte for byte, on the Philippines at Ultra.
+- **Philippines, Ultra** (km2, known / before / now): Bicol 3,800 / none / 3,400; Abra 5,100 / 3,500 / 5,800; Tagum-Libuganon 3,100 / 5,700 / 3,950; Ilog-Hilabangan 1,950 / 800 / 2,400; Cagayan 27,300 / 28,000 / 32,700; Agno 5,950 / 5,100 / 3,800 (worse). Lanao drains north by the Agus. Taal is still missing.
+- **Earth, 11 km map, Normal** (thousand km2, real / before / now): Lena 2,490 / 48 / 2,190; Yenisei 2,550 / 79 / 1,790; Amur 1,900 / 22 / 2,840, and it reaches the sea in the right place; Ob 2,970 / 4,190 / 2,900. Worse: Niger 2,100 / 1,820 / 3,970, Columbia 670 / 900 / 1,120. Within 25%: 10 of 21 (was 9). The Congo has its size but leaves through Gabon: on this map its gorge is 130 m higher than the basin behind it. The Yangtze is split, probably likewise. Picture: `docs/design/img/ages/import-own-rivers-siberia.png`.
+- Cost on a 6,144 x 3,072 map at Normal: 23.6 s against 19.9, same memory.
+- Suite: RED at 20:34 for one clippy complaint, fixed; GREEN 20:43-20:51 (252 passed, 0 failed).

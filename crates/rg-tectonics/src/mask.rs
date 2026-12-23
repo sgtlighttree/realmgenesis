@@ -121,6 +121,9 @@ pub struct Elevation {
     /// Flat areas ringed by higher ground are lakes (s10): a height map shows a lake's surface
     /// but not that it is water. For maps of real terrain in 16 bits; 8-bit steps are flat too.
     pub flat_lakes: bool,
+    /// Rivers follow the map's own valleys, traced at its full detail (`map_rivers`, s10). For
+    /// maps of real terrain: a drawn map has no valleys, so its rivers come from erosion.
+    pub own_rivers: bool,
 }
 
 /// How level a lake's surface must be from one pixel to the next, m (on real elevation data
@@ -140,7 +143,7 @@ pub const DEFAULT_TOLERANCE: f32 = 0.10;
 
 impl Default for Elevation {
     fn default() -> Self {
-        Self { max_m: 4000.0, gamma: 1.0, sea_floor: false, sea_depth_m: 4500.0, smooth_px: 0.0, freedom: 1.0, tolerance: DEFAULT_TOLERANCE, peak_boost: 1.0, flat_lakes: false }
+        Self { max_m: 4000.0, gamma: 1.0, sea_floor: false, sea_depth_m: 4500.0, smooth_px: 0.0, freedom: 1.0, tolerance: DEFAULT_TOLERANCE, peak_boost: 1.0, flat_lakes: false, own_rivers: false }
     }
 }
 
@@ -459,7 +462,7 @@ impl RasterMask {
     }
 
     /// Size of one raster pixel, m.
-    fn pixel_m(&self, radius_m: f64) -> f64 {
+    pub(crate) fn pixel_m(&self, radius_m: f64) -> f64 {
         match self.place {
             Placement::WorldEquirect => 2.0 * PI * radius_m / self.w as f64,
             Placement::Patch { km_per_px, .. } => km_per_px * 1000.0,
@@ -679,6 +682,8 @@ pub struct Imported {
     pub valley: Vec<f32>,
     /// The cell is a lake of the map's own ([`RasterMask::is_lake`]).
     pub lake: Vec<bool>,
+    /// Where the map's own rivers go next ([`crate::map_rivers`]), with `Elevation::own_rivers`.
+    pub downstream: Option<Vec<u32>>,
 }
 
 /// Feather width at a heightmap patch's edge: 150 km, or a tenth of the patch's shorter
@@ -695,7 +700,7 @@ pub fn imported_heights(grid: &Grid, p: &Params) -> Option<Imported> {
     }
     let r = p.radius_m;
     let spacing_m = grid.spacing_rad() * r;
-    let per_node: Vec<(f32, f32, f32, f32, f32, bool)> = par_map(grid.n, |a| {
+    let per_node: Vec<(f32, f32, f32, f32, f32, bool, usize)> = par_map(grid.n, |a| {
         let d = grid.dir[a];
         // As in `land_cover`: the topmost layer that covers here, where a heightmap covers
         // only with its land; failing that, the topmost heightmap (its sea floor).
@@ -703,11 +708,12 @@ pub fn imported_heights(grid: &Grid, p: &Params) -> Option<Imported> {
             Some(v) => m.elevation.is_none() || v > 0.5,
             None => false,
         };
-        let Some(m) = layers.iter().rev().find(covers).or_else(|| layers.iter().rev().find(|m| m.pixel(d, r).is_some())) else {
-            return (f32::NAN, 0.0, 0.0, DEFAULT_TOLERANCE, f32::NAN, false);
+        let Some(k) = layers.iter().rposition(|m| covers(&m)).or_else(|| layers.iter().rposition(|m| m.pixel(d, r).is_some())) else {
+            return (f32::NAN, 0.0, 0.0, DEFAULT_TOLERANCE, f32::NAN, false, usize::MAX);
         };
+        let m = layers[k];
         let Some(e) = m.elevation else {
-            return (f32::NAN, 0.0, 0.0, DEFAULT_TOLERANCE, f32::NAN, false);
+            return (f32::NAN, 0.0, 0.0, DEFAULT_TOLERANCE, f32::NAN, false, k);
         };
         let pin = match m.place {
             Placement::WorldEquirect => 1.0,
@@ -721,8 +727,17 @@ pub fn imported_heights(grid: &Grid, p: &Params) -> Option<Imported> {
         };
         let h = m.height_m(d, r, spacing_m).unwrap_or(f32::NAN);
         let valley = m.lowest_land_m(d, r, spacing_m).map_or(h, |low| low.min(h));
-        (h, pin, e.freedom.clamp(0.0, 1.0), e.tolerance.clamp(0.0, 1.0), valley, pin > 0.5 && m.is_lake(d, r, spacing_m))
+        (h, pin, e.freedom.clamp(0.0, 1.0), e.tolerance.clamp(0.0, 1.0), valley, pin > 0.5 && m.is_lake(d, r, spacing_m), k)
     });
+    // Each layer's rivers, on the nodes it decides.
+    let mut downstream: Option<Vec<u32>> = None;
+    for (k, m) in layers.iter().enumerate().filter(|(_, m)| m.elevation.is_some_and(|e| e.own_rivers)) {
+        let Some(rivers) = crate::map_rivers::downstream(m, grid, r) else { continue };
+        let all = downstream.get_or_insert_with(|| vec![crate::map_rivers::UNKNOWN; grid.n]);
+        for a in (0..grid.n).filter(|&a| per_node[a].6 == k) {
+            all[a] = rivers[a];
+        }
+    }
     Some(Imported {
         h: per_node.iter().map(|v| v.0).collect(),
         pin: per_node.iter().map(|v| v.1).collect(),
@@ -730,6 +745,7 @@ pub fn imported_heights(grid: &Grid, p: &Params) -> Option<Imported> {
         tolerance: per_node.iter().map(|v| v.3).collect(),
         valley: per_node.iter().map(|v| v.4).collect(),
         lake: per_node.iter().map(|v| v.5).collect(),
+        downstream,
     })
 }
 

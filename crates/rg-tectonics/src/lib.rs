@@ -23,6 +23,7 @@ pub mod coast;
 mod crust;
 pub mod fit;
 pub mod grid;
+pub mod map_rivers;
 pub mod mask;
 pub mod plates;
 mod relief;
@@ -143,6 +144,8 @@ pub struct TectonicSnapshot {
     pub valley_m: Option<CubeField<f32>>,
     /// 1 where the import has a lake of its own. Same lifetime.
     pub map_lake: Option<CubeField<u8>>,
+    /// The next grid node down the import's own rivers (`map_rivers`). Same lifetime.
+    pub map_downstream: Option<CubeField<u32>>,
 }
 
 /// Area-weighted fraction of a height field above 0 (cube-sphere cells near face corners are
@@ -229,6 +232,7 @@ pub fn generate_with_model(p: &TectonicsParams) -> (TectonicSnapshot, plates::Pl
         guided_tolerance: imported.as_ref().map(|_| CubeField::new(p.res)),
         valley_m: imported.as_ref().map(|_| CubeField::new(p.res)),
         map_lake: imported.as_ref().filter(|im| im.lake.contains(&true)).map(|_| CubeField::new(p.res)),
+        map_downstream: imported.as_ref().and_then(|im| im.downstream.as_ref()).map(|_| CubeField::new(p.res)),
     };
     for (s, &node) in grid.sample_node.iter().enumerate() {
         let a = node as usize;
@@ -262,6 +266,9 @@ pub fn generate_with_model(p: &TectonicsParams) -> (TectonicSnapshot, plates::Pl
         }
         if let (Some(f), Some(im)) = (snap.map_lake.as_mut(), imported.as_ref()) {
             f.data[s] = im.lake[a] as u8;
+        }
+        if let (Some(f), Some(down)) = (snap.map_downstream.as_mut(), imported.as_ref().and_then(|im| im.downstream.as_ref())) {
+            f.data[s] = down[a];
         }
     }
     (snap, pm, stats)

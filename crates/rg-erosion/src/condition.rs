@@ -20,8 +20,9 @@
 //! resolution bends the same rivers the same way (Normal and Ultra must agree, s04).
 use rg_geo::CubeField;
 use crate::jitter::roughness_at;
-use crate::solver::priority_flood_fill_eps;
+use crate::solver::{Network, priority_flood_fill_eps};
 use rg_tectonics::grid::Grid;
+use rg_tectonics::map_rivers::{AT_SEA, UNKNOWN};
 use rg_tectonics::util::par_map;
 
 /// Depressions on heightmap land up to this deep (m) are filled before lakes are worked out
@@ -106,6 +107,53 @@ pub fn smooth_part(h: &[f64], valley: Option<&[f64]>, pin: &[f64]) -> Vec<f64> {
     (0..h.len()).map(|i| if h[i] - valley[i] > HAS_VALLEY_M { 0.0 } else { pin[i] }).collect()
 }
 
+/// `start`, or the nearest sink within three cells of it: a bay on the map may be too narrow
+/// to have a cell of its own.
+fn nearest_sink(grid: &Grid, sink: &[bool], start: usize) -> Option<usize> {
+    let mut ring = vec![start];
+    for _ in 0..=3 {
+        let near = |i: usize| (grid.dir[i] - grid.dir[start]).length_squared();
+        if let Some(&found) = ring.iter().filter(|&&i| sink[i]).min_by(|&&a, &&b| near(a).total_cmp(&near(b)).then(a.cmp(&b))) {
+            return Some(found);
+        }
+        ring = ring.iter().flat_map(|&i| grid.neighbors(i)).map(|&j| j as usize).collect();
+        ring.sort_unstable();
+        ring.dedup();
+    }
+    None
+}
+
+/// Give imported land the map's own rivers (`downstream`, see `rg_tectonics::map_rivers`). `net`
+/// must be routed and stacked; it is again afterwards. Lakes without a way out keep their water.
+pub fn follow_map(grid: &Grid, net: &mut Network, downstream: Option<&CubeField<u32>>, pin: &[f64], sink: &[bool]) {
+    let Some(downstream) = downstream else { return };
+    let before = net.receiver.clone();
+    for i in (0..grid.n).filter(|&i| pin[i] >= 0.5 && !sink[i]) {
+        let next = downstream.data[grid.node_sample[i] as usize];
+        if next == UNKNOWN {
+            continue;
+        }
+        let to = (next & !AT_SEA) as usize;
+        let to = if next & AT_SEA != 0 { nearest_sink(grid, sink, to) } else { Some(to) };
+        if let Some(to) = to {
+            net.receiver[i] = to as u32;
+        }
+    }
+    net.build_stack();
+    // The map's rivers and the others may meet in a circle. The stack only holds what runs out
+    // somewhere, so the rest goes back to its old course, which does.
+    if net.stack.len() < grid.n {
+        let mut runs_out = vec![false; grid.n];
+        for &i in &net.stack {
+            runs_out[i as usize] = true;
+        }
+        for i in (0..grid.n).filter(|&i| !runs_out[i]) {
+            net.receiver[i] = before[i];
+        }
+        net.build_stack();
+    }
+}
+
 /// Per node, the angle (radians, + = left) between a river's course and straight downhill.
 /// `NaN` off the heightmap: those nodes keep plain steepest descent.
 pub fn steering(grid: &Grid, radius_m: f64, pin: &[f64], seed: u64) -> Vec<f64> {
@@ -139,5 +187,30 @@ mod valley_tests {
         assert!(bed[3] < 500.0, "the gorge is open: {}", bed[3]);
         assert_eq!((bed[4], bed[5]), (500.0, 500.0), "unknown valleys and free land keep their height");
         assert!(bed.iter().all(|b| b.is_finite()));
+    }
+
+    /// The map's rivers win, and where they would make a circle with the others the water still
+    /// reaches the sea.
+    #[test]
+    fn map_rivers_always_run_out() {
+        let grid = Grid::new(16);
+        let h: Vec<f64> = grid.dir.iter().map(|d| 1000.0 * (d.z + 0.5)).collect();
+        let sea: Vec<bool> = h.iter().map(|&v| v <= 0.0).collect();
+        let mut net = Network::new(grid.n);
+        net.route(&grid, &h, &sea);
+        net.build_stack();
+        let plain = net.receiver.clone();
+        let of = |i: usize| grid.node_sample[i] as usize;
+        let start = grid.nearest_node(glam::DVec3::X);
+        let side = *grid.neighbors(start).iter().find(|&&j| !sea[j as usize] && j != plain[start] && plain[j as usize] as usize != start).unwrap();
+        let (up, up_to) = (grid.nearest_node(glam::DVec3::Z), plain[grid.nearest_node(glam::DVec3::Z)] as usize);
+        let mut map = CubeField::<u32>::new(16);
+        map.data.fill(u32::MAX);
+        map.data[of(start)] = side;
+        map.data[of(up_to)] = up as u32; // uphill, back to where its water comes from
+        follow_map(&grid, &mut net, Some(&map), &vec![1.0; grid.n], &sea);
+        assert_eq!(net.receiver[start], side);
+        assert_eq!(net.receiver[up_to], plain[up_to], "the circle is broken");
+        assert_eq!(net.stack.len(), grid.n);
     }
 }

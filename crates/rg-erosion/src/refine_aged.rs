@@ -90,6 +90,8 @@ pub struct Import<'a> {
     pub valley_m: Option<&'a CubeField<f32>>,
     /// 1 where the map has a lake of its own.
     pub map_lake: Option<&'a CubeField<u8>>,
+    /// The next node down the map's own rivers (`condition::follow_map`).
+    pub map_downstream: Option<&'a CubeField<u32>>,
     /// How much the import decides each sample, 0..1.
     pub weight: &'a CubeField<f32>,
 }
@@ -382,6 +384,9 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         crate::refine::follow_course(&grid, &mut net, &copy, &f, &sink, smooth);
     }
     net.build_stack();
+    if let Some(g) = &given {
+        crate::condition::follow_map(&grid, &mut net, import.and_then(|m| m.map_downstream), g.weight, &sink);
+    }
     net.accumulate(&wet, &sink);
     let mut depth: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else { (level[i] - bed[i].max(h[i])).max(0.0) }).collect();
     crate::condition::add_map_lakes(&grid, import.and_then(|m| m.map_lake), valley.as_deref(), &ocean, &mut h, &mut depth);

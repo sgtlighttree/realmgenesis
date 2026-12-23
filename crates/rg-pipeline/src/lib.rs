@@ -265,6 +265,7 @@ fn generate_refined(params: WorldParams, canon: u32, on: &dyn Fn(Progress) -> bo
             fine_valley: fine.valley_m.as_ref(),
             // With ages this result is only a guide, and the lakes come last.
             map_lake: fine.map_lake.as_ref().filter(|_| r.aged.is_none()),
+            map_downstream: fine.map_downstream.as_ref(),
             runoff: Some(&runoff),
         };
         let mut ep = params.erosion.clone();
@@ -274,7 +275,7 @@ fn generate_refined(params: WorldParams, canon: u32, on: &dyn Fn(Progress) -> bo
     let refined = if let Some(aged) = &r.aged {
         let on_round = |step, steps| on(Progress { stage: Stage::Refine, step, steps });
         let on_import = fine.pin.as_ref().map(|_| carved());
-        let import = on_import.as_ref().zip(fine.pin.as_ref()).map(|(r, weight)| rg_erosion::refine_aged::Import { height_m: &r.height_m, course_m: r.course_m.as_ref(), valley_m: fine.valley_m.as_ref(), map_lake: fine.map_lake.as_ref(), weight });
+        let import = on_import.as_ref().zip(fine.pin.as_ref()).map(|(r, weight)| rg_erosion::refine_aged::Import { height_m: &r.height_m, course_m: r.course_m.as_ref(), valley_m: fine.valley_m.as_ref(), map_lake: fine.map_lake.as_ref(), map_downstream: fine.map_downstream.as_ref(), weight });
         rg_erosion::refine_aged::refine_aged(aged, &fine.height_m, Some(&runoff), lakes.as_ref().map(|(r, e)| (r, e)), import, params.tectonics.radius_m, &params.erosion, &on_round)?
     } else {
         carved()
