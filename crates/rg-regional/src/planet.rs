@@ -4,7 +4,7 @@
 use crate::window::Window;
 use glam::DVec3;
 use rg_erosion::refine_aged::{AgedLand, BAND_K, BAND_M, BAND_UPLIFT, PATCH_K};
-use rg_erosion::transient::{corners, hilltop_yr, plain_fall, Walk};
+use rg_erosion::transient::{corners, hilltop_yr, plain_fall, river_law, Walk};
 use rg_erosion::{lithology, ErosionParams};
 use rg_geo::{CubeFace, CubeField};
 use rg_noise::salt;
@@ -117,8 +117,9 @@ impl<'a> Planet<'a> {
         smoothstep(0.05, 0.5, g[0]) * one(g[1], 0) + smoothstep(0.1, 0.7, g[2]) * one(g[3], 7)
     }
 
-    /// Erodibility, with patches of harder and softer rock down to `finest_m`.
-    pub fn erodibility(&self, dir: DVec3, band: f64, finest_m: f64) -> f64 {
+    /// Erodibility, with patches of harder and softer rock down to `finest_m`, and the river
+    /// exponent m that goes with it.
+    pub fn erodibility(&self, dir: DVec3, band: f64, finest_m: f64) -> (f64, f64) {
         let soft = self.read(dir, |a| self.input.history.softness[a] as f64);
         let patch = roughness(dir, self.input.radius_m, 80_000.0, finest_m, salt(self.input.erosion.seed, 75));
         // Rock varies over hundreds of km: between two sea nodes the plain average will do.
@@ -126,7 +127,8 @@ impl<'a> Planet<'a> {
         let l = at.map(|a| self.ln_rock[a as usize]);
         let (x, y) = (x as f64, y as f64);
         let ln_rock = (l[0] * (1.0 - x) + l[1] * x) * (1.0 - y) + (l[2] * (1.0 - x) + l[3] * x) * y;
-        self.input.erosion.ages.k * if soft > 0.0 { soft } else { 1.0 } * (ln_rock + PATCH_K * patch - BAND_K * band).exp()
+        let (ages, soft) = (&self.input.erosion.ages, if soft > 0.0 { soft } else { 1.0 });
+        river_law(ages.k * soft * (ln_rock + PATCH_K * patch - BAND_K * band).exp(), soft, ages)
     }
 
     /// Uplift in each epoch, m/yr. `ground_m`: the committed height, for islands of their own.
@@ -294,8 +296,8 @@ impl<'a> Planet<'a> {
 
         let cell_area = self.cell_m() * self.cell_m();
         let band: Vec<f64> = (0..count).map(|k| self.band(dir(k))).collect();
-        let k_rock: Vec<f64> = (0..count).map(|k| self.erodibility(dir(k), band[k], 2.0 * self.cell_m())).collect();
-        let inside: Vec<f64> = (0..count).map(|k| hilltop_yr(cell_area, cell_area * self.runoff(dir(k)), k_rock[k], a.m, a.stream_head_km2)).collect();
+        let (k_rock, m): (Vec<f64>, Vec<f64>) = (0..count).map(|k| self.erodibility(dir(k), band[k], 2.0 * self.cell_m())).unzip();
+        let inside: Vec<f64> = (0..count).map(|k| hilltop_yr(cell_area, cell_area * self.runoff(dir(k)), k_rock[k], m[k], a.stream_head_km2)).collect();
         let start: Vec<f64> = (0..count).map(|k| if base[k] { end_m[k] } else { self.start_m(dir(k)) }).collect();
         let length: Vec<f64> = (0..count).map(|k| ((dir(k) - dir(receiver[k] as usize)).length() * w.radius_m).max(1.0)).collect();
         // Downstream first: walk down from each node, then settle the ones passed on the way back.
@@ -314,7 +316,7 @@ impl<'a> Planet<'a> {
         for &k in &order {
             let r = receiver[k] as usize;
             let q = area[k].max(cell_area * 0.02);
-            reached[k] = (reached[r] + length[k] / (k_rock[k] * q.powf(a.m))).max(self.late_yr(dir(k)));
+            reached[k] = (reached[r] + length[k] / (k_rock[k] * q.powf(m[k]))).max(self.late_yr(dir(k)));
             link[k] = reached[k] - reached[r];
             plain[k] = plain[r] + plain_fall(a.plain_slope, q) * length[k];
         }

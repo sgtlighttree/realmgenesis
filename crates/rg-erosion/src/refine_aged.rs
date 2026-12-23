@@ -190,14 +190,14 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     crate::transient::patches(&grid, &mut closed, smallest);
     // Inland seas: Normal's outlines, wandering within about one of its cells. (A lake of a single
     // Normal cell keeps its middle, so its basin never drains to the sea.)
-    let ground = |i: usize| read(i, &|a| c.bare_m[a] as f64) + uneven[i] as f64;
-    let sea_m: Vec<f32> = par_map(n, |i| {
+    let mut sea_m: Vec<f32> = par_map(n, |i| {
         if ocean[i] || held[i] || closed[i] || read(i, &|a| c.inland_sea_m[a].is_finite() as u8 as f64) < 0.5 + 0.35 * (uneven[i] as f64 / 40.0).clamp(-1.0, 1.0) {
             return f32::NAN;
         }
         let (at, w) = around(i);
         (0..4).filter(|&k| w[k] > 0.0).map(|k| c.inland_sea_m[at[k]]).fold(f32::NAN, f32::max)
     });
+    let depth: Vec<f32> = par_map(n, |i| if sea_m[i].is_finite() { (sea_m[i] as f64 - read(i, &|a| c.bare_m[a] as f64) - uneven[i] as f64).max(1.0) as f32 } else { 0.0 });
     // Ground in a province: Normal's, plus the ranges its cells are too coarse for.
     // Sediment lies level between them, so they rise out of flats.
     let octaves = (RANGES_APART_M / (2.0 * cell_m)).log2().floor().clamp(1.0, 6.0) as u32 + 1;
@@ -284,9 +284,13 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
             h[i] = crust_holds(bed[i]).max(plain);
             mean[i] = crust_holds(average[i]).max(h[i]);
         }
+        for (i, by) in crate::transient::down_to_shore(&grid, &ocean, &h, &|i| sea_m[i].is_finite().then(|| sea_m[i] as f64)) {
+            sea_m[i] -= by as f32;
+            h[i] = sea_m[i] as f64;
+        }
     }
     for i in (0..n).filter(|&i| ends[i] || held[i]) {
-        mean[i] = if sea_m[i].is_finite() { under_water(ground(i), sea_m[i] as f64) } else { h[i] };
+        mean[i] = if sea_m[i].is_finite() { under_water(sea_m[i] as f64 - depth[i] as f64, sea_m[i] as f64) } else { h[i] };
     }
 
     drop((k, inside, start_m, late, bands));

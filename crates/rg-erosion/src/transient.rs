@@ -69,6 +69,11 @@ pub struct AgeParams {
     /// Erodibility of quiet continental interiors relative to mountain belts (1 = the same
     /// rock everywhere): old shields are crystalline and stiff, belts are broken up.
     pub craton_k: f64,
+    /// How much lower the river exponent m is on quiet land. Mountain rivers cut bedrock; those of
+    /// old continents mostly carry sediment, and their profiles are less curved: small streams are
+    /// relatively fast, big rivers slow. So the interior stands high but smooth, and is cut up only
+    /// at its edges (southern Africa, the Great Plains).
+    pub quiet_m_less: f64,
     /// Height at which uplift would stop, m: uplift is cut by the share `height / limit` and
     /// that share is spread over `spread_km` (Gaussian σ). 0 = off.
     pub crust_limit_m: f64,
@@ -116,8 +121,9 @@ pub struct AgeParams {
 impl Default for AgeParams {
     fn default() -> Self {
         Self {
-            // Fitted to Earth's land with `background_mm_yr` on seeds 1-6: mean height 665 m
-            // (Earth 654), median 341 (381). Seeds 13-18, never used for fitting: 706 and 374.
+            // Fitted to Earth's land with `craton_k`, `quiet_m_less` and `background_mm_yr` on world 28
+            // and seeds 1-6 (mean height 671 m, median 373; Earth 654 and 381). Seeds 29-34, never
+            // used for fitting: 705 and 383.
             k: 3.9e-6,
             m: 0.45,
             quiet_myr: 0.0,
@@ -126,7 +132,8 @@ impl Default for AgeParams {
             edges_myr: vec![0.0, 5.0, 10.0, 15.0, 20.0, 30.0, 40.0, 50.0, 60.0, 80.0, 100.0, 130.0, 170.0, 220.0, 280.0, 340.0, 400.0],
             rebound: 2800.0 / 3300.0,
             flexure_km: 100.0,
-            craton_k: 0.3,
+            craton_k: 0.07,
+            quiet_m_less: 0.3,
             crust_limit_m: 7000.0,
             spread_km: 200.0,
             background_mm_yr: 0.0015,
@@ -135,9 +142,9 @@ impl Default for AgeParams {
             stream_head_km2: 1.0,
             iterations: 20,
             plain_slope: 8.0e-4,
-            closed_above_m: 1670.0,
+            closed_above_m: 2090.0,
             closed_lake_share: 0.1,
-            table_m: 1920.0,
+            table_m: 1540.0,
             table_oldest_myr: 40.0,
             closed_soft_m: 4000.0,
             closed_relief: 1.8,
@@ -219,7 +226,8 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
         }
     }
     let rad = |m: f64| (m / r) as f32;
-    let wider = p.belt_width.max(1.0);
+    let belt_width = 0.85 * p.belt_width.max(0.1); // on Earth, 5.5% of land stands above 2 km
+    let wider = belt_width.max(1.0);
     let near_cc = grid.nearest_source(&cc, rad(1_900_000.0 * wider));
     let near_sub = grid.nearest_source(&sub, rad(1_300_000.0 * wider));
     let near_rift = grid.nearest_source(&rift, rad(600_000.0));
@@ -245,7 +253,6 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
     // New: ages, from slow noise keyed to position, so an age never jumps inside a belt.
     let s_age = salt(tp.seed, 71);
     let age_noise = |k: u32| grid.coarse(64, move |d| smoothstep(0.25, 0.75, fbm01(d, s_age.wrapping_add(k), 2.0, 2)) as f32);
-    let belt_width = p.belt_width.max(0.1);
     let reach_n = age_noise(3);
     let (age_y, age_o, age_t) = (age_noise(0), age_noise(1), age_noise(2));
 
@@ -335,17 +342,16 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
             let c = grid.dir[src as usize];
             o.young += young_w * folds(c + (d - c) * 4.0);
         }
-        o.old_total = lab("OB", 1.0) * (o.old * p.old_belt_m * mscale + if old_w > 0.02 { old_w * folds(d) } else { 0.0 });
+        o.old_total = o.old * p.old_belt_m * mscale + if old_w > 0.02 { old_w * folds(d) } else { 0.0 };
         let craton = smoothstep(500_000.0, 1_400_000.0, e) * (1.0 - young_w.max(old_w));
         o.table = smoothstep(0.12, 0.3, grid.lookup(&plateau_n, a) as f64) * smoothstep(0.0, 300_000.0, e);
-        o.table_total = lab("TB", 1.0) * p.plateaus * p.table_m * o.table * (1.0 - 0.5 * craton);
+        o.table_total = p.plateaus * p.table_m * o.table * (1.0 - 0.5 * craton);
         let ease = smoothstep(0.0, 300_000.0, e);
         o.swell = 500.0 * (grid.lookup(&swell, a) as f64 - mean) / sd * ease;
         let base = -130.0 + (1200.0 + 450.0 * reg + 500.0 * smoothstep(300_000.0, 1_600_000.0, e)) * ease;
         let general = rough * 850.0 * fbm(d, s_det, 12.0, oct, 0.55) * (0.3 + 0.7 * (1.0 - craton))
             + rough * 450.0 * (ridged(d, s_det.wrapping_add(77), 5.0, oct - 1, 0.6) - 0.35) * (1.0 - 0.6 * craton);
-        let quiet = lab("QQ", 1.0) - 0.0 * (o.young / 1500.0).max(o.old).clamp(0.0, 1.0);
-        o.start_m = (base - sea_level + general * (1.0 - (1.0 - lab("GN", 1.0)) * quiet)).max(1.0);
+        o.start_m = (base - sea_level + general).max(1.0);
         o
     });
 
@@ -421,9 +427,6 @@ pub struct Transient {
 /// Old bars, dunes and moraines, m: too low to see, but on a plain they decide where a river
 /// goes. Without them rivers cross plains along the grid's eight directions.
 pub fn uneven_ground(dir: DVec3, radius_m: f64, cell_m: f64, seed: u64) -> f64 {
-    lab("UG", 1.0) * uneven_ground_(dir, radius_m, cell_m, seed)
-}
-fn uneven_ground_(dir: DVec3, radius_m: f64, cell_m: f64, seed: u64) -> f64 {
     40.0 * crate::jitter::roughness_at(dir, radius_m, 400_000.0, 2.0 * cell_m, salt(seed, 73))
 }
 
@@ -436,11 +439,13 @@ pub fn bends(grid: &Grid, base: &[bool], radius_m: f64, cell_m: f64, seed: u64) 
 /// Time a change needs from a cell's river to its hilltops, years. Upstream area grows with
 /// the distance from the divide as l^(1/0.55) (Hack's law), so summing dl / (K·Q^m) from the
 /// stream head to the cell's full length gives the cell's own crossing time × this factor.
-/// Exponent m of a river's speed `K·Q^m`, and K to go with it, on ground of this `softness`.
+/// K and the exponent m of a river's speed `K·Q^m`, on ground of this `softness` (`k` already
+/// includes it). With one m everywhere, all high ground was cut up: land at 500-1000 m had 500 m of
+/// relief within 55 km, where Earth has 260. See [`AgeParams::quiet_m_less`].
 pub fn river_law(k: f64, softness: f64, p: &AgeParams) -> (f64, f64) {
     let quiet = if p.craton_k < 1.0 { (softness.ln() / p.craton_k.ln()).clamp(0.0, 1.0) } else { 0.0 };
-    let less = lab("DM", 0.0) * quiet;
-    (k * (lab("Q0", 3.0e4) * 1.0e6).powf(less), p.m - less)
+    let less = p.quiet_m_less * quiet;
+    (k * SAME_SPEED_M2.powf(less), p.m - less)
 }
 
 pub fn hilltop_yr(area: f64, wet: f64, k: f64, m: f64, stream_head_km2: f64) -> f64 {
@@ -449,9 +454,26 @@ pub fn hilltop_yr(area: f64, wet: f64, k: f64, m: f64, stream_head_km2: f64) -> 
     factor * area.sqrt() / (k * wet.powf(m))
 }
 
+/// Rivers this large (m², weighted by runoff) are as fast on quiet land as the usual m makes them.
+const SAME_SPEED_M2: f64 = 3.0e10;
+
 /// Slope of a river plain (see [`AgeParams::plain_slope`]); `area` weighted by runoff, m².
 pub fn plain_fall(slope: f64, area: f64) -> f64 {
     (slope * (area / 1.0e9).max(0.5).powf(-0.4)).max(1.0e-5)
+}
+
+/// Inland seas that stand above their own shore, because the ground around them found a lower way
+/// out: their cells, and how much lower they must lie. `level` is None outside such seas.
+pub(crate) fn down_to_shore(grid: &Grid, ocean: &[bool], h: &[f64], level: &dyn Fn(usize) -> Option<f64>) -> Vec<(usize, f64)> {
+    let mut sea: Vec<bool> = (0..grid.n).map(|i| level(i).is_some()).collect();
+    let id = patches(grid, &mut sea, 1);
+    let mut shore = vec![f64::INFINITY; id.iter().max().map_or(0, |&m| m as usize) + 1];
+    for i in (0..grid.n).filter(|&i| sea[i]) {
+        for &j in grid.neighbors(i).iter().filter(|&&j| !sea[j as usize] && !ocean[j as usize]) {
+            shore[id[i] as usize] = shore[id[i] as usize].min(h[j as usize]);
+        }
+    }
+    (0..grid.n).filter_map(|i| level(i).map(|z| (i, z - shore[id[i] as usize].max(5.0)))).filter(|&(_, by)| by > 0.0).collect()
 }
 
 /// The bed of an inland sea, m: below its water, in the same order as the real `ground`, but
@@ -723,6 +745,11 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         wear_rims(grid, &mut mean_h, &closed, ocean, p.rim_slope * radius_m);
         for i in (0..n).filter(|&i| closed[i]) {
             h[i] = mean_h[i];
+        }
+        for (i, by) in down_to_shore(grid, ocean, &h, &|i| (!closed[i] && !held[i] && inland_sea[i].is_finite()).then(|| inland_sea[i])) {
+            inland_sea[i] -= by;
+            sea_bed[i] -= by;
+            (h[i], mean_h[i]) = (inland_sea[i], inland_sea[i]);
         }
         change_m.push(change / land_area);
         if let (Some(runoff), Some(net_evap)) = (runoff, net_evap)
@@ -1622,5 +1649,3 @@ mod tests {
         assert!(heights[99] < 6500.0);
     }
 }
-
-pub(crate) fn lab(k: &str, d: f64) -> f64 { std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d) }

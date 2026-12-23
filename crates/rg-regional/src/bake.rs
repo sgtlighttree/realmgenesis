@@ -129,7 +129,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         (d + DVec3::new(aside(0), aside(1), aside(2))).normalize()
     });
     let band: Vec<f32> = par_map(n, |i| if sea[i] { 0.0 } else { planet.band(under[i]) as f32 });
-    let k: Vec<f64> = par_map(n, |i| planet.erodibility(under[i], band[i] as f64, 2.0 * cell));
+    let (k, m): (Vec<f64>, Vec<f64>) = par_map(n, |i| planet.erodibility(under[i], band[i] as f64, 2.0 * cell)).into_iter().unzip();
     let start_m: Vec<f32> = par_map(n, |i| planet.start_m(under[i]) as f32);
     let late: Vec<f32> = par_map(n, |i| planet.late_yr(under[i]) as f32);
     let uneven: Vec<f32> = par_map(n, |i| uneven_ground(grid.dir[i], radius, cell, seed) as f32);
@@ -181,7 +181,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         net.build_stack();
         net.accumulate(&wet, &sea);
         let length = |i: usize| ((grid.dir[i] - grid.dir[net.receiver[i] as usize]).length() * radius).max(1.0);
-        let mut link: Vec<f64> = par_map(n, |i| if given[i] { 0.0 } else { length(i) / (k[i] * net.area[i].max(head).powf(ages.m)) });
+        let mut link: Vec<f64> = par_map(n, |i| if given[i] { 0.0 } else { length(i) / (k[i] * net.area[i].max(head).powf(m[i])) });
         // Ground the sea's rivers reached only lately (see `solve_history`). The planet knows this
         // per 31 km cell; here the delay goes into the rivers, in proportion to their own travel
         // times, so the front runs up the valleys first instead of being one smooth ramp.
