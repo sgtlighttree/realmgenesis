@@ -332,8 +332,11 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
             // above 2 km, but only 0.6% above 4 km (Earth 1.9).
             let great = smoothstep(0.6, 0.95, reach);
             let s = s * (0.5 + 1.3 * great);
-            let front = 230_000.0 + 330_000.0 * reach + 600_000.0 * great;
-            let high = 2700.0 * s * (1.0 - smoothstep(front - 60_000.0, front + 60_000.0, dist)) + 1800.0 * s * bell(dist, 120_000.0);
+            // Its front wanders, and falls off within 120 km in one place and 500 km in another (the
+            // Himalaya, and Tibet's southeast).
+            let front = (230_000.0 + 330_000.0 * reach + 600_000.0 * great) * (1.0 + 0.8 * fbm(d, salt(tp.seed, 81), 14.0, 4, 0.6));
+            let fall = 60_000.0 + 200_000.0 * smoothstep(-0.1, 0.35, fbm(d, salt(tp.seed, 82), 5.0, 2, 0.5));
+            let high = 2700.0 * s * (1.0 - smoothstep(front - fall, front + fall, dist)) + 1800.0 * s * bell(dist, 120_000.0);
             o.young += (high - 500.0 * s * bell(dist - front - 150_000.0, 70_000.0)) * w;
             positive += high * w;
             src = near_cc.src[a];
@@ -610,7 +613,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         if let Some(pv) = &provinces {
             // Years per metre for a river with only the cell's own rain.
             // Some valleys eat into a plateau much faster than others.
-            let own_yr = |i: usize| (1.6 * front[i] as f64).exp() / (k[i] * wet[i].powf(m[i]));
+            let own_yr = |i: usize| (UNEVEN_CUT * front[i] as f64).exp() / (k[i] * wet[i].powf(m[i]));
             // The first round has no response times yet: every river reaches the sea.
             let arrives = if round == 0 { vec![0.0; n] } else { pv.cut_arrives(grid, &|i| pv.inside[i] && !wet_out[i], &river_yr, &own_yr, radius_m) };
             for i in 0..n {
@@ -968,6 +971,10 @@ const RANGES_M: f64 = 1500.0;
 
 /// How much valleys move the outline of high ground, m of height.
 const FRAYED_M: f64 = 1500.0;
+
+/// How differently fast rivers cut into a province from outside. At 1.6 they nibbled evenly all
+/// round and left a mesa; from 7 on they leave crumbs of it standing.
+const UNEVEN_CUT: f64 = 4.5;
 
 /// Older uplift than this (years) can't hold a closed province up.
 const YOUNG_YR: f64 = 80.0e6;

@@ -346,3 +346,22 @@ Relief inside the plateau of world 1 at Ultra against Tibet: 79/90/178 m at abou
 **Known faults:** some plateau rims are smooth for hundreds of km (world 1, east side). Strict coasts, seeds 1-6 at Normal: mean 697 m, 1.8% above 4 km.
 
 Pictures: `docs/design/img/ages/great-plateaus-worlds-1-30.jpg`, `great-plateaus-vs-tibet.png` (that one was drawn before the change of `k`). Full suite on this code (18:16-18:25): clippy clean, 248 passed, 0 failed; gates 0.852 / 0.031 / 0.735.
+
+## Plateau edges (2026-12-23)
+
+**Fault:** closed plateaus ended in a smooth wall all the way round, like a mesa.
+
+**Changes** (`transient.rs`):
+- Rivers from outside cut into a plateau at very uneven speeds (`UNEVEN_CUT` 1.6 -> 4.5). This did nearly all of it: gorges eat into the wet side, the dry side stays a wall. From 7 on, crumbs of plateau are left standing.
+- The front of a collision block wanders, and its fall is 120 to 520 km wide (was 120 everywhere). Alone this hardly showed.
+
+| Normal | mean m | median | >1 km % | >2 km | >4 km |
+|---|---|---|---|---|---|
+| Earth (scorer, with Antarctica) | 654 | 381 | 19.8 | 5.5 | 1.9 |
+| seeds 1-6 | 658 | 349 | 20.9 | 6.5 | 1.4 |
+| seeds 29-34 | 683 | 366 | 23.0 | 7.2 | 1.1 |
+| **seeds 40-45, never looked at before** | 674 | 362 | 22.5 | 6.7 | 1.2 |
+
+Ultra, seeds 1, 30, 41, 43: 698 / 377 / 22.9 / 7.3 / 1.5.
+
+Pictures: `docs/design/img/ages/unseen-worlds-41-43-ultra.jpg`, `plateau-edges-vs-tibet.png` (worlds 1 and 3, Tibet). Full suite on this code (18:50-18:58): clippy clean, 248 passed, 0 failed; gates unchanged.
