@@ -108,8 +108,8 @@ pub struct AgeParams {
 impl Default for AgeParams {
     fn default() -> Self {
         Self {
-            // Fitted by eye and by Earth's statistics on seeds 1-3: 2-15% above its mean height (656 m).
-            k: 2.0e-6,
+            // Fitted to Earth's land on seeds 1-3: mean height 677 m (Earth 656), median 382 (382).
+            k: 2.5e-6,
             m: 0.45,
             edges_myr: vec![0.0, 5.0, 10.0, 15.0, 20.0, 30.0, 40.0, 50.0, 60.0, 80.0, 100.0, 130.0, 170.0, 220.0, 280.0, 340.0, 400.0],
             rebound: 2800.0 / 3300.0,
@@ -490,7 +490,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
                 river_yr[i] = 0.0;
                 continue;
             }
-            let late = provinces.as_ref().map_or(0.0, |pv| pv.age_yr[i] * newly_cut[i] * (1.0 + newly_cut[i]));
+            let late = provinces.as_ref().map_or(0.0, |pv| 2.0 * pv.age_yr[i] * newly_cut[i] * newly_cut[i]);
             river_yr[i] = link[i] + if ocean[rcv] { 0.0 } else { river_yr[rcv] };
             reached_yr[i] = (reached_yr[rcv] + link[i]).max(if newly_cut[i] > 0.0 { late } else { 0.0 });
             link[i] = reached_yr[i] - reached_yr[rcv];
@@ -603,6 +603,9 @@ struct Provinced {
 /// Ranges and basins are what differs from the mean height over this distance (Gaussian σ), m.
 const RANGE_MEAN_M: f64 = 90_000.0;
 
+/// No range stands higher than this above its province, m (as the average of a cell).
+const RANGES_M: f64 = 1500.0;
+
 /// How much valleys move the outline of high ground, m of height.
 const FRAYED_M: f64 = 1500.0;
 
@@ -694,7 +697,7 @@ impl Leveller<'_> {
         let (region, local) = (mean(&self.region), mean(&self.ranges));
         let relief = |k: usize| {
             let up = raised[k] - local[k];
-            up * if up > 0.0 { self.p.closed_relief } else { self.p.closed_basins }
+            if up > 0.0 { RANGES_M * (1.0 - (-up * self.p.closed_relief / RANGES_M).exp()) } else { up * self.p.closed_basins }
         };
         let count = self.patch.iter().max().map_or(0, |&m| m) + 1;
         let (mut off, mut size) = (vec![0.0; count], vec![0.0; count]);
@@ -879,11 +882,13 @@ impl Walk<'_> {
                     if inside > 0.0 { INSIDE.iter().map(|f| self.height(&path, tau + f * inside, d + 1, k)).sum::<f64>() / INSIDE.len() as f64 } else { self.height(&path, tau, d, k) }
                 };
                 out[0] = self.height(&path, tau, d, 0) as f32;
+                out[1] = mean(0) as f32;
+                // The past only feeds the rebound and the spreading, both smoothed over 100 km
+                // or more, so one height per cell is enough there: halfway up its slopes.
                 let epochs_used = if with_past { epochs } else { 0 };
-                for (k, z) in z.iter_mut().enumerate().take(epochs_used + 1) {
-                    *z = mean(k);
+                for (k, z) in z.iter_mut().enumerate().take(if with_past { epochs + 1 } else { 0 }) {
+                    *z = self.height(&path, tau + 0.5 * inside, if inside > 0.0 { d + 1 } else { d }, k);
                 }
-                out[1] = z[0] as f32;
                 for e in 0..epochs_used {
                     let raised = self.uplift[e][i] as f64 * (self.edges_yr[e + 1] - self.edges_yr[e]);
                     out[2 + e] = (raised - (z[e] - z[e + 1])).max(0.0) as f32;
