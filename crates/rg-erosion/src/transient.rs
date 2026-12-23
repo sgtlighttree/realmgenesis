@@ -52,6 +52,13 @@ pub struct AgeParams {
     /// Erodibility K, m^(1−2m)/yr.
     pub k: f64,
     pub m: f64,
+    /// Time since the young mountains stopped rising, Myr. 0 = still rising (Himalaya); the
+    /// longer, the lower and rounder.
+    pub quiet_myr: f64,
+    /// How far young belts reach from their plate border, 1 = Earth-like.
+    pub belt_width: f64,
+    /// Amount of tablelands and closed high plateaus, 1 = Earth-like, 0 = none.
+    pub plateaus: f64,
     /// Epoch edges, million years ago, from 0 (today) to the start of the history.
     pub edges_myr: Vec<f64>,
     /// Share of the removed rock's thickness that comes back up (ρc/ρm = 2800/3300).
@@ -113,6 +120,9 @@ impl Default for AgeParams {
             // (Earth 654), median 341 (381). Seeds 13-18, never used for fitting: 706 and 374.
             k: 3.7e-6,
             m: 0.45,
+            quiet_myr: 0.0,
+            belt_width: 1.0,
+            plateaus: 1.0,
             edges_myr: vec![0.0, 5.0, 10.0, 15.0, 20.0, 30.0, 40.0, 50.0, 60.0, 80.0, 100.0, 130.0, 170.0, 220.0, 280.0, 340.0, 400.0],
             rebound: 2800.0 / 3300.0,
             flexure_km: 100.0,
@@ -234,6 +244,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
     // New: ages, from slow noise keyed to position, so an age never jumps inside a belt.
     let s_age = salt(tp.seed, 71);
     let age_noise = |k: u32| grid.coarse(64, move |d| smoothstep(0.25, 0.75, fbm01(d, s_age.wrapping_add(k), 2.0, 2)) as f32);
+    let belt_width = p.belt_width.max(0.1);
     let reach_n = age_noise(3);
     let (age_y, age_o, age_t) = (age_noise(0), age_noise(1), age_noise(2));
 
@@ -260,7 +271,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
         }
         let d = grid.dir[a];
         let mut o = Shape {
-            young_start: 8.0 + 52.0 * grid.lookup(&age_y, a) as f64,
+            young_start: p.quiet_myr + 8.0 + 52.0 * grid.lookup(&age_y, a) as f64,
             old_end: 60.0 + 240.0 * grid.lookup(&age_o, a) as f64,
             table_start: 15.0 + (p.table_oldest_myr - 15.0) * grid.lookup(&age_t, a) as f64,
             ..Shape::default()
@@ -279,7 +290,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
         let mut src = u32::MAX;
         let mut from_border = 0.0;
         if near_cc.src[a] != u32::MAX {
-            let dist = near_cc.dist_rad[a] as f64 * r * bw;
+            let dist = near_cc.dist_rad[a] as f64 * r * bw / belt_width;
             let s = s_cc[a] * mscale;
             let w = 0.35 + 0.65 * smoothstep(-100_000.0, 100_000.0, e);
             // A block of thickened crust that ends at a front, with the main range on it. The
@@ -293,7 +304,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
         }
         // Only the plate on top is raised, not the one that dives.
         if near_sub.src[a] != u32::MAX && pm.plate_of[a] != diving[near_sub.src[a] as usize] {
-            let dist = near_sub.dist_rad[a] as f64 * r * bw;
+            let dist = near_sub.dist_rad[a] as f64 * r * bw / belt_width;
             let s = s_sub[a] * mscale.max(0.3);
             let w = 0.4 + 0.6 * smoothstep(-80_000.0, 80_000.0, e);
             let front = 260_000.0 + 260_000.0 * reach;
@@ -321,7 +332,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
         o.old_total = o.old * p.old_belt_m * mscale + if old_w > 0.02 { old_w * folds(d) } else { 0.0 };
         let craton = smoothstep(500_000.0, 1_400_000.0, e) * (1.0 - young_w.max(old_w));
         o.table = smoothstep(0.12, 0.3, grid.lookup(&plateau_n, a) as f64) * smoothstep(0.0, 300_000.0, e);
-        o.table_total = p.table_m * o.table * (1.0 - 0.5 * craton);
+        o.table_total = p.plateaus * p.table_m * o.table * (1.0 - 0.5 * craton);
         let ease = smoothstep(0.0, 300_000.0, e);
         o.swell = 300.0 * (grid.lookup(&swell, a) as f64 - mean) / sd * ease;
         let base = -130.0 + (1200.0 + 450.0 * reg + 500.0 * smoothstep(300_000.0, 1_600_000.0, e)) * ease;
@@ -346,7 +357,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
                     return 0.0;
                 }
                 let s = &shapes[a];
-                (rate(s.young, s.young_start, 0.0)
+                (rate(s.young, s.young_start, p.quiet_myr)
                     + rate(s.old_total, s.old_end + 60.0, s.old_end)
                     + rate(s.table_total, s.table_start, s.table_start - 15.0)
                     + rate(s.rift, 25.0, 0.0)
@@ -473,7 +484,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
     let mut mean_h = h.clone();
     // How unevenly valleys eat into high ground, about -0.5 to 0.5, over some 200 km.
     let front: Vec<f32> = par_map(n, |i| fbm(grid.dir[i], salt(ep.seed, 72), 30.0, 3, 0.5) as f32);
-    let provinces = (net_evap.is_some() && p.closed_above_m > 0.0).then(|| Provinced::new(grid, ocean, hist, &dt, p, radius_m, &front));
+    let provinces = (net_evap.is_some() && p.closed_above_m > 0.0 && p.plateaus > 0.0).then(|| Provinced::new(grid, ocean, hist, &dt, p, radius_m, &front));
     let mut wet_out = vec![false; n]; // left a province because it was too wet to stay closed
     let mut closed = vec![false; n];
     // Travel time from the sea by today's rivers, without the late start below.
@@ -729,7 +740,7 @@ impl Provinced {
         let ranges = Bend::new(grid, RANGE_MEAN_M, radius_m);
         let mean = ranges.over(grid, (0..grid.n as u32).collect()).smooth(|i| raised[i]);
         let high: Vec<f64> = mean.iter().zip(front).map(|(h, &f)| h - FRAYED_M * f as f64).collect();
-        let inside = (0..grid.n).map(|i| !ocean[i] && high[i] > p.closed_above_m && grid.neighbors(i).iter().all(|&j| !ocean[j as usize])).collect();
+        let inside = (0..grid.n).map(|i| !ocean[i] && high[i] > p.closed_above_m / p.plateaus && grid.neighbors(i).iter().all(|&j| !ocean[j as usize])).collect();
         Self { inside, age_yr, region: Bend::new(grid, p.spread_km * 1.0e3, radius_m), ranges }
     }
 

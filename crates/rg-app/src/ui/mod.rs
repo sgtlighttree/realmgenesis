@@ -155,16 +155,22 @@ fn controls(app: &mut RealmApp, ui: &mut egui::Ui) {
         ui.checkbox(&mut e.enabled, "River erosion")
             .on_hover_text("Stream-power erosion (Braun & Willett 2013): rivers carve valleys and drainage networks into the tectonic relief.");
         ui.add_enabled_ui(e.enabled, |ui| {
-            ui.add(egui::Slider::new(&mut e.duration_myr, 1.0..=60.0).logarithmic(true).text("maturity Myr"))
-                .on_hover_text("Simulated time. Short: young, sharp ranges with shallow valleys. Long: mature, deeply dissected relief.");
-            // (s03: this used to be "uplift focus" = uplift_exponent, which only applies to the
-            // legacy elevation-based uplift, so it did nothing with tectonic uplift.)
-            ui.add(egui::Slider::new(&mut e.belt_width_km, 150.0..=800.0).text("belt width km"))
-                .on_hover_text("How far mountain-building uplift reaches from a converging plate boundary. Narrow: tight ranges along the boundaries. Wide: broad uplands.");
-            ui.add(egui::Slider::new(&mut e.convergence_smoothing_km, 0.0..=600.0).text("uplift blend km"))
-                .on_hover_text("How smoothly uplift blends between boundary stretches that close at different speeds. 0: terraced \"floors\" with straight escarpments between them. Higher: natural ramps.");
-            ui.add(egui::Slider::new(&mut e.plateau_runoff_mm, 0.0..=300.0).text("plateau dryness mm"))
-                .on_hover_text("How dry the ground must be for its undrained hollows to hold up a plateau (runoff below this, mm/yr). 0: dry interiors erode like everywhere else. Higher: more and wider plateaus behind escarpments.");
+            let a = &mut e.ages;
+            ui.add(egui::Slider::new(&mut a.quiet_myr, 0.0..=150.0).text("mountain age Myr"))
+                .on_hover_text("Time since the mountains stopped rising. 0: still rising, high and sharp (Himalaya, Andes). 100 and more: worn low and round (Urals, Appalachians).");
+            let usual = rg_pipeline::WorldParams::default().erosion.ages.k;
+            let mut wear = a.k / usual;
+            if ui
+                .add(egui::Slider::new(&mut wear, 0.25..=4.0).logarithmic(true).text("erosion ×"))
+                .on_hover_text("How fast rivers cut. Low: high, blocky land. High: low land, wide plains.")
+                .changed()
+            {
+                a.k = usual * wear;
+            }
+            ui.add(egui::Slider::new(&mut a.belt_width, 0.4..=2.0).text("belt width ×"))
+                .on_hover_text("How far mountains reach from a closing plate border. Low: narrow ranges like the Alps. High: broad blocks like Tibet.");
+            ui.add(egui::Slider::new(&mut a.plateaus, 0.0..=2.0).text("plateaus ×"))
+                .on_hover_text("Tablelands (southern Africa) and high plateaus without a river to the sea (Tibet, Altiplano). 0: none.");
             ui.add(egui::Slider::new(&mut e.river_min_area_km2, 2_000.0..=200_000.0).logarithmic(true).text("river km²"))
                 .on_hover_text("Smallest drainage area drawn as a river.");
         });

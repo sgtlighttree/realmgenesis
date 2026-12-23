@@ -52,6 +52,7 @@ fn main() {
             p.erosion.land = rg_erosion::LandModel::Steady;
         }
         let ages = &mut p.erosion.ages;
+        (ages.quiet_myr, ages.belt_width, ages.plateaus) = (env("AGE").unwrap_or(0.0), env("WIDTH").unwrap_or(1.0), env("PLATEAUS").unwrap_or(1.0));
         (ages.k, ages.plain_slope, ages.background_mm_yr) = (env("K").unwrap_or(ages.k), env("PLAIN").unwrap_or(ages.plain_slope), env("BACK").unwrap_or(ages.background_mm_yr));
         let w = rg_pipeline::generate(&p);
         let s = rg_pipeline::terrain_sampler(&w);
