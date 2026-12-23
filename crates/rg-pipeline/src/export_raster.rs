@@ -311,12 +311,12 @@ pub(crate) fn text(e: impl std::fmt::Display) -> String {
 
 /// Files being written. They get a `.part` suffix until the whole export has succeeded.
 #[derive(Default)]
-struct Files {
-    names: Vec<PathBuf>,
+pub(crate) struct Files {
+    pub(crate) names: Vec<PathBuf>,
 }
 
 impl Files {
-    fn create(&mut self, dir: &Path, name: &str) -> Result<BufWriter<File>, String> {
+    pub(crate) fn create(&mut self, dir: &Path, name: &str) -> Result<BufWriter<File>, String> {
         let path = dir.join(name);
         let file = File::create(part(&path)).map_err(|e| format!("can't create {}: {e}", path.display()))?;
         self.names.push(path);
@@ -324,7 +324,7 @@ impl Files {
     }
 
     /// Give the files their final names, or remove them if the export failed.
-    fn finish(&self, ok: bool) -> Result<(), String> {
+    pub(crate) fn finish(&self, ok: bool) -> Result<(), String> {
         for path in &self.names {
             if ok {
                 std::fs::rename(part(path), path).map_err(|e| format!("can't write {}: {e}", path.display()))?;

@@ -5,13 +5,20 @@
 //! (borders, roads, routes) can be a layer, see [`MapLayer::polygons`] and [`MapLayer::lines`].
 
 pub mod extract;
+pub mod geojson;
 pub mod project;
+pub mod rivers;
+pub mod svg_out;
 
-use crate::export_raster::Ground;
+use crate::export_raster::{Files, Ground};
 use crate::World;
 use extract::{contours, regions, sample_lattice, Region, Ring};
 use glam::DVec3;
+use project::Projection;
 use serde_json::{json, Value};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use svg_out::{svg, Sheet};
 
 /// What a map feature looks like on the sphere (unit directions).
 #[derive(Clone, Debug)]
@@ -80,11 +87,22 @@ pub struct VectorOptions {
     pub spacing_km: f64,
     /// Heights of the contour lines, m above sea level.
     pub contours_m: Vec<f64>,
+    /// Also draw a map of one place, `<name>_region.svg`.
+    pub region: Option<RegionalMap>,
+}
+
+/// A rectangular map around a place, true to area.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RegionalMap {
+    /// Latitude and longitude of the middle, degrees.
+    pub centre_deg: [f64; 2],
+    /// Width and height, km.
+    pub size_km: [f64; 2],
 }
 
 impl Default for VectorOptions {
     fn default() -> Self {
-        Self { spacing_km: 8.0, contours_m: vec![250.0, 500.0, 1000.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0, 7000.0] }
+        Self { spacing_km: 8.0, contours_m: vec![250.0, 500.0, 1000.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0, 7000.0], region: None }
     }
 }
 
@@ -137,13 +155,73 @@ pub fn ground_layers(world: &World, options: &VectorOptions) -> Vec<MapLayer> {
     out
 }
 
+/// All layers of a world in drawing order: land, contours, rivers, lakes.
+pub fn world_layers(world: &World, options: &VectorOptions) -> Vec<MapLayer> {
+    let mut layers = ground_layers(world, options);
+    // Under the lakes, so that a river stops at the shore of a lake it runs through.
+    layers.insert(2, rivers::river_layer(world));
+    layers
+}
+
+/// Length of the world map in SVG units; the regional map is half as long.
+const SHEET: f64 = 4096.0;
+const OCEAN: [u8; 3] = [214, 228, 234];
+
+/// Export the world into the folder `dir` and return the files written:
+/// - `<name>_map.svg`: the world map with all layers, equirectangular;
+/// - `<name>_coast.svg`: only the land, for the coast import (which takes any fill as land);
+/// - `<name>_region.svg`: a regional map, if `options.region` asks for one;
+/// - `<name>_land.geojson` and one more for each other layer.
+///
+/// `extra` layers (borders, roads) are drawn above the world's own and get their GeoJSON too.
+/// `on_progress` gets the finished share (0..1); returning false stops the export. As with the
+/// images, files appear only when all of them are done.
+pub fn export_vectors(world: &World, options: &VectorOptions, extra: &[MapLayer], dir: &Path, name: &str, on_progress: &dyn Fn(f64) -> bool) -> Result<Vec<PathBuf>, String> {
+    let sheet = Sheet { projection: Projection::Equirect, long_side: SHEET, ocean: Some(OCEAN) };
+    let region = options.region.map(|r| Sheet {
+        projection: Projection::Regional { centre_deg: r.centre_deg, size_km: r.size_km, radius_km: world.params.tectonics.radius_m / 1000.0 },
+        long_side: SHEET / 2.0,
+        ..sheet
+    });
+    if let Some(r) = &region {
+        r.projection.check()?;
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+    let go_on = |share: f64| if on_progress(share) { Ok(()) } else { Err("export stopped".to_string()) };
+    let mut files = Files::default();
+    let mut write_all = || -> Result<(), String> {
+        go_on(0.0)?;
+        let mut layers = world_layers(world, options);
+        layers.extend_from_slice(extra);
+        go_on(0.6)?;
+        let mut put = |file: String, text: String| -> Result<(), String> {
+            let mut out = files.create(dir, &file)?;
+            out.write_all(text.as_bytes()).and_then(|()| out.flush()).map_err(|e| format!("can't write {file}: {e}"))
+        };
+        put(format!("{name}_map.svg"), svg(&layers, &sheet, name))?;
+        put(format!("{name}_coast.svg"), svg(&layers[..1], &Sheet { ocean: None, ..sheet }, name))?;
+        if let Some(r) = &region {
+            put(format!("{name}_region.svg"), svg(&layers, r, name))?;
+        }
+        go_on(0.8)?;
+        for l in &layers {
+            let kind = l.name.to_lowercase().replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+            put(format!("{name}_{kind}.geojson"), geojson::geojson(l))?;
+        }
+        go_on(1.0)
+    };
+    let written = write_all();
+    files.finish(written.is_ok())?;
+    written?;
+    Ok(files.names)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::project::tests::{all_rings, area_on_sphere, crossings};
     use super::*;
     use crate::export_raster::RasterRows;
     use crate::{generate, WorldParams};
-    use project::Projection;
     use std::sync::OnceLock;
 
     /// A small world with erosion, so it has rivers and lakes.
@@ -157,6 +235,12 @@ pub(crate) mod tests {
         })
     }
 
+    /// The test world's layers, traced once.
+    pub fn ground() -> &'static [MapLayer] {
+        static LAYERS: OnceLock<Vec<MapLayer>> = OnceLock::new();
+        LAYERS.get_or_init(|| ground_layers(eroded_world(), &VectorOptions { spacing_km: 20.0, contours_m: vec![500.0, 2000.0], region: None }))
+    }
+
     pub fn layer<'a>(layers: &'a [MapLayer], name: &str) -> &'a MapLayer {
         layers.iter().find(|l| l.name == name).unwrap()
     }
@@ -168,7 +252,7 @@ pub(crate) mod tests {
     #[test]
     fn land_and_lakes_match_the_images() {
         let world = eroded_world();
-        let layers = ground_layers(world, &VectorOptions { spacing_km: 20.0, contours_m: vec![] });
+        let layers = ground();
         let rows = RasterRows::new(world, 2048).unwrap();
         let heights = rows.heights(0, rows.height);
         let lakes = rows.lakes(0, &heights);
@@ -180,7 +264,7 @@ pub(crate) mod tests {
         let (land, lake) = (share(&|k| heights[k] > 0.0), share(&|k| lakes[k]));
         assert!(lake > 0.0, "the test world needs a lake");
         for (name, raster, tolerance) in [("Land", land, 0.001), ("Lakes", lake, 0.01)] {
-            let l = layer(&layers, name);
+            let l = layer(layers, name);
             let vector = sphere_area(l);
             println!("{name}: {} areas, vector/raster area {:.5}", l.features.len(), vector / raster);
             assert!((vector / raster - 1.0).abs() < tolerance, "{name}: {vector} {raster}");
@@ -193,5 +277,23 @@ pub(crate) mod tests {
             assert!((area_on_sphere(&flat) / vector - 1.0).abs() < 1e-3, "{name}");
             assert_eq!(crossings(&all_rings(&flat)), 0, "{name}");
         }
+    }
+
+    #[test]
+    fn export_writes_all_files_or_none() {
+        let dir = std::env::temp_dir().join(format!("rg-vector-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let options = VectorOptions { spacing_km: 80.0, contours_m: vec![1000.0], region: Some(RegionalMap { centre_deg: [0.0, 0.0], size_km: [3000.0, 2000.0] }) };
+        let stopped = export_vectors(eroded_world(), &options, &[], &dir, "w", &|share| share < 0.7);
+        assert!(stopped.is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let border = MapLayer::lines("State borders", Style::default(), [("A-B".to_string(), vec![DVec3::X, DVec3::new(0.99, 0.1, 0.0).normalize()])]);
+        let files = export_vectors(eroded_world(), &options, &[border], &dir, "w", &|_| true).unwrap();
+        let names: Vec<_> = files.iter().map(|f| f.file_name().unwrap().to_str().unwrap()).collect();
+        assert_eq!(names, ["w_map.svg", "w_coast.svg", "w_region.svg", "w_land.geojson", "w_contours.geojson", "w_rivers.geojson", "w_lakes.geojson", "w_state-borders.geojson"]);
+        assert!(files.iter().all(|f| std::fs::metadata(f).unwrap().len() > 50));
+        std::fs::remove_dir_all(&dir).unwrap();
+        let too_big = VectorOptions { region: Some(RegionalMap { centre_deg: [0.0, 0.0], size_km: [30000.0, 2000.0] }), ..options };
+        assert!(export_vectors(eroded_world(), &too_big, &[], &dir, "w", &|_| true).is_err());
     }
 }
