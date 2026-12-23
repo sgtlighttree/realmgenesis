@@ -218,3 +218,18 @@ Fine relief at Ultra (rms height step over 11 km, worlds 1/5, before K 3.7e-6): 
 **Checks on 89df2a4:** 212 tests pass, clippy clean. Trench gate 0.852 (wanted 0.90), same as before.
 
 **Still off:** lowlands ~40% rougher than Earth's at Ultra; too little land over 4 km and too few high plateaus, most of all at Ultra (0.2%) and on drawn coasts (0.2%); lakes about half of Earth's; "exact" imports still get fine carving above Normal. **Seen, not terrain:** snow edges are blocky up close, and dry plateaus stay bare inside a ring of snow (climate colouring).
+
+## Three swarm tasks finished (2026-12-23, Matt: "gentle burn")
+
+Three agents, about 30 minutes. The lead looked at their pictures and the `rg-erosion` diff (visibility only); the numbers are the agents' own.
+
+- **Realms** (`crates/rg-realms`): seeds 1-3 give 21-27 cultures and 68-76 states; states hold 55-70% of land and 95-98% of people; 40-47% of state border length follows a river or crest (16-18% for lines drawn blindly). Weak: small states inside large ones are round patches; dialects almost never appear; costs tuned by eye.
+- **Vector export** (`rg-pipeline/src/vector/`): SVG with a group per layer, and GeoJSON; 4.4 s at Normal. Not opened in Illustrator; `groups_to_layers.jsx` never run. Weak: coasts look stepped (31 km cells), specks in some lakes.
+- **Regional bakes** (`crates/rg-regional`): 300 km windows at 293 m, 17-22 s on two cores, solved from the planet's uplift history. Mountains look like real ones. Weak: plains and young plateaus too smooth, soft frame at the window's edge, parallel side valleys. Not compared with real 300 m elevation data; tried on Ultra planets only.
+
+**For the lead:** app wiring for all three (vector button: `rg_pipeline::vector::export_vectors`; realms: §9 of its doc; bakes need a schema review for storage). `land.sh` stops on `Cargo.lock` conflicts (`git rebase --continue -q` is refused).
+
+**Asked Matt:** does the SVG open well in Illustrator; exact or smoothed coasts; how much unclaimed land; ~70 states or fewer; the look of the bakes; may a bake add finer coasts than the globe shows.
+
+**Terrain work paused by Matt.** Not committed, only in the s10 container: `bury` (flatter lowlands), plateaus x1.2 with K 3.9e-6, cell-average scoring in `score_land`, and an untested landslide limit of 1300 m. The full suite has not run on these.
+
