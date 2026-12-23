@@ -261,3 +261,9 @@ Matt restarted the terrain work ("resume") and suggested a **high-contrast false
 **Tried without effect:** erodibility K alone (moves every height together); removing old belts, tablelands or the start surface's noise one at a time (relief of high ground hardly changed).
 
 **Terrain sliders at their extremes** (world 30, High, `docs/design/img/ages/sliders.jpg`; mean height m / land above 2 km %; default 648 / 5.9): mountain age 60 Myr 486 / 2.7, 200 Myr 453 / 2.3; belt width 0.4 542 / 3.6, 2 862 / 12.0; plateaus 0 528 / 3.4, 2 855 / 13.2; erosion 0.34x 1124 / 18.5, 3.4x 357 / 1.2. All behave as labelled. Flaw: plateaus 2 leaves ragged fragments of high plateau.
+
+**The straight cliffs were a solve that hadn't finished** (world 32, 29 S 88 E). When an inland basin forms at round 10, its rivers take over the land around it, but steepest descent moves a divide only one cell per round. The solve ended at round 20 with the front still under way, and it stood as a cliff along the grid. Running 80 rounds removed it (the tableland then slopes into the basin), but costs about 0.5 s per round.
+- Not the cause, though I suspected it first: the shortest-path walk in `cut_arrives`. No closed province lies near that cliff.
+- Fix: `capture` in `transient.rs`. Before rivers are routed, ground that stands over 200 m (`FROZEN_M`) higher above its neighbour than a stream with one cell's rain could hold it is lowered, for routing only. The climb is counted from the uplift during that stream's own stretch of travel time; counting only the newest uplift re-routed half of all land and drained the basins (inland 12.1 -> 6.7%).
+- 20 rounds now give the same landforms there as 80 did. Thresholds of 50, 100 and 200 m look alike; 200 touches the least land.
+

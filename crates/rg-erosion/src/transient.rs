@@ -589,6 +589,17 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
                 closed[i] &= !wet_out[i];
             }
         }
+        // Rivers have only just reached these edges of provinces, so they may stand as cliffs.
+        let fresh: Vec<bool> = (0..n).map(|i| newly_cut[i] > 0.0 || provinces.as_ref().is_some_and(|pv| pv.inside[i])).collect();
+        // Years a stream with only the cell's own rain takes over one cell.
+        let own_yr = |i: usize| cell_m / (k[i] * wet[i].powf(m[i]));
+        // What a stream there stands above one whose slopes answer after `t` years, m.
+        let most_rise = |i: usize, t: f64, yr: f64| {
+            let raised: f64 = (0..epochs).map(|e| total[e][i].max(0.0) as f64 * ((t + yr).min(hist.edges_yr[e + 1]) - t.max(hist.edges_yr[e])).max(0.0)).sum();
+            let first = hist.edges_yr[epochs];
+            let start = if t < first && t + yr >= first { hist.start_m[i] } else { 0.0 };
+            (raised + start).max(plain_fall(p.plain_slope, wet[i]) * cell_m)
+        };
         // A province too wet to stay closed drains to the sea, which can add water to the next.
         let patch = loop {
             let before = closed.clone();
@@ -600,7 +611,13 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             let ends = |i: usize| closed[i] || inland_sea[i].is_finite();
             let base: Vec<bool> = (0..n).map(|i| ocean[i] || ends(i)).collect();
             let base_h: Vec<f64> = (0..n).map(|i| if ends(i) { h[i] } else { 0.0 }).collect();
-            let mut ground: Vec<f64> = (0..n).map(|i| if base[i] { h[i] } else { h[i] + uneven[i] }).collect();
+            let mut ground: Vec<f64> = (0..n).map(|i| if ocean[i] { h[i].max(0.0) } else { h[i] }).collect();
+            if round > 0 {
+                capture(grid, &mut ground, &river_yr, &|i| base[i] || held[i] || fresh[i], &own_yr, &most_rise);
+            }
+            for i in (0..n).filter(|&i| !base[i]) {
+                ground[i] += uneven[i];
+            }
             priority_flood_fill_to(grid, &mut ground, &base, Some(&base_h));
             net.route(grid, &ground, ocean);
             for i in (0..n).filter(|&i| ends(i)) {
@@ -1058,6 +1075,44 @@ pub(crate) fn wear_rims(grid: &Grid, h: &mut [f64], closed: &[bool], ocean: &[bo
             if closed[j] && h[j] > most {
                 h[j] = most;
                 heap.push(Reverse(((most * 1.0e3) as u64, j as u32)));
+            }
+        }
+    }
+}
+
+/// Ground must stand this much too high before a river takes it over, m: less is ordinary valley
+/// sides, and re-routing those every round would straighten them.
+const FROZEN_M: f64 = 200.0;
+
+/// Rivers take over ground that stands higher above its neighbour than even a stream with one
+/// cell's rain could hold it. Lowers `h` there, so the rivers routed on it run to the lower side.
+/// Without this, a divide moves one cell per round, and where the rounds ran out it stood as a
+/// cliff along the grid, up to 1 km high and 700 km long. `answers_yr`: how long each cell takes to
+/// answer to the sea; `own_yr(i)`: years such a stream takes over cell `i`; `most_rise(i, t, yr)`:
+/// how far it climbs there from ground that answers after `t` years. `keep`: cells that stay as
+/// they are.
+fn capture(grid: &Grid, h: &mut [f64], answers_yr: &[f64], keep: &dyn Fn(usize) -> bool, own_yr: &dyn Fn(usize) -> f64, most_rise: &dyn Fn(usize, f64, f64) -> f64) {
+    let mm = |h: f64| (h.max(0.0) * 1.0e3) as u64; // a heap needs whole numbers
+    let mut answers = answers_yr.to_vec();
+    // Lowest first, so each cell is lowered to its final height the first time. A neighbour less
+    // than `FROZEN_M` higher can't be taken, so most cells never enter the heap.
+    let mut heap: BinaryHeap<Reverse<(u64, u32)>> =
+        (0..grid.n).filter(|&i| grid.neighbors(i).iter().any(|&j| h[j as usize] > h[i] + FROZEN_M)).map(|i| Reverse((mm(h[i]), i as u32))).collect();
+    while let Some(Reverse((at, i))) = heap.pop() {
+        let i = i as usize;
+        if at > mm(h[i]) {
+            continue; // lowered again since
+        }
+        for &j in grid.neighbors(i) {
+            let j = j as usize;
+            if h[j] <= h[i] || keep(j) {
+                continue;
+            }
+            let yr = own_yr(j);
+            let most = h[i] + most_rise(j, answers[i], yr);
+            if h[j] > most + FROZEN_M {
+                (h[j], answers[j]) = (most, answers[i] + yr);
+                heap.push(Reverse((mm(most), j as u32)));
             }
         }
     }
@@ -1666,6 +1721,28 @@ mod tests {
                 assert!((got[k] - want[i as usize]).abs() < 0.01, "node {i}: {} against {}", got[k], want[i as usize]);
             }
         }
+    }
+
+    #[test]
+    fn rivers_take_over_a_tableland_that_stands_too_high() {
+        let g = Grid::new(32);
+        // Low ground up to 1,000 km from a point, a tableland 2 km higher around it.
+        let far: Vec<f64> = (0..g.n).map(|i| (g.dir[i] - g.dir[0]).length() * 6.371e6).collect();
+        let start: Vec<f64> = far.iter().map(|&d| if d < 1.0e6 { 100.0 } else { 2100.0 }).collect();
+        // A stream climbs 300 m per cell, so the edge should become a ramp some seven cells wide.
+        let mut h = start.clone();
+        capture(&g, &mut h, &vec![0.0; g.n], &|_| false, &|_| 1.0e6, &|_, _, _| 300.0);
+        for i in 0..g.n {
+            assert!(h[i] <= start[i]);
+            assert!(start[i] > 200.0 || h[i] == start[i], "low ground moved");
+            assert!(g.neighbors(i).iter().all(|&j| h[j as usize] <= h[i] + 300.0 + FROZEN_M + 1e-6), "a cliff is left at node {i}");
+        }
+        assert!(h.iter().any(|&z| z > 100.0 && z < 2000.0), "no ramp");
+        assert!(h.contains(&2100.0), "the whole tableland went");
+        // Kept cells stay.
+        let mut h = start.clone();
+        capture(&g, &mut h, &vec![0.0; g.n], &|_| true, &|_| 1.0e6, &|_, _, _| 300.0);
+        assert_eq!(h, start);
     }
 
     #[test]
