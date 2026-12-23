@@ -305,6 +305,7 @@ fn main() {
         closed_above_m: env("CLOSED").unwrap_or(AgeParams::default().closed_above_m),
         closed_lake_share: env("LAKE_SHARE").unwrap_or(AgeParams::default().closed_lake_share),
         closed_relief: env("KEEP_RELIEF").unwrap_or(AgeParams::default().closed_relief),
+        closed_basins: env("KEEP_BASINS").unwrap_or(AgeParams::default().closed_basins),
         flexure_km: env("FLEX_KM").unwrap_or(AgeParams::default().flexure_km),
         ..Default::default()
     };
@@ -373,6 +374,33 @@ fn main() {
             println!("    {secs:.1} s; response time p50 {:.0} p95 {:.0} Myr; held plains {plain:.1}%; change per round 5/10/last: {:.0}/{:.0}/{:.0} m", tau[tau.len() / 2], tau[tau.len() * 95 / 100], ch(4), ch(9), ch(r.change_m.len() - 1));
             let inland: Vec<usize> = (0..g.n).filter(|&i| r.closed[i]).collect();
             println!("    closed provinces: {:.1}% of land, mean height {:.0} m", 100.0 * inland.len() as f64 / tau.len() as f64, inland.iter().map(|&i| h[i]).sum::<f64>() / inland.len().max(1) as f64);
+            // The step at a closed province's edge, and the relief inside it (highest minus lowest
+            // of a cell and its neighbours' neighbours, ~150 km). Tibet: 500-1500 m inside.
+            let rim: Vec<f64> = inland.iter().flat_map(|&i| g.neighbors(i).iter().filter(|&&j| !r.closed[j as usize]).map(|&j| h[i] - h[j as usize]).collect::<Vec<_>>()).collect();
+            let deep: Vec<f64> = inland
+                .iter()
+                .filter_map(|&i| {
+                    let near: Vec<usize> = g.neighbors(i).iter().flat_map(|&j| g.neighbors(j as usize)).map(|&j| j as usize).collect();
+                    let (lo, hi) = near.iter().fold((f64::MAX, f64::MIN), |(lo, hi), &j| (lo.min(h[j]), hi.max(h[j])));
+                    near.iter().all(|&j| r.closed[j]).then_some(hi - lo)
+                })
+                .collect();
+            let mid = |v: &[f64]| {
+                let mut v = v.to_vec();
+                v.sort_by(f64::total_cmp);
+                (v.get(v.len() / 2).copied().unwrap_or(0.0), v.get(v.len() * 9 / 10).copied().unwrap_or(0.0))
+            };
+            println!("    step down at their edge, median/p90: {:.0?} m; relief inside: {:.0?} m", mid(&rim), mid(&deep));
+            if let Some(&c) = inland.iter().max_by(|&&a, &&b| h[a].total_cmp(&h[b])).filter(|_| env("PROFILE").is_some()) {
+                // North-south and east-west lines through the highest closed cell, 30 km steps.
+                let (d, east) = (g.dir[c], DVec3::Z.cross(g.dir[c]).normalize());
+                for t in [east, d.cross(east)] {
+                    let line: Vec<String> = (-20..=20).map(|k| { let i = g.nearest_node((d + t * (k as f64 * 30_000.0 / radius)).normalize()); format!("{:.0}{}", h[i], if r.closed[i] { "*" } else { "" }) }).collect();
+                    println!("    {}", line.join(" "));
+                    let line: Vec<String> = (-20..=20).map(|k| { let i = g.nearest_node((d + t * (k as f64 * 30_000.0 / radius)).normalize()); format!("{:.0}/{:.2}", pv.young_m[i], runoff[i]) }).collect();
+                    println!("      uplift/runoff {}", line.join(" "));
+                }
+            }
             if env("PNG").is_none() {
                 continue;
             }

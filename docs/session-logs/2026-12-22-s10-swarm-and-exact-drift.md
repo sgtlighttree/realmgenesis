@@ -133,3 +133,14 @@ Lakes can stand above their own spill point. Default worlds at Normal: 35 of 205
 - `halving_dt_converges` failed on an in-between version (0.91 against a limit of 0.8). That figure is noise from world to world: 0.27-0.69 over seeds 1-8, average 0.44 before and 0.47 after. The test now checks three worlds and averages only that figure (limit 0.7).
 - **Left:** coastal trenches still total 72,000-92,000 km, more than all of Earth's. Sea-floor plateaus have hard edges (`seafloor` brief).
 - **Checks on 2895bcd:** 204 tests pass, clippy clean. Coast gates (default seed): active coast with a trench 0.852 (gate 0.90, still missed; was 0.81-0.885 over seeds 1-5), passive coast near a trench 0.031. CI: 703c32b failed only on the noisy test above; 113a9d1 only had its macOS job cancelled.
+
+**Closed plateaus are no longer smooth slabs** (land-with-ages prototype only, not in the app). Picture: `docs/design/img/proto-ages/plateau-ranges.png`.
+
+- **Smooth inside:** the height limit squashed every cell on its own. Crust flow levels a *region*, so the limit now acts on the 200 km mean; ranges stand on it (`closed_relief` 1.8) with filled basins between (`closed_basins` 0.25).
+- **Cliff around it:** up to 3.8 km in one cell. Two parts: ground reached lately was cut as if the uplift were half as old (fixed by a floor on its response time), and wet cells beside dry ones. `wear_rims` now limits the fall to 0.045 (Himalayan front: 4-5 km over ~100 km).
+- **Lens-shaped outline:** the contour of a 200 km mean. Now a 90 km mean, frayed by valleys (`FRAYED_M`). Two wrong guesses first (cutting front, rain line); asking the solver why each rim neighbour was open settled it.
+- Typical relief inside (~150 km), seeds 1/2/3: 874/571/1468 m (Tibet about 500-1500). Typical step at the edge: 1078/1140/1330 m. High plateaus 0.9/1.1/0.7% (Earth ~1.2), mean height 729/779/805 m (Earth 656): both a little further from Earth than before.
+- **New flaw:** one cell on seed 1 averages 9,161 m; ranges at the edge need a limit of their own. Seed 3's closed area fell from 0.8 to 0.2% of land.
+- New tests: `rims_wear_back_to_a_slope`, `a_levelled_province_keeps_its_ranges`. rg-erosion 27 pass, workspace clippy clean; full suite left to CI (nothing else calls this code).
+
+**Next:** (1) speed (~31 s alone); (2) land 11-23% too high and the 9 km cell; (3) wire into the pipeline after a fresh review of the plan.
