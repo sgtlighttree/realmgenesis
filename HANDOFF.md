@@ -19,6 +19,8 @@ Log: `docs/session-logs/2026-12-22-s10-swarm-and-exact-drift.md`. **Work continu
 - **Lakes fixed in the app (2026-12-23):** no lake above its way out, no water counted twice. New worlds change.
 - **Fixed:** "Exact" imports drifting on gentle maps; rivers on imports at every preset (s09's open question: `refine.rs` routed on its own network); soft import edges; square stamps at Ultra; rivers too wide when zoomed in; the macOS CI runner.
 - **Waiting for Matt:** Klerga V2 at Normal and XHigh: do the rivers look right?
+- **New, not in the app yet (2026-12-23):** cultures and states (`rg-realms`), SVG/GeoJSON export (`rg-pipeline/src/vector/`), regional bakes at 150-300 m (`rg-regional`). Results, weak spots and the questions for Matt: end of the s10 log.
+- **Paused by Matt:** the last terrain tuning (flatter lowlands, more plateaus). Committed as `wip(erosion)`: it compiles, but the full suite has not run and the 1300 m landslide limit is untested.
 - **Swarm:** `docs/swarm/README.md` (at most 4–5 agents at once).
 
 ## s09 (2026-11-14, local): rivers on imports — WIP, stopped by the usage limit

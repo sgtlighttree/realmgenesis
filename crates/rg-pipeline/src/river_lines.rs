@@ -99,8 +99,13 @@ impl<'a> Courses<'a> {
         (0..self.rivers.len()).filter(|&i| !self.hidden[i])
     }
 
+    /// The segment `i` flows into.
+    pub fn next(&self, i: usize) -> Option<usize> {
+        self.next[i]
+    }
+
     /// The biggest drawn segment flowing into `i`.
-    fn drawn_donor(&self, i: usize) -> Option<usize> {
+    pub fn drawn_donor(&self, i: usize) -> Option<usize> {
         self.donor[i].filter(|&d| !self.hidden[d])
     }
 
@@ -209,7 +214,7 @@ pub fn river_lines(rivers: &[RiverSegment], surface: &TerrainSampler, tile_level
 
 /// The parts of a reach that are on land, as ranges of `t`. The last hop of a river ends at a
 /// node in the sea, up to a cell offshore, and its line must stop at the shore.
-fn land_spans(reach: &Reach, surface: &TerrainSampler) -> Vec<(f64, f64)> {
+pub(crate) fn land_spans(reach: &Reach, surface: &TerrainSampler) -> Vec<(f64, f64)> {
     let is_land = |t: f64| surface.macro_height(reach.at(t)) > 0.0;
     // Where the shore is between two points, one on land and one at sea.
     let shore = |mut land: f64, mut sea: f64| {

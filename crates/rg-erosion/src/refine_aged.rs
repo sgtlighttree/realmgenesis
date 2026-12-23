@@ -45,14 +45,14 @@ pub struct AgedLand {
 
 /// Width of the rock bands along belts, m, and how much they change the rock's hardness (in
 /// ln K) and the uplift (as a share).
-const BAND_M: f64 = 38_000.0;
-const BAND_K: f64 = 0.9;
-const BAND_UPLIFT: f64 = 0.25;
+pub const BAND_M: f64 = 38_000.0;
+pub const BAND_K: f64 = 0.9;
+pub const BAND_UPLIFT: f64 = 0.25;
 const RANGES_APART_M: f64 = 90_000.0;
 /// Height of ranges inside closed provinces above their basins, m.
 const RANGE_M: f64 = 1900.0;
 /// The same everywhere else: rock varies without a direction.
-const PATCH_K: f64 = 0.2;
+pub const PATCH_K: f64 = 0.2;
 /// See [`bury`].
 const BURY_WITHIN_M: f64 = 22_000.0;
 const BURY_M: f64 = 30.0;

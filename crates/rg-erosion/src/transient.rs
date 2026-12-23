@@ -419,27 +419,27 @@ pub struct Transient {
 
 /// Old bars, dunes and moraines, m: too low to see, but on a plain they decide where a river
 /// goes. Without them rivers cross plains along the grid's eight directions.
-pub(crate) fn uneven_ground(dir: DVec3, radius_m: f64, cell_m: f64, seed: u64) -> f64 {
+pub fn uneven_ground(dir: DVec3, radius_m: f64, cell_m: f64, seed: u64) -> f64 {
     40.0 * crate::jitter::roughness_at(dir, radius_m, 400_000.0, 2.0 * cell_m, salt(seed, 73))
 }
 
 /// How far each river leaves the straight way down, radians (`Network::steer`): on even slopes
 /// rivers would otherwise run along the grid for hundreds of km.
-pub(crate) fn bends(grid: &Grid, base: &[bool], radius_m: f64, cell_m: f64, seed: u64) -> Vec<f64> {
+pub fn bends(grid: &Grid, base: &[bool], radius_m: f64, cell_m: f64, seed: u64) -> Vec<f64> {
     par_map(grid.n, |i| if base[i] { f64::NAN } else { 50f64.to_radians() * crate::jitter::roughness_at(grid.dir[i], radius_m, 300_000.0, 2.0 * cell_m, salt(seed, 77)) })
 }
 
 /// Time a change needs from a cell's river to its hilltops, years. Upstream area grows with
 /// the distance from the divide as l^(1/0.55) (Hack's law), so summing dl / (K·Q^m) from the
 /// stream head to the cell's full length gives the cell's own crossing time × this factor.
-pub(crate) fn hilltop_yr(area: f64, wet: f64, k: f64, m: f64, stream_head_km2: f64) -> f64 {
+pub fn hilltop_yr(area: f64, wet: f64, k: f64, m: f64, stream_head_km2: f64) -> f64 {
     let e = 1.0 - m / 0.55;
     let factor = (1.0 - (stream_head_km2 * 1.0e6 / area).min(1.0).powf(0.55 * e)) / e;
     factor * area.sqrt() / (k * wet.powf(m))
 }
 
 /// Slope of a river plain (see [`AgeParams::plain_slope`]); `area` weighted by runoff, m².
-pub(crate) fn plain_fall(slope: f64, area: f64) -> f64 {
+pub fn plain_fall(slope: f64, area: f64) -> f64 {
     (slope * (area / 1.0e9).max(0.5).powf(-0.4)).max(1.0e-5)
 }
 
@@ -795,7 +795,7 @@ struct Provinced {
 const RANGE_MEAN_M: f64 = 90_000.0;
 
 /// Heights above 5 km squeezed into 5-6.5 km.
-pub(crate) fn crust_holds(h: f64) -> f64 {
+pub fn crust_holds(h: f64) -> f64 {
     const FREE_M: f64 = 5000.0;
     const ROOM_M: f64 = 1500.0;
     if h <= FREE_M { h } else { FREE_M + ROOM_M * (1.0 - (-(h - FREE_M) / ROOM_M).exp()) }
@@ -938,13 +938,13 @@ pub(crate) fn wear_rims(grid: &Grid, h: &mut [f64], closed: &[bool], ocean: &[bo
     }
 }
 
-pub(crate) const STEEPEST_M: f64 = 1300.0;
+pub const STEEPEST_M: f64 = 1300.0;
 
 /// Landslides: no cell stands more than about 1.3 km above one 11 km away (on Earth's 11 km
 /// averages the most is 1.85 km, but only one step in 100,000 passes 1.5 km). Without this, sheer
 /// walls of 3-4 km ran along divides between a high plateau's rivers and the sea's. Cells in
 /// `keep` stay as they are. `most_m`: the limit over 11 km ([`STEEPEST_M`]).
-pub(crate) fn landslides(grid: &Grid, h: &mut [f64], keep: &[bool], radius_m: f64, most_m: f64) {
+pub fn landslides(grid: &Grid, h: &mut [f64], keep: &[bool], radius_m: f64, most_m: f64) {
     let most_above = |i: usize, j: usize| {
         let far = (grid.dir[i] - grid.dir[j]).length() * radius_m;
         most_m * (far / 11_000.0).powf(0.6)
@@ -1003,7 +1003,7 @@ pub(crate) fn patches(grid: &Grid, closed: &mut [bool], smallest: usize) -> Vec<
 }
 
 /// The exact solution on one river tree (see the module docs).
-pub(crate) struct Walk<'a> {
+pub struct Walk<'a> {
     pub receiver: &'a [u32],
     pub base: &'a [bool],
     /// Writes an outlet's height at each epoch edge; leaving it empty = the sea, at 0 m.
@@ -1020,7 +1020,7 @@ pub(crate) struct Walk<'a> {
 }
 
 /// What happened in each epoch, `[epoch][node]`, m.
-pub(crate) struct Past {
+pub struct Past {
     /// Rock removed during the epoch.
     eroded: Vec<Vec<f32>>,
     /// Height (cell mean) halfway through it, as the average of its start and end.
@@ -1264,7 +1264,7 @@ impl Bend {
 
 /// The four nodes of the coarser grid `c` around `dir`, and where it lies between them: the
 /// corners and shares of `CubeField::sample`, but as node numbers.
-pub(crate) fn corners(c: &Grid, dir: DVec3) -> ([u32; 4], [f32; 2]) {
+pub fn corners(c: &Grid, dir: DVec3) -> ([u32; 4], [f32; 2]) {
     let (face, u, v) = CubeFace::from_dir(dir);
     let r = c.res as f64;
     let at = |t: f64| ((t + 1.0) * 0.5 * r).clamp(0.0, r);

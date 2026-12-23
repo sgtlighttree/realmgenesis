@@ -1,6 +1,6 @@
 # realms: Alive world: cultures and states
 
-Status: **not started** (cut off while reading, 2026-12-22; nothing written).
+Status: **done** (2026-12-23): `crates/rg-realms`, `docs/design/cultures-and-states.md`.
 
 ## Brief
 

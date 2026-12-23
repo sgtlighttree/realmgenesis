@@ -1,0 +1,231 @@
+//! A made-up planet with one continent and a closed lake, small enough to bake in a second.
+
+use crate::planet::Crossing;
+use crate::{bake, Bake, BakeParams, Planet, PlanetInput, Window};
+use glam::DVec3;
+use rg_erosion::refine_aged::AgedLand;
+use rg_erosion::{priority_flood_fill, ErosionParams, Network};
+use rg_geo::CubeField;
+use rg_noise::salt;
+use rg_tectonics::grid::Grid;
+use rg_tectonics::util::fbm;
+
+/// Cells of ~12 km, as at Ultra on Earth.
+const RADIUS_M: f64 = 500_000.0;
+const RES: u32 = 64;
+
+struct World {
+    height: CubeField<f32>,
+    drainage: CubeField<f32>,
+    flow: CubeField<[f32; 3]>,
+    lake: CubeField<f32>,
+    aged: AgedLand,
+    erosion: ErosionParams,
+}
+
+/// Longitude and latitude 0 is the middle of the continent, which is about 700 km across.
+fn world() -> World {
+    let g = Grid::new(RES);
+    let n = g.n;
+    let mut h: Vec<f64> = g
+        .dir
+        .iter()
+        .map(|&d| {
+            let inland = 0.7 - d.angle_between(DVec3::X) + 0.15 * fbm(d, salt(1, 1), 3.0, 3, 0.5);
+            1500.0 * inland + if inland > 0.0 { 300.0 * fbm(d, salt(1, 2), 12.0, 2, 0.5) + 20.0 } else { 0.0 }
+        })
+        .collect();
+    let ocean: Vec<bool> = h.iter().map(|&h| h <= 0.0).collect();
+    // A closed lake 200 m deep at 12° N, 12° E.
+    let at = DVec3::new(12f64.to_radians().cos().powi(2), 12f64.to_radians().cos() * 12f64.to_radians().sin(), 12f64.to_radians().sin());
+    let lake: Vec<bool> = (0..n).map(|i| !ocean[i] && g.dir[i].angle_between(at) < 0.045).collect();
+    assert!(lake.iter().filter(|&&l| l).count() >= 4);
+    let level = (0..n).filter(|&i| lake[i]).map(|i| h[i]).fold(f64::MAX, f64::min) - 50.0;
+    let sink: Vec<bool> = (0..n).map(|i| ocean[i] || lake[i]).collect();
+    (0..n).filter(|&i| lake[i]).for_each(|i| h[i] = level);
+    priority_flood_fill(&g, &mut h, &sink);
+    let mut net = Network::new(n);
+    net.route(&g, &h, &sink);
+    net.build_stack();
+    let area: Vec<f64> = g.weight.iter().map(|&w| w as f64 * 4.0 * std::f64::consts::PI * RADIUS_M * RADIUS_M).collect();
+    net.accumulate(&area, &sink);
+    (0..n).filter(|&i| lake[i]).for_each(|i| h[i] = level - 200.0);
+    let field = |v: &dyn Fn(usize) -> f32| CubeField { res: RES, data: g.sample_node.iter().map(|&a| v(a as usize)).collect() };
+    let edges_yr = vec![0.0, 10.0e6, 40.0e6];
+    World {
+        height: field(&|i| h[i] as f32),
+        drainage: field(&|i| (net.area[i] * 1.0e-6) as f32),
+        lake: field(&|i| if lake[i] { 200.0 } else { 0.0 }),
+        flow: CubeField {
+            res: RES,
+            data: g
+                .sample_node
+                .iter()
+                .map(|&a| {
+                    let (here, there) = (g.dir[a as usize], g.dir[net.receiver[a as usize] as usize]);
+                    let d = there - here;
+                    (d - here * d.dot(here)).normalize_or_zero().as_vec3().to_array()
+                })
+                .collect(),
+        },
+        aged: AgedLand {
+            res: RES,
+            height_m: h.iter().map(|&h| h as f32).collect(),
+            uplift: (0..2 * n).map(|k| if ocean[k / 2] { 0.0 } else { 2.0e-4 }).collect(),
+            softness: vec![1.0; n],
+            start_m: vec![100.0; n],
+            late_yr: vec![0.0; n],
+            grain: vec![[0.0; 4]; n],
+            closed: vec![false; n],
+            inland_sea_m: vec![f32::NAN; n],
+            bare_m: h.iter().map(|&h| h as f32).collect(),
+            ocean,
+            edges_yr,
+        },
+        erosion: ErosionParams { seed: 5, ..Default::default() },
+    }
+}
+
+fn planet(w: &World) -> Planet<'_> {
+    Planet::new(PlanetInput { radius_m: RADIUS_M, height_m: &w.height, drainage_km2: &w.drainage, flow_dir: &w.flow, lake_depth_m: &w.lake, runoff: None, history: &w.aged, erosion: &w.erosion })
+}
+
+fn inland() -> Window {
+    Window::new(-3.0, 4.0, 120_000.0, 161, RADIUS_M)
+}
+
+fn coast() -> Window {
+    Window::new(0.0, 40.0, 120_000.0, 161, RADIUS_M)
+}
+
+fn with_lake() -> Window {
+    Window::new(11.0, 11.0, 120_000.0, 161, RADIUS_M)
+}
+
+fn baked(p: &Planet, w: Window) -> Bake {
+    bake(p, &w, &BakeParams { rounds: 5, ..Default::default() }, &|_, _| true).unwrap()
+}
+
+/// The planet's displayed surface at every sample of the window.
+fn surface(p: &Planet, w: &Window) -> Vec<f32> {
+    (0..w.n * w.n).map(|i| p.surface.macro_height(w.dir((i % w.n) as f64, (i / w.n) as f64)) as f32).collect()
+}
+
+#[test]
+fn places_and_directions_are_inverse() {
+    for (lat, lon) in [(0.0, 0.0), (45.0, 45.0), (-89.9, 10.0), (35.2, -135.0)] {
+        let w = Window::new(lat, lon, 300_000.0, 101, 6_371_000.0);
+        for (x, y) in [(0.0, 0.0), (100.0, 37.0), (12.25, 99.5)] {
+            let (a, b) = w.place(w.dir(x, y)).unwrap();
+            assert!((a - x).abs() < 1e-6 && (b - y).abs() < 1e-6, "{a} {b}");
+        }
+        let g = w.grid();
+        let area: f64 = g.weight.iter().map(|&w| w as f64).sum::<f64>() * 4.0 * std::f64::consts::PI * 6_371.0f64.powi(2);
+        assert!((area / 303.0f64.powi(2) - 1.0).abs() < 2e-3, "{area}"); // samples cover n cells
+        // North is up.
+        assert!(w.dir(50.0, 0.0).z > w.dir(50.0, 100.0).z);
+    }
+}
+
+#[test]
+fn the_edge_and_the_large_scale_are_the_planets() {
+    let world = world();
+    let p = planet(&world);
+    for w in [inland(), coast(), with_lake()] {
+        let (b, s) = (baked(&p, w), surface(&p, &w));
+        for i in (0..w.n * w.n).filter(|&i| w.from_edge(i) == 0) {
+            assert_eq!(b.height_m[i], s[i], "edge sample {i}");
+        }
+        // Means over blocks of 32 cells = 24 km = two planet cells.
+        let mut worst = 0.0f64;
+        for by in 0..5 {
+            for bx in 0..5 {
+                let cells: Vec<usize> = (0..32 * 32).map(|k| (by * 32 + k / 32) * w.n + bx * 32 + k % 32).filter(|&i| s[i] > 0.0).collect();
+                if cells.len() > 300 {
+                    let off = cells.iter().map(|&i| (b.height_m[i] - s[i]) as f64).sum::<f64>() / cells.len() as f64;
+                    worst = worst.max(off.abs());
+                }
+            }
+        }
+        let relief = s.iter().fold(0.0f32, |a, &v| a.max(v)) as f64;
+        assert!(worst < 0.08 * relief, "a block is off by {worst:.0} m where the planet reaches {relief:.0} m");
+        // It isn't just the planet's surface again.
+        let new = b.height_m.iter().zip(&s).map(|(a, b)| (a - b).abs() as f64).sum::<f64>() / s.len() as f64;
+        assert!(new > 5.0, "only {new:.1} m of detail");
+    }
+}
+
+#[test]
+fn coasts_are_the_planets() {
+    let world = world();
+    let p = planet(&world);
+    let w = coast();
+    let (b, s) = (baked(&p, w), surface(&p, &w));
+    let sea = s.iter().filter(|&&h| h <= 0.0).count();
+    assert!(sea > 2000 && sea < 24_000, "the window should hold a coast: {sea}");
+    for (own, planet) in b.height_m.iter().zip(&s) {
+        assert_eq!(*own > 0.0, *planet > 0.0, "{own} against {planet}");
+    }
+}
+
+#[test]
+fn rivers_carry_their_water_across_the_edge() {
+    let world = world();
+    let p = planet(&world);
+    let w = inland();
+    let b = baked(&p, w);
+    let (entering, leaving): (Vec<Crossing>, Vec<Crossing>) = b.crossings.iter().copied().partition(|c| c.to.is_none());
+    assert!(!entering.is_empty() && !leaving.is_empty());
+    for c in &entering {
+        assert!(b.drainage_km2[c.at] as f64 >= 0.999 * c.drainage_m2 * 1e-6, "a river lost its water at the edge");
+    }
+    // What comes in and what falls inside leaves again.
+    let own = w.grid().weight.iter().map(|&v| v as f64).sum::<f64>() * 4.0 * std::f64::consts::PI * (RADIUS_M * 1e-3).powi(2);
+    let inflow = entering.iter().map(|c| c.drainage_m2 * 1e-6).sum::<f64>();
+    let out: f64 = (0..w.n * w.n).filter(|&i| b.receiver[i] as usize == i).map(|i| b.drainage_km2[i] as f64).sum();
+    assert!((out / (own + inflow) - 1.0).abs() < 1e-3, "{out} km² leave, {own} + {inflow} arrive");
+    // The biggest river leaves where the planet says, about as big as the planet says.
+    let big = leaving.iter().max_by(|a, b| a.drainage_m2.total_cmp(&b.drainage_m2)).unwrap();
+    let ratio = b.drainage_km2[big.at] as f64 / (big.drainage_m2 * 1e-6);
+    assert!((0.7..1.4).contains(&ratio), "the main river leaves with {ratio:.2} of the planet's drainage");
+}
+
+#[test]
+fn rivers_run_downhill() {
+    let world = world();
+    let p = planet(&world);
+    for w in [inland(), coast(), with_lake()] {
+        let b = baked(&p, w);
+        for i in (0..w.n * w.n).filter(|&i| b.from_band(i) && b.height_m[i] > 0.0) {
+            let r = b.receiver[i] as usize;
+            let water = |k: usize| if b.lake_level_m[k].is_finite() { b.lake_level_m[k] } else { b.height_m[k].max(0.0) };
+            assert!(!b.from_band(r) || water(r) <= water(i), "climbs from {} to {}", water(i), water(r));
+        }
+    }
+}
+
+#[test]
+fn a_closed_lake_stays_where_it_was() {
+    let world = world();
+    let p = planet(&world);
+    let w = with_lake();
+    let (b, s) = (baked(&p, w), surface(&p, &w));
+    let wet: Vec<usize> = (0..s.len()).filter(|&i| b.lake_level_m[i].is_finite()).collect();
+    assert!(wet.len() > 500, "{} lake samples", wet.len());
+    for &i in &wet {
+        assert_eq!(b.lake_level_m[i], b.lake_level_m[wet[0]], "one lake, one level");
+        assert_eq!(b.height_m[i], s[i], "the bed is the planet's");
+        assert!(b.height_m[i] < b.lake_level_m[i]);
+    }
+}
+
+#[test]
+fn the_same_window_gives_the_same_bytes() {
+    let world = world();
+    let (p, q) = (planet(&world), planet(&world));
+    let (a, b) = (baked(&p, coast()), baked(&q, coast()));
+    let bits = |v: &[f32]| v.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    assert_eq!(bits(&a.height_m), bits(&b.height_m));
+    assert_eq!(bits(&a.drainage_km2), bits(&b.drainage_km2));
+    assert_eq!(a.receiver, b.receiver);
+}
