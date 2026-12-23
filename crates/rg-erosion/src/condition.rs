@@ -102,3 +102,26 @@ pub fn steering(grid: &Grid, radius_m: f64, pin: &[f64], seed: u64) -> Vec<f64> 
         roughness_at(grid.dir[i], radius_m, BEND_WAVELENGTH_KM * 1e3, 2.0 * cell_m, salt) * BEND_MAX_DEG.to_radians()
     })
 }
+
+#[cfg(test)]
+mod valley_tests {
+    use super::*;
+
+    /// s10: a real map's gorge, narrower than a cell, was dammed by its own sides.
+    #[test]
+    fn rivers_see_the_valley_not_the_average() {
+        let grid = Grid::new(8);
+        let ocean = vec![false; grid.n];
+        let mut pin = vec![1.0; grid.n];
+        let h = vec![500.0; grid.n];
+        let mut valley = vec![490.0; grid.n];
+        (valley[3], valley[4], valley[5]) = (100.0, f64::NAN, 100.0);
+        pin[5] = 0.0;
+        let smooth = smooth_part(&h, Some(&valley), &pin);
+        assert_eq!((smooth[3], smooth[4], smooth[6]), (0.0, 1.0, 1.0), "only the gorge has its own valley");
+        let bed = valley_bed(&grid, &h, Some(&valley), &ocean, &pin);
+        assert!(bed[3] < 500.0, "the gorge is open: {}", bed[3]);
+        assert_eq!((bed[4], bed[5]), (500.0, 500.0), "unknown valleys and free land keep their height");
+        assert!(bed.iter().all(|b| b.is_finite()));
+    }
+}

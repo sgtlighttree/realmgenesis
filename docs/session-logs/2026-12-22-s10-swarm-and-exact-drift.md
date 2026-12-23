@@ -267,3 +267,42 @@ Matt restarted the terrain work ("resume") and suggested a **high-contrast false
 - Fix: `capture` in `transient.rs`. Before rivers are routed, ground that stands over 200 m (`FROZEN_M`) higher above its neighbour than a stream with one cell's rain could hold it is lowered, for routing only. The climb is counted from the uplift during that stream's own stretch of travel time; counting only the newest uplift re-routed half of all land and drained the basins (inland 12.1 -> 6.7%).
 - 20 rounds now give the same landforms there as 80 did. Thresholds of 50, 100 and 200 m look alike; 200 touches the least land.
 
+**Scores with `capture` in** (clippy clean, 243 tests on `4a12209`; these replace the table above): mean / median m, >1 / >2 / >4 km %, plains, broad plateaus, high plateaus, lakes, inland %.
+Earth 654 / 381, 19.8 / 5.5 / 1.9, 16.6, 3.2, 1.2, ~1.3, 17-20. Normal 1-6: 654 / 357, 21.9 / 6.5 / 0.7, 12.8, 1.4, 1.2, 0.5, 9.7. Unseen 29-34: 688 / 371, 23.8 / 7.6 / 0.8, 14.1, 1.8, 1.6, 0.7, 12.6. Strict coasts 1-6: 662 / 403, 22.2 / 5.9 / 0.3, 14.1, 2.6, 1.1, 0.6, 12.3. Ultra 1, 28, 30, 32: 654 / 362, 22.5 / 6.4 / 0.5, 16.9, 1.6, 1.0, 0.9, 14.2.
+
+## The Philippines as a test (2026-12-23, Matt's request)
+
+Matt: "see if it gets most of the Philippines, incl. internal lakes and rivers, mostly correct. Mountain ranges get closer inspection". Tool: `rg-pipeline/examples/import_window.rs`. Reference: public elevation tiles and Natural Earth; the basin areas below are known figures from memory, rounded. Everything at Ultra (9.8 km cells) unless noted. Pictures: `docs/design/img/ages/philippines-*.png`.
+
+**1. With a real height map (Exact).** Three faults found and fixed:
+- Imports lost their detail at fine presets: 3 Myr of carving without uplift wore it off (relief under 40 km kept: 32% -> 85%). `7339298`.
+- Rivers followed each cell's *average* height, so gorges narrower than a cell were dammed: a false lake in the Agusan valley and the Cagayan cut to a third. Imports now carry the lowest ground of each cell (`valley_m`, `condition::valley_bed`), and rivers and lakes use it.
+- Steering and the carved guide (made for smooth, drawn maps) now apply only where the map has no valleys of its own.
+
+Ranges, compared with the real terrain averaged to 10 km: pattern correlation 0.94-0.99 in all 12, crest lines 1-2 km off (median), mean heights within 5% except Panay (-14%). Summits 7-10% low for the broad massifs, 18-26% low for narrow ranges. Real summits are far higher still (Apo 2,650 m real, 1,790 ours): one cell holds a whole volcano.
+
+| Basin, km2 | Known | Ours |
+|---|---|---|
+| Cagayan | 27,300 | 27,800 |
+| Mindanao | 23,200 | 21,200 |
+| Agusan | 11,900 | 11,900 |
+| Pampanga | 10,400 | 10,100 |
+| Agno | 5,950 | 5,800 |
+| Abra | 5,100 | 3,600 |
+| Tagum-Libuganon | 3,100 | 4,500 |
+| Tagoloan | 1,700 | 1,700 |
+| Panay | 1,850 | 1,260 |
+| Ilog-Hilabangan | 1,950 | 990 |
+| Bicol | 3,800 | missing |
+
+All mouths found lie within 16 km of the real ones. Abulug and Cagayan de Oro cannot be judged: the search finds their larger neighbour's mouth.
+
+**Lakes: none of the real ones appear** (Laguna de Bay, Taal, Lanao). A height map shows a lake as flat ground and does not say it is water. Taal is about two cells wide. Idea: an import option "flat areas are lakes"; off by default, because 8-bit and drawn maps are full of flats.
+
+**2. With only the coastline** the generator invents the ranges, so they cannot match; the question is whether the result is plausible. It was not: 160-200 m at most. Two faults:
+- **Islands had no mountains on any world.** The shapes need hundreds of km of land to build up. Earth's islands of 60-200,000 km2 average 292 m with tops of 1,500; ours 117 and 377. Islands up to about Luzon's size now get ranges of their own (`ISLAND_M`), fading out at Sumatra's. Six worlds at Normal, median: 327 m, tops 1,090; islands of 20-60,000 km2: 181 m (Earth 250), tops 526 (846). Continents' scores did not move.
+- **The active-coast brush did nothing on land under 200,000 km2**, so on nothing in the Philippines. It now works from 20,000 km2 (`PAINTED_MIN_KM2`). Strokes along the real trenches give subduction uplift on every island.
+
+Still weak here: which island is high depends on the seed; very wet islands stay low (Mindanao on seeds 1 and 2).
+
+**CI:** macOS jobs shown as cancelled never started: GitHub had no free Mac runner for 15 minutes. All other jobs passed.

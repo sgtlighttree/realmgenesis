@@ -410,6 +410,29 @@ mod tests {
         assert!((a.active_share - 0.25).abs() < 0.1, "active share {}", a.active_share);
     }
 
+    /// s10: strokes on an island the size of Luzon did nothing, because it was too small to be
+    /// classified at all.
+    #[test]
+    fn the_active_brush_works_on_an_island() {
+        let at = mask::dir_of(10.0, 40.0);
+        let active_near = |brush: bool| {
+            let mut p = TectonicsParams { res: 128, active_share: 0.0, ..Default::default() };
+            p.conditioning.strict = true;
+            p.conditioning.outside_procedural = false;
+            p.conditioning.strokes.push(mask::Stroke::new(vec![at], 180.0, mask::StrokeOp::Land));
+            if brush {
+                p.conditioning.strokes.push(mask::Stroke::new(vec![at], 400.0, mask::StrokeOp::Active));
+            }
+            let c = coast::Classification::build(&p);
+            let km2: f64 = c.landmasses.iter().map(|l| l.area_km2).sum();
+            (km2, c.margin_at(at) == coast::margin::ACTIVE)
+        };
+        assert!(!active_near(false).1);
+        let (km2, active) = active_near(true);
+        assert!((20_000.0..coast::LANDMASS_MIN_KM2).contains(&km2), "the island has {km2:.0} km²");
+        assert!(active);
+    }
+
     #[test]
     fn all_passive_has_no_active_margin() {
         let s = generate(&TectonicsParams { res: 64, active_share: 0.0, ..Default::default() });

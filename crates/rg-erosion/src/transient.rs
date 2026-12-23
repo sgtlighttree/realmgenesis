@@ -370,8 +370,9 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
         let isle = island(a);
         if isle > 0.0 {
             let from_sea = if near_sea.src[a] == u32::MAX { 1.0 } else { smoothstep(0.0, 70_000.0, near_sea.dist_rad[a] as f64 * r) };
-            let some_higher = 0.6 + 0.9 * smoothstep(0.2, 0.8, fbm01(d, s_isle, 8.0, 2));
-            let ranges = 0.25 + 2.0 * ridged(d, s_isle.wrapping_add(1), 14.0, 3, 0.5).powi(2);
+            let some_higher = 0.7 + 0.7 * smoothstep(0.2, 0.8, fbm01(d, s_isle, 8.0, 2));
+            // Waves of ~300 km: with longer ones, whole islands fell into a gap and stayed flat.
+            let ranges = 0.6 + 1.8 * ridged(d, s_isle.wrapping_add(1), 20.0, 3, 0.5).powi(2);
             o.isle = isle * ISLAND_M * mscale * some_higher * ranges * (0.2 + 0.8 * from_sea) * (1.0 - young_w);
         }
         let ease = smoothstep(0.0, 300_000.0, e);
