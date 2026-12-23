@@ -129,9 +129,10 @@ fn graticule(lon: f32, lat: f32) -> f32 {
     let lat_a = lat_line.x * mix(0.35, 0.6, lat_line.y);
     // The prime meridian and the antimeridian: thicker and brighter, so the map's wrap
     // point is clear when zoomed (s07, Matt). Distance in degrees to 0° or 180°.
-    let a = abs(lon * deg);
+    let a = abs(lon * deg - 360.0 * round(lon * deg / 360.0)); // the map runs on past 180°
     let d_special = min(a, 180.0 - a);
-    let fw = max(min(fwidth(lon * deg), fwidth(fract(lon * deg))), 1e-6);
+    // Degrees per pixel, from the sine: longitude itself jumps from 180° to -180° there.
+    let fw = max(fwidth(sin(lon)) * deg, 1e-6);
     let special = clamp(3.0 - d_special / fw, 0.0, 1.0) * pole_fade * 0.85;
     return max(max(lon_a, lat_a), special);
 }

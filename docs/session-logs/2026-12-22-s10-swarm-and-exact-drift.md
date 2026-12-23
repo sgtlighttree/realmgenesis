@@ -388,3 +388,10 @@ The trench gate passes for the first time in this log: 0.911 (was 0.852).
 **Still off:** shallow shelf 9-11% of the sea (Earth 7).
 
 Picture: `docs/design/img/ages/inland-seas-before-after.jpg` (world 1 before and after, world 50). Full suite on this code (19:36-19:44): clippy clean, 249 passed, 0 failed; gates 0.911 / 0.030 / 0.695.
+
+## Shelves, the app on screen, the 180 degree line (2026-12-23)
+
+- Passive shelves 120 -> 88 km wide on average, active 30 -> 31 (Harris et al. 2014, already cited in `coastline-conditioning.md`); seas on continental crust turn shallow 300-600 km from its edge (was 250-500). Shelf share 8.3-9.4% of the sea on seeds 1, 3, 30, 50, 52 (was about 10-11; Earth 7.1). Land scores the same.
+- **The app was run here** (Xvfb + lavapipe, Normal, seeds 1 and 50): the "inland seas %" slider shows and reads 15. Not tried: dragging it, the "flat areas are lakes" checkbox, Ultra.
+- **Grid-line bug fixed** (`planet.wgsl`, from s07): everything on the flat map past 180 degrees was painted white, and the 180 degree line on the globe was fat and jagged. Screenshots after the fix: `docs/design/img/ages/app-worlds-50-and-1.png`.
+- Full suite on this code (20:00-20:08): clippy clean, 249 passed, 0 failed; gates 0.911 / 0.030 / 0.695.

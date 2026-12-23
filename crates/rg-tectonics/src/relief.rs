@@ -583,10 +583,11 @@ pub fn finish(grid: &Grid, p: &Params, crust: &Crust, c: &Composed, offset: f32,
             let cont_src = src != u32::MAX && crust.cont[src as usize];
             let act = crust.activity[a] as f64;
             let var = 0.7 + 0.6 * c.margin_w[a] as f64;
-            let shelf_w = lerp(120_000.0, 30_000.0, act) * var * if cont_src { 1.0 } else { 0.25 };
+            // Mean widths on Earth: 88 km on passive margins, 31 km on active ones (Harris et al. 2014).
+            let shelf_w = lerp(88_000.0, 31_000.0, act) * var * if cont_src { 1.0 } else { 0.25 };
             let slope_w = lerp(260_000.0, 100_000.0, act) * var * if cont_src { 1.0 } else { 0.5 };
             // Seas on continental crust stay shallow (Hudson Bay, the Baltic).
-            let on_land = if crust.cont[a] && !strict { smoothstep(250_000.0, 500_000.0, crust.edge_m[a] as f64) } else { 0.0 };
+            let on_land = if crust.cont[a] && !strict { smoothstep(300_000.0, 600_000.0, crust.edge_m[a] as f64) } else { 0.0 };
             let basin_depth = lerp((-(c.basin[a] as f64)).max(330.0), 200.0, on_land);
             let depth = if dc < shelf_w {
                 8.0 + 122.0 * (dc / shelf_w).powf(1.3)
