@@ -195,6 +195,15 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         let level = (0..4).filter(|&k| w[k] > 0.0).map(|k| c.inland_sea_m[at[k]]).fold(f32::NAN, f32::max);
         if ground(i) < level as f64 { level } else { f32::NAN }
     });
+    // A lake of a cell or two could slip through between the fine ground's bumps, and its whole
+    // basin would drain to the sea.
+    let mut sea_m = sea_m;
+    for a in (0..cg.n).filter(|&a| c.inland_sea_m[a].is_finite() && !c.closed[a]) {
+        let i = grid.nearest_node(cg.dir[a]);
+        if !ocean[i] && !held[i] && !closed[i] {
+            sea_m[i] = c.inland_sea_m[a];
+        }
+    }
     // Ground in a province: Normal's, plus the ranges its cells are too coarse for.
     // Sediment lies level between them, so they rise out of flats.
     let octaves = (RANGES_APART_M / (2.0 * cell_m)).log2().floor().clamp(1.0, 6.0) as u32 + 1;

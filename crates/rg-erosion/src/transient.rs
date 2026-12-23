@@ -236,7 +236,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
     let regional = grid.coarse(64, |d| fbm(d, s_reg, 2.0, 3, 0.5) as f32);
     let belts = grid.coarse(64, |d| ridged(d + warp3(d, s_reg.wrapping_add(9), 1.6, 2) * 0.25, s_reg.wrapping_add(1), 2.3, 3, 0.5) as f32);
     let band_warp = grid.coarse(64, |d| fbm01(d, s_reg.wrapping_add(2), 5.0, 2) as f32);
-    let swell = grid.coarse(64, |d| fbm(d, s_reg.wrapping_add(3), 2.5, 3, 0.5) as f32);
+    let swell = grid.coarse(64, |d| fbm(d, s_reg.wrapping_add(3), lab("SF", 2.5), 3, 0.5) as f32);
     let plateau_n = grid.coarse(64, |d| fbm(d, s_reg.wrapping_add(5), 3.2, 3, 0.5) as f32);
     let sea: Vec<f64> = (0..n).filter(|&a| !cont[a]).map(|a| grid.lookup(&swell, a) as f64).collect();
     let mean = sea.iter().sum::<f64>() / sea.len().max(1) as f64;
@@ -340,7 +340,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
         o.table = smoothstep(0.12, 0.3, grid.lookup(&plateau_n, a) as f64) * smoothstep(0.0, 300_000.0, e);
         o.table_total = p.plateaus * p.table_m * o.table * (1.0 - 0.5 * craton);
         let ease = smoothstep(0.0, 300_000.0, e);
-        o.swell = 300.0 * (grid.lookup(&swell, a) as f64 - mean) / sd * ease;
+        o.swell = lab("SA", 300.0) * (grid.lookup(&swell, a) as f64 - mean) / sd * ease;
         let base = -130.0 + (1200.0 + 450.0 * reg + 500.0 * smoothstep(300_000.0, 1_600_000.0, e)) * ease;
         let general = rough * 850.0 * fbm(d, s_det, 12.0, oct, 0.55) * (0.3 + 0.7 * (1.0 - craton))
             + rough * 450.0 * (ridged(d, s_det.wrapping_add(77), 5.0, oct - 1, 0.6) - 0.35) * (1.0 - 0.6 * craton);
@@ -716,14 +716,48 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             // The ground as it would stand without river sediment.
             let bare: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else if closed[i] { h[i] } else { h[i] - sag[i] }).collect();
             let lakes = crate::lakes::compute(grid, &bare, ocean, runoff, net_evap, &area);
-            // A puddle can't hold the rivers around it at one level for the whole history: the land
-            // would rise around it like a crater rim. The later lake step still finds small lakes.
+            // Over millions of years sediment levels a basin, so its rivers end in one place. On the
+            // bare ground every dent of it would keep a lake of its own.
+            let low: Vec<f64> = (0..n).map(|i| (!ocean[i] && !closed[i] && !held[i]) as u8 as f64).collect();
+            let levelled = smooth_on_sphere(grid, &(0..n).map(|i| low[i] * bare[i]).collect::<Vec<f64>>(), lab("LV", 80.0) * 1000.0, radius_m);
+            let share = smooth_on_sphere(grid, &low, lab("LV", 80.0) * 1000.0, radius_m);
+            let even: Vec<f64> = (0..n).map(|i| if low[i] > 0.0 { levelled[i] / share[i].max(1e-3) } else { bare[i] }).collect();
+            // Height of the pass each cell's basin would spill over.
+            let mut outlet = even.clone();
+            priority_flood_fill_to(grid, &mut outlet, ocean, None);
+            let lakes = if lab("LV", 80.0) > 0.0 { crate::lakes::compute(grid, &even, ocean, runoff, net_evap, &area) } else { lakes };
+            // A small lake holds the rivers around it at one level only at the end of a wide basin
+            // on quiet ground (Lake Chad, Lake Eyre). In rising mountains the land would grow
+            // around it like a crater rim. The later lake step still finds the others.
             let mut seas: Vec<bool> = (0..n).map(|i| lakes.closed_lake[i] && !closed[i] && !held[i]).collect();
+            let small = seas.clone();
             patches(grid, &mut seas, SMALLEST_SEA);
+            let mut catchment = vec![0u32; n]; // cells that drain to a lake, by the lake's basin
+            for i in (0..n).filter(|&i| lakes.end[i] != u32::MAX) {
+                catchment[lakes.end[i] as usize] += 1;
+            }
+            let recent_rise = |i: usize| (0..epochs).filter(|&e| hist.edges_yr[e] < 40.0e6).map(|e| hist.uplift[e][i] as f64 * dt[e]).sum::<f64>();
+            // A lake that covers much of its basin fills with sediment and spills over, and then its
+            // outlet cuts down. Earth's cover little: the Caspian 10%, the Aral Sea 5%, Chad 1%.
+            let mut water = vec![0u32; n];
+            for i in (0..n).filter(|&i| small[i]) {
+                water[lakes.end[i] as usize] += 1;
+            }
+            for i in (0..n).filter(|&i| small[i]) {
+                let b = lakes.end[i] as usize;
+                seas[i] &= water[b] as f64 <= lab("LS", 1.0) * catchment[b] as f64;
+            }
+            for i in 0..n {
+                if small[i] && !seas[i] && (water[lakes.end[i] as usize] as f64) <= lab("LS", 1.0) * catchment[lakes.end[i] as usize] as f64 {
+                    seas[i] = catchment[lakes.end[i] as usize] >= lab("WB", 30.0) as u32 && recent_rise(i) < lab("QR", 600.0);
+                }
+            }
             for i in (0..n).filter(|&i| seas[i]) {
                 // Land below the sea stays out of the model: a height above 0 is what makes it land.
-                inland_sea[i] = lakes.level[i].max(5.0);
-                sea_bed[i] = bare[i];
+                // All the basin's sediment stays in it, so its floor rises towards its outlet
+                // (Tarim 800 m, Kalahari 900 m, Chad 250 m), and its lake is shallow.
+                inland_sea[i] = lakes.level[i].max(lab("FL", 0.5) * outlet[i]).max(5.0);
+                sea_bed[i] = inland_sea[i] - lab("DP", 0.3) * (lakes.level[i] - even[i]).max(0.0);
             }
         }
         let Some(past) = past else { continue };
@@ -812,8 +846,12 @@ const YOUNG_YR: f64 = 80.0e6;
 
 /// Closed patches smaller than this many cells (~140 km across) open up.
 pub(crate) const SMALLEST_PATCH: usize = 20;
-/// Inland seas smaller than this many cells don't act as river mouths (8 is ~8,000 km² at Normal).
+/// Inland seas smaller than this many cells (8 is ~8,000 km² at Normal) act as river mouths only
+/// where at least `WIDE_BASIN` cells drain to them and the ground rose less than `QUIET_RISE_M` in
+/// the last 40 Myr.
 const SMALLEST_SEA: usize = 8;
+const WIDE_BASIN: u32 = 30;
+const QUIET_RISE_M: f64 = 600.0;
 
 impl Provinced {
     fn new(grid: &Grid, ocean: &[bool], hist: &History, dt: &[f64], p: &AgeParams, radius_m: f64, front: &[f32]) -> Self {
@@ -1551,3 +1589,5 @@ mod tests {
         assert!(heights[99] < 6500.0);
     }
 }
+
+fn lab(k: &str, d: f64) -> f64 { std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d) }

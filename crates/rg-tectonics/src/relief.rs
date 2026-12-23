@@ -447,6 +447,16 @@ pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Compo
     Composed { parts, basin: basin_out, margin_w, dyn_topo }
 }
 
+/// Height of sea floor at `depth` (m, positive) that is raised by `rise`, m. It can lose only part
+/// of its depth, 60% on a shelf and nearly all in the deep, so a shelf always slopes away from the
+/// coast. (Cut off at -1 m instead, nearly half of all shelf was one flat sheet.)
+fn raise_sea_floor(depth: f64, rise: f64) -> f64 {
+    let most = depth * lerp(0.6, 0.97, smoothstep(300.0, 1500.0, depth));
+    let knee = 0.5 * most;
+    let rise = if rise > knee { most - (most - knee) * (-(rise - knee) / (most - knee)).exp() } else { rise };
+    rise - depth
+}
+
 /// Shift by the sea level and rebuild the sea floor near coasts.
 ///
 /// Before the sea-level solve nobody knows where the coast is, so `compose` only sketches
@@ -456,9 +466,8 @@ pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Compo
 /// found by the sea-level solve is preserved exactly.
 ///
 /// **Strict** (R3.1b): the land/sea split is the mask's (`crust.land`). Land nodes are lifted
-/// to ≥ 1 m; sea nodes are pushed to ≤ −1 m, and sea heights above −200 m are compressed
-/// softly into [−200, −1] m, so an arc or hotspot crest becomes a shallow bank rather than
-/// a flat sheet. With `islands`, tectonic islands on oceanic crust may stand above sea level
+/// to ≥ 1 m; sea nodes are pushed to ≤ −1 m ([`raise_sea_floor`] keeps an arc or hotspot crest
+/// a shallow bank rather than a flat sheet). With `islands`, tectonic islands on oceanic crust may stand above sea level
 /// farther than `islands_guard_km` from the drawn coast.
 /// **Heightmap layers** (s07, `imported`): inside a layer the import replaces the composed
 /// land height, blended by the pin weight (the feather at a patch edge), and bypasses the
@@ -530,10 +539,7 @@ pub fn finish(grid: &Grid, p: &Params, crust: &Crust, c: &Composed, offset: f32,
             } else {
                 c.parts[a][2] as f64 + 0.5 * c.parts[a][1] as f64
             };
-            h = (-depth + c.parts[a][0] as f64 + det).min(-1.0);
-        }
-        if strict && h0[a] <= 0.0 && h > -200.0 {
-            h = -1.0 - 199.0 * (-(h + 200.0) / 199.0).exp();
+            h = raise_sea_floor(depth, c.parts[a][0] as f64 + det).min(-1.0);
         }
         // Soft limits so extremes stay Earth-like (peaks <~ 8.8 km, trenches >~ -11 km).
         if h > 3800.0 {

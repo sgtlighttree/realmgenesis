@@ -25,6 +25,9 @@ pub struct Lakes {
     pub endorheic: Vec<bool>,
     /// The node is under a closed (terminal) lake.
     pub closed_lake: Vec<bool>,
+    /// The closed basin whose lake a node's water ends in (some node's number, the same for the
+    /// whole basin), or `u32::MAX` if it reaches the sea.
+    pub end: Vec<u32>,
 }
 
 #[derive(Clone)]
@@ -285,18 +288,19 @@ pub fn compute(grid: &Grid, h: &[f64], ocean: &[bool], runoff: &[f64], net_evap:
     // 5. Per node: level and fate.
     let mut level = vec![f64::NAN; n];
     let mut endorheic = vec![false; n];
+    let mut ends = vec![u32::MAX; n];
     let mut closed_lake = vec![false; n];
     // Terminal fate of each root: follow spills.
-    let fate = |mut b: u32, parent: &mut Vec<u32>, roots: &Vec<Root>| -> bool {
+    let fate = |mut b: u32, parent: &mut Vec<u32>, roots: &Vec<Root>| -> Option<u32> {
         for _ in 0..nb {
             b = find(parent, b);
             match roots[b as usize].state {
                 State::Spilled { into, .. } => b = into,
-                State::Closed(_) => return true,
-                _ => return false,
+                State::Closed(_) => return Some(b),
+                _ => return None,
             }
         }
-        false
+        None
     };
     for i in 0..n {
         if ocean[i] {
@@ -316,9 +320,11 @@ pub fn compute(grid: &Grid, h: &[f64], ocean: &[bool], runoff: &[f64], net_evap:
         if h[i] < lvl {
             level[i] = lvl;
         }
-        endorheic[i] = fate(b, &mut parent, &roots);
+        let end = fate(b, &mut parent, &roots);
+        endorheic[i] = end.is_some();
+        ends[i] = end.unwrap_or(u32::MAX);
     }
-    Lakes { level, endorheic, closed_lake }
+    Lakes { level, endorheic, closed_lake, end: ends }
 }
 
 #[cfg(test)]
