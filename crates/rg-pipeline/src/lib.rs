@@ -18,6 +18,7 @@ pub use rg_tectonics::mask;
 use rg_climate::{ClimateFields, ClimateInput, LatLonGrid, PlanetParams};
 use rg_erosion::{ErosionParams, ErosionStats, RiverSegment};
 use rg_geo::CubeField;
+use rg_tectonics::plates::PlateModel;
 use rg_tectonics::{TectonicSnapshot, TectonicsParams};
 
 pub use layers::{Equirect, Layer};
@@ -154,32 +155,12 @@ pub fn generate_with_progress(params: &WorldParams, on: &dyn Fn(Progress) -> boo
     if !stage(Stage::Tectonics) {
         return None;
     }
-    let mut tectonics = rg_tectonics::generate(&params.tectonics);
+    let (mut tectonics, plates, _) = rg_tectonics::generate_with_model(&params.tectonics);
     let tectonics_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     let t1 = web_time::Instant::now();
     let hydrology = if erode_now {
-        // The "mountains" setting scales the target hypsometry (Earth = 1.0).
-        let mut ep = params.erosion.clone();
-        ep.hypsometry_scale = params.tectonics.mountain_scale as f64 * params.erosion.hypsometry_scale;
-        // Climate feeds erosion: a first tier-A pass on the tectonic surface gives annual
-        // precipitation; rivers carve with precipitation-weighted drainage (a discharge
-        // proxy), so rain shadows and deserts erode less. Climate is rerun on the result.
-        if !stage(Stage::ClimatePre) {
-            return None;
-        }
-        let (_, climate0, _) = run_climate(&params.planet, &tectonics);
-        let wb = water_balance(&params.planet, &climate0, &tectonics.height_m);
-        let mean = wb.mean_land_runoff_mm.max(1.0) as f32;
-        let runoff = CubeField { res: wb.runoff_mm.res, data: wb.runoff_mm.data.iter().map(|v| v / mean).collect() };
-        // Lakes and closed basins from the water balance: open-water net evaporation ≈ PET − P.
-        let net_evap = CubeField { res: wb.pet_mm.res, data: wb.pet_mm.data.iter().zip(&wb.precip_mm.data).map(|(e, p)| e - p).collect() };
-        let lakes = ep.lakes.then_some((&wb.runoff_mm, &net_evap));
-        if !stage(Stage::Erosion) {
-            return None;
-        }
-        let on_step = |step, steps| on(Progress { stage: Stage::Erosion, step, steps });
-        let r = rg_erosion::erode_climate_with_progress(&tectonics, params.tectonics.radius_m, &ep, Some(&runoff), lakes, &on_step)?;
+        let (r, _) = erode_canonical(&params, &tectonics, &plates, on)?;
         tectonics.height_m = r.height_m;
         Some(Hydrology {
             drainage_km2: r.drainage_km2,
@@ -209,12 +190,14 @@ pub fn generate_with_progress(params: &WorldParams, on: &dyn Fn(Progress) -> boo
     })
 }
 
-/// Tectonics → climate pre-pass → erosion, the canonical way: the same steps (and bytes)
-/// as `generate_with_progress` for a world at this resolution. Returns the eroded snapshot,
+/// Climate pre-pass → erosion: climate on the tectonic surface gives runoff, so rivers carve
+/// with discharge and rain shadows and deserts erode less. Returns the eroded snapshot,
 /// the erosion result and the relative runoff the solve used.
-fn erode_canonical(params: &WorldParams, tectonics: &TectonicSnapshot, on: &dyn Fn(Progress) -> bool) -> Option<(rg_erosion::ErosionResult, CubeField<f32>)> {
+fn erode_canonical(params: &WorldParams, tectonics: &TectonicSnapshot, plates: &PlateModel, on: &dyn Fn(Progress) -> bool) -> Option<(rg_erosion::ErosionResult, CubeField<f32>)> {
     let stage = |stage: Stage| on(Progress { stage, step: 0, steps: 0 });
     let mut ep = params.erosion.clone();
+    // The "mountains" setting scales the target heights (Earth = 1; steady land only: land
+    // with ages has it in its uplift).
     ep.hypsometry_scale = params.tectonics.mountain_scale as f64 * params.erosion.hypsometry_scale;
     if !stage(Stage::ClimatePre) {
         return None;
@@ -223,13 +206,14 @@ fn erode_canonical(params: &WorldParams, tectonics: &TectonicSnapshot, on: &dyn 
     let wb = water_balance(&params.planet, &climate0, &tectonics.height_m);
     let mean = wb.mean_land_runoff_mm.max(1.0) as f32;
     let runoff = CubeField { res: wb.runoff_mm.res, data: wb.runoff_mm.data.iter().map(|v| v / mean).collect() };
+    // Lakes and closed basins from the water balance: open-water net evaporation ≈ PET − P.
     let net_evap = CubeField { res: wb.pet_mm.res, data: wb.pet_mm.data.iter().zip(&wb.precip_mm.data).map(|(e, p)| e - p).collect() };
     let lakes = ep.lakes.then_some((&wb.runoff_mm, &net_evap));
     if !stage(Stage::Erosion) {
         return None;
     }
     let on_step = |step, steps| on(Progress { stage: Stage::Erosion, step, steps });
-    let r = rg_erosion::erode_climate_with_progress(tectonics, params.tectonics.radius_m, &ep, Some(&runoff), lakes, &on_step)?;
+    let r = rg_erosion::erode_climate_with_progress(tectonics, params.tectonics.radius_m, &ep, Some(&runoff), lakes, Some((&params.tectonics, plates)), &on_step)?;
     Some((r, runoff))
 }
 
@@ -243,13 +227,13 @@ fn generate_refined(params: WorldParams, canon: u32, on: &dyn Fn(Progress) -> bo
         return None;
     }
     let canon_tp = TectonicsParams { res: canon, ..params.tectonics.clone() };
-    let canon_tect = rg_tectonics::generate(&canon_tp);
+    let (canon_tect, plates, _) = rg_tectonics::generate_with_model(&canon_tp);
     let mut fine = rg_tectonics::generate(&params.tectonics);
     let tectonics_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     let t1 = web_time::Instant::now();
     let canon_params = WorldParams { tectonics: canon_tp, ..params.clone() };
-    let (r, runoff) = erode_canonical(&canon_params, &canon_tect, on)?;
+    let (r, runoff) = erode_canonical(&canon_params, &canon_tect, &plates, on)?;
     if !stage(Stage::Refine) {
         return None;
     }
@@ -262,6 +246,7 @@ fn generate_refined(params: WorldParams, canon: u32, on: &dyn Fn(Progress) -> bo
         height_scale: r.height_scale.unwrap_or(1.0),
         fine_pin: fine.pin.as_ref(),
         runoff: Some(&runoff),
+        softness: r.softness.as_ref(),
     };
     let mut ep = params.erosion.clone();
     ep.hypsometry_scale = params.tectonics.mountain_scale as f64 * params.erosion.hypsometry_scale;

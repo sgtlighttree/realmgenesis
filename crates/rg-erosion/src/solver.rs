@@ -4,12 +4,25 @@ use glam::DVec3;
 use rg_geo::CubeField;
 use rg_tectonics::grid::Grid;
 use rg_tectonics::util::par_map;
-use rg_tectonics::TectonicSnapshot;
+use rg_tectonics::plates::PlateModel;
+use rg_tectonics::{TectonicSnapshot, TectonicsParams};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, VecDeque};
 
 /// Where the rock uplift rate comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+/// How land gets its heights.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum LandModel {
+    /// Uplift with a history: young and old ranges, high plateaus, plains
+    /// (`transient.rs`). Needs the plate model on the erosion grid itself; without it, and for
+    /// worlds with imported heightmaps, `Steady` is used.
+    #[default]
+    Ages,
+    /// Time steps towards a steady state (this file).
+    Steady,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum UpliftSource {
     /// Uplift decays with distance from convergent plate boundaries, scaled by crust type and
     /// the plates' closing speed (see `uplift.rs`). Falls back to `Elevation` if the
@@ -21,8 +34,12 @@ pub enum UpliftSource {
     Elevation,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ErosionParams {
+    pub land: LandModel,
+    /// Settings of [`LandModel::Ages`]. The fields below marked *steady* don't affect it.
+    pub ages: crate::transient::AgeParams,
     /// Run erosion at all.
     pub enabled: bool,
     /// The solve runs on a grid of at most this many cells per face edge; finer macro
@@ -132,6 +149,8 @@ pub struct ErosionParams {
 impl Default for ErosionParams {
     fn default() -> Self {
         Self {
+            land: LandModel::Ages,
+            ages: Default::default(),
             enabled: true,
             max_res: 2048,
             res: 0,
@@ -200,6 +219,9 @@ pub struct ErosionResult {
     /// 1 where a closed (terminal) lake stands at the end, at the erosion grid's resolution.
     /// Not committed; refinement uses it to keep closed basins closed.
     pub closed_lake: CubeField<u8>,
+    /// Erodibility relative to `ages.k`, with land values carried one cell out to sea
+    /// ([`LandModel::Ages`] only): refinement carves with it.
+    pub softness: Option<CubeField<f32>>,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -671,18 +693,20 @@ pub fn erode_climate(
     runoff: Option<&CubeField<f32>>,
     lakes: Option<(&CubeField<f32>, &CubeField<f32>)>,
 ) -> ErosionResult {
-    erode_climate_with_progress(tectonic, radius_m, p, runoff, lakes, &|_, _| true)
+    erode_climate_with_progress(tectonic, radius_m, p, runoff, lakes, None, &|_, _| true)
         .expect("erosion without a cancelling callback always finishes")
 }
 
 /// As [`erode_climate`], reporting solver steps through `on_step(k, n)`; `None` if it
-/// returned false (cancelled; see [`solve_full_with_progress`]).
+/// returned false (cancelled; see [`solve_full_with_progress`]). `plates` is what the snapshot
+/// was made from; [`LandModel::Ages`] needs it.
 pub fn erode_climate_with_progress(
     tectonic: &TectonicSnapshot,
     radius_m: f64,
     p: &ErosionParams,
     runoff: Option<&CubeField<f32>>,
     lakes: Option<(&CubeField<f32>, &CubeField<f32>)>,
+    plates: Option<(&TectonicsParams, &PlateModel)>,
     on_step: &dyn Fn(u32, u32) -> bool,
 ) -> Option<ErosionResult> {
     let tectonic_h = &tectonic.height_m;
@@ -785,8 +809,31 @@ pub fn erode_climate_with_progress(
     net.rho8_seed = (p.rho8 && p.node_jitter <= 0.0).then_some(p.seed);
     let mut filled_steps = 0u32;
     let mut budget = MassBudget::default();
+    // Land with ages, where it can be used (see `LandModel::Ages`).
+    let mut aged: Option<(crate::transient::Transient, Vec<f64>)> = None;
+    let mixed = ocean.contains(&true) && ocean.contains(&false);
+    if let (Some((tp, plates)), true) = (plates, p.enabled && p.land == LandModel::Ages && mixed && pin.is_none() && jitter_offsets.is_none())
+        && tp.res == res
+    {
+        let (hist, _) = crate::transient::history(tp, &grid, tectonic, plates, &ocean, &p.ages);
+        // Evaporation in the unit of `runoff`: 1 = the land's mean runoff.
+        let sum = |f: &CubeField<f32>| f.data.iter().map(|&v| v as f64).sum::<f64>();
+        let net_evap: Option<Vec<f64>> = match (lakes, runoff) {
+            (Some((ro, ev)), Some(relative)) => {
+                let mean_runoff = (sum(ro) / sum(relative).max(1e-9)).max(1.0);
+                Some(par_map(n, |i| ev.sample(grid.dir[i]) as f64 / mean_runoff))
+            }
+            _ => None,
+        };
+        let t = crate::transient::solve_history(&grid, radius_m, &h0, &ocean, &hist, runoff_w.as_deref(), net_evap.as_deref(), p, &p.ages, on_step)?;
+        for i in (0..n).filter(|&i| !ocean[i]) {
+            h[i] = t.height_m[i];
+            uplift[i] = t.uplift_m_yr[i];
+        }
+        aged = Some((t, hist.softness));
+    }
     // Any land at all (pinned heightmap land too; `land_h` holds free land only).
-    if p.enabled && ocean.iter().any(|&o| !o) {
+    if aged.is_none() && p.enabled && ocean.iter().any(|&o| !o) {
         let lim = (p.elevation_limit_m > 0.0).then_some(p.elevation_limit_m);
         let solved = solve_full_with_progress(&grid, radius_m, &mut h, &ocean, &uplift, &k_field, runoff_w.as_deref(), lim, lake_in.as_ref(), p, pin.as_deref(), hold.as_deref(), on_step)?;
         net = solved.net;
@@ -883,6 +930,15 @@ pub fn erode_climate_with_progress(
                     }
                 }
             }
+            if let Some((t, _)) = &aged {
+                // Rivers keep the solver's own course wherever it is downhill here too.
+                for i in (0..n).filter(|&i| !sink[i]) {
+                    let r = t.receiver[i] as usize;
+                    if r != i && (f[r] < f[i] || sink[r]) {
+                        net.receiver[i] = r as u32;
+                    }
+                }
+            }
             net.build_stack();
             net.accumulate(&wet, &sink);
             let land: f64 = (0..n).filter(|&i| !ocean[i]).map(|i| area_m2[i]).sum::<f64>().max(1.0);
@@ -902,7 +958,7 @@ pub fn erode_climate_with_progress(
 
     // Committed as ≥ 0: inverted uplift can be slightly negative under open-lake beds.
     let uplift_eff: Vec<f64> = (0..n)
-        .map(|i| if p.elevation_limit_m > 0.0 { uplift[i] * taper(h[i], p.elevation_limit_m, pin_at(i)) } else { uplift[i] }.max(0.0))
+        .map(|i| if p.elevation_limit_m > 0.0 && aged.is_none() { uplift[i] * taper(h[i], p.elevation_limit_m, pin_at(i)) } else { uplift[i] }.max(0.0))
         .collect();
 
     // Rescale land so the 99th percentile matches tectonics (see crate docs: calibration).
@@ -910,7 +966,7 @@ pub fn erode_climate_with_progress(
     // free land (a blank ocean plus heightmaps) there's nothing to calibrate.
     let mut eroded_land: Vec<f64> = (0..n).filter(|&i| free(i)).map(|i| h[i]).collect();
     eroded_land.sort_by(f64::total_cmp);
-    let scale = if eroded_land.is_empty() { 1.0 } else { p99 / percentile(&eroded_land, 0.99).max(1.0) };
+    let scale = if eroded_land.is_empty() || aged.is_some() { 1.0 } else { p99 / percentile(&eroded_land, 0.99).max(1.0) };
     let pinned_factor = |f: f64, i: usize| f + (1.0 - f) * pin_at(i);
     for i in 0..n {
         if !ocean[i] {
@@ -930,7 +986,12 @@ pub fn erode_climate_with_progress(
     stats.lake_fraction = lake_frac;
 
     let mut height_scale = None;
-    if p.linear_mean_m > 0.0 {
+    if aged.is_some() {
+        // Heights are the physics' own: K is fitted to Earth once, not to every world.
+        let (sum, area) = (0..n).filter(|&i| !ocean[i]).fold((0.0, 0.0), |(s, a), i| (s + h[i] * weight[i], a + weight[i]));
+        stats.mean_land_m = sum / area;
+        height_scale = Some(1.0);
+    } else if p.linear_mean_m > 0.0 {
         // One factor: undo the p99 rescale's arbitrariness and hit the target mean.
         let (mut sum, mut wsum) = (0.0, 0.0);
         for i in (0..n).filter(|&i| free(i)) {
@@ -1053,7 +1114,11 @@ pub fn erode_climate_with_progress(
 
     let closed_f = to_field(&closed_nodes.iter().map(|&c| c as u8 as f64).collect::<Vec<_>>());
     let closed_lake = CubeField { res: closed_f.res, data: closed_f.data.iter().map(|&v| (v > 0.5) as u8).collect() };
-    Some(ErosionResult { height_m, drainage_km2, flow_dir, lake_depth_m, uplift_mm_yr, height_scale, rivers, stats, closed_lake })
+    let softness = aged.map(|(_, s)| {
+        let near = |i: usize| grid.neighbors(i).iter().map(|&j| j as usize).filter(|&j| !ocean[j]).map(|j| s[j]).fold(0.0, f64::max);
+        to_field(&(0..n).map(|i| if ocean[i] && near(i) > 0.0 { near(i) } else { s[i] }).collect::<Vec<_>>())
+    });
+    Some(ErosionResult { height_m, drainage_km2, flow_dir, lake_depth_m, uplift_mm_yr, height_scale, rivers, stats, closed_lake, softness })
 }
 
 /// The drainage network: receivers, the topological stack and drainage areas.

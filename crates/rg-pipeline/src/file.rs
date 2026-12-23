@@ -20,7 +20,8 @@ use serde_json::json;
 /// optional chunks `tectonics.margin` (u8) and `tectonics.convergence_mm_yr` (f32, read by
 /// erosion's uplift). Older files load without them (no Margins layer; uplift falls back to
 /// the plates' rotations).
-pub const WORLD_SCHEMA: u32 = 5;
+/// 6 (s10): `erosion.params` holds every erosion setting, `land` and `ages` included.
+pub const WORLD_SCHEMA: u32 = 6;
 
 pub fn to_file(w: &World) -> WorldFile {
     let t = &w.params.tectonics;
@@ -56,37 +57,7 @@ pub fn to_file(w: &World) -> WorldFile {
         },
         "climate": {"width": w.climate.width, "height": w.climate.height, "model": "tier_a"},
         "erosion": {
-            "enabled": w.params.erosion.enabled, "max_res": w.params.erosion.max_res,
-            "duration_myr": w.params.erosion.duration_myr, "steps": w.params.erosion.steps,
-            "k": w.params.erosion.k, "m": w.params.erosion.m,
-            "uplift_max_mm_yr": w.params.erosion.uplift_max_mm_yr,
-            "uplift_base_mm_yr": w.params.erosion.uplift_base_mm_yr,
-            "uplift_exponent": w.params.erosion.uplift_exponent,
-            "river_min_area_km2": w.params.erosion.river_min_area_km2,
-            "hypsometry_scale": w.params.erosion.hypsometry_scale,
-            "res": w.params.erosion.res,
-            "uplift_source": match w.params.erosion.uplift_source {
-                rg_erosion::UpliftSource::Tectonic => "tectonic",
-                rg_erosion::UpliftSource::Elevation => "elevation",
-            },
-            "belt_width_km": w.params.erosion.belt_width_km,
-            "oceanic_crust_uplift": w.params.erosion.oceanic_crust_uplift,
-            "scale_by_convergence_rate": w.params.erosion.scale_by_convergence_rate,
-            "convergence_smoothing_km": w.params.erosion.convergence_smoothing_km,
-            "rho8": w.params.erosion.rho8,
-            "seed": w.params.erosion.seed,
-            "linear_mean_m": w.params.erosion.linear_mean_m,
-            "elevation_limit_m": w.params.erosion.elevation_limit_m,
-            "lakes": w.params.erosion.lakes,
-            "k_variability": w.params.erosion.k_variability,
-            "lithology_scale_km": w.params.erosion.lithology_scale_km,
-            "initial_roughness_m": w.params.erosion.initial_roughness_m,
-            "roughness_wavelength_km": w.params.erosion.roughness_wavelength_km,
-            "node_jitter": w.params.erosion.node_jitter,
-            "plateau_runoff_mm": w.params.erosion.plateau_runoff_mm,
-            "canonical_res": w.params.erosion.canonical_res,
-            "refine_myr": w.params.erosion.refine_myr,
-            "refine_steps": w.params.erosion.refine_steps,
+            "params": serde_json::to_value(&w.params.erosion).expect("plain numbers"),
             "hydrology_res": w.hydrology.as_ref().map(|h| h.drainage_km2.res),
             "height_scale": w.hydrology.as_ref().and_then(|h| h.height_scale),
         },
@@ -238,51 +209,9 @@ pub fn from_file(f: &WorldFile) -> Result<World, String> {
         wind_v: monthly("climate.wind_v")?,
     };
     let eh = &h["erosion"];
-    let erosion = if schema >= 2 {
-        rg_erosion::ErosionParams {
-            enabled: eh["enabled"].as_bool().unwrap_or(true),
-            max_res: num(eh, "max_res")? as u32,
-            duration_myr: num(eh, "duration_myr")?,
-            steps: num(eh, "steps")? as u32,
-            k: num(eh, "k")?,
-            m: num(eh, "m")?,
-            uplift_max_mm_yr: num(eh, "uplift_max_mm_yr")?,
-            uplift_base_mm_yr: num(eh, "uplift_base_mm_yr")?,
-            uplift_exponent: num(eh, "uplift_exponent")?,
-            river_min_area_km2: num(eh, "river_min_area_km2")?,
-            hypsometry_scale: eh["hypsometry_scale"].as_f64().unwrap_or(0.0),
-            // Older schema-2 files may lack these. Tectonic uplift was the default from
-            // d23fd9a on; what matters on load is the stored heights anyway, not re-running.
-            res: eh["res"].as_u64().unwrap_or(0) as u32,
-            uplift_source: match eh["uplift_source"].as_str() {
-                Some("elevation") => rg_erosion::UpliftSource::Elevation,
-                _ => rg_erosion::UpliftSource::Tectonic,
-            },
-            belt_width_km: eh["belt_width_km"].as_f64().unwrap_or(400.0),
-            oceanic_crust_uplift: eh["oceanic_crust_uplift"].as_f64().unwrap_or(0.5),
-            scale_by_convergence_rate: eh["scale_by_convergence_rate"].as_bool().unwrap_or(true),
-            // Files from before s03 had no smoothing.
-            convergence_smoothing_km: eh["convergence_smoothing_km"].as_f64().unwrap_or(0.0),
-            rho8: eh["rho8"].as_bool().unwrap_or(false),
-            seed: eh["seed"].as_u64().unwrap_or(0),
-            linear_mean_m: eh["linear_mean_m"].as_f64().unwrap_or(0.0),
-            elevation_limit_m: eh["elevation_limit_m"].as_f64().unwrap_or(0.0),
-            lakes: eh["lakes"].as_bool().unwrap_or(false),
-            k_variability: eh["k_variability"].as_f64().unwrap_or(0.0),
-            lithology_scale_km: eh["lithology_scale_km"].as_f64().unwrap_or(250.0),
-            initial_roughness_m: eh["initial_roughness_m"].as_f64().unwrap_or(0.0),
-            roughness_wavelength_km: eh["roughness_wavelength_km"].as_f64().unwrap_or(0.0),
-            node_jitter: eh["node_jitter"].as_f64().unwrap_or(0.0),
-            // Files from before s03 were made with every open lake held.
-            plateau_runoff_mm: eh["plateau_runoff_mm"].as_f64().unwrap_or(1.0e9),
-            // Files from before s04 eroded at full resolution (no canonical world).
-            canonical_res: eh["canonical_res"].as_u64().unwrap_or(0) as u32,
-            refine_myr: eh["refine_myr"].as_f64().unwrap_or(0.0),
-            refine_steps: eh["refine_steps"].as_u64().unwrap_or(0) as u32,
-        }
-    } else {
-        rg_erosion::ErosionParams { enabled: false, ..Default::default() }
-    };
+    // Files before schema 6 listed these settings one by one; they load with today's defaults
+    // (their heights are stored, so only generating them again differs).
+    let erosion = if schema >= 6 { serde_json::from_value(eh["params"].clone()).map_err(|e| format!("erosion settings: {e}"))? } else { rg_erosion::ErosionParams::default() };
     let hydrology = match eh["hydrology_res"].as_u64() {
         Some(hres) if schema >= 2 => {
             let hres = hres as u32;

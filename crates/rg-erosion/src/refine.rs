@@ -49,6 +49,8 @@ pub struct RefineInput<'a> {
     pub fine_pin: Option<&'a CubeField<f32>>,
     /// Relative runoff (1 = land mean), any resolution, as the canonical solve used it.
     pub runoff: Option<&'a CubeField<f32>>,
+    /// `ErosionResult::softness`: with it, valleys are carved with `ages.k` times this.
+    pub softness: Option<&'a CubeField<f32>>,
 }
 
 /// The refined fields, all at the fine resolution.
@@ -194,7 +196,13 @@ pub fn refine(inp: &RefineInput, radius_m: f64, p: &ErosionParams) -> Refined {
     let base: Vec<bool> = (0..n).map(|i| ocean[i] || flooded[i]).collect();
     let mut base_h: Vec<f64> = (0..n).map(|i| if flooded[i] { level[i] } else { 0.0 }).collect();
 
-    let k = lithology(&grid, radius_m, p);
+    let k = match inp.softness {
+        Some(s) => {
+            let k = lithology(&grid, radius_m, &ErosionParams { k: p.ages.k, ..p.clone() });
+            par_map(n, |i| k[i] * s.sample(grid.dir[i]) as f64)
+        }
+        None => lithology(&grid, radius_m, p),
+    };
     let wet: Vec<f64> = match inp.runoff {
         Some(r) => (0..n).map(|i| area_m2[i] * r.sample(grid.dir[i]).clamp(0.02, 6.0) as f64).collect(),
         None => area_m2.clone(),

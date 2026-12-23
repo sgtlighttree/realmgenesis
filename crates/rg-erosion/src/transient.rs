@@ -1,5 +1,6 @@
-//! **Prototype** (2026-12-22, `docs/design/proto-ages.md`): land heights from an uplift
-//! *history* instead of a steady state. Nothing in the pipeline calls this module.
+//! Land with ages (`docs/design/ages-pipeline.md`, first tried in `proto-ages.md`): heights
+//! from an uplift *history* instead of a steady state. `solver.rs` calls it when
+//! `ErosionParams::land` is `LandModel::Ages`.
 //!
 //! For slope exponent n = 1 a change in height travels up a river at speed `K·Q^m`. Let `τ`
 //! be the travel time from the coast to a point: the sum of `L / (K·Q^m)` over the river
@@ -29,9 +30,9 @@
 //! to zero at 7 km (`ErosionParams::elevation_limit_m`), which destroys that rock. Here the
 //! part taken off is handed to the surroundings, so belts widen and tops flatten.
 //!
-//! Left out: lakes (every node drains to the sea), sediment (ground that would sink below its
-//! river is held just above it), and any change of the river network over time (today's
-//! network is used for the whole history).
+//! Left out: lakes outside closed provinces, sediment carried from one place to another
+//! (ground that would sink below its river is filled to a river plain's slope), and any change
+//! of the river network over time (today's network is used for the whole history).
 
 use crate::solver::{lithology, priority_flood_fill_to, ErosionParams, Network};
 use crate::uplift::smooth_on_sphere;
@@ -45,7 +46,8 @@ use rg_tectonics::{TectonicSnapshot, TectonicsParams};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AgeParams {
     /// Erodibility K, m^(1−2m)/yr.
     pub k: f64,
@@ -79,8 +81,10 @@ pub struct AgeParams {
     pub stream_head_km2: f64,
     /// Rounds of "route rivers, then compute heights".
     pub iterations: u32,
-    /// Slope given to ground that would otherwise lie below its own river (a stand-in for
-    /// sediment plains).
+    /// River plains: ground that would lie below its own river is filled with its sediment, to
+    /// a slope that falls with the river's size, `plain_slope · (Q / 1000 km²)^-0.4`. So land
+    /// between big rivers stands tens of metres above them (one slope for all rivers left
+    /// 13-24% of the land flat to within 10 m over 150 km; Earth has almost none).
     pub plain_slope: f64,
     /// High provinces with no way out for water (Tibet, the Altiplano): ground raised at least
     /// this much on average over a range's width can close (0 = every river reaches the sea).
@@ -123,7 +127,7 @@ impl Default for AgeParams {
             cell_mean: true,
             stream_head_km2: 1.0,
             iterations: 20,
-            plain_slope: 5.0e-5,
+            plain_slope: 8.0e-4,
             closed_above_m: 2000.0,
             closed_lake_share: 0.1,
             table_m: 1600.0,
@@ -376,13 +380,37 @@ pub struct Transient {
     pub change_m: Vec<f64>,
     /// Closed provinces: water ends here, and so does the rock.
     pub closed: Vec<bool>,
+    /// The node each node's river flows to (itself at sea and in closed provinces).
+    pub receiver: Vec<u32>,
+    /// Uplift today including rebound, m/yr.
+    pub uplift_m_yr: Vec<f64>,
+}
+
+/// Slope of a river plain (see [`AgeParams::plain_slope`]); `area` weighted by runoff, m².
+fn plain_fall(slope: f64, area: f64) -> f64 {
+    (slope * (area / 1.0e9).powf(-0.4)).clamp(1.0e-5, 5.0e-3)
+}
+
+/// Lower river cells until every cell drains into the next one downstream. `h` holds cell
+/// averages, which can rise along a river even though its bed falls; the bed is lower still,
+/// so this never digs below it. `closed` cells are the end of their rivers.
+pub(crate) fn drain_along(net_stack: &[u32], receiver: &[u32], ocean: &[bool], closed: &[bool], h: &mut [f64]) {
+    const LEAST_FALL_M: f64 = 0.2;
+    for &i in net_stack.iter().rev() {
+        let i = i as usize;
+        let r = receiver[i] as usize;
+        if r != i && !ocean[r] && !closed[r] {
+            h[r] = h[r].min(h[i] - LEAST_FALL_M);
+        }
+    }
 }
 
 /// Land heights from an uplift history. `runoff` is relative (1 = the land mean).
 /// `net_evap` is open-water evaporation minus rain in the same unit; without it no basin can
 /// close. `ep` gives the rock-strength pattern and the Rho8 seed, so both match today's solver.
+/// `on_round(k, of)` is called as each round starts; `false` cancels (`None`).
 #[allow(clippy::too_many_arguments)]
-pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bool], hist: &History, runoff: Option<&[f64]>, net_evap: Option<&[f64]>, ep: &ErosionParams, p: &AgeParams) -> Transient {
+pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bool], hist: &History, runoff: Option<&[f64]>, net_evap: Option<&[f64]>, ep: &ErosionParams, p: &AgeParams, on_round: &dyn Fn(u32, u32) -> bool) -> Option<Transient> {
     let n = grid.n;
     let k: Vec<f64> = lithology(grid, radius_m, &ErosionParams { k: p.k, ..ep.clone() }).iter().zip(&hist.softness).map(|(k, s)| k * s).collect();
     let area: Vec<f64> = grid.weight.iter().map(|&w| w as f64 * 4.0 * std::f64::consts::PI * radius_m * radius_m).collect();
@@ -430,6 +458,9 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
     let mut newly_cut = vec![0.0; n];
     let land_area: f64 = (0..n).filter(|&i| !ocean[i]).map(|i| area[i]).sum::<f64>().max(1.0);
     for round in 0..p.iterations {
+        if !on_round(round + 1, p.iterations) {
+            return None;
+        }
         if let Some(pv) = &provinces {
             // Years per metre for a river with only the cell's own rain.
             // Some valleys eat into a plateau much faster than others.
@@ -546,7 +577,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
                 (h[i], mean_h[i], response[i], plain[i]) = (z[i].max(1.0), z[i].max(1.0), 0.0, false);
                 continue;
             }
-            let floor = if ocean[rcv] { 0.0 } else { h[rcv] } + p.plain_slope * length[i];
+            let floor = if ocean[rcv] { 0.0 } else { h[rcv] } + plain_fall(p.plain_slope, net.area[i]) * length[i];
             plain[i] = z[i] <= floor;
             let new = z[i].max(floor);
             change += (new - h[i]).abs() * area[i];
@@ -594,7 +625,9 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             }
         }
     }
-    Transient { height_m: mean_h, bed_m: h, response_myr: response, area_m2: net.area, plain, change_m, closed }
+    drain_along(&net.stack, &net.receiver, ocean, &closed, &mut mean_h);
+    let uplift_m_yr = total[0].iter().map(|&u| u as f64).collect();
+    Some(Transient { height_m: mean_h, bed_m: h, response_myr: response, area_m2: net.area, plain, change_m, closed, receiver: net.receiver, uplift_m_yr })
 }
 
 /// High ground that can lose its way out to the sea.

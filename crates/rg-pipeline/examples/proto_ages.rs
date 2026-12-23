@@ -39,6 +39,7 @@ fn existing(seed: u64, myr: f64, dir: &Path) -> World {
     }
     let mut p = WorldParams::default();
     p.tectonics.seed = seed;
+    p.erosion.land = rg_erosion::LandModel::Steady;
     p.erosion.duration_myr = myr;
     let w = rg_pipeline::generate(&p);
     println!("{myr} Myr world: tectonics {:.0} ms, erosion with its climate pass {:.0} ms", w.timings.tectonics_ms, w.timings.erosion_ms);
@@ -352,7 +353,7 @@ fn main() {
         let u: Vec<f32> = at_nodes(w.hydrology.as_ref().unwrap().uplift_mm_yr.as_ref().unwrap()).iter().map(|u| (u * 1e-3) as f32).collect();
         let constant = History { edges_yr: vec![0.0, 30.0e6], uplift: vec![u], start_m: tectonic.iter().map(|h| h.max(0.0)).collect(), softness: vec![1.0; g.n] };
         let p = AgeParams { k: ep.k, rebound: 0.0, crust_limit_m: 0.0, cell_mean: false, ..base.clone() };
-        let r = solve_history(&g, radius, &tectonic, &ocean, &constant, Some(&runoff), Some(&net_evap), &ep, &p);
+        let r = solve_history(&g, radius, &tectonic, &ocean, &constant, Some(&runoff), Some(&net_evap), &ep, &p, &|_, _| true).unwrap();
         let mean = |h: &[f64]| (0..g.n).filter(|&i| land[i]).map(|i| h[i] * g.weight[i] as f64).sum::<f64>();
         let f = mean(&now) / mean(&r.height_m);
         let h: Vec<f64> = (0..g.n).map(|i| if land[i] { r.height_m[i] * f } else { now[i] }).collect();
@@ -363,7 +364,7 @@ fn main() {
         for &k in &ks {
             let p = AgeParams { k, rebound, ..base.clone() };
             let t = Instant::now();
-            let r = solve_history(&g, radius, &tectonic, &ocean, &hist, Some(&runoff), Some(&net_evap), &ep, &p);
+            let r = solve_history(&g, radius, &tectonic, &ocean, &hist, Some(&runoff), Some(&net_evap), &ep, &p, &|_, _| true).unwrap();
             let secs = t.elapsed().as_secs_f64();
             let h: Vec<f64> = (0..g.n).map(|i| if land[i] { r.height_m[i] } else { now[i] }).collect();
             sc.row(&format!("ages K {k:.1e} rebound {rebound:.2}"), &h);

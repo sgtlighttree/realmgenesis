@@ -1,0 +1,76 @@
+//! Score generated land against Earth, as the app makes it.
+//!
+//! `cargo run -p rg-pipeline --release --example score_land -- <res> <seed,seed,...> [out_dir]`
+//!
+//! Scores are taken at Normal's cell size whatever `res` is. With `out_dir`, each world's heights
+//! are written as `<seed>-<res>.f32`, a 3600 x 1800 latitude/longitude grid of f32 from the north
+//! pole down (the layout of the Earth grid). `EARTH=<that grid>` scores Earth first. `STEADY=1`
+//! uses the steady solver; `K=`, `PLAIN=`, `BACK=` override `AgeParams`.
+#[path = "common/land_scores.rs"]
+#[allow(dead_code)]
+mod land_scores;
+use glam::DVec3;
+use land_scores::{audit_scores, earth_cells, high_plateaus, read_earth, relief, Surface};
+use rg_tectonics::grid::Grid;
+use std::io::Write;
+
+fn row(name: &str, g: &Grid, s: &Surface, lakes: f64, closed: f64, note: &str) -> [f64; 11] {
+    let land: Vec<usize> = (0..g.n).filter(|&i| s.h[i] > 0.0 && !s.skip[i]).collect();
+    let total: f64 = land.iter().map(|&i| g.weight[i] as f64).sum();
+    let mut by = land.clone();
+    by.sort_by(|&a, &b| s.h[a].total_cmp(&s.h[b]));
+    let mut below = 0.0;
+    let median = by.iter().find(|&&i| { below += g.weight[i] as f64; below >= 0.5 * total }).map_or(0.0, |&i| s.h[i]);
+    let mean = land.iter().map(|&i| s.h[i] * g.weight[i] as f64).sum::<f64>() / total;
+    let share = |f: &dyn Fn(usize) -> bool| 100.0 * land.iter().filter(|&&i| f(i)).map(|&i| g.weight[i] as f64).sum::<f64>() / total;
+    let rel = relief(g, &s.h);
+    let (plains, plateau, _, _) = audit_scores(g, s);
+    let v = [mean, median, share(&|i| s.h[i] > 1000.0), share(&|i| s.h[i] > 2000.0), share(&|i| s.h[i] > 4000.0), plains, share(&|i| rel[i] < 25.0), plateau, high_plateaus(g, s), lakes, closed];
+    let max = by.last().map_or(0.0, |&i| s.h[i]);
+    print_row(name, &v, &format!("{max:5.0}  {note}"));
+    v
+}
+
+fn print_row(name: &str, v: &[f64; 11], note: &str) {
+    println!("{name:<8} {:5.0} {:5.0}   {:4.1} {:4.1} {:4.1}   {:4.1} {:4.1}   {:4.1} {:4.1}   {:4.1} {:4.1}   {note}", v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10]);
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().skip(1).collect();
+    let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
+    let res: u32 = a[0].parse().unwrap();
+    let g = Grid::new(320);
+    println!("          mean   mid    >1    >2   >4km  plains <25m  broad high-pl  lakes closed    max");
+    if let Ok(path) = std::env::var("EARTH") {
+        row("Earth", &g, &earth_cells(&g, &read_earth(&path), true), 2.5, 20.0, "(lakes, closed: literature)");
+    }
+    let mut all: Vec<[f64; 11]> = Vec::new();
+    for seed in a[1].split(',') {
+        let mut p = rg_pipeline::WorldParams::default();
+        p.tectonics.seed = seed.parse().unwrap();
+        p.tectonics.res = res;
+        if env("STEADY").is_some() {
+            p.erosion.land = rg_erosion::LandModel::Steady;
+        }
+        let ages = &mut p.erosion.ages;
+        (ages.k, ages.plain_slope, ages.background_mm_yr) = (env("K").unwrap_or(ages.k), env("PLAIN").unwrap_or(ages.plain_slope), env("BACK").unwrap_or(ages.background_mm_yr));
+        let w = rg_pipeline::generate(&p);
+        let s = rg_pipeline::terrain_sampler(&w);
+        let h: Vec<f64> = g.dir.iter().map(|&d| s.macro_height(d)).collect();
+        let hy = w.hydrology.as_ref().unwrap();
+        let time = format!("{:.1} s of erosion, {} river reaches", w.timings.erosion_ms / 1000.0, hy.rivers.len());
+        all.push(row(seed, &g, &Surface { h, skip: vec![false; g.n] }, hy.stats.lake_fraction * 100.0, hy.stats.endorheic_fraction * 100.0, &time));
+        if let Some(dir) = a.get(2) {
+            let mut out = std::io::BufWriter::new(std::fs::File::create(format!("{dir}/{seed}-{res}.f32")).unwrap());
+            for y in 0..1800 {
+                let lat = (90.0 - (y as f64 + 0.5) * 0.1).to_radians();
+                for x in 0..3600 {
+                    let lon = ((x as f64 + 0.5) * 0.1 - 180.0).to_radians();
+                    let h = s.macro_height(DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin())) as f32;
+                    out.write_all(&h.to_le_bytes()).unwrap();
+                }
+            }
+        }
+    }
+    print_row("average", &std::array::from_fn(|c| all.iter().map(|v| v[c]).sum::<f64>() / all.len() as f64), "");
+}
