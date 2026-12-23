@@ -20,6 +20,15 @@ pub struct Town {
     pub capital: bool,
 }
 
+/// A short straight piece of a river (unit directions).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RiverStretch {
+    pub from: DVec3,
+    pub to: DVec3,
+    /// Mean discharge, m³/s.
+    pub discharge_m3s: f32,
+}
+
 /// Everything the layer reads. Plain fields, so this crate depends neither on `rg-pipeline`
 /// nor on `rg-settle`; `rg-pipeline/examples/realms_map.rs` has the adapter.
 #[derive(Clone, Copy)]
@@ -29,11 +38,9 @@ pub struct RealmsInput<'a> {
     pub height_m: &'a CubeField<f32>,
     /// Depth of standing water in lakes, metres (0 = dry), any resolution.
     pub lake_depth_m: Option<&'a CubeField<f32>>,
-    /// Upstream area weighted by runoff, km² (as `rg_erosion::ErosionResult::drainage_km2`),
-    /// any resolution. Without it, no river is a border.
-    pub drainage_km2: Option<&'a CubeField<f32>>,
-    /// Mean land runoff, mm per year: turns the drainage area into discharge.
-    pub mean_runoff_mm: f64,
+    /// The rivers, in short stretches and any order. Those under 150 m³/s are ignored, so the
+    /// caller may leave them out.
+    pub rivers: &'a [RiverStretch],
     /// Köppen classes (`rg_climate::Koppen as u8`, 0 = none).
     pub koppen: &'a LatLonGrid<u8>,
     /// People in each cell, towns included. **Its resolution is the realm grid's.** Samples on
@@ -155,4 +162,7 @@ pub struct Realms {
     pub states: Vec<State>,
     pub culture_borders: Borders,
     pub state_borders: Borders,
+    /// Share of all the steps between neighbouring land cells that cross a sizeable river or
+    /// crest: what [`crate::Border::natural`] would average if borders ignored the terrain.
+    pub natural_ground: f64,
 }

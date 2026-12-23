@@ -32,6 +32,8 @@ pub struct Border {
     pub left: u16,
     pub right: u16,
     pub kind: BorderKind,
+    /// Share of the line that runs along a sizeable river or mountain crest, 0..1.
+    pub natural: f64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -121,11 +123,14 @@ pub fn trace(grid: &Grid, land: &[bool], owner: &[u16], ground: &Ground) -> Bord
     let mut follow = |start: usize, first: usize, used: &mut [bool]| {
         let (mut t, mut k) = (start, first);
         let mut line = vec![points[t]];
+        let mut natural = 0;
         loop {
             used[k] = true;
             let [p, q] = crossings[k].triangles;
             t = if p == t { q } else { p };
             line.push(points[t]);
+            let [a, b] = crossings[k].cells;
+            natural += usize::from(ground.step(a, b).is_natural_border());
             if t == start || begins(t) {
                 break;
             }
@@ -138,7 +143,8 @@ pub fn trace(grid: &Grid, land: &[bool], owner: &[u16], ground: &Ground) -> Bord
         let left = centres[start].cross(centres[to] - centres[start]);
         let a_left = (grid.dir[a] - grid.dir[b]).dot(left) > 0.0;
         let (left, right) = if a_left { (owner[a], owner[b]) } else { (owner[b], owner[a]) };
-        lines.push(Border { line, left, right, kind: kind(c) });
+        let natural = natural as f64 / (line.len() - 1) as f64;
+        lines.push(Border { line, left, right, kind: kind(c), natural });
     };
     for t in (0..at.len()).filter(|&t| begins(t)) {
         for &k in &at[t] {
@@ -186,9 +192,15 @@ fn crossings(grid: &Grid, owner: &[u16]) -> (Vec<DVec3>, Vec<Crossing>) {
     (centres, crossings)
 }
 
-/// Take the zigzag out of the lines, without moving any point far enough to cross another line.
-fn smooth(grid: &Grid, centres: &[DVec3], crossings: &[Crossing], at: &[Vec<usize>], _ground: &Ground) -> Vec<DVec3> {
+/// Take the zigzag out of the lines and lay those that follow a river onto it, without moving
+/// any point far enough to cross another line.
+fn smooth(grid: &Grid, centres: &[DVec3], crossings: &[Crossing], at: &[Vec<usize>], ground: &Ground) -> Vec<DVec3> {
     let farthest = 0.5 * grid.spacing_rad();
+    let river = |t: usize| {
+        let along = at[t].iter().map(|&k| crossings[k].cells).find(|c| ground.step(c[0], c[1]).river_h >= 10.0)?;
+        ground.river_near(along, centres[t]).filter(|p| p.distance(centres[t]) < 1.8 * farthest)
+    };
+    let rivers: Vec<Option<DVec3>> = (0..centres.len()).map(river).collect();
     let mut points = centres.to_vec();
     for _ in 0..12 {
         let before = points.clone();
@@ -198,8 +210,10 @@ fn smooth(grid: &Grid, centres: &[DVec3], crossings: &[Crossing], at: &[Vec<usiz
                 before[if p == t { q } else { p }]
             });
             let mean = next.sum::<DVec3>() / here.len() as f64;
-            let moved = 0.5 * (before[t] + mean) - centres[t];
-            points[t] = (centres[t] + moved.clamp_length_max(farthest)).normalize();
+            points[t] = match rivers[t] {
+                Some(bank) => (0.2 * mean + 0.8 * bank).normalize(),
+                None => (centres[t] + (0.5 * (before[t] + mean) - centres[t]).clamp_length_max(farthest)).normalize(),
+            };
         }
     }
     points

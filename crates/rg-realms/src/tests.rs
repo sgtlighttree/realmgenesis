@@ -12,7 +12,7 @@ struct Planet {
     people: CubeField<f32>,
     habitability: CubeField<f32>,
     koppen: LatLonGrid<u8>,
-    drainage: Option<CubeField<f32>>,
+    rivers: Vec<RiverStretch>,
     towns: Vec<Town>,
 }
 
@@ -23,7 +23,7 @@ impl Planet {
         let cell_km2 = 4.0 * std::f64::consts::PI * 6371.0f64.powi(2) / (6 * res * res) as f64;
         let people = CubeField { res, data: habitability.data.iter().map(|h| h * 6.0 * cell_km2 as f32).collect() };
         let koppen = LatLonGrid::from_fn(90, 45, |lat, _| if lat.abs() > 1.1 { Koppen::Dfc as u8 } else { Koppen::Cfb as u8 });
-        Planet { height, people, habitability, koppen, drainage: None, towns: Vec::new() }
+        Planet { height, people, habitability, koppen, rivers: Vec::new(), towns: Vec::new() }
     }
 
     /// The town in the cell that holds `d`.
@@ -38,8 +38,7 @@ impl Planet {
             radius_m: 6_371_000.0,
             height_m: &self.height,
             lake_depth_m: None,
-            drainage_km2: self.drainage.as_ref(),
-            mean_runoff_mm: 300.0,
+            rivers: &self.rivers,
             koppen: &self.koppen,
             people: &self.people,
             habitability: &self.habitability,
@@ -197,7 +196,9 @@ fn a_border_settles_on_a_river() {
     let border = |river: Option<f64>, line: f64| {
         let mut p = Planet::new(256, |d| if d.x > 0.0 && d.z.abs() < 0.12 && d.y.abs() < 0.25 { 100.0 } else { -3000.0 });
         if let Some(river) = river {
-            p.drainage = Some(CubeField::from_fn(256, |d| if d.x > 0.0 && (d.y.atan2(d.x) - river).abs() < 0.0035 { 2.0e6 } else { 0.0 }));
+            // Due south, with a gentle bend, in stretches of about 30 km.
+            let point = |k: i32| DVec3::new((river + 0.002 * (k as f64 * 0.4).sin()).cos(), (river + 0.002 * (k as f64 * 0.4).sin()).sin(), 0.13 - 0.005 * k as f64).normalize();
+            p.rivers = (0..52).map(|k| RiverStretch { from: point(k), to: point(k + 1), discharge_m3s: 20_000.0 }).collect();
         }
         p.towns = vec![p.town(at(-0.15), 100_000, true), p.town(at(0.15), 100_000, true)];
         let r = realms(&p.input(), &RealmParams { lesser_states: 0.0, cultures: Some(1), ..Default::default() }, &Edits::default());
@@ -211,7 +212,7 @@ fn a_border_settles_on_a_river() {
         let river = middle + side;
         let before = border(None, river).1;
         let after = border(Some(river), river).1;
-        assert!(after < 0.007 && after < 0.5 * before, "{after:.4} from the river, {before:.4} without it");
+        assert!(after < 0.004 && after < 0.3 * before, "{after:.4} from the river, {before:.4} without it");
     }
 }
 

@@ -15,7 +15,7 @@ mod common;
 use glam::DVec3;
 use rg_geo::CubeField;
 use rg_pipeline::World;
-use rg_realms::{realms, Border, BorderKind, Edits, Kinship, Realms, RealmParams, RealmsInput, Town, NOBODY};
+use rg_realms::{realms, Border, BorderKind, Edits, Kinship, Realms, RealmParams, RealmsInput, RiverStretch, Town, NOBODY};
 use rg_settle::{SettleInput, SettleParams, Society, SOCIETY_RES};
 use rg_tectonics::grid::Grid;
 
@@ -54,12 +54,13 @@ fn populate(w: &World) -> (Society, Realms) {
         &SettleParams { seed, ..SettleParams::default() },
     );
     let towns: Vec<Town> = society.settlements.iter().map(|s| Town { id: s.id.0, dir: s.dir, population: s.population, capital: s.capital }).collect();
+    let to_m3s = mean_runoff_mm * 1e3 / 3.156e7;
+    let rivers: Vec<RiverStretch> = hy.iter().flat_map(|h| &h.rivers).map(|r| RiverStretch { from: r.from, to: r.to, discharge_m3s: (r.area_km2 as f64 * to_m3s) as f32 }).collect();
     let input = RealmsInput {
         radius_m: w.params.tectonics.radius_m,
         height_m: &w.tectonics.height_m,
         lake_depth_m: hy.map(|h| &h.lake_depth_m),
-        drainage_km2: hy.map(|h| &h.drainage_km2),
-        mean_runoff_mm,
+        rivers: &rivers,
         koppen: &w.climate.koppen,
         people: &society.people_per_cell(),
         habitability: &society.habitability,
@@ -135,6 +136,11 @@ fn report(seed: u64, w: &World, s: &Society, r: &Realms) {
     println!("  detached parts: {} in {} states", r.states.iter().map(|s| s.detached.len()).sum::<usize>(), r.states.iter().filter(|s| !s.detached.is_empty()).count());
     let km = |k: BorderKind| r.state_borders.lines.iter().filter(|b| b.kind == k).map(|b| length_km(b, r_km)).sum::<f64>();
     println!("  borders: {:.0} km on land, {:.0} km of frontier", km(BorderKind::Land), km(BorderKind::Frontier));
+    for (label, borders) in [("state", &r.state_borders), ("culture", &r.culture_borders)] {
+        let on_land = || borders.lines.iter().filter(|b| b.kind == BorderKind::Land);
+        let natural = on_land().map(|b| b.natural * length_km(b, r_km)).sum::<f64>() / on_land().map(|b| length_km(b, r_km)).sum::<f64>().max(1.0);
+        println!("  {label} borders on a river or crest: {:.0}% (blind lines would be {:.0}%)", 100.0 * natural, 100.0 * r.natural_ground);
+    }
 }
 
 /// Match the realms of two terrain resolutions by the land they share, and measure how much of
@@ -296,6 +302,7 @@ fn draw(w: &World, s: &Society, r: &Realms, out: &str) {
     for (panel, borders) in [&r.culture_borders, &r.state_borders].into_iter().enumerate() {
         for border in borders.lines.iter().filter(|l| l.kind != BorderKind::Water) {
             let mut walked = 0.0;
+            let dash = if zoom > 2.0 { 2.0 } else { 1.0 };
             for p in border.line.windows(2) {
                 let ((x0, y0), (x1, y1)) = (px(p[0]), px(p[1]));
                 if (x1 - x0).abs() > W as f64 / 2.0 {
@@ -306,7 +313,7 @@ fn draw(w: &World, s: &Society, r: &Realms, out: &str) {
                 for k in 0..n as usize {
                     let t = k as f64 / n;
                     walked += len / n;
-                    if border.kind == BorderKind::Land || walked % 7.0 < 3.0 {
+                    if border.kind == BorderKind::Land || walked % (7.0 * dash) < 3.0 * dash {
                         dot(panel, (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t), if zoom > 2.0 { 1.5 } else { 0.5 }, true, [250, 250, 245]);
                     }
                 }

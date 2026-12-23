@@ -1,11 +1,13 @@
 //! The land as an obstacle course: what each step over the realm grid costs, and where
 //! natural borders lie.
 
+use crate::edits::nearest_on;
 use crate::RealmsInput;
 use glam::DVec3;
 use rg_climate::Koppen;
 use rg_tectonics::grid::Grid;
 use rg_tectonics::util::{fbm, par_map, smoothstep};
+use std::collections::BTreeMap;
 
 /// Points per side sampled in each cell for its land share and height.
 const SUB: i32 = 4;
@@ -79,6 +81,15 @@ pub struct Step {
     pub walk_h: f32,
     /// Extra hours for the river or crest crossed.
     pub cross_h: f32,
+    /// The river's part in `cross_h`.
+    pub river_h: f32,
+}
+
+impl Step {
+    /// Does it cross a river or crest that people would notice as a line?
+    pub fn is_natural_border(&self) -> bool {
+        self.cross_h >= 10.0
+    }
 }
 
 pub struct Ground<'a> {
@@ -86,6 +97,8 @@ pub struct Ground<'a> {
     pub cells: Vec<Cell>,
     /// Parallel to `grid.adj`, equal in both directions.
     pub steps: Vec<Step>,
+    /// The border rivers in each cell that has any.
+    river_lines: BTreeMap<u32, Vec<[DVec3; 2]>>,
     pub radius_km: f64,
     pub salt: u32,
 }
@@ -96,7 +109,7 @@ impl<'a> Ground<'a> {
         let salt = (seed ^ (seed >> 32)) as u32 ^ 0x4EA1_4500;
         let radius_km = input.radius_m / 1000.0;
         let sphere_km2 = 4.0 * std::f64::consts::PI * radius_km * radius_km;
-        let river = rivers(input, grid);
+        let (river, river_lines) = rivers(input, grid);
         let mut cells = par_map(grid.n, |a| {
             let d = grid.dir[a];
             let sample = grid.node_sample[a] as usize;
@@ -130,13 +143,26 @@ impl<'a> Ground<'a> {
             c.crest = crest;
         }
         let steps = par_map(grid.n, |a| grid.neighbors(a).iter().map(|&b| step(grid, &cells, a, b as usize, radius_km)).collect::<Vec<_>>());
-        Ground { grid, cells, steps: steps.into_iter().flatten().collect(), radius_km, salt }
+        Ground { grid, cells, steps: steps.into_iter().flatten().collect(), river_lines, radius_km, salt }
     }
 
     /// `(neighbour, step to it)`.
     pub fn around(&self, a: usize) -> impl Iterator<Item = (usize, &Step)> {
         let range = self.grid.adj_start[a] as usize..self.grid.adj_start[a + 1] as usize;
         range.map(|e| (self.grid.adj[e] as usize, &self.steps[e]))
+    }
+
+    /// The step between two neighbours.
+    pub fn step(&self, a: usize, b: usize) -> &Step {
+        self.around(a).find(|s| s.0 == b).expect("neighbours").1
+    }
+
+    /// The closest point to `d` on a border river in or next to the cells `near`.
+    pub fn river_near(&self, near: [usize; 2], d: DVec3) -> Option<DVec3> {
+        // The two are neighbours, so each is in the other's list.
+        let cells = near.iter().flat_map(|&a| self.grid.neighbors(a));
+        let points = cells.filter_map(|a| self.river_lines.get(a)).flatten().map(|l| nearest_on(l[0], l[1], d));
+        points.min_by(|p, q| p.distance(d).total_cmp(&q.distance(d)))
     }
 
     /// Luck tied to the place: about −2..2, and nearly the same one cell further on, so a town
@@ -180,26 +206,24 @@ fn koppen_at(input: &RealmsInput, d: DVec3) -> u8 {
     k.data[k.index(x, y)]
 }
 
-/// Border strength 0..1 of the largest river in each cell.
-fn rivers(input: &RealmsInput, grid: &Grid) -> Vec<f64> {
-    let mut out = vec![0.0f64; grid.n];
-    let Some(drainage) = input.drainage_km2 else { return out };
-    // km² of runoff-weighted area × mm per year → m³/s.
-    let to_m3s = input.mean_runoff_mm * 1.0e3 / 3.156e7;
-    let mut enter = |node: usize, area: f32| {
-        let q = area as f64 * to_m3s;
-        if q >= BORDER_RIVER {
-            let t = (q / BORDER_RIVER).ln() / (GREAT_RIVER / BORDER_RIVER).ln();
-            out[node] = out[node].max(0.35 + 0.65 * t.min(1.0));
-        }
-    };
-    // Every fine sample goes to its cell, so a river leaves no gaps in the chain of cells.
-    for (k, _, _, _, d) in drainage.iter_samples() {
-        if input.height_m.sample(d) > 0.0 {
-            enter(grid.nearest_node(d), drainage.data[k]);
+/// Border strength 0..1 of the largest river in each cell, and the stretches in each cell.
+fn rivers(input: &RealmsInput, grid: &Grid) -> (Vec<f64>, BTreeMap<u32, Vec<[DVec3; 2]>>) {
+    let mut strength = vec![0.0f64; grid.n];
+    let mut lines = BTreeMap::<u32, Vec<[DVec3; 2]>>::new();
+    for r in input.rivers.iter().filter(|r| r.discharge_m3s as f64 >= BORDER_RIVER) {
+        let t = (r.discharge_m3s as f64 / BORDER_RIVER).ln() / (GREAT_RIVER / BORDER_RIVER).ln();
+        // Small steps, so that a river leaves no gap in its chain of cells.
+        let steps = (8.0 * r.from.distance(r.to) / grid.spacing_rad()).ceil().max(1.0) as usize;
+        for k in 0..=steps {
+            let a = grid.nearest_node(r.from.lerp(r.to, k as f64 / steps as f64).normalize());
+            strength[a] = strength[a].max(0.35 + 0.65 * t.min(1.0));
+            let here = lines.entry(a as u32).or_default();
+            if here.last() != Some(&[r.from, r.to]) {
+                here.push([r.from, r.to]);
+            }
         }
     }
-    out
+    (strength, lines)
 }
 
 /// How much cell `a` is a crest: the land falls away on two opposite sides.
@@ -240,5 +264,6 @@ fn step(grid: &Grid, cells: &[Cell], a: usize, b: usize, radius_km: f64) -> Step
         // Rowing over a lake or walking round it.
         walk_h: (0.5 * (hours(slope) + hours(-slope)) * if p.is_lake || q.is_lake { 1.6 } else { 1.0 }) as f32,
         cross_h: (river * CROSS_RIVER_H + crest * CROSS_CREST_H) as f32,
+        river_h: (river * CROSS_RIVER_H) as f32,
     }
 }

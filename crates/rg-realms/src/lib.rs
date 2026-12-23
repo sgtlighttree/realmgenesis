@@ -33,7 +33,14 @@ pub fn realms(input: &RealmsInput, params: &RealmParams, edits: &Edits) -> Realm
     let field = |nodes: &[u16]| rg_geo::CubeField { res: grid.res, data: grid.sample_node.iter().map(|&a| nodes[a as usize]).collect() };
     let culture_shore = borders::with_coastal_water(&grid, &land, &culture_of);
     let state_shore = borders::with_coastal_water(&grid, &land, &state_of);
+    let mut steps = [0usize; 2];
+    for a in (0..grid.n).filter(|&a| land[a]) {
+        for (_, step) in ground.around(a).filter(|s| land[s.0]) {
+            steps[usize::from(step.is_natural_border())] += 1;
+        }
+    }
     Realms {
+        natural_ground: steps[1] as f64 / (steps[0] + steps[1]).max(1) as f64,
         culture_borders: borders::trace(&grid, &land, &culture_shore, &ground),
         state_borders: borders::trace(&grid, &land, &state_shore, &ground),
         culture: field(&culture_shore),
