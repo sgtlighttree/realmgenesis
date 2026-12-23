@@ -42,6 +42,8 @@ pub struct BoundaryNode {
     pub over_cont: bool,
     /// 1 along a trench, falling to 0 where it ends.
     pub fade: f32,
+    /// For an island arc's trench: its place in `PlateModel::arcs`.
+    pub arc: Option<u16>,
 }
 
 pub struct PlateModel {
@@ -55,6 +57,8 @@ pub struct PlateModel {
     pub convergence: Vec<f32>,
     /// Coast class per node near coasts (`coast::margin`).
     pub margin: Vec<u8>,
+    /// Island arcs with their plates' ids.
+    pub arcs: Vec<(u16, crate::arcs::Arc)>,
 }
 
 pub fn velocity(plate: &Plate, p: DVec3) -> DVec3 {

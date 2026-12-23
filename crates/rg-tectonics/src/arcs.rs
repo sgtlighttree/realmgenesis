@@ -6,7 +6,7 @@
 //! On Earth such arcs are bent towards the ocean they consume, a few hundred to about 2000 km
 //! in radius. The numbers below stay inside that range; how many a world gets is our choice.
 
-use crate::grid::Grid;
+use crate::grid::{Grid, Nearest};
 use crate::rng::Rng;
 use crate::util::{fbm, smoothstep};
 use glam::DVec3;
@@ -18,6 +18,10 @@ const EARTH_COUNT: f64 = 6.0;
 /// Room an arc needs: to the nearest continent's coast, and to other plate borders.
 const CLEAR_OF_COAST_M: f64 = 450_000.0;
 const CLEAR_OF_BORDERS_M: f64 = 200_000.0;
+/// From the trench to the straight side: room for the volcanoes and the basin behind them.
+const MIN_WIDTH_M: f64 = 400_000.0;
+/// The largest arc, as an angle (only small planets get there).
+const MAX_RADIUS: f64 = 0.5;
 
 /// One arc plate, as angles (radians) on the sphere.
 #[derive(Clone, Debug)]
@@ -62,6 +66,11 @@ impl Arc {
         p.past_rim < 0.0 && p.past_chord > 0.0
     }
 
+    /// How far `d` lies beyond the straight side, towards the trench, radians.
+    pub fn past_chord(&self, d: DVec3) -> f64 {
+        self.place(d).past_chord
+    }
+
     /// How strong the trench is at a border point `d`: 1 along most of the round side, fading
     /// to 0 at its tips; `None` on the straight side.
     pub fn trench(&self, d: DVec3) -> Option<f64> {
@@ -78,13 +87,13 @@ impl Arc {
 }
 
 /// Choose the arcs, on the fixed classification grid so they are the same at every resolution.
-/// Each lies within one plate's ocean (`offshore_m`: distance out to sea, 0 on land), bent away from the nearest continent.
-pub fn choose(grid: &Grid, radius_m: f64, seed: u64, active_share: f64, plate_of: &[u16], offshore_m: &[f32], coast_src: &[u32]) -> Vec<Arc> {
+/// Each lies within one plate's ocean , bent away from the nearest continent.
+pub fn choose(grid: &Grid, radius_m: f64, seed: u64, active_share: f64, plate_of: &[u16], land: &Nearest) -> Vec<Arc> {
     let border: Vec<u32> = (0..grid.n as u32)
         .filter(|&a| grid.neighbors(a as usize).iter().any(|&b| plate_of[b as usize] != plate_of[a as usize]))
         .collect();
     let to_border = grid.nearest_source(&border, PI as f32);
-    let open: f64 = (0..grid.n).filter(|&a| offshore_m[a] as f64 > CLEAR_OF_COAST_M).map(|a| grid.weight[a] as f64).sum();
+    let open: f64 = (0..grid.n).filter(|&a| land.dist_rad[a] as f64 * radius_m > CLEAR_OF_COAST_M).map(|a| grid.weight[a] as f64).sum();
     let count = (EARTH_COUNT * (open / 0.45).min(1.6) * (active_share / 0.25).min(1.6)).round() as usize;
 
     let mut rng = Rng::new(seed, STREAM_ARCS);
@@ -94,16 +103,19 @@ pub fn choose(grid: &Grid, radius_m: f64, seed: u64, active_share: f64, plate_of
             break;
         }
         // Large arcs first; later tries settle for smaller ones, which fit in more places.
-        let shrink = 1.0 - 0.65 * tries as f64 / 4000.0;
+        let shrink = 1.0 - 0.35 * tries as f64 / 4000.0;
         let centre = rng.unit_vec();
         let radius = rng.range(1_100_000.0, 2_300_000.0) * shrink / radius_m;
-        let half = rng.range(42.0, 72.0).to_radians();
+        let radius = radius.min(MAX_RADIUS);
+        let widest = 78f64.to_radians();
+        let narrowest = (1.0 - MIN_WIDTH_M / (radius * radius_m)).clamp(-1.0, 1.0).acos().clamp(42f64.to_radians(), widest);
+        let half = rng.range(narrowest, widest);
         let bend = rng.range(-0.9, 0.9);
         let node = grid.nearest_node(centre);
-        if coast_src[node] == u32::MAX {
+        if land.src[node] == u32::MAX {
             continue;
         }
-        let away = centre - grid.dir[coast_src[node] as usize];
+        let away = centre - grid.dir[land.src[node] as usize];
         let t = (away - centre * away.dot(centre)).normalize_or_zero();
         if t == DVec3::ZERO {
             continue;
@@ -112,10 +124,11 @@ pub fn choose(grid: &Grid, radius_m: f64, seed: u64, active_share: f64, plate_of
         let out = t * f64::cos(bend) + s * f64::sin(bend);
         let arc = Arc { centre, out, side: centre.cross(out), radius, half, salt: rg_noise::salt(seed, STREAM_ARCS as u32 + arcs.len() as u32) };
         let home = plate_of[grid.nearest_node(arc.outline()[4])];
-        let free = arc.outline().iter().all(|&p| {
-            let a = grid.nearest_node(p);
-            plate_of[a] == home && offshore_m[a] as f64 > CLEAR_OF_COAST_M && to_border.dist_rad[a] as f64 * radius_m > CLEAR_OF_BORDERS_M
-        });
+        let clear = |a: usize| {
+            plate_of[a] == home && land.dist_rad[a] as f64 * radius_m > CLEAR_OF_COAST_M && to_border.dist_rad[a] as f64 * radius_m > CLEAR_OF_BORDERS_M
+        };
+        // The outline settles most tries cheaply; then every node inside is looked at.
+        let free = arc.outline().iter().all(|&p| clear(grid.nearest_node(p))) && (0..grid.n).all(|a| !arc.contains(grid.dir[a]) || clear(a));
         let apart = arcs.iter().all(|o| o.centre.angle_between(centre) > (o.radius + radius) * 1.15);
         if free && apart {
             arcs.push(arc);
@@ -135,6 +148,7 @@ mod tests {
         assert!(arc.contains(at(0.16, 0.0)));
         assert!(!arc.contains(at(0.24, 0.0)), "outside the trench");
         assert!(!arc.contains(at(0.05, 0.0)) && !arc.contains(at(0.15, 3.0)), "behind the straight side");
+        assert!(arc.past_chord(at(0.2, 0.0)) > 0.05 && arc.past_chord(at(0.05, 0.0)) < 0.0);
         assert!(arc.trench(at(0.2, 0.0)).unwrap() > 0.99);
         assert!(arc.trench(at(0.2, 0.8)).unwrap() < 0.6, "fades towards the tips");
         assert!(arc.trench(at(0.2 * 1f64.cos(), 0.0)).is_none(), "no trench on the straight side");

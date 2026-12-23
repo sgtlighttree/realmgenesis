@@ -324,8 +324,16 @@ fn halving_dt_converges() {
     // A short, strongly transient run (1 Myr) on a real world. First-order scheme: the
     // land-mean height and eroded volume must converge as dt halves. Node-by-node heights
     // also converge but with a noise floor: D8 receivers flip and Priority-Flood fills pits
-    // discontinuously, so the pointwise RMS is only required to fall overall.
-    let w = world(3, 64);
+    // discontinuously. How far the pointwise RMS falls differs a lot between worlds (last over
+    // first difference 0.27-0.69 over seeds 1-8, s10), so that one is judged on three together.
+    let falls: Vec<f64> = (1..=3).map(rms_fall_as_dt_halves).collect();
+    let mean = falls.iter().sum::<f64>() / falls.len() as f64;
+    assert!(mean < 0.7, "nodal RMS not falling overall: {falls:?}");
+}
+
+/// Checks one world's convergence; returns its last nodal RMS difference over its first.
+fn rms_fall_as_dt_halves(seed: u64) -> f64 {
+    let w = world(seed, 64);
     let steps = [20u32, 40, 80, 160, 320];
     let runs: Vec<(Vec<f64>, MassBudget)> = steps
         .iter()
@@ -342,15 +350,15 @@ fn halving_dt_converges() {
     let dm: Vec<f64> = means.windows(2).map(|m| (m[1] - m[0]).abs()).collect();
     let de: Vec<f64> = runs.windows(2).map(|r| (r[1].1.eroded_m3 - r[0].1.eroded_m3).abs() / r[1].1.eroded_m3).collect();
     let dr: Vec<f64> = runs.windows(2).map(|r| rms(&r[0].0, &r[1].0)).collect();
-    println!("mean land height {means:?}\nΔmean {dm:?}\nΔeroded (rel) {de:?}\nnodal RMS {dr:?}");
+    println!("seed {seed}: mean land height {means:?}\nΔmean {dm:?}\nΔeroded (rel) {de:?}\nnodal RMS {dr:?}");
     // The mean converges geometrically (roughly halving) from the second halving on.
     assert!(dm[1] < dm[0] && dm[2] < dm[1] && dm[3] < dm[2], "mean not converging: {dm:?}");
     assert!(dm[3] < 0.5 * dm[0], "mean converges too slowly: {dm:?}");
     assert!(dm[3] < 0.005 * means[4], "final halving moves the mean by {} of {}", dm[3], means[4]);
     assert!(de[3] < de[0], "eroded volume not converging: {de:?}");
-    // Pointwise: small relative to the surface, and smaller at the end than at the start.
+    // Pointwise: small relative to the surface.
     assert!(dr[3] < 0.06 * means[4], "final halving moves nodes by {} m RMS (mean {})", dr[3], means[4]);
-    assert!(dr[3] < 0.8 * dr[0], "nodal RMS not falling overall: {dr:?}");
+    dr[3] / dr[0]
 }
 
 /// Diagonals are found by topology: every interior node of a face has exactly 4 diagonal

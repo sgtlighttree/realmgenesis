@@ -172,6 +172,13 @@ impl Composed {
     }
 }
 
+/// How far a trench lowers the diving plate, metres (< 0: the gentle outer rise): a narrow
+/// flexural V (Earth: ~50–100 km wide, > 7 km only along the deepest tens of km; > 7 km is
+/// 0.13% of the ocean floor). A 75 km Gaussian gave 6–8× too much > 7 km floor (s01).
+fn trench_m(dist: f64, s: f64, fade: f64) -> f64 {
+    (1700.0 * fade + 1100.0 * s) * bell(dist - 30_000.0, 40_000.0) - 250.0 * fade * bell(dist - 170_000.0, 70_000.0)
+}
+
 pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Composed {
     let n = grid.n;
     let r = p.radius_m;
@@ -182,19 +189,25 @@ pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Compo
     let mut strength = vec![0f32; n];
     let mut speed = vec![0f32; n];
     let mut sub_plate = vec![0u16; n];
-    let mut over_cont = vec![false; n];
     let mut fade = vec![1f32; n];
+    let mut arc_of = vec![0u16; n];
+    let mut arc_trench = Vec::new();
     let (mut cc, mut sub, mut ridge, mut rift) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for b in &pm.bnodes {
         let a = b.node as usize;
         strength[a] = b.strength;
         speed[a] = b.speed_mm_yr;
         sub_plate[a] = b.sub_plate;
-        over_cont[a] = b.over_cont;
         fade[a] = b.fade;
         match b.kind {
             Kind::Collision => cc.push(b.node),
-            Kind::Subduction => sub.push(b.node),
+            Kind::Subduction => match b.arc {
+                Some(i) => {
+                    arc_of[a] = i;
+                    arc_trench.push(b.node);
+                }
+                None => sub.push(b.node),
+            },
             Kind::Ridge => ridge.push(b.node),
             Kind::Rift => rift.push(b.node),
             Kind::Transform => {}
@@ -211,6 +224,7 @@ pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Compo
         },
         || join(|| grid.nearest_source(&ridge, PI as f32), || grid.nearest_source(&rift, m_to_rad(600_000.0))),
     );
+    let near_arc = grid.nearest_source(&arc_trench, m_to_rad(900_000.0));
 
     // --- smooth fields (coarse grid)
     let s_reg = salt(p.seed, STREAM_RELIEF);
@@ -335,30 +349,38 @@ pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Compo
             let dist = near_sub.dist_rad[a] as f64 * r * bw;
             let s = strength[src] as f64 * mscale.max(0.3);
             let diving = pm.plate_of[a] == sub_plate[src];
+            let on_arc = pm.arcs.iter().any(|(id, _)| *id == pm.plate_of[a]);
             if diving {
                 let ocean_w = 1.0 - smoothstep(-50_000.0, 50_000.0, e);
-                // Trench: a narrow flexural V (Earth: ~50–100 km wide, > 7 km only along the
-                // deepest tens of km; > 7 km is 0.13% of the ocean floor). A 75 km Gaussian
-                // gave 6–8× too much > 7 km floor (s01 probe_bathymetry).
                 let fade = fade[src] as f64;
-                tect -= (1700.0 * fade + 1100.0 * s) * bell(dist - 30_000.0, 40_000.0) * ocean_w;
-                tect += 250.0 * fade * bell(dist - 170_000.0, 70_000.0) * ocean_w;
-            } else if over_cont[src] {
+                tect -= trench_m(dist, s, fade) * ocean_w;
+            } else if !on_arc {
                 let w = 0.4 + 0.6 * smoothstep(-80_000.0, 80_000.0, e);
                 let cordillera = 2900.0 * s * bell(dist - 170_000.0, 100_000.0);
                 let altiplano = 1100.0 * s * (1.0 - smoothstep(120_000.0, 650_000.0, dist));
                 tect += (cordillera + altiplano) * w;
                 uplift += (cordillera + altiplano) * w;
                 range_src = near_sub.src[a];
+            }
+        }
+
+        if near_arc.src[a] != u32::MAX {
+            let src = near_arc.src[a] as usize;
+            let dist = near_arc.dist_rad[a] as f64 * r * bw;
+            let s = strength[src] as f64 * mscale.max(0.3);
+            let (id, arc) = &pm.arcs[arc_of[src] as usize];
+            // Nothing is left at the straight side, so its two plates meet without a step.
+            let w = smoothstep(0.0, 150_000.0, arc.past_chord(d) * r) * (1.0 - smoothstep(-50_000.0, 50_000.0, e));
+            let fade = fade[src] as f64;
+            if pm.plate_of[a] == *id {
+                // A broad submarine ridge carrying a broken chain of volcanoes, some of which
+                // reach the surface (Izu-Bonin, the Aleutians).
+                let chain = 0.2 + 1.2 * smoothstep(0.42, 0.72, fbm01(grid.dir[src], s_arc, 22.0, 2));
+                let ridge = 1500.0 * fade * bell(dist - 180_000.0, 110_000.0) + 5000.0 * s * chain * bell(dist - 160_000.0, 45_000.0);
+                tect += (ridge - 500.0 * fade * bell(dist - 380_000.0, 130_000.0)) * w;
+                uplift += ridge * w;
             } else {
-                // Island arc: a broad submarine ridge carrying a broken chain of volcanoes, some
-                // of which reach the surface (Izu-Bonin, the Aleutians).
-                let sd = grid.dir[src];
-                let chain = 0.2 + 1.2 * smoothstep(0.42, 0.72, fbm01(sd, s_arc, 22.0, 2));
-                let arc = 1500.0 * fade[src] as f64 * bell(dist - 180_000.0, 110_000.0) + 5000.0 * s * chain * bell(dist - 160_000.0, 45_000.0);
-                let back_arc = -500.0 * fade[src] as f64 * bell(dist - 380_000.0, 130_000.0);
-                tect += arc + back_arc;
-                uplift += arc;
+                tect -= trench_m(dist, s, fade) * w;
             }
         }
 

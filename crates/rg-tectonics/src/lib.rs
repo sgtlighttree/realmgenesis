@@ -439,10 +439,14 @@ mod tests {
             let mut arc = 0;
             for b in pm.bnodes.iter().filter(|b| b.kind == plates::Kind::Subduction) {
                 let km = near.dist_rad[b.node as usize] as f64 * p.radius_m / 1000.0;
-                assert!(!b.over_cont || km < 450.0, "seed {seed}: a coast's trench {km:.0} km out to sea");
-                if !b.over_cont && km > 300.0 {
-                    arc += 1;
+                match b.arc {
+                    Some(_) => arc += 1,
+                    None => assert!(b.over_cont && km < 450.0, "seed {seed}: a bare trench {km:.0} km out to sea"),
                 }
+            }
+            for (id, _) in &pm.arcs {
+                let land = (0..g.n).filter(|&a| pm.plate_of[a] == *id && s.crust.data[g.node_sample[a] as usize] == 1).count();
+                assert_eq!(land, 0, "seed {seed}: an arc on a continent");
             }
             assert!(arc > 10, "seed {seed}: no island arc in the open ocean");
         }

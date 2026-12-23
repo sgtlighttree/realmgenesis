@@ -608,9 +608,9 @@ pub fn build(grid: &Grid, p: &Params, crust: &Crust, cls: &Classification) -> (P
     let seeds = ocean_seeds(cg, p, &cgeo, &cclaim, lay.n_cont, &mut rng);
     let mut cplate = partition(cg, &cgeo, &cclaim, &seeds, lay.n_cont, &ccost);
     let first_arc = lay.n_cont + seeds.len();
-    // Distance out to sea: 0 on every continent and on its shelf.
-    let offshore_m: Vec<f32> = (0..cg.n).map(|a| if cls.crust.cont[a] || cgeo.landmass_of[a] != NONE { 0.0 } else { cgeo.coast_dist_m[a] }).collect();
-    let chosen = arcs::choose(cg, r, p.seed, cls.active_share, &cplate, &offshore_m, &cgeo.coast_src);
+    // Every piece of land and shelf counts here, also islands too small to be a landmass.
+    let solid: Vec<u32> = (0..cg.n as u32).filter(|&a| cls.crust.cont[a as usize] || cls.crust.land[a as usize]).collect();
+    let chosen = arcs::choose(cg, r, p.seed, cls.active_share, &cplate, &cg.nearest_source(&solid, PI as f32));
     let k = first_arc + chosen.len();
     lay.arcs = chosen.into_iter().enumerate().map(|(i, arc)| ((first_arc + i) as u16, arc)).collect();
     add_arcs(cg, &mut cplate, &lay.arcs);
@@ -636,6 +636,8 @@ pub fn build(grid: &Grid, p: &Params, crust: &Crust, cls: &Classification) -> (P
     let cborders = borders(cg, &cplate, &cls.crust.cont, &cgeo.region);
     let rows: Vec<(usize, u16, u16, DVec3, Kind)> = cborders
         .iter()
+        // An arc's straight side opens as fast as its trench closes; only the trench is asked for.
+        .filter(|b| lay.arcs.iter().all(|(id, arc)| (*id != b.own && *id != b.other) || arc.trench(cg.dir[b.node]).is_some()))
         .filter_map(|b| prescribe(b, cg.dir[b.node], &cgeo, cls, &lay, &cls.crust.cont).map(|(kind, _)| (b.node, b.own, b.other, b.normal, kind)))
         .collect();
     let u = solve_motion(cg, &rows, &u0, &area);
@@ -741,7 +743,12 @@ pub fn build(grid: &Grid, p: &Params, crust: &Crust, cls: &Classification) -> (P
                 let kind = if speed_mm < 3.0 || ratio.abs() < 0.4 {
                     Kind::Transform
                 } else if ratio > 0.0 {
-                    if b.a_cont && b.b_cont { Kind::Collision } else { Kind::Subduction }
+                    match (b.a_cont, b.b_cont) {
+                        (true, true) => Kind::Collision,
+                        // Trenches between ocean plates belong to island arcs (`arcs.rs`).
+                        (false, false) => Kind::Transform,
+                        _ => Kind::Subduction,
+                    }
                 } else if b.a_cont && b.b_cont {
                     Kind::Rift
                 } else {
@@ -782,7 +789,7 @@ pub fn build(grid: &Grid, p: &Params, crust: &Crust, cls: &Classification) -> (P
             _ => (rate / 55.0).clamp(0.3, 1.4),
         };
         let along_strike = 0.55 + 0.9 * fbm01(pa, s_strength, 4.0, 3);
-        let fade = if kind == Kind::Subduction && prescribed { trench_fade(&b, pa, &geo, &fine_lay) } else { 1.0 };
+        let fade = if kind == Kind::Subduction { trench_fade(&b, pa, &geo, &fine_lay) } else { 1.0 };
         bnodes.push(BoundaryNode {
             node: a as u32,
             kind,
@@ -791,13 +798,14 @@ pub fn build(grid: &Grid, p: &Params, crust: &Crust, cls: &Classification) -> (P
             sub_plate,
             over_cont,
             fade: fade as f32,
+            arc: if kind == Kind::Subduction { fine_lay.arcs.iter().position(|(id, _)| *id == b.own || *id == b.other).map(|i| i as u16) } else { None },
         });
     }
     lap("boundaries");
     let margin: Vec<u8> =
         (0..n).map(|a| if (geo.coast_dist_m[a] as f64) < MARGIN_BAND_M { geo.margin[a] } else { margin::NONE }).collect();
     stats.plates = plates.len() as u32;
-    (PlateModel { plate_of, plates, boundary, bnodes, convergence, margin }, stats)
+    (PlateModel { plate_of, plates, boundary, bnodes, convergence, margin, arcs: fine_lay.arcs }, stats)
 }
 
 #[cfg(test)]
