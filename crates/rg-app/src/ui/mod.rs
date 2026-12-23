@@ -307,7 +307,7 @@ fn controls(app: &mut RealmApp, ui: &mut egui::Ui) {
 const DETAIL_PRESETS: [(&str, u32); 5] =
     [("Draft", 192), ("Normal", 320), ("High", 448), ("XHigh", 640), ("Ultra", 1024)];
 const DETAIL_MIN_RES: u32 = 32;
-// Native: up to res 2048 (~5 km cells on an Earth-size planet, ~4 GB peak estimated).
+// Native: up to res 2048 (~5 km cells on an Earth-size planet, ~7 GB peak).
 // Matt confirmed Ultra (1024) runs well on the M1 (2026-11-02). Web: capped at 1024,
 // since wasm32 can't address more than 4 GB and 1024 measured 1.04 GB peak.
 #[cfg(not(target_arch = "wasm32"))]
@@ -315,12 +315,10 @@ const DETAIL_MAX_RES: u32 = 2048;
 #[cfg(target_arch = "wasm32")]
 const DETAIL_MAX_RES: u32 = 1024;
 
-/// Estimated peak memory for generation, GB, scaling with the point count (res²). Fitted
-/// to the app's peak RSS on Matt's M1 at res 2002 (4.6 GB, s02, n=1; swap also grew by
-/// ~4.4 GB there, so ~2048 is this machine's practical ceiling). s01's container: 1.04 GB at
-/// 1024.
+/// Estimated peak memory for generation, GB. Fitted to the scorer's peak in the cloud container
+/// (s10): 0.7 GB at 320, 1.0 at 640, 2.0 at 1024, 6.9 at 2048.
 fn estimate_peak_gb(res: u32) -> f64 {
-    1.2 * (res as f64 / 1024.0).powi(2)
+    0.5 + 1.55 * (res as f64 / 1024.0).powi(2)
 }
 
 /// Size of one grid cell in km for a given resolution and planet radius.
@@ -360,7 +358,7 @@ fn detail_picker(ui: &mut egui::Ui, res: &mut u32, radius_m: f64) {
 
     let points = 6.0 * (*res as f64 + 1.0).powi(2);
     let gb = estimate_peak_gb(*res);
-    let heavy = gb > 2.0;
+    let heavy = gb > 2.5;
     ui.label(
         egui::RichText::new(format!(
             "≈ {:.1} km cells · {:.1} M points · est. {} · ~{:.1} GB",
@@ -372,7 +370,7 @@ fn detail_picker(ui: &mut egui::Ui, res: &mut u32, radius_m: f64) {
         .small()
         .color(if heavy { egui::Color32::from_rgb(222, 170, 80) } else { theme::MUTED }),
     )
-    .on_hover_text("Estimated peak memory while generating. Above ~2 GB, close other heavy apps first.");
+    .on_hover_text("Estimated peak memory while generating. Above ~2.5 GB, close other heavy apps first.");
     // Coarser than the canonical (Normal) world: no erosion, so it can't disagree with
     // Normal (s04). Matches `rg_pipeline::is_seed_scanner` with the default canonical res.
     if *res < rg_pipeline::WorldParams::default().erosion.canonical_res {
@@ -384,12 +382,14 @@ fn detail_picker(ui: &mut egui::Ui, res: &mut u32, radius_m: f64) {
     }
 }
 
-/// Rough generation time, fitted to the app on Matt's M1 Air (background thread at utility
-/// QoS, s02, n=1 each): 3.0 s at 320, 40.5 s at 1024, 276 s at 2002. Grows faster than the
-/// point count (memory pressure at high res), so the exponent is ~2.3. The web build is
-/// single-threaded, so it's several times slower.
+/// Rough generation time on Matt's M1 Air. The app took 3.0 s at 320 and 40.5 s at 1024 there with
+/// the old land (background thread at utility QoS, s02, n=1 each); land with ages takes 2.2 and 1.5
+/// times as long in the cloud container (s10), so this expects 6.6 s and 61 s. Not yet measured on
+/// the Mac. The web build is single-threaded, so it's several times slower.
 fn estimate_generate_s(res: u32) -> f64 {
-    let native = 3.0 * (res as f64 / 320.0).powf(2.3);
+    let r = (res as f64 / 320.0).powf(2.3);
+    let eroded = res >= rg_pipeline::WorldParams::default().erosion.canonical_res;
+    let native = if eroded { 2.6 + 4.0 * r } else { 3.0 * r };
     if cfg!(target_arch = "wasm32") { native * 3.0 } else { native }
 }
 

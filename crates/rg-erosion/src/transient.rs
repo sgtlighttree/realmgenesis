@@ -544,10 +544,10 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             // Some valleys eat into a plateau much faster than others.
             let own_yr = |i: usize| (1.6 * front[i] as f64).exp() / (k[i] * wet[i].powf(p.m));
             // The first round has no response times yet: every river reaches the sea.
-            let arrives = if round == 0 { vec![0.0; n] } else { pv.cut_arrives(grid, &river_yr, &own_yr, radius_m) };
+            let arrives = if round == 0 { vec![0.0; n] } else { pv.cut_arrives(grid, &|i| pv.inside[i] && !wet_out[i], &river_yr, &own_yr, radius_m) };
             for i in 0..n {
                 closed[i] = pv.inside[i] && !held[i] && arrives[i].is_infinite();
-                newly_cut[i] = if pv.inside[i] && !held[i] && !closed[i] { arrives[i] / pv.age_yr[i].max(1.0) } else { 0.0 };
+                newly_cut[i] = if pv.inside[i] && !wet_out[i] && !held[i] && !closed[i] { arrives[i] / pv.age_yr[i].max(1.0) } else { 0.0 };
             }
             for i in 0..n {
                 closed[i] &= !wet_out[i];
@@ -555,7 +555,12 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         }
         // A province too wet to stay closed drains to the sea, which can add water to the next.
         let patch = loop {
+            let before = closed.clone();
             let patch = patches(grid, &mut closed, SMALLEST_PATCH);
+            // Too small to count as closed, but no river has cut it yet either.
+            for i in (0..n).filter(|&i| before[i] && !closed[i]) {
+                newly_cut[i] = 1.0;
+            }
             let ends = |i: usize| closed[i] || inland_sea[i].is_finite();
             let base: Vec<bool> = (0..n).map(|i| ocean[i] || ends(i)).collect();
             let base_h: Vec<f64> = (0..n).map(|i| if ends(i) { h[i] } else { 0.0 }).collect();
@@ -599,6 +604,8 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             let rcv = net.receiver[i] as usize;
             if ocean[i] || closed[i] || inland_sea[i].is_finite() {
                 river_yr[i] = 0.0;
+                // Finer presets open some of this ground: rivers would have come later than anywhere.
+                late_yr[i] = provinces.as_ref().filter(|_| closed[i]).map_or(0.0, |pv| 2.0 * pv.age_yr[i]);
                 continue;
             }
             let late = provinces.as_ref().map_or(0.0, |pv| 2.0 * pv.age_yr[i] * newly_cut[i] * newly_cut[i]);
@@ -709,7 +716,11 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             // The ground as it would stand without river sediment.
             let bare: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else if closed[i] { h[i] } else { h[i] - sag[i] }).collect();
             let lakes = crate::lakes::compute(grid, &bare, ocean, runoff, net_evap, &area);
-            for i in (0..n).filter(|&i| lakes.closed_lake[i] && !closed[i] && !held[i]) {
+            // A puddle can't hold the rivers around it at one level for the whole history: the land
+            // would rise around it like a crater rim. The later lake step still finds small lakes.
+            let mut seas: Vec<bool> = (0..n).map(|i| lakes.closed_lake[i] && !closed[i] && !held[i]).collect();
+            patches(grid, &mut seas, SMALLEST_SEA);
+            for i in (0..n).filter(|&i| seas[i]) {
                 // Land below the sea stays out of the model: a height above 0 is what makes it land.
                 inland_sea[i] = lakes.level[i].max(5.0);
                 sea_bed[i] = bare[i];
@@ -750,6 +761,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             }
         }
     }
+    landslides(grid, &mut mean_h, &held, radius_m, STEEPEST_M);
     if let Some(g) = &given {
         for i in (0..n).filter(|&i| !ocean[i]) {
             mean_h[i] += (g.height_m[i] - mean_h[i]) * g.weight[i];
@@ -800,6 +812,8 @@ const YOUNG_YR: f64 = 80.0e6;
 
 /// Closed patches smaller than this many cells (~140 km across) open up.
 pub(crate) const SMALLEST_PATCH: usize = 20;
+/// Inland seas smaller than this many cells don't act as river mouths (8 is ~8,000 km² at Normal).
+const SMALLEST_SEA: usize = 8;
 
 impl Provinced {
     fn new(grid: &Grid, ocean: &[bool], hist: &History, dt: &[f64], p: &AgeParams, radius_m: f64, front: &[f32]) -> Self {
@@ -819,11 +833,12 @@ impl Provinced {
 
     /// When rivers from outside reach each cell, years after the uplift (infinite = not yet).
     /// They reach an outside cell after its response time, then cross the province cell by cell,
-    /// `own_yr` years per metre.
-    fn cut_arrives(&self, grid: &Grid, river_yr: &[f64], own_yr: &dyn Fn(usize) -> f64, radius_m: f64) -> Vec<f64> {
+    /// `own_yr` years per metre. `inside`: the province, without the parts that overflowed to the
+    /// sea all along (their rims would stay standing as rings around ordinary land).
+    fn cut_arrives(&self, grid: &Grid, inside: &dyn Fn(usize) -> bool, river_yr: &[f64], own_yr: &dyn Fn(usize) -> f64, radius_m: f64) -> Vec<f64> {
         let mut arrives = vec![f64::INFINITY; grid.n];
         let mut heap = BinaryHeap::new();
-        for i in (0..grid.n).filter(|&i| !self.inside[i] && grid.neighbors(i).iter().any(|&j| self.inside[j as usize])) {
+        for i in (0..grid.n).filter(|&i| !inside(i) && grid.neighbors(i).iter().any(|&j| inside(j as usize))) {
             arrives[i] = river_yr[i];
             heap.push(Reverse((arrives[i] as u64, i as u32)));
         }
@@ -835,7 +850,7 @@ impl Provinced {
                 let j = j as usize;
                 let at = arrives[i as usize] + own_yr(j) * (grid.dir[i as usize] - grid.dir[j]).length() * radius_m;
                 // A cut that comes too late stops there and goes no further.
-                if self.inside[j] && at < arrives[j].min(self.age_yr[j]) {
+                if inside(j) && at < arrives[j].min(self.age_yr[j]) {
                     arrives[j] = at;
                     heap.push(Reverse((at as u64, j as u32)));
                 }
@@ -916,6 +931,39 @@ pub(crate) fn wear_rims(grid: &Grid, h: &mut [f64], closed: &[bool], ocean: &[bo
             let j = j as usize;
             let most = h[i as usize] + slope * (grid.dir[i as usize] - grid.dir[j]).length();
             if closed[j] && h[j] > most {
+                h[j] = most;
+                heap.push(Reverse(((most * 1.0e3) as u64, j as u32)));
+            }
+        }
+    }
+}
+
+pub(crate) const STEEPEST_M: f64 = 1700.0;
+
+/// Landslides: no cell stands more than about 1.7 km above one 11 km away (the most on Earth's
+/// 11 km averages is 1.85 km; less than one step in 10,000 passes 1.5 km). Without this, sheer
+/// walls of 3-4 km ran along divides between a high plateau's rivers and the sea's. Cells in
+/// `keep` stay as they are. `most_m`: the limit over 11 km ([`STEEPEST_M`]).
+pub(crate) fn landslides(grid: &Grid, h: &mut [f64], keep: &[bool], radius_m: f64, most_m: f64) {
+    let most_above = |i: usize, j: usize| {
+        let far = (grid.dir[i] - grid.dir[j]).length() * radius_m;
+        most_m * (far / 11_000.0).powf(0.6)
+    };
+    let ground = |h: &[f64], i: usize| h[i].max(0.0); // sea cliffs count from the water
+    let mut heap: BinaryHeap<Reverse<(u64, u32)>> = (0..grid.n)
+        .filter(|&i| grid.neighbors(i).iter().any(|&j| h[j as usize] > ground(h, i) + most_above(i, j as usize)))
+        .map(|i| Reverse(((ground(h, i) * 1.0e3) as u64, i as u32)))
+        .collect();
+    // Lowest first, so each cell is lowered to its final height the first time.
+    while let Some(Reverse((mm, i))) = heap.pop() {
+        let i = i as usize;
+        if mm > (ground(h, i) * 1.0e3) as u64 {
+            continue; // lowered again since
+        }
+        for &j in grid.neighbors(i) {
+            let j = j as usize;
+            let most = ground(h, i) + most_above(i, j);
+            if h[j] > most && !keep[j] {
                 h[j] = most;
                 heap.push(Reverse(((most * 1.0e3) as u64, j as u32)));
             }
@@ -1380,6 +1428,25 @@ mod tests {
         assert_eq!(covered(&|_| level), 0.0, "the flat bed's fault is gone: is this test still needed?");
         let share = covered(&|ground| under_water(ground, level)) / cells;
         assert!((0.6..=1.0).contains(&share), "{:.0}% of the sea has water", share * 100.0);
+    }
+
+    /// A 5 km wall between two cells becomes a slope; the low side and gentle land stay.
+    #[test]
+    fn walls_slide_down() {
+        let (g, radius) = (Grid::new(320), 6.371e6);
+        let start: Vec<f64> = (0..g.n).map(|i| if g.dir[i].x > 0.0 { 5500.0 } else { 500.0 }).collect();
+        let mut h = start.clone();
+        landslides(&g, &mut h, &vec![false; g.n], radius, STEEPEST_M);
+        let mut steepest = 0.0f64;
+        for i in 0..g.n {
+            assert!(g.dir[i].x > 0.0 || h[i] == 500.0, "the low side moved");
+            assert!(g.dir[i].x < 0.05 || h[i] == 5500.0, "land 300 km behind the wall moved");
+            for &j in g.neighbors(i) {
+                let far = (g.dir[i] - g.dir[j as usize]).length() * radius;
+                steepest = steepest.max((h[i] - h[j as usize]) / (far / 11_000.0).powf(0.6));
+            }
+        }
+        assert!((1600.0..1701.0).contains(&steepest), "steepest {steepest:.0} m over 11 km");
     }
 
     /// Worlds with drawn coasts start from old land as low as ordinary worlds do.
