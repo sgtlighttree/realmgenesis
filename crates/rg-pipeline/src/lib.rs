@@ -242,10 +242,8 @@ fn generate_refined(params: WorldParams, canon: u32, on: &dyn Fn(Progress) -> bo
     if !stage(Stage::Refine) {
         return None;
     }
-    let refined = if let Some(aged) = &r.aged {
-        let on_round = |step, steps| on(Progress { stage: Stage::Refine, step, steps });
-        rg_erosion::refine_aged::refine_aged(aged, &fine.height_m, Some(&runoff), lakes.as_ref().map(|(r, e)| (r, e)), params.tectonics.radius_m, &params.erosion, &on_round)?
-    } else {
+    // Upsampled and carved: every world of the steady solver, and imported land on any world.
+    let carved = || {
         let input = rg_erosion::refine::RefineInput {
             canon_h: &r.height_m,
             canon_t: &canon_tect.height_m,
@@ -259,6 +257,14 @@ fn generate_refined(params: WorldParams, canon: u32, on: &dyn Fn(Progress) -> bo
         let mut ep = params.erosion.clone();
         ep.hypsometry_scale = params.tectonics.mountain_scale as f64 * params.erosion.hypsometry_scale;
         rg_erosion::refine::refine(&input, params.tectonics.radius_m, &ep)
+    };
+    let refined = if let Some(aged) = &r.aged {
+        let on_round = |step, steps| on(Progress { stage: Stage::Refine, step, steps });
+        let on_import = fine.pin.as_ref().map(|_| carved().height_m);
+        let import = on_import.as_ref().zip(fine.pin.as_ref());
+        rg_erosion::refine_aged::refine_aged(aged, &fine.height_m, Some(&runoff), lakes.as_ref().map(|(r, e)| (r, e)), import, params.tectonics.radius_m, &params.erosion, &on_round)?
+    } else {
+        carved()
     };
     fine.height_m = refined.height_m;
     // Uplift is the canonical rate, sampled onto the hydrology grid.

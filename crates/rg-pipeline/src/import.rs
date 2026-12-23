@@ -918,6 +918,47 @@ mod tests {
         assert!(moved * 10 > n, "Guided moved only {moved}/{n} pinned samples");
     }
 
+    /// A heightmap on part of a generated planet: the imported land is what the steady solver
+    /// makes of it, the land around it is land with ages, and rivers cross the border downhill.
+    #[test]
+    fn land_with_ages_grows_around_an_import() {
+        use rg_erosion::LandModel;
+        for (canonical, res) in [(0, 96), (96, 192)] {
+            let place = Placement::Patch { center_deg: [5.0, 20.0], km_per_px: 50.0, rotation_deg: 0.0, projection: Projection::Azimuthal };
+            let e = Elevation { max_m: 5000.0, freedom: 0.0, ..Default::default() };
+            let m = layer_from_bytes(dome_png(96), "png", place, DecodeOpts::default(), MaskAdjust { threshold: 0.2, invert: false }, Some(e), None).unwrap();
+            let mut params = crate::WorldParams::default();
+            params.tectonics.res = res;
+            params.erosion.canonical_res = canonical;
+            params.tectonics.conditioning.strict = true;
+            params.tectonics.conditioning.masks = vec![Arc::new(m)];
+            let pin = rg_tectonics::generate(&params.tectonics).pin.unwrap();
+            let ages = crate::generate(&params);
+            params.erosion.land = LandModel::Steady;
+            let steady = crate::generate(&params);
+            let (a, s) = (&ages.tectonics.height_m.data, &steady.tectonics.height_m.data);
+            let changes = |on_import: bool| -> Vec<f32> {
+                let mut v: Vec<f32> = (0..a.len()).filter(|&k| a[k] > 0.0 && if on_import { pin.data[k] >= 1.0 } else { pin.data[k] <= 0.0 }).map(|k| (a[k] - s[k]).abs()).collect();
+                v.sort_by(f32::total_cmp);
+                v
+            };
+            let (inside, outside) = (changes(true), changes(false));
+            assert!(inside.len() > 200 && outside.len() > 200, "{} / {} samples", inside.len(), outside.len());
+            let near_all = inside[inside.len() * 95 / 100];
+            println!("{res}: import moved {near_all} m (95%), {} m (most); the rest {} m (median)", inside[inside.len() - 1], outside[outside.len() / 2]);
+            assert!(near_all < 1.0, "{res}: imported land moved by {near_all} m");
+            assert!(outside[outside.len() / 2] > 50.0, "{res}: the rest is still steady land");
+            let hy = ages.hydrology.as_ref().unwrap();
+            let up = |r: &&rg_erosion::RiverSegment| {
+                let h = |d| ages.tectonics.height_m.sample(d) + hy.lake_depth_m.sample(d);
+                h(r.to) > h(r.from) + 30.0
+            };
+            let uphill = hy.rivers.iter().filter(up).count();
+            println!("  {uphill} of {} river steps climb more than 30 m", hy.rivers.len());
+            assert!(uphill * 100 <= hy.rivers.len(), "{res}: {uphill} of {} river steps climb", hy.rivers.len());
+        }
+    }
+
     /// s08: a freedom between exact and guided still holds its tolerance (the clamp's
     /// strength is the pin, not the freedom), and less freedom moves the land less.
     #[test]

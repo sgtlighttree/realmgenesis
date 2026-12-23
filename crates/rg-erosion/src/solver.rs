@@ -755,6 +755,22 @@ pub fn erode_climate_with_progress(
             h0[i] = (h0[i] + r).max(h0[i].min(1.0));
         }
     }
+    let mixed = ocean.contains(&true) && ocean.contains(&false);
+    let ages = p.enabled && p.land == LandModel::Ages && mixed && jitter_offsets.is_none() && plates.is_some_and(|(tp, _)| tp.res == res);
+    // A heightmap on part of the land: the steady solver decides the imported land, then land
+    // with ages builds the rest of the planet around it. With nothing left to build, the steady
+    // result is the world.
+    let some_free = (0..n).any(|i| !ocean[i] && pin_at(i) <= 0.99);
+    let around_import = ages && pin.is_some() && some_free;
+    let imported: Option<(Vec<f64>, Vec<f64>)> = if around_import {
+        let steady = ErosionParams { land: LandModel::Steady, ..p.clone() };
+        let first_half = |k, of| on_step(k, 2 * of);
+        let r = erode_climate_with_progress(tectonic, radius_m, &steady, runoff, lakes, None, &first_half)?;
+        let at = |f: &CubeField<f32>| par_map(n, |i| f.sample(grid.dir[i]) as f64);
+        Some((at(&r.height_m), at(&r.uplift_mm_yr).iter().map(|u| u * 1.0e-3).collect()))
+    } else {
+        None
+    };
     let k_field = lithology(&grid, radius_m, p);
     let runoff_w: Option<Vec<f64>> = runoff.map(|f| par_map(n, |i| f.sample(grid.dir[i]).clamp(0.02, 6.0) as f64));
     let lake_fields: Option<(Vec<f64>, Vec<f64>)> = lakes.map(|(ro, ev)| {
@@ -780,7 +796,7 @@ pub fn erode_climate_with_progress(
     let freedom_at = |i: usize| guided.as_ref().map_or(0.0, |g| g[i]);
     let guided_at = |i: usize| if freedom_at(i) > 0.0 { pin_at(i) } else { 0.0 };
     let tolerance: Option<Vec<f64>> = tectonic.guided_tolerance.as_ref().map(|f| par_map(n, |i| f.sample(grid.dir[i]).clamp(0.0, 1.0) as f64));
-    if let Some(w) = &pin {
+    if let Some(w) = pin.as_ref().filter(|_| imported.is_none()) {
         let (mut u_inv, _) = invert_uplift(&grid, radius_m, &h0, &ocean, &k_field, runoff_w.as_deref(), lake_in.as_ref(), p);
         if (0..n).any(|i| guided_at(i) > 0.0) {
             let land: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else { 1.0 }).collect();
@@ -810,10 +826,7 @@ pub fn erode_climate_with_progress(
     let mut budget = MassBudget::default();
     // Land with ages, where it can be used (see `LandModel::Ages`).
     let mut aged: Option<(crate::transient::Transient, crate::transient::History)> = None;
-    let mixed = ocean.contains(&true) && ocean.contains(&false);
-    if let (Some((tp, plates)), true) = (plates, p.enabled && p.land == LandModel::Ages && mixed && pin.is_none() && jitter_offsets.is_none())
-        && tp.res == res
-    {
+    if let Some((tp, plates)) = plates.filter(|_| ages && (pin.is_none() || imported.is_some())) {
         let (hist, _) = crate::transient::history(tp, &grid, tectonic, plates, &ocean, &p.ages);
         // Evaporation in the unit of `runoff`: 1 = the land's mean runoff.
         let sum = |f: &CubeField<f32>| f.data.iter().map(|&v| v as f64).sum::<f64>();
@@ -824,10 +837,15 @@ pub fn erode_climate_with_progress(
             }
             _ => None,
         };
-        let t = crate::transient::solve_history(&grid, radius_m, &h0, &ocean, &hist, runoff_w.as_deref(), net_evap.as_deref(), p, &p.ages, on_step)?;
+        let given = imported.as_ref().zip(pin.as_ref()).map(|((height_m, _), weight)| crate::transient::Given { height_m, weight });
+        let rounds = |k, of| if imported.is_some() { on_step(of + k, 2 * of) } else { on_step(k, of) };
+        let t = crate::transient::solve_history(&grid, radius_m, &h0, &ocean, &hist, runoff_w.as_deref(), net_evap.as_deref(), p, &p.ages, given, &rounds)?;
         for i in (0..n).filter(|&i| !ocean[i]) {
             h[i] = t.height_m[i];
             uplift[i] = t.uplift[0][i] as f64;
+            if let Some((_, u)) = &imported {
+                uplift[i] += (u[i] - uplift[i]) * pin_at(i);
+            }
         }
         aged = Some((t, hist));
     }
@@ -843,7 +861,7 @@ pub fn erode_climate_with_progress(
     // import, and of that change the layer's freedom is the share kept (s08). So a layer at
     // freedom 0.3 has the guided valleys at 30% of their depth, always inside the tolerance.
     // Freedom 0 (exact) is left alone, bit for bit.
-    if guided.is_some() {
+    if guided.is_some() && aged.is_none() {
         for i in (0..n).filter(|&i| !ocean[i]) {
             let g = guided_at(i);
             if g > 0.0 {
@@ -931,7 +949,7 @@ pub fn erode_climate_with_progress(
             }
             if let Some((t, _)) = &aged {
                 // Rivers keep the solver's own course wherever it is downhill here too.
-                for i in (0..n).filter(|&i| !sink[i]) {
+                for i in (0..n).filter(|&i| !sink[i] && pin_at(i) < 0.5) {
                     let r = t.receiver[i] as usize;
                     if r != i && (f[r] < f[i] || sink[r]) {
                         net.receiver[i] = r as u32;
