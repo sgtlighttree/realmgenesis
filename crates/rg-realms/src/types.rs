@@ -1,0 +1,158 @@
+//! Public types: what goes in, what comes out.
+
+use crate::Borders;
+use glam::DVec3;
+use rg_climate::LatLonGrid;
+use rg_geo::CubeField;
+
+/// In the culture and state fields: belongs to nobody (frontier, wilderness, open sea).
+pub const NOBODY: u16 = u16::MAX;
+
+/// A settlement, as far as politics cares.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Town {
+    /// Cell of the realm grid it stands in (sample index in `RealmsInput::people`), at most one
+    /// town per cell. The same number as `rg_settle::SettlementId`.
+    pub id: u32,
+    pub dir: DVec3,
+    pub population: u32,
+    /// A natural seat for a state.
+    pub capital: bool,
+}
+
+/// Everything the layer reads. Plain fields, so this crate depends neither on `rg-pipeline`
+/// nor on `rg-settle`; `rg-pipeline/examples/realms_map.rs` has the adapter.
+#[derive(Clone, Copy)]
+pub struct RealmsInput<'a> {
+    pub radius_m: f64,
+    /// Committed surface, metres, any resolution. Land is `> 0`.
+    pub height_m: &'a CubeField<f32>,
+    /// Depth of standing water in lakes, metres (0 = dry), any resolution.
+    pub lake_depth_m: Option<&'a CubeField<f32>>,
+    /// Upstream area weighted by runoff, km² (as `rg_erosion::ErosionResult::drainage_km2`),
+    /// any resolution. Without it, no river is a border.
+    pub drainage_km2: Option<&'a CubeField<f32>>,
+    /// Mean land runoff, mm per year: turns the drainage area into discharge.
+    pub mean_runoff_mm: f64,
+    /// Köppen classes (`rg_climate::Koppen as u8`, 0 = none).
+    pub koppen: &'a LatLonGrid<u8>,
+    /// People in each cell, towns included. **Its resolution is the realm grid's.** Samples on
+    /// cube-face edges are read once, at the lowest index (`Grid::node_sample`).
+    pub people: &'a CubeField<f32>,
+    /// How good the land is to live on, 0..1, same resolution as `people`.
+    pub habitability: &'a CubeField<f32>,
+    pub towns: &'a [Town],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RealmParams {
+    /// Use the world seed.
+    pub seed: u64,
+    /// Number of cultures. `None` = by habitable land area.
+    pub cultures: Option<u32>,
+    /// Lesser states per capital in the town list. 0 = only the capitals found states.
+    pub lesser_states: f64,
+    /// How far states can hold land, 1 = default. Less leaves more unclaimed frontier.
+    pub reach: f64,
+    /// `false` = nothing but the claims and paint in `Edits` belongs to anybody.
+    pub generated: bool,
+}
+
+impl Default for RealmParams {
+    fn default() -> Self {
+        Self { seed: 1, cultures: None, lesser_states: 1.0, reach: 1.0, generated: true }
+    }
+}
+
+/// Names a culture for good: the grid cell of its hearth.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CultureId(pub u32);
+
+/// Names a state for good: the grid cell of its seat (the seat's `Town::id`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct StateId(pub u32);
+
+/// What a culture lives by. Decides which ground it spreads over easily.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum WayOfLife {
+    Farmers,
+    RiverPeople,
+    Seafarers,
+    Highlanders,
+    Nomads,
+    Woodlanders,
+}
+
+/// How closely a culture is related to its parent (the steps of `rg_names::Distance`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Kinship {
+    Dialect,
+    Sister,
+    Cousin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Parent {
+    /// Index into `Realms::cultures`, always lower than the child's own.
+    pub culture: u16,
+    pub kinship: Kinship,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Culture {
+    pub id: CultureId,
+    /// Where it began (unit direction).
+    pub hearth: DVec3,
+    pub way: WayOfLife,
+    /// Spreading power: 1 = ordinary.
+    pub expansion: f64,
+    /// The culture it descends from. `None` = the first of its family.
+    pub parent: Option<Parent>,
+    /// Index of the first culture of its family (its own index if it is the first).
+    pub family: u16,
+    pub land_km2: f64,
+    pub people: f64,
+}
+
+/// A part of a state that land doesn't join to its seat.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Detached {
+    /// A cell in it (sample index) and that cell's centre.
+    pub cell: u32,
+    pub dir: DVec3,
+    pub land_km2: f64,
+    /// Painted or claimed by hand, rather than generated across the water.
+    pub by_hand: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct State {
+    pub id: StateId,
+    pub seat: DVec3,
+    /// Index into `Realms::cultures` of the culture at its seat (`NOBODY` if none).
+    pub culture: u16,
+    /// One of the capitals of the town list; otherwise a lesser state.
+    pub great: bool,
+    /// Spreading power: 1 = ordinary.
+    pub strength: f64,
+    pub land_km2: f64,
+    pub people: f64,
+    /// The state it is a vassal of (index into `Realms::states`).
+    pub overlord: Option<u16>,
+    pub detached: Vec<Detached>,
+}
+
+/// The result, on the realm grid.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Realms {
+    /// Index into `cultures`, or [`NOBODY`]. Covers a strip of coastal water too, so clip it
+    /// with the real coastline when drawing.
+    pub culture: CubeField<u16>,
+    /// Index into `states`, or [`NOBODY`]. Covers coastal water too.
+    pub state: CubeField<u16>,
+    /// Parents before their children.
+    pub cultures: Vec<Culture>,
+    pub states: Vec<State>,
+    pub culture_borders: Borders,
+    pub state_borders: Borders,
+}

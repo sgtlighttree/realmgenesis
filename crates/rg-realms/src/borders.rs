@@ -1,0 +1,206 @@
+//! Borders as lines. The realm grid is cut into triangles with a cell at each corner. Where
+//! the corners have different owners a border passes from triangle to triangle, so its points
+//! are triangle centres. At most three owners meet in a triangle: every junction joins exactly
+//! three lines, and lines never cross. The territories on both sides use the *same* line.
+
+use crate::ground::Ground;
+use crate::NOBODY;
+use glam::DVec3;
+use rg_geo::{CubeFace, CubeField};
+use rg_tectonics::grid::Grid;
+use std::collections::BTreeMap;
+
+/// Territories reach this many cells into the water, so the real coastline can cut them.
+const COASTAL_CELLS: usize = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum BorderKind {
+    /// Between two owners, on land.
+    Land,
+    /// Where an owner's land ends and nobody's begins.
+    Frontier,
+    /// In the water: between two coastal strips, or the outer edge of one.
+    Water,
+}
+
+/// One stretch of border between two owners.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Border {
+    /// Unit vectors, about one per half cell. A closed line repeats its first point.
+    pub line: Vec<DVec3>,
+    /// Owner on the left when walking along `line`, seen from above ([`NOBODY`] = nobody).
+    pub left: u16,
+    pub right: u16,
+    pub kind: BorderKind,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Borders {
+    pub lines: Vec<Border>,
+}
+
+impl Borders {
+    /// The outlines of one owner's territory, as closed rings with the territory on the left
+    /// (so holes run the other way round). The first point is not repeated. They run through
+    /// coastal water: cut them with the coastline.
+    pub fn rings(&self, owner: u16) -> Vec<Vec<DVec3>> {
+        let bits = |p: DVec3| p.to_array().map(f64::to_bits);
+        // Each piece with the owner on its left, by its starting point. An owner touches a
+        // junction once, so there is only one way on from each point.
+        let mut from: BTreeMap<[u64; 3], Vec<DVec3>> = BTreeMap::new();
+        for b in &self.lines {
+            if b.left == owner {
+                from.insert(bits(b.line[0]), b.line.clone());
+            } else if b.right == owner {
+                from.insert(bits(b.line[b.line.len() - 1]), b.line.iter().rev().copied().collect());
+            }
+        }
+        let mut rings = Vec::new();
+        while let Some((_, mut ring)) = from.pop_first() {
+            while let Some(more) = from.remove(&bits(ring[ring.len() - 1])) {
+                ring.extend(&more[1..]);
+            }
+            ring.pop();
+            rings.push(ring);
+        }
+        rings
+    }
+}
+
+/// The owner of every land cell, carried out over the nearest cells of water.
+pub fn with_coastal_water(grid: &Grid, land: &[bool], owner: &[u16]) -> Vec<u16> {
+    let mut out: Vec<u16> = (0..grid.n).map(|a| if land[a] { owner[a] } else { NOBODY }).collect();
+    let mut done = land.to_vec();
+    for _ in 0..COASTAL_CELLS {
+        let (before, was_done) = (out.clone(), done.clone());
+        for a in 0..grid.n {
+            if done[a] {
+                continue;
+            }
+            // From the closest neighbour, so that the strip runs straight out from the coast.
+            let near = grid.neighbors(a).iter().map(|&b| b as usize).filter(|&b| was_done[b] && before[b] != NOBODY);
+            if let Some(b) = near.min_by(|&p, &q| grid.dir[p].distance(grid.dir[a]).total_cmp(&grid.dir[q].distance(grid.dir[a])).then(p.cmp(&q))) {
+                (out[a], done[a]) = (before[b], true);
+            }
+        }
+    }
+    out
+}
+
+/// A border's step from one triangle to the next, through the grid edge between two cells.
+#[derive(Clone, Copy)]
+struct Crossing {
+    cells: [usize; 2],
+    /// Indices into the list of triangles that borders pass through.
+    triangles: [usize; 2],
+}
+
+/// Find all borders of `owner` (one value per grid node, water included).
+pub fn trace(grid: &Grid, land: &[bool], owner: &[u16], ground: &Ground) -> Borders {
+    let (centres, crossings) = crossings(grid, owner);
+    // The crossings at each triangle: two where a border passes, three at a junction.
+    let mut at: Vec<Vec<usize>> = vec![Vec::new(); centres.len()];
+    for (k, c) in crossings.iter().enumerate() {
+        at[c.triangles[0]].push(k);
+        at[c.triangles[1]].push(k);
+    }
+    let points = smooth(grid, &centres, &crossings, &at, ground);
+
+    let kind = |c: &Crossing| {
+        let [a, b] = c.cells;
+        match (land[a] && land[b], owner[a] == NOBODY || owner[b] == NOBODY) {
+            (false, _) => BorderKind::Water,
+            (true, true) => BorderKind::Frontier,
+            (true, false) => BorderKind::Land,
+        }
+    };
+    // Lines begin where three meet or the kind changes; what is left after those are loops.
+    let begins = |t: usize| at[t].len() != 2 || kind(&crossings[at[t][0]]) != kind(&crossings[at[t][1]]);
+    let mut used = vec![false; crossings.len()];
+    let mut lines = Vec::new();
+    let mut follow = |start: usize, first: usize, used: &mut [bool]| {
+        let (mut t, mut k) = (start, first);
+        let mut line = vec![points[t]];
+        loop {
+            used[k] = true;
+            let [p, q] = crossings[k].triangles;
+            t = if p == t { q } else { p };
+            line.push(points[t]);
+            if t == start || begins(t) {
+                break;
+            }
+            k = if at[t][0] == k { at[t][1] } else { at[t][0] };
+        }
+        // Which side is which, from the unsmoothed first step.
+        let c = &crossings[first];
+        let [a, b] = c.cells;
+        let to = if c.triangles[0] == start { c.triangles[1] } else { c.triangles[0] };
+        let left = centres[start].cross(centres[to] - centres[start]);
+        let a_left = (grid.dir[a] - grid.dir[b]).dot(left) > 0.0;
+        let (left, right) = if a_left { (owner[a], owner[b]) } else { (owner[b], owner[a]) };
+        lines.push(Border { line, left, right, kind: kind(c) });
+    };
+    for t in (0..at.len()).filter(|&t| begins(t)) {
+        for &k in &at[t] {
+            if !used[k] {
+                follow(t, k, &mut used);
+            }
+        }
+    }
+    for k in 0..crossings.len() {
+        if !used[k] {
+            follow(crossings[k].triangles[0], k, &mut used);
+        }
+    }
+    Borders { lines }
+}
+
+/// The centres of all triangles that a border passes through, and the steps between them.
+fn crossings(grid: &Grid, owner: &[u16]) -> (Vec<DVec3>, Vec<Crossing>) {
+    let index = CubeField::<u8> { res: grid.res, data: Vec::new() };
+    let mut centres = Vec::new();
+    // (cell, cell, triangle), for every triangle side with a different owner at each end.
+    let mut sides: Vec<(usize, usize, usize)> = Vec::new();
+    for face in CubeFace::ALL {
+        for j in 0..grid.res {
+            for i in 0..grid.res {
+                let node = |i: u32, j: u32| grid.sample_node[index.index(face, i, j)] as usize;
+                let (p, q, r, s) = (node(i, j), node(i + 1, j), node(i + 1, j + 1), node(i, j + 1));
+                for [a, b, c] in [[p, q, r], [p, r, s]] {
+                    if owner[a] == owner[b] && owner[b] == owner[c] {
+                        continue;
+                    }
+                    for (x, y) in [(a, b), (b, c), (c, a)] {
+                        if owner[x] != owner[y] {
+                            sides.push((x.min(y), x.max(y), centres.len()));
+                        }
+                    }
+                    centres.push((grid.dir[a] + grid.dir[b] + grid.dir[c]).normalize());
+                }
+            }
+        }
+    }
+    // Every side belongs to two triangles, which end up next to each other.
+    sides.sort_unstable();
+    let crossings = sides.chunks_exact(2).map(|s| Crossing { cells: [s[0].0, s[0].1], triangles: [s[0].2, s[1].2] }).collect();
+    (centres, crossings)
+}
+
+/// Take the zigzag out of the lines, without moving any point far enough to cross another line.
+fn smooth(grid: &Grid, centres: &[DVec3], crossings: &[Crossing], at: &[Vec<usize>], _ground: &Ground) -> Vec<DVec3> {
+    let farthest = 0.5 * grid.spacing_rad();
+    let mut points = centres.to_vec();
+    for _ in 0..12 {
+        let before = points.clone();
+        for (t, here) in at.iter().enumerate() {
+            let next = here.iter().map(|&k| {
+                let [p, q] = crossings[k].triangles;
+                before[if p == t { q } else { p }]
+            });
+            let mean = next.sum::<DVec3>() / here.len() as f64;
+            let moved = 0.5 * (before[t] + mean) - centres[t];
+            points[t] = (centres[t] + moved.clamp_length_max(farthest)).normalize();
+        }
+    }
+    points
+}

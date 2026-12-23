@@ -2772,12 +2772,23 @@ dependencies = [
  "rg-geo",
  "rg-names",
  "rg-noise",
+ "rg-realms",
  "rg-settle",
  "rg-tectonics",
  "rg-terrain",
  "rg-world",
  "serde_json",
  "web-time",
+]
+
+[[package]]
+name = "rg-realms"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "rg-climate",
+ "rg-geo",
+ "rg-tectonics",
 ]
 
 [[package]]
