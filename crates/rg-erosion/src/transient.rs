@@ -112,8 +112,9 @@ pub struct AgeParams {
 impl Default for AgeParams {
     fn default() -> Self {
         Self {
-            // Fitted to Earth's land on seeds 1-3: mean height 677 m (Earth 656), median 382 (382).
-            k: 2.5e-6,
+            // Fitted to Earth's land with `background_mm_yr` on seeds 1-6: mean height 682 m
+            // (Earth 656), median 380 (382).
+            k: 3.2e-6,
             m: 0.45,
             edges_myr: vec![0.0, 5.0, 10.0, 15.0, 20.0, 30.0, 40.0, 50.0, 60.0, 80.0, 100.0, 130.0, 170.0, 220.0, 280.0, 340.0, 400.0],
             rebound: 2800.0 / 3300.0,
@@ -122,7 +123,7 @@ impl Default for AgeParams {
             craton_k: 0.3,
             crust_limit_m: 7000.0,
             spread_km: 200.0,
-            background_mm_yr: 0.0,
+            background_mm_yr: 0.0015,
             old_belt_m: 3500.0,
             cell_mean: true,
             stream_head_km2: 1.0,
@@ -457,6 +458,10 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
     // How late the sea's rivers reached a cell of a province, 0 (at once) to 1 (only today).
     let mut newly_cut = vec![0.0; n];
     let land_area: f64 = (0..n).filter(|&i| !ocean[i]).map(|i| area[i]).sum::<f64>().max(1.0);
+    // Sinking ground too dry to overflow keeps an inland sea or salt flat (Caspian, Chad): its
+    // water level, else NaN. Decided once, when the rivers have roughly settled.
+    let mut inland_sea = vec![f64::NAN; n];
+    let mut sag = vec![0.0; n];
     for round in 0..p.iterations {
         if !on_round(round + 1, p.iterations) {
             return None;
@@ -478,11 +483,12 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         // A province too wet to stay closed drains to the sea, which can add water to the next.
         let patch = loop {
             let patch = patches(grid, &mut closed);
-            let base: Vec<bool> = (0..n).map(|i| ocean[i] || closed[i]).collect();
-            let base_h: Vec<f64> = (0..n).map(|i| if closed[i] { h[i] } else { 0.0 }).collect();
+            let ends = |i: usize| closed[i] || inland_sea[i].is_finite();
+            let base: Vec<bool> = (0..n).map(|i| ocean[i] || ends(i)).collect();
+            let base_h: Vec<f64> = (0..n).map(|i| if ends(i) { h[i] } else { 0.0 }).collect();
             priority_flood_fill_to(grid, &mut h, &base, Some(&base_h));
             net.route(grid, &h, ocean);
-            for i in (0..n).filter(|&i| closed[i]) {
+            for i in (0..n).filter(|&i| ends(i)) {
                 net.receiver[i] = i as u32;
             }
             net.build_stack();
@@ -517,7 +523,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         for &i in &net.stack {
             let i = i as usize;
             let rcv = net.receiver[i] as usize;
-            if ocean[i] || closed[i] {
+            if ocean[i] || closed[i] || inland_sea[i].is_finite() {
                 river_yr[i] = 0.0;
                 continue;
             }
@@ -527,7 +533,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             link[i] = reached_yr[i] - reached_yr[rcv];
         }
         let last = round + 1 == p.iterations;
-        let base: Vec<bool> = (0..n).map(|i| ocean[i] || closed[i]).collect();
+        let base: Vec<bool> = (0..n).map(|i| ocean[i] || closed[i] || inland_sea[i].is_finite()).collect();
         // A closed province's ground at each epoch edge: no rock leaves, so it is what was raised
         // there, levelled within the province by its own sediment.
         let mut floors: Vec<Vec<f64>> = vec![Vec::new(); n];
@@ -544,6 +550,9 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             for (k, &i) in lv.nodes.iter().enumerate() {
                 floors[i as usize] = levels.iter().map(|l| l[k]).collect();
             }
+        }
+        for i in (0..n).filter(|&i| !closed[i] && inland_sea[i].is_finite()) {
+            floors[i] = vec![inland_sea[i]; epochs + 1];
         }
         let walk = Walk { receiver: &net.receiver, base: &base, floors: &floors, link_yr: &link, inside_yr: &inside, edges_yr: &hist.edges_yr, uplift: &total, start_m: &hist.start_m };
         let (mut z, mut mean, mut past) = walk.heights(history_wanted && !last);
@@ -572,6 +581,10 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
                 continue;
             }
             let rcv = net.receiver[i] as usize;
+            if !closed[i] && inland_sea[i].is_finite() {
+                (h[i], mean_h[i], response[i], plain[i]) = (inland_sea[i], inland_sea[i], 0.0, true);
+                continue;
+            }
             if closed[i] {
                 change += (z[i] - h[i]).abs() * area[i];
                 (h[i], mean_h[i], response[i], plain[i]) = (z[i].max(1.0), z[i].max(1.0), 0.0, false);
@@ -579,6 +592,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             }
             let floor = if ocean[rcv] { 0.0 } else { h[rcv] } + plain_fall(p.plain_slope, net.area[i]) * length[i];
             plain[i] = z[i] <= floor;
+            sag[i] = (floor - z[i]).max(0.0);
             let new = z[i].max(floor);
             change += (new - h[i]).abs() * area[i];
             h[i] = new;
@@ -590,6 +604,17 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             h[i] = mean_h[i];
         }
         change_m.push(change / land_area);
+        if let (Some(runoff), Some(net_evap)) = (runoff, net_evap)
+            && round + 1 == p.iterations / 2
+        {
+            // The ground as it would stand without river sediment.
+            let bare: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else if closed[i] { h[i] } else { h[i] - sag[i] }).collect();
+            let lakes = crate::lakes::compute(grid, &bare, ocean, runoff, net_evap, &area);
+            for i in (0..n).filter(|&i| lakes.closed_lake[i] && !closed[i]) {
+                // Land below the sea stays out of the model: a height above 0 is what makes it land.
+                inland_sea[i] = lakes.level[i].max(5.0);
+            }
+        }
         let Some(past) = past else { continue };
         // Per epoch, for each land node: the new rebound, then the new total uplift.
         let updates = run_blocks(epochs, &|e| {
