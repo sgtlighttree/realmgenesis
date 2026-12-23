@@ -7,7 +7,7 @@
 //! 1 Myr, the cheap fix from the foundations audit) and **ages**.
 //!
 //! Env: `PNG=1` writes pictures for every setting, in that order; `OLD_M`, `BACKGROUND` (mm/yr),
-//! `ROUNDS`, `FLEX_KM`, `LIMIT_M` (0 = no spreading), `CRATON_K`, `FLAT=1` (flat collision blocks), `MIN_RUNOFF` (driest relative runoff),
+//! `ROUNDS`, `FLEX_KM`, `LIMIT_M` (0 = no spreading), `CRATON_K`, `MIN_RUNOFF` (driest relative runoff),
 //!  `BEDS=1` (river beds, not cell means) override `AgeParams`; `EARTH=<earth.f32>` (see `probe_ablation.rs`)
 //! also scores and draws Earth. Generated worlds are cached in `<out_dir>/<Myr>myr-<seed>.rgw`.
 #[path = "common/land_scores.rs"]
@@ -297,7 +297,6 @@ fn main() {
         old_belt_m: env("OLD_M").unwrap_or(AgeParams::default().old_belt_m),
         background_mm_yr: env("BACKGROUND").unwrap_or(0.0),
         iterations: env("ROUNDS").map_or(AgeParams::default().iterations, |v| v as u32),
-        flat_collisions: env("FLAT").is_some(),
         craton_k: env("CRATON_K").unwrap_or(AgeParams::default().craton_k),
         crust_limit_m: env("LIMIT_M").unwrap_or(AgeParams::default().crust_limit_m),
         cell_mean: env("BEDS").is_none(),

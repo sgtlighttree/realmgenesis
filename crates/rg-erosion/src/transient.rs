@@ -59,9 +59,6 @@ pub struct AgeParams {
     pub rebound: f64,
     /// Smoothing (Gaussian σ) of the rebound: the width over which the crust bends, km.
     pub flexure_km: f64,
-    /// Experiment: collisions raise a flat block (full height to 350 km from the border, gone
-    /// at 650 km) instead of `relief.rs`'s cone with a range on top.
-    pub flat_collisions: bool,
     /// Erodibility of quiet continental interiors relative to mountain belts (1 = the same
     /// rock everywhere): old shields are crystalline and stiff, belts are broken up.
     pub craton_k: f64,
@@ -119,7 +116,6 @@ impl Default for AgeParams {
             edges_myr: vec![0.0, 5.0, 10.0, 15.0, 20.0, 30.0, 40.0, 50.0, 60.0, 80.0, 100.0, 130.0, 170.0, 220.0, 280.0, 340.0, 400.0],
             rebound: 2800.0 / 3300.0,
             flexure_km: 100.0,
-            flat_collisions: false,
             craton_k: 0.3,
             crust_limit_m: 7000.0,
             spread_km: 200.0,
@@ -235,6 +231,8 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
     // New: ages, from slow noise keyed to position, so an age never jumps inside a belt.
     let s_age = salt(tp.seed, 71);
     let age_noise = |k: u32| grid.coarse(64, move |d| smoothstep(0.25, 0.75, fbm01(d, s_age.wrapping_add(k), 2.0, 2)) as f32);
+    let ev = |k: &str, d: f64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let reach_n = age_noise(3);
     let (age_y, age_o, age_t) = (age_noise(0), age_noise(1), age_noise(2));
 
     /// One node's shapes: totals in m, times in Myr ago.
@@ -272,18 +270,19 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
         let e = inland(a);
         let reg = grid.lookup(&regional, a) as f64;
         let bw = 0.8 + 0.4 * grid.lookup(&band_warp, a) as f64;
+        // How far the belt reaches from its border, 0 to 1 (Tibet far, the Alps not).
+        let reach = grid.lookup(&reach_n, a) as f64;
         let mut positive = 0.0;
         let mut src = u32::MAX;
         if near_cc.src[a] != u32::MAX {
             let dist = near_cc.dist_rad[a] as f64 * r * bw;
             let s = s_cc[a] * mscale;
             let w = 0.35 + 0.65 * smoothstep(-100_000.0, 100_000.0, e);
-            let high = if p.flat_collisions {
-                4500.0 * s * (1.0 - smoothstep(350_000.0, 650_000.0, dist))
-            } else {
-                2000.0 * s * (1.0 - smoothstep(120_000.0, 750_000.0, dist)) + 2500.0 * s * bell(dist, 140_000.0)
-            };
-            o.young += (high - 300.0 * s * bell(dist - 650_000.0, 160_000.0)) * w;
+            // A block of thickened crust that ends at a front, with the main range on it. The
+            // plate bends down under the load, so a trough lies in front (the Ganges plain).
+            let front = 230_000.0 + 330_000.0 * reach;
+            let high = ev("CB", 2700.0) * s * (1.0 - smoothstep(front - 60_000.0, front + 60_000.0, dist)) + ev("CR", 1800.0) * s * bell(dist, 120_000.0);
+            o.young += (high - ev("FD", 500.0) * s * bell(dist - front - 150_000.0, 70_000.0)) * w;
             positive += high * w;
             src = near_cc.src[a];
         }
@@ -292,8 +291,9 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
             let dist = near_sub.dist_rad[a] as f64 * r * bw;
             let s = s_sub[a] * mscale.max(0.3);
             let w = 0.4 + 0.6 * smoothstep(-80_000.0, 80_000.0, e);
-            let high = 2900.0 * s * bell(dist - 170_000.0, 100_000.0) + 1100.0 * s * (1.0 - smoothstep(120_000.0, 650_000.0, dist));
-            o.young += high * w;
+            let front = 260_000.0 + 260_000.0 * reach;
+            let high = ev("SR", 2300.0) * s * bell(dist - 170_000.0, 90_000.0) + ev("SB", 1700.0) * s * (1.0 - smoothstep(front - 50_000.0, front + 50_000.0, dist));
+            o.young += (high - 0.7 * ev("FD", 500.0) * s * bell(dist - front - 130_000.0, 60_000.0)) * w;
             positive += high * w;
             src = near_sub.src[a];
         }
