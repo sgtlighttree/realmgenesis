@@ -234,7 +234,6 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
     // New: ages, from slow noise keyed to position, so an age never jumps inside a belt.
     let s_age = salt(tp.seed, 71);
     let age_noise = |k: u32| grid.coarse(64, move |d| smoothstep(0.25, 0.75, fbm01(d, s_age.wrapping_add(k), 2.0, 2)) as f32);
-    let ev = |k: &str, d: f64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
     let reach_n = age_noise(3);
     let (age_y, age_o, age_t) = (age_noise(0), age_noise(1), age_noise(2));
 
@@ -286,8 +285,8 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
             // A block of thickened crust that ends at a front, with the main range on it. The
             // plate bends down under the load, so a trough lies in front (the Ganges plain).
             let front = 230_000.0 + 330_000.0 * reach;
-            let high = ev("CB", 2700.0) * s * (1.0 - smoothstep(front - 60_000.0, front + 60_000.0, dist)) + ev("CR", 1800.0) * s * bell(dist, 120_000.0);
-            o.young += (high - ev("FD", 500.0) * s * bell(dist - front - 150_000.0, 70_000.0)) * w;
+            let high = 2700.0 * s * (1.0 - smoothstep(front - 60_000.0, front + 60_000.0, dist)) + 1800.0 * s * bell(dist, 120_000.0);
+            o.young += (high - 500.0 * s * bell(dist - front - 150_000.0, 70_000.0)) * w;
             positive += high * w;
             src = near_cc.src[a];
             from_border = near_cc.dist_rad[a] as f64 * r;
@@ -298,8 +297,8 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
             let s = s_sub[a] * mscale.max(0.3);
             let w = 0.4 + 0.6 * smoothstep(-80_000.0, 80_000.0, e);
             let front = 260_000.0 + 260_000.0 * reach;
-            let high = ev("SR", 2300.0) * s * bell(dist - 170_000.0, 90_000.0) + ev("SB", 1700.0) * s * (1.0 - smoothstep(front - 50_000.0, front + 50_000.0, dist));
-            o.young += (high - 0.7 * ev("FD", 500.0) * s * bell(dist - front - 130_000.0, 60_000.0)) * w;
+            let high = 2300.0 * s * bell(dist - 170_000.0, 90_000.0) + 1700.0 * s * (1.0 - smoothstep(front - 50_000.0, front + 50_000.0, dist));
+            o.young += (high - 350.0 * s * bell(dist - front - 130_000.0, 60_000.0)) * w;
             positive += high * w;
             src = near_sub.src[a];
             from_border = near_sub.dist_rad[a] as f64 * r;
