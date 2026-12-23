@@ -395,3 +395,11 @@ Picture: `docs/design/img/ages/inland-seas-before-after.jpg` (world 1 before and
 - **The app was run here** (Xvfb + lavapipe, Normal, seeds 1 and 50): the "inland seas %" slider shows and reads 15. Not tried: dragging it, the "flat areas are lakes" checkbox, Ultra.
 - **Grid-line bug fixed** (`planet.wgsl`, from s07): everything on the flat map past 180 degrees was painted white, and the 180 degree line on the globe was fat and jagged. Screenshots after the fix: `docs/design/img/ages/app-worlds-50-and-1.png`.
 - Full suite on this code (20:00-20:08): clippy clean, 249 passed, 0 failed; gates 0.911 / 0.030 / 0.695.
+
+## Narrow ranges on imported maps (2026-12-23)
+
+- The "18-26% too low" from the Philippines test compared our cells with a sliding 10 km window, which always finds the best spot. Against a perfect grid of the same cell size (mean of 9 placements, `ph_perfect.py` in the scratchpad), the real error was 3-17%, median -11%.
+- **Cause:** each cell read the map through a mipmap blend, a blur about twice the cell's width. `Pyramid::cell_mean` now averages over the cell itself. **Median now +0.3%** (-5 to +14% over twelve ranges; the spread is about that of the grid's placement). With freedom 0.6: -5.7%.
+- Range means and crest lines as before or slightly better. Lakes identical. Basins, km2: Cagayan 28,000, Mindanao 21,800, Agusan 12,500, Pampanga 9,600, Agno 5,100, Abra 3,500, Panay 1,800 (known 27,300 / 23,200 / 11,900 / 10,400 / 5,950 / 5,100 / 1,850). Worse: Tagum-Libuganon 5,700 (3,100), Ilog-Hilabangan 800 (1,950). Bicol still missing.
+- Affects every imported heightmap at every preset where a cell holds more than 1.5 pixels.
+- Full suite (20:13-20:20): clippy clean, 249 passed, 0 failed; after it one test was added (`a_cell_keeps_a_narrow_ridge`, passes) and nothing else changed.

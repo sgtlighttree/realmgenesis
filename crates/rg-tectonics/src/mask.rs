@@ -472,7 +472,7 @@ impl RasterMask {
         let (e, pyr) = (self.elevation?, self.heights.as_ref()?);
         let (px, py) = self.pixel(d, radius_m)?;
         let px_m = self.pixel_m(radius_m);
-        let raw = pyr.sample(px, py, spacing_m / px_m.max(1e-9), matches!(self.place, Placement::WorldEquirect));
+        let raw = pyr.cell_mean(px, py, spacing_m / px_m.max(1e-9), matches!(self.place, Placement::WorldEquirect));
         let g = if self.adjust.invert { 1.0 - raw } else { raw };
         e.height_m(g, self.adjust.threshold)
     }
@@ -632,6 +632,18 @@ impl Pyramid {
         let top = at(x0, y0) * (1.0 - fx) + at(x0 + 1, y0) * fx;
         let bot = at(x0, y0 + 1) * (1.0 - fx) + at(x0 + 1, y0 + 1) * fx;
         top * (1.0 - fy) + bot * fy
+    }
+
+    /// Mean over a square cell `cell_px` level-0 pixels wide around `(px, py)`. [`Self::sample`]
+    /// blurs over about twice that width, which cut narrow mountain ranges down by a tenth.
+    pub fn cell_mean(&self, px: f64, py: f64, cell_px: f64, wrap: bool) -> f32 {
+        if cell_px <= 1.5 {
+            return self.sample(px, py, cell_px, wrap);
+        }
+        let part = cell_px / 4.0;
+        let at = |k: usize| (k as f64 - 1.5) * part;
+        let sum: f64 = (0..16).map(|k| self.sample(px + at(k % 4), py + at(k / 4), part, wrap) as f64).sum();
+        (sum / 16.0) as f32
     }
 
     /// Trilinear value at fractional level-0 pixel `(px, py)` for a sample `footprint_px`
@@ -972,6 +984,17 @@ mod tests {
         let at = |lat: f64, lon: f64| cover[g.nearest_node(dir_of(lat, lon))];
         assert!(at(0.0, 0.0) > 0.5, "the earlier land survives under the heightmap's sea");
         assert!(at(0.0, 7.0) > 0.5, "the heightmap's own land");
+    }
+
+    /// A ridge as wide as a cell keeps nearly its full height (the old blur left under 0.85).
+    #[test]
+    fn a_cell_keeps_a_narrow_ridge() {
+        let (w, h) = (90usize, 90usize);
+        let ridge: Vec<f32> = (0..w * h).map(|i| (40..49).contains(&(i % w)) as u8 as f32).collect();
+        let p = Pyramid::build(&ridge, w as u32, h as u32);
+        let (now, before) = (p.cell_mean(44.0, 45.0, 9.0, false), p.sample(44.0, 45.0, 9.0, false));
+        assert!(now > 0.9 && before < 0.85, "cell mean {now}, blur {before}");
+        assert!(p.cell_mean(60.0, 45.0, 9.0, false) < 0.01, "nothing beside it");
     }
 
     /// The pyramid: level sizes halve (rounding up), each level's mean matches level 0 on an
