@@ -306,3 +306,5 @@ All mouths found lie within 16 km of the real ones. Abulug and Cagayan de Oro ca
 Still weak here: which island is high depends on the seed; very wet islands stay low (Mindanao on seeds 1 and 2).
 
 **CI:** macOS jobs shown as cancelled never started: GitHub had no free Mac runner for 15 minutes. All other jobs passed.
+
+Final pictures and figures come from `b3f17c9` (coast-only panels: seed 2; "brush" = active strokes 150 km wide along the real trenches). In them the "real" panel's rivers were traced by a simple script, which sends the Agusan out east by mistake; the generator's course north to Butuan Bay is the true one. The full suite (243) passed on this code; two tests were added after it and pass (island brush, valley floor).
