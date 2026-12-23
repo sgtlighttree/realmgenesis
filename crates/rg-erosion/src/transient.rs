@@ -122,8 +122,8 @@ impl Default for AgeParams {
     fn default() -> Self {
         Self {
             // Fitted to Earth's land with `craton_k`, `quiet_m_less` and `background_mm_yr` on world 28
-            // and seeds 1-6 (mean height 671 m, median 373; Earth 654 and 381). Seeds 29-34, never
-            // used for fitting: 705 and 383.
+            // and seeds 1-6 (mean height 650 m, median 365; Earth 654 and 381). Seeds 29-34, never
+            // used for fitting: 678 and 379.
             k: 4.4e-6,
             m: 0.45,
             quiet_myr: 0.0,
@@ -261,6 +261,9 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
     // high, and a third of it became closed plateaus with ragged edges.
     let sea_level = if snap.land_cover.is_some() { 1300.0 } else { snap.sea_level_offset_m as f64 };
 
+    // Drawn land has more quiet interior, and the full rate raised its median to 520 m (Earth 381).
+    let background_mm_yr = p.background_mm_yr * if snap.land_cover.is_some() { 1.0 / 3.0 } else { 1.0 };
+
     /// One node's shapes: totals in m, times in Myr ago.
     #[derive(Clone, Copy, Default)]
     struct Shape {
@@ -376,7 +379,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
                     + rate(s.rift, 25.0, 0.0)
                     + rate(s.swell, 40.0, 0.0)
                     + rate(s.island, 20.0, 0.0)
-                    + p.background_mm_yr * 1.0e-3) as f32
+                    + background_mm_yr * 1.0e-3) as f32
             })
         })
         .collect();
