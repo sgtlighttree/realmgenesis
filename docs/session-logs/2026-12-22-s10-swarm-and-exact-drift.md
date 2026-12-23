@@ -164,3 +164,30 @@ Lakes can stand above their own spill point. Default worlds at Normal: 35 of 205
 **Still off:** too many plains (all six worlds), too little land over 4 km, few high plateaus on the unseen worlds. Heights still move ~10 m a round at the end (up to 20 m on seed 4): rivers settling.
 
 **Next:** plan for putting it into the pipeline (climate order, lakes, `refine.rs`, imports), reviewed fresh before any code.
+
+## Land with ages is the app's default (Matt's goal: "highly realistic, detailed, but flexible")
+
+Plan and its "Done means" table: `docs/design/ages-pipeline.md`. Pictures: `docs/design/img/ages/`. World file schema 6; older files load with today's settings.
+
+- **In the pipeline** (`solver.rs`, `LandModel::Ages`): `history` -> `solve_history` -> lakes and rivers. `LandModel::Steady` is the old solver; it still runs for blank-ocean imports, node jitter and all-land or all-sea worlds. No rescaling: heights are the physics' own.
+- **Mountains end at a front** with a trough before it, instead of fading out.
+- **River plains by river size** (one slope for all had left 13-24% of land dead flat). **Inland seas** where dry ground sinks. Peaks capped at 5-6.5 km.
+- **Finer presets solve the land again** (`refine_aged.rs`): same history, own rivers, own exact heights, plus bands of hard and soft rock along belts. Averages over ~3 Normal cells are kept, so every preset is the same world. It replaced "blurred map + 3 Myr of carving" (mountain relief at 11 km was 31% below Earth's).
+- **K refitted to 3.7e-6** on worlds 1-6.
+
+| Normal preset | Earth | Accept | 1-6 (fitted) | 13-18 (never used) | 1-6, drawn coasts |
+|---|---|---|---|---|---|
+| Mean / median height, m | 654 / 381 | +-15% / +-25% | 665 / 341 | 706 / 374 | 618 / 316 |
+| >2 km / >4 km, % | 5.5 / 1.9 | 4-9 / 0.7-3 | 7.1 / 1.5 | 8.4 / 1.8 | 6.0 / 0.9 |
+| Plains / high plateaus, % | 16.6 / 1.2 | 12-24 / 0.6-2 | 19.3 / 0.85 | 16.4 / 1.25 | 21.1 / **0.3** |
+| Lakes, % | ~2.5 | 1-4 | 1.1 | 1.05 | 3.4 |
+
+Fine relief at Ultra (rms height step over 11 km, worlds 1/5, before K 3.7e-6): mountains 340/321 m (Earth 332), uplands 177/181 (153), lowlands 42/43 (30: ours are ~40% rougher).
+
+**Sliders:** "maturity", "belt width", "uplift blend" and "plateau dryness" had silently stopped working. Now: mountain age, erosion, belt width, plateaus; each measured on two worlds and moves the land the way it says.
+
+**Imports keep their land; the rest of the planet is new.** Two stages: the steady solver decides the imported land as before, then the new solver holds it fixed and builds around it (`transient::Given`). Test `land_with_ages_grows_around_an_import`: the import is identical at Normal and at a finer preset, the rest changes by 217 m (median). At finer presets even "exact" land still gets the old fine carving, as before.
+
+**Found with that picture: every world with drawn coasts had ragged mesas.** The old land surface subtracts the world's sea-level shift (~1300 m), and drawn coasts have none, so it started at 1350 m instead of 145 m and a third of it closed off as plateau. Test: `drawn_coasts_start_from_the_same_low_land`.
+
+**Trench gate:** active coast with a trench 0.852 (gate 0.90), unchanged since s06.

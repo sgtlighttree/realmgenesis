@@ -1,6 +1,6 @@
 # Land with ages in the pipeline
 
-2026-12-23. Status: **plan, under review**. Code it builds on: `rg-erosion/src/transient.rs` (`history`, `solve_history`), driven so far only by the example `proto_ages`.
+2026-12-23. Status: **built** (steps 1-5; results: end of the s10 log). Kept from the review: imports go through the steady solver first and are then held fixed, instead of step 2's own inversion. Original plan below. Code it builds on: `rg-erosion/src/transient.rs` (`history`, `solve_history`), driven so far only by the example `proto_ages`.
 
 **Goal (Matt):** a highly realistic, detailed, but flexible terrain algorithm, as what the app generates by default. Old saved worlds may break.
 

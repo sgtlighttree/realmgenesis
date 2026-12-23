@@ -11,14 +11,13 @@ R1 un-grid/coherence (done differently) → R2 raster renderer (done) → **R3 c
 Log: `docs/session-logs/2026-12-22-s10-swarm-and-exact-drift.md`. **Work continues on `claude/determined-bell-57z80n`.**
 
 - **Terrain foundations (Matt's question): a major revision, not a rewrite.** Three reviews agree: keep plates, solver, lakes, import and ocean floor; overhaul what drives the land. Uplift with real geology *and* land that keeps its structure close ~65% of the visible gap to Earth together, ~20% each alone. Reports: `docs/research/2026-12-22-foundations-{survey,audit}.md`, `docs/design/clean-sheet-terrain.md` (§13 is the migration path).
-- **Matt said go (2026-12-23) to land with ages, and backwards compatibility may be broken freely.** The prototype (`rg-erosion/src/transient.rs`, example `proto_ages`, run it with `RAISED=1`) now has broad and high plateaus near Earth's share and fewer blank plains. Next: (1) ranges and basins inside closed plateaus, which are still smooth slabs; (2) speed (~31 s); (3) wire it into the pipeline with lakes, refine and imports, after a fresh review. Numbers and dead ends: s10 log, 2026-12-23.
+- **Land with ages is the default land (s10), at every preset, also around imported heightmaps.** Code: `rg-erosion/src/transient.rs` (history + solver), `refine_aged.rs` (finer presets), `solver.rs` (`LandModel`). Score any world with `cargo run --release -p rg-pipeline --example score_land -- <res> <seeds> [out dir]` (settings by env, see the file). Results against Earth, on worlds never used for fitting: end of the s10 log; pictures: `docs/design/img/ages/`. **Waiting for Matt's look in the app.**
+- **Still off:** lowlands ~40% rougher than Earth's at Ultra; few high plateaus on drawn coasts (0.3%, Earth 1.2); "exact" imports still get fine carving above Normal.
 - **Open-ocean trenches fixed (s10), waiting for Matt's look:** coast trenches end at the coast; curved island arcs are new (`rg-tectonics/src/arcs.rs`, `probe_seafloor`). Details: end of the s10 log. New worlds change. The rest of `docs/swarm/` `seafloor` is still open.
-- **Plateau slabs fixed in the ages prototype (s10):** ranges and basins inside, worn rims, frayed outlines. Height and speed fixed too: mean land height 646 m over seeds 1-6 (Earth 656), 6-7 s per solve. Next: a reviewed plan for the pipeline. Still off: too many plains. Details: end of the s10 log.
 - **Export button (2026-12-23):** "Export maps" now writes the full Blender set in the background.
 - **Lakes fixed in the app (2026-12-23):** no lake above its way out, no water counted twice. New worlds change.
 - **Fixed:** "Exact" imports drifting on gentle maps; rivers on imports at every preset (s09's open question: `refine.rs` routed on its own network); soft import edges; square stamps at Ultra; rivers too wide when zoomed in; the macOS CI runner.
-- **Open bug, every world:** 17% of lake nodes stand above their spill point (`lakes.rs`; cause and fix in the log). Fixing it changes new default worlds.
-- **Waiting for Matt:** (1) may new worlds look different, if saved ones load the same? (2) Klerga V2 at Normal and XHigh: do the rivers look right?
+- **Waiting for Matt:** Klerga V2 at Normal and XHigh: do the rivers look right?
 - **Swarm:** `docs/swarm/README.md` (at most 4–5 agents at once).
 
 ## s09 (2026-11-14, local): rivers on imports — WIP, stopped by the usage limit
