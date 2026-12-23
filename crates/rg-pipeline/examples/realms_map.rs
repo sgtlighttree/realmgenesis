@@ -80,6 +80,30 @@ fn populate(w: &World) -> (Society, Realms) {
     (society, r)
 }
 
+/// A language per culture, following the culture tree: each family starts from a sound of its
+/// own, and every other culture speaks a daughter of its parent's language.
+fn languages(seed: u64, r: &Realms) -> rg_names::NameBook {
+    let mut book = rg_names::NameBook::new(seed);
+    let mut families = 0;
+    for (k, c) in r.cultures.iter().enumerate() {
+        match c.parent {
+            Some(p) => {
+                let distance = match p.kinship {
+                    Kinship::Dialect => rg_names::Distance::Dialect,
+                    Kinship::Sister => rg_names::Distance::Sister,
+                    Kinship::Cousin => rg_names::Distance::Cousin,
+                };
+                book.add_related_culture(k as u32, p.culture as u32, distance);
+            }
+            None => {
+                book.add_culture(k as u32, rg_names::Preset::ALL[families % rg_names::Preset::ALL.len()]);
+                families += 1;
+            }
+        }
+    }
+    book
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a[0] == "--compare" {
@@ -130,6 +154,14 @@ fn report(seed: u64, w: &World, s: &Society, r: &Realms) {
     }
     let kin: Vec<String> = [Kinship::Dialect, Kinship::Sister, Kinship::Cousin].iter().map(|k| format!("{} {k:?}", r.cultures.iter().filter(|c| c.parent.is_some_and(|p| p.kinship == *k)).count())).collect();
     println!("  related: {}", kin.join(", "));
+    let mut book = languages(seed, r);
+    let mut largest: Vec<_> = r.states.iter().filter(|s| s.culture != NOBODY).collect();
+    largest.sort_by(|p, q| q.people.total_cmp(&p.people));
+    let named: Vec<String> = largest.iter().take(8).map(|t| {
+        let key = rg_names::Key { culture: t.culture as u32, kind: rg_names::Kind::State, id: t.id.0 as u64 };
+        format!("{} ({:.0} M people, culture {})", book.name(key, rg_names::Setting::default()).text, t.people / 1e6, t.culture)
+    }).collect();
+    println!("  largest states: {}", named.join(", "));
     println!("  {} states ({} great, {} vassals) on {:.0}% of land with {:.1}% of people", r.states.len(), r.states.iter().filter(|s| s.great).count(), r.states.iter().filter(|s| s.overlord.is_some()).count(), t[0], t[1]);
     println!("  land, M km²: {}", spread(r.states.iter().map(|c| c.land_km2 / 1e6).collect()));
     println!("  people, M:   {}", spread(r.states.iter().map(|c| c.people / 1e6).collect()));

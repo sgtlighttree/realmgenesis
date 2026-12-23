@@ -247,6 +247,10 @@ fn edits_win_and_survive_regeneration() {
         let who = |id: StateId| r.states.iter().position(|s| s.id == id).unwrap() as u16;
         assert_eq!(owner_at(&r.state, b.seat), who(a.id), "paint wins over a claim and a seat");
         assert_eq!(owner_at(&r.state, a.seat), NOBODY, "land can be painted free");
+        let rest = &r.states[who(b.id) as usize];
+        let unedited = realms(&planet.input(), &RealmParams { seed, ..Default::default() }, &Edits::default());
+        let before = unedited.states.iter().find(|s| s.id == b.id).unwrap().land_km2;
+        assert!(rest.land_km2 > 0.6 * before, "a state that loses its seat keeps the rest: {:.2e} of {before:.2e}, seed {seed}", rest.land_km2);
         let culture = owner_at(&r.culture, a.seat) as usize;
         assert_eq!(r.cultures[culture].id, CultureId(b.id.0), "an edit can found a culture");
     }

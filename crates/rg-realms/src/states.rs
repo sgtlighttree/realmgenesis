@@ -34,7 +34,22 @@ pub fn states(ground: &Ground, towns: &[Town], cultures: &[Culture], culture_of:
     let index = |id: StateId| list.iter().position(|s| s.id == id).expect("named states are founded") as u16;
     let mut locks = paint_locks(ground, &edits.state_paint, index);
     add_claims(ground, &edits.claims, towns, |s| list[s as usize].seat, index, &mut locks);
-    let mut seat_of: Vec<usize> = list.iter().map(|s| grid.sample_node[s.id.0 as usize] as usize).collect();
+    // Where each state's rule starts from: its seat or, if a hand edit gave that away, the
+    // closest land still open to it. (Otherwise one brush stroke over a capital would wipe out
+    // the whole state.)
+    let mut seat_of: Vec<usize> = list
+        .iter()
+        .enumerate()
+        .map(|(k, s)| {
+            let seat = grid.sample_node[s.id.0 as usize] as usize;
+            let open = |a: usize| locks[a] == FREE || locks[a] == k as u16;
+            if open(seat) {
+                return seat;
+            }
+            let near = |a: usize| grid.dir[a].distance_squared(s.seat);
+            (0..grid.n).filter(|&a| open(a) && ground.cells[a].is_land).min_by(|&p, &q| near(p).total_cmp(&near(q))).unwrap_or(seat)
+        })
+        .collect();
 
     let people = ground.smooth(|c| c.people, 3);
     let land = ground.smooth(|c| c.land_km2, 3);
