@@ -400,6 +400,9 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
     let mut rebound = vec![vec![0.0f32; n]; epochs];
     let bend = (p.rebound > 0.0).then(|| Bend::new(grid, p.flexure_km * 1.0e3, radius_m));
     let spread = (p.crust_limit_m > 0.0).then(|| Bend::new(grid, p.spread_km * 1.0e3, radius_m));
+    let land: Vec<u32> = (0..n as u32).filter(|&i| !ocean[i as usize]).collect();
+    let lifted = bend.as_ref().map(|b| b.over(grid, land.clone()));
+    let given_to = spread.as_ref().map(|b| b.over(grid, land.clone()));
     let history_wanted = bend.is_some() || spread.is_some();
     let (mut change_m, mut plain, mut response) = (Vec::new(), vec![false; n], vec![0.0; n]);
     // Travel time from a cell's river to its hilltops. Upstream area grows with the distance
@@ -421,6 +424,8 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
     let provinces = (net_evap.is_some() && p.closed_above_m > 0.0).then(|| Provinced::new(grid, ocean, hist, &dt, p, radius_m, &front));
     let mut wet_out = vec![false; n]; // left a province because it was too wet to stay closed
     let mut closed = vec![false; n];
+    // Travel time from the sea by today's rivers, without the late start below.
+    let mut river_yr = vec![0.0; n];
     // How late the sea's rivers reached a cell of a province, 0 (at once) to 1 (only today).
     let mut newly_cut = vec![0.0; n];
     let land_area: f64 = (0..n).filter(|&i| !ocean[i]).map(|i| area[i]).sum::<f64>().max(1.0);
@@ -430,7 +435,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             // Some valleys eat into a plateau much faster than others.
             let own_yr = |i: usize| (1.6 * front[i] as f64).exp() / (k[i] * wet[i].powf(p.m));
             // The first round has no response times yet: every river reaches the sea.
-            let arrives = if round == 0 { vec![0.0; n] } else { pv.cut_arrives(grid, &response, &own_yr, radius_m) };
+            let arrives = if round == 0 { vec![0.0; n] } else { pv.cut_arrives(grid, &river_yr, &own_yr, radius_m) };
             for i in 0..n {
                 closed[i] = pv.inside[i] && arrives[i].is_infinite();
                 newly_cut[i] = if pv.inside[i] && !closed[i] { arrives[i] / pv.age_yr[i].max(1.0) } else { 0.0 };
@@ -482,9 +487,11 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             let i = i as usize;
             let rcv = net.receiver[i] as usize;
             if ocean[i] || closed[i] {
+                river_yr[i] = 0.0;
                 continue;
             }
             let late = provinces.as_ref().map_or(0.0, |pv| pv.age_yr[i] * newly_cut[i] * (1.0 + newly_cut[i]));
+            river_yr[i] = link[i] + if ocean[rcv] { 0.0 } else { river_yr[rcv] };
             reached_yr[i] = (reached_yr[rcv] + link[i]).max(if newly_cut[i] > 0.0 { late } else { 0.0 });
             link[i] = reached_yr[i] - reached_yr[rcv];
         }
@@ -494,17 +501,17 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         // there, levelled within the province by its own sediment.
         let mut floors: Vec<Vec<f64>> = vec![Vec::new(); n];
         if let Some(pv) = provinces.as_ref().filter(|_| closed.contains(&true)) {
-            let mut raised: Vec<f64> = hist.start_m.clone();
-            let mut levels = vec![pv.level(grid, &raised, &closed, &patch, &area, p)];
+            let lv = pv.leveller(grid, &closed, &patch, &area, p);
+            // Raised ground at each epoch edge, today first.
+            let mut raised = vec![lv.nodes.iter().map(|&i| hist.start_m[i as usize]).collect::<Vec<f64>>()];
             for e in (0..epochs).rev() {
-                for i in 0..n {
-                    raised[i] += total[e][i] as f64 * dt[e];
-                }
-                levels.push(pv.level(grid, &raised, &closed, &patch, &area, p));
+                let before = &raised[raised.len() - 1];
+                raised.push(lv.nodes.iter().zip(before).map(|(&i, h)| h + total[e][i as usize] as f64 * dt[e]).collect());
             }
-            levels.reverse();
-            for i in (0..n).filter(|&i| closed[i]) {
-                floors[i] = levels.iter().map(|l| l[i]).collect();
+            raised.reverse();
+            let levels = run_blocks(raised.len(), &|e| lv.level(&raised[e]));
+            for (k, &i) in lv.nodes.iter().enumerate() {
+                floors[i as usize] = levels.iter().map(|l| l[k]).collect();
             }
         }
         let walk = Walk { receiver: &net.receiver, base: &base, floors: &floors, link_yr: &link, inside_yr: &inside, edges_yr: &hist.edges_yr, uplift: &total, start_m: &hist.start_m };
@@ -546,30 +553,37 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         }
         change_m.push(change / land_area);
         let Some(past) = past else { continue };
-        for e in 0..epochs {
+        // Per epoch, for each land node: the new rebound, then the new total uplift.
+        let updates = run_blocks(epochs, &|e| {
+            let m = land.len();
             // Rebound: 85% of what each epoch removed comes back, spread over ~100 km. The
             // removal depends on the rebound, so this converges round by round; stepping 1.6
             // times the correction is stable (the response lies between 0 and 0.85) and faster.
-            if let Some(bend) = &bend {
-                let lift = bend.smooth(grid, &past.eroded[e]);
-                for i in (0..n).filter(|&i| !ocean[i]) {
-                    let target = p.rebound * lift[i] / dt[e];
-                    rebound[e][i] = (rebound[e][i] as f64 + 1.6 * (target - rebound[e][i] as f64)).max(0.0) as f32;
+            let mut out: Vec<f32> = land.iter().map(|&i| rebound[e][i as usize]).collect();
+            if let Some(blur) = &lifted {
+                for (now, lift) in out.iter_mut().zip(blur.smooth(|k| past.eroded[e][land[k] as usize] as f64)) {
+                    let target = p.rebound * lift / dt[e];
+                    *now = (*now as f64 + 1.6 * (target - *now as f64)).max(0.0) as f32;
                 }
             }
             // Spreading: the share of uplift that high ground can't hold goes to its surroundings.
-            let mut tectonic = hist.uplift[e].clone();
-            if let Some(spread) = &spread {
-                let taken: Vec<f32> = (0..n).map(|i| tectonic[i].max(0.0) * (past.height[e][i] / p.crust_limit_m as f32).clamp(0.0, 1.0)).collect();
-                let given = spread.smooth(grid, &taken);
-                for i in (0..n).filter(|&i| !ocean[i]) {
-                    tectonic[i] += given[i] as f32 - taken[i];
-                }
+            let tectonic = |k: usize| hist.uplift[e][land[k] as usize];
+            let taken = |k: usize| tectonic(k).max(0.0) * (past.height[e][land[k] as usize] / p.crust_limit_m as f32).clamp(0.0, 1.0);
+            let given = given_to.as_ref().map(|blur| blur.smooth(|k| taken(k) as f64));
+            for k in 0..m {
+                out.push(match &given {
+                    // Halfway from the last round's value, so the two corrections can't swing.
+                    Some(given) => 0.5 * (total[e][land[k] as usize] + tectonic(k) + given[k] as f32 - taken(k) + out[k]),
+                    None => tectonic(k) + out[k],
+                });
             }
-            for i in (0..n).filter(|&i| !ocean[i]) {
-                // Halfway from the last round's value, so the two corrections can't swing.
-                let want = tectonic[i] + rebound[e][i];
-                total[e][i] = if spread.is_some() { 0.5 * (total[e][i] + want) } else { want };
+            out
+        });
+        for (e, values) in updates.iter().enumerate() {
+            let (lift, sum) = values.split_at(land.len());
+            for (k, &i) in land.iter().enumerate() {
+                rebound[e][i as usize] = lift[k];
+                total[e][i as usize] = sum[k];
             }
         }
     }
@@ -581,7 +595,7 @@ struct Provinced {
     inside: Vec<bool>,
     /// Mean age of the uplift there, years: how long rivers have had to cut in.
     age_yr: Vec<f64>,
-    smooth: Bend,
+    region: Bend,
     /// Wider than a range, narrower than a province.
     ranges: Bend,
 }
@@ -600,28 +614,28 @@ const SMALLEST_PATCH: usize = 20;
 
 impl Provinced {
     fn new(grid: &Grid, ocean: &[bool], hist: &History, dt: &[f64], p: &AgeParams, radius_m: f64, front: &[f32]) -> Self {
-        let smooth = Bend::new(grid, p.spread_km * 1.0e3, radius_m);
         // Only uplift young enough to survive: older belts have long been cut from the sea.
         let up = |i: usize, e: usize| if hist.edges_yr[e + 1] <= YOUNG_YR { hist.uplift[e][i].max(0.0) as f64 * dt[e] } else { 0.0 };
         let sum: Vec<f64> = (0..grid.n).map(|i| if ocean[i] { 0.0 } else { (0..dt.len()).map(|e| up(i, e)).sum() }).collect();
-        let raised: Vec<f32> = (0..grid.n).map(|i| if ocean[i] { 0.0 } else { (hist.start_m[i] + sum[i]) as f32 }).collect();
+        let raised: Vec<f64> = (0..grid.n).map(|i| if ocean[i] { 0.0 } else { hist.start_m[i] + sum[i] }).collect();
         let age_yr = (0..grid.n).map(|i| (0..dt.len()).map(|e| up(i, e) * 0.5 * (hist.edges_yr[e] + hist.edges_yr[e + 1])).sum::<f64>() / sum[i].max(1.0)).collect();
         // The outline follows the ranges and is frayed by valleys. (The contour of a smoother
         // surface showed up on the map as a perfect lens.)
         let ranges = Bend::new(grid, RANGE_MEAN_M, radius_m);
-        let high: Vec<f64> = ranges.smooth(grid, &raised).iter().zip(front).map(|(h, &f)| h - FRAYED_M * f as f64).collect();
+        let mean = ranges.over(grid, (0..grid.n as u32).collect()).smooth(|i| raised[i]);
+        let high: Vec<f64> = mean.iter().zip(front).map(|(h, &f)| h - FRAYED_M * f as f64).collect();
         let inside = (0..grid.n).map(|i| !ocean[i] && high[i] > p.closed_above_m && grid.neighbors(i).iter().all(|&j| !ocean[j as usize])).collect();
-        Self { inside, age_yr, smooth, ranges }
+        Self { inside, age_yr, region: Bend::new(grid, p.spread_km * 1.0e3, radius_m), ranges }
     }
 
     /// When rivers from outside reach each cell, years after the uplift (infinite = not yet).
     /// They reach an outside cell after its response time, then cross the province cell by cell,
     /// `own_yr` years per metre.
-    fn cut_arrives(&self, grid: &Grid, response_myr: &[f64], own_yr: &dyn Fn(usize) -> f64, radius_m: f64) -> Vec<f64> {
+    fn cut_arrives(&self, grid: &Grid, river_yr: &[f64], own_yr: &dyn Fn(usize) -> f64, radius_m: f64) -> Vec<f64> {
         let mut arrives = vec![f64::INFINITY; grid.n];
         let mut heap = BinaryHeap::new();
         for i in (0..grid.n).filter(|&i| !self.inside[i] && grid.neighbors(i).iter().any(|&j| self.inside[j as usize])) {
-            arrives[i] = response_myr[i] * 1.0e6;
+            arrives[i] = river_yr[i];
             heap.push(Reverse((arrives[i] as u64, i as u32)));
         }
         while let Some(Reverse((t, i))) = heap.pop() {
@@ -641,33 +655,60 @@ impl Provinced {
         arrives
     }
 
-    /// `raised` levelled within each closed patch. Hot crust flows under a whole region, so the
-    /// regional height is what levels off; ranges stand on it, with filled basins between. Each
-    /// patch keeps its volume, up to the height where crust flows away.
-    fn level(&self, grid: &Grid, raised: &[f64], closed: &[bool], patch: &[u32], area: &[f64], p: &AgeParams) -> Vec<f64> {
-        let mean = |over: &Bend| -> Vec<f64> {
-            let part = |f: &dyn Fn(usize) -> f64| over.smooth(grid, &(0..grid.n).map(|i| if closed[i] { f(i) as f32 } else { 0.0 }).collect::<Vec<f32>>());
-            let (sum, share) = (part(&|i| raised[i]), part(&|_| 1.0));
-            (0..grid.n).map(|i| sum[i] / share[i].max(1.0e-6)).collect()
+    /// Set up [`Leveller`] for the closed nodes; `patch` and `area` are per grid node.
+    fn leveller<'a>(&'a self, grid: &Grid, closed: &[bool], patch: &[u32], area: &[f64], p: &'a AgeParams) -> Leveller<'a> {
+        let nodes: Vec<u32> = (0..grid.n as u32).filter(|&i| closed[i as usize]).collect();
+        let ground = |over: &'a Bend| {
+            let blur = over.over(grid, nodes.clone());
+            let share = blur.smooth(|_| 1.0);
+            (blur, share)
         };
-        let (region, local) = (mean(&self.smooth), mean(&self.ranges));
-        let relief = |i: usize| {
-            let up = raised[i] - local[i];
-            up * if up > 0.0 { p.closed_relief } else { p.closed_basins }
+        Leveller {
+            region: ground(&self.region),
+            ranges: ground(&self.ranges),
+            patch: nodes.iter().map(|&i| patch[i as usize] as usize).collect(),
+            area: nodes.iter().map(|&i| area[i as usize]).collect(),
+            nodes,
+            p,
+        }
+    }
+}
+
+/// Levels ground within closed patches. Hot crust flows under a whole region, so the regional
+/// height is what levels off; ranges stand on it, with filled basins between. Each patch keeps
+/// its volume, up to the height where crust flows away.
+struct Leveller<'a> {
+    nodes: Vec<u32>,
+    /// Smoothing over a region and over a range, each with the share of closed ground in reach.
+    region: (Blur<'a>, Vec<f64>),
+    ranges: (Blur<'a>, Vec<f64>),
+    patch: Vec<usize>,
+    area: Vec<f64>,
+    p: &'a AgeParams,
+}
+
+impl Leveller<'_> {
+    /// `raised` and the result are per closed node.
+    fn level(&self, raised: &[f64]) -> Vec<f64> {
+        let mean = |(blur, share): &(Blur, Vec<f64>)| -> Vec<f64> { blur.smooth(|k| raised[k]).iter().zip(share).map(|(v, s)| v / s.max(1.0e-6)).collect() };
+        let (region, local) = (mean(&self.region), mean(&self.ranges));
+        let relief = |k: usize| {
+            let up = raised[k] - local[k];
+            up * if up > 0.0 { self.p.closed_relief } else { self.p.closed_basins }
         };
-        let count = patch.iter().max().map_or(0, |&m| m as usize) + 1;
+        let count = self.patch.iter().max().map_or(0, |&m| m) + 1;
         let (mut off, mut size) = (vec![0.0; count], vec![0.0; count]);
-        for i in (0..grid.n).filter(|&i| closed[i]) {
-            off[patch[i] as usize] += (raised[i] - region[i] - relief(i)) * area[i];
-            size[patch[i] as usize] += area[i];
+        for k in 0..raised.len() {
+            off[self.patch[k]] += (raised[k] - region[k] - relief(k)) * self.area[k];
+            size[self.patch[k]] += self.area[k];
         }
-        let mut out = vec![0.0; grid.n];
-        for i in (0..grid.n).filter(|&i| closed[i]) {
-            let base = region[i] + off[patch[i] as usize] / size[patch[i] as usize];
-            let over = (base - p.closed_soft_m).max(0.0);
-            out[i] = base - over + 1000.0 * (1.0 - (-over / 1000.0).exp()) + relief(i);
-        }
-        out
+        (0..raised.len())
+            .map(|k| {
+                let base = region[k] + off[self.patch[k]] / size[self.patch[k]];
+                let over = (base - self.p.closed_soft_m).max(0.0);
+                base - over + 1000.0 * (1.0 - (-over / 1000.0).exp()) + relief(k)
+            })
+            .collect()
     }
 }
 
@@ -902,9 +943,9 @@ impl Walk<'_> {
 
 /// `(0..n).map(f)` over threads for a few heavy jobs (`par_map` is made for many light ones).
 /// Each result depends only on its index, so the thread count never changes the output.
-fn run_blocks(n: usize, f: &(dyn Fn(usize) -> Vec<f32> + Sync)) -> Vec<Vec<f32>> {
+fn run_blocks<T: Send>(n: usize, f: &(dyn Fn(usize) -> Vec<T> + Sync)) -> Vec<Vec<T>> {
     let threads = std::thread::available_parallelism().map_or(1, |t| t.get()).min(16);
-    let mut out = vec![Vec::new(); n];
+    let mut out: Vec<Vec<T>> = (0..n).map(|_| Vec::new()).collect();
     let jobs = std::sync::Mutex::new(out.iter_mut().enumerate());
     std::thread::scope(|s| {
         for _ in 0..threads {
@@ -920,13 +961,15 @@ fn run_blocks(n: usize, f: &(dyn Fn(usize) -> Vec<f32> + Sync)) -> Vec<Vec<f32>>
     out
 }
 
-/// `uplift::smooth_on_sphere` split into set-up and use, because the rebound smooths the same
+/// `uplift::smooth_on_sphere` split into set-up and use, because the solver smooths the same
 /// grid hundreds of times. Same method: average into cells of σ/2, six passes, read back.
 struct Bend {
     coarse: Grid,
     cell_of: Vec<u32>,
     weight: Vec<f64>,
 }
+
+const PASSES: usize = 6;
 
 impl Bend {
     fn new(grid: &Grid, sigma_m: f64, radius_m: f64) -> Self {
@@ -945,24 +988,86 @@ impl Bend {
         Self { coarse, cell_of, weight }
     }
 
-    fn smooth(&self, grid: &Grid, values: &[f32]) -> Vec<f64> {
+    /// Prepare smoothing values that are zero everywhere except at `nodes`, read back there.
+    fn over(&self, grid: &Grid, nodes: Vec<u32>) -> Blur<'_> {
         let c = &self.coarse;
-        let mut sum = vec![0.0f64; c.n];
-        for (a, &cell) in self.cell_of.iter().enumerate() {
-            sum[cell as usize] += values[a] as f64 * grid.weight[a] as f64;
+        // Each pass spreads a value to the neighbouring cells, so nothing gets past six rings.
+        let mut reached = vec![false; c.n];
+        let mut cells: Vec<u32> = Vec::new();
+        for &a in &nodes {
+            let cell = self.cell_of[a as usize];
+            if !std::mem::replace(&mut reached[cell as usize], true) {
+                cells.push(cell);
+            }
         }
-        let mut v: Vec<f64> = (0..c.n).map(|i| if self.weight[i] > 0.0 { sum[i] / self.weight[i] } else { 0.0 }).collect();
-        for _ in 0..6 {
-            v = par_map(c.n, |a| {
-                let nb = c.neighbors(a);
-                (v[a] + nb.iter().map(|&b| v[b as usize]).sum::<f64>()) / (1 + nb.len()) as f64
-            });
+        let mut ring = 0;
+        for _ in 0..PASSES {
+            let end = cells.len();
+            for k in ring..end {
+                for &b in c.neighbors(cells[k] as usize) {
+                    if !std::mem::replace(&mut reached[b as usize], true) {
+                        cells.push(b);
+                    }
+                }
+            }
+            ring = end;
         }
-        let mut field = CubeField::<f32>::new(c.res);
-        for (s, &node) in field.data.iter_mut().zip(&c.sample_node) {
-            *s = v[node as usize] as f32;
+        cells.sort_unstable();
+        let probe = CubeField::<u8>::new(c.res);
+        let read = par_map(nodes.len(), |k| {
+            // The corners and shares of `CubeField::sample`.
+            let (face, u, v) = CubeFace::from_dir(grid.dir[nodes[k] as usize]);
+            let r = c.res as f64;
+            let at = |t: f64| ((t + 1.0) * 0.5 * r).clamp(0.0, r);
+            let (x, y) = (at(u), at(v));
+            let (i, j) = ((x.floor() as u32).min(c.res - 1), (y.floor() as u32).min(c.res - 1));
+            let corner = |di: u32, dj: u32| c.sample_node[probe.index(face, i + di, j + dj)];
+            ([corner(0, 0), corner(1, 0), corner(0, 1), corner(1, 1)], [(x - i as f64) as f32, (y - j as f64) as f32])
+        });
+        Blur { bend: self, share: nodes.iter().map(|&a| grid.weight[a as usize] as f64).collect(), nodes, cells, read }
+    }
+}
+
+/// [`Bend`] for one set of nodes (see [`Bend::over`]). Works on one thread: callers run many at
+/// the same time.
+struct Blur<'a> {
+    bend: &'a Bend,
+    nodes: Vec<u32>,
+    share: Vec<f64>,
+    /// The coarse cells that can end up above zero.
+    cells: Vec<u32>,
+    /// Per node, the four coarse cells around it and where it lies between them.
+    read: Vec<([u32; 4], [f32; 2])>,
+}
+
+impl Blur<'_> {
+    /// `value(k)` and the result belong to the k-th node.
+    fn smooth(&self, value: impl Fn(usize) -> f64) -> Vec<f64> {
+        let c = &self.bend.coarse;
+        let mut v = vec![0.0f64; c.n];
+        for (k, &a) in self.nodes.iter().enumerate() {
+            v[self.bend.cell_of[a as usize] as usize] += value(k) * self.share[k];
         }
-        par_map(grid.n, |a| field.sample(grid.dir[a]) as f64)
+        for &a in &self.cells {
+            let w = self.bend.weight[a as usize];
+            v[a as usize] = if w > 0.0 { v[a as usize] / w } else { 0.0 };
+        }
+        let mut next = vec![0.0f64; c.n];
+        for _ in 0..PASSES {
+            for &a in &self.cells {
+                let nb = c.neighbors(a as usize);
+                next[a as usize] = (v[a as usize] + nb.iter().map(|&b| v[b as usize]).sum::<f64>()) / (1 + nb.len()) as f64;
+            }
+            std::mem::swap(&mut v, &mut next);
+        }
+        self.read
+            .iter()
+            .map(|(at, [x, y])| {
+                let [a, b, c, d] = at.map(|i| v[i as usize]);
+                let (top, low) = (a + (b - a) * *x as f64, c + (d - c) * *x as f64);
+                top + (low - top) * *y as f64
+            })
+            .collect()
     }
 }
 
@@ -1081,7 +1186,7 @@ mod tests {
         let pv = Provinced::new(&g, &vec![false; g.n], &hist, &[10.0e6], &p, radius, &vec![0.0; g.n]);
         // Ranges 500 m high, about 400 km apart.
         let raised: Vec<f64> = g.dir.iter().map(|d| 7000.0 + 500.0 * (d.x * 100.0).sin()).collect();
-        let level = pv.level(&g, &raised, &vec![true; g.n], &vec![0; g.n], &vec![1.0; g.n], &p);
+        let level = pv.leveller(&g, &vec![true; g.n], &vec![0; g.n], &vec![1.0; g.n], &p).level(&raised);
         let mean = level.iter().sum::<f64>() / g.n as f64;
         let near = |i: usize| g.dir[i].x.abs() < 0.3;
         let (lo, hi) = (0..g.n).filter(|&i| near(i)).fold((f64::MAX, f64::MIN), |(lo, hi), i| (lo.min(level[i]), hi.max(level[i])));
@@ -1103,6 +1208,24 @@ mod tests {
         let (z, mean, _) = walk.heights(false);
         for i in (0..n).filter(|&i| !base[i]) {
             assert!((z[i] - 4500.0).abs() < 1.0 && (mean[i] - 4500.0).abs() < 1.0, "node {i}: {} / {}", z[i], mean[i]);
+        }
+    }
+
+    /// The solver's smoothing gives what `smooth_on_sphere` gives, also for a small patch.
+    #[test]
+    fn blur_matches_smooth_on_sphere() {
+        let (g, radius) = (Grid::new(96), 6.371e6);
+        for limit in [-1.0, 0.95] {
+            let nodes: Vec<u32> = (0..g.n as u32).filter(|&i| g.dir[i as usize].z > limit).collect();
+            let mut all = vec![0.0f64; g.n];
+            for &i in &nodes {
+                all[i as usize] = 1000.0 * (1.0 + (g.dir[i as usize].x * 30.0).sin());
+            }
+            let want = smooth_on_sphere(&g, &all, 200_000.0, radius);
+            let got = Bend::new(&g, 200_000.0, radius).over(&g, nodes.clone()).smooth(|k| all[nodes[k] as usize]);
+            for (k, &i) in nodes.iter().enumerate() {
+                assert!((got[k] - want[i as usize]).abs() < 0.01, "node {i}: {} against {}", got[k], want[i as usize]);
+            }
         }
     }
 }
