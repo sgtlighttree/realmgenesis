@@ -124,7 +124,7 @@ impl Default for AgeParams {
             // Fitted to Earth's land with `craton_k`, `quiet_m_less` and `background_mm_yr` on world 28
             // and seeds 1-6 (mean height 671 m, median 373; Earth 654 and 381). Seeds 29-34, never
             // used for fitting: 705 and 383.
-            k: 3.9e-6,
+            k: 4.4e-6,
             m: 0.45,
             quiet_myr: 0.0,
             belt_width: 1.0,
@@ -141,7 +141,7 @@ impl Default for AgeParams {
             cell_mean: true,
             stream_head_km2: 1.0,
             iterations: 20,
-            plain_slope: 8.0e-4,
+            plain_slope: 1.2e-3,
             closed_above_m: 2090.0,
             closed_lake_share: 0.1,
             table_m: 1540.0,
