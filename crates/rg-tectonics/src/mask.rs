@@ -478,12 +478,16 @@ impl RasterMask {
     }
 
     /// The lowest land (m) of the map within a cell `spacing_m` wide around `d`; `None` outside
-    /// the patch or without land there.
+    /// the patch, without land there, or where the map is too coarse to show a valley inside a
+    /// cell (its "lowest ground" would be the next pixel's, and rivers would run uphill to it).
     pub fn lowest_land_m(&self, d: DVec3, radius_m: f64, spacing_m: f64) -> Option<f32> {
         let (e, pyr) = (self.elevation?, self.heights.as_ref()?);
         let (px, py) = self.pixel(d, radius_m)?;
         let px_m = self.pixel_m(radius_m);
         let half = 0.5 * spacing_m / px_m.max(1e-9);
+        if half < 1.5 {
+            return None;
+        }
         // At most ~32 samples a side, from a coarser level where the cell holds more pixels.
         let level = ((half / 16.0).max(1.0).log2().ceil() as usize).min(pyr.levels.len() - 1);
         let (data, w, h) = &pyr.levels[level];
