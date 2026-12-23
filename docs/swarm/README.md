@@ -13,5 +13,5 @@ One file per task: its status line, then the full brief to hand to a fresh agent
 ## State (s10, 2026-12-22)
 
 - **Done:** `foundations-survey`, `foundations-audit`, `foundations-cleansheet`, `river-lines`, `names`, `proto-ages` (Matt said go), `settle`, `export-raster` (engine tiles left out).
-- **Running:** none.
+- **Running (2026-12-23, three at once):** `realms`, `export-vector`, `regional`. Branches `swarm/<task>-2`.
 - **Not started:** everything else.
