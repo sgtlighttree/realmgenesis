@@ -47,6 +47,9 @@ pub struct Tune {
     pub shine: f32,
     pub shine_pole: f32,
     pub shine_ice: f32,
+    /// More again on ice sheets: land whose warmest month stays below freezing, so its snow
+    /// never melts.
+    pub shine_sheet: f32,
     /// Extra share reflected by bare dry ground.
     pub shine_desert: f32,
     /// Extra share reflected by the low clouds over cold seas, at the poles.
@@ -139,6 +142,7 @@ impl Default for Tune {
             shine: 0.0202,
             shine_pole: 0.377,
             shine_ice: 0.0371,
+            shine_sheet: 0.32,
             shine_desert: 0.255,
             shine_sea: 0.0281,
             sweat: 0.272,
@@ -198,6 +202,7 @@ impl Tune {
             ("shine", &mut self.shine),
             ("shine_pole", &mut self.shine_pole),
             ("shine_ice", &mut self.shine_ice),
+            ("shine_sheet", &mut self.shine_sheet),
             ("shine_desert", &mut self.shine_desert),
             ("shine_sea", &mut self.shine_sea),
             ("sweat", &mut self.sweat),
@@ -374,7 +379,8 @@ impl State {
         let wind = by_month(|month| m.wind(month, &zero, &zero));
         Self {
             now: (0..n).map(|i| m.start[i / m.w]).collect(),
-            temp: vec![zero.clone(); 12],
+            // Warm, so that no ice sheet forms before the first round has run.
+            temp: vec![vec![50.0; zero.len()]; 12],
             wind,
             rain: vec![vec![2.5; n]; 12],
             evap: vec![vec![1.5; n]; 12],
@@ -534,6 +540,13 @@ impl<'a> Model<'a> {
             let sinks: Field = (0..self.w * self.h).map(|i| if self.land[i] { s.wind[m].sinks[i] / 0.1 } else { 0.0 }).collect();
             (b, c.down(&dry), c.down(&sweat), c.down(&shade), c.down(&wet), c.down(&sinks))
         });
+        let sheet: Field = (0..self.w * self.h)
+            .map(|i| {
+                let warmest = s.temp.iter().map(|month| self.at_ground(i, month[i])).fold(f32::MIN, f32::max);
+                if self.land[i] { (-warmest / 6.0).clamp(0.0, 1.0) } else { 0.0 }
+            })
+            .collect();
+        let sheet = c.down(&sheet);
         let mut stack = Stack::new(w, h);
         let mut means = vec![vec![0.0f32; w * h]; 12];
         for year in 0..years {
@@ -545,7 +558,7 @@ impl<'a> Model<'a> {
                     let here = now[i];
                     let ice = ((-here - 3.0) / 12.0).clamp(0.0, 1.0);
                     let sea = 1.0 - share[i];
-                    let shine = t.shine + t.shine_pole * sin2[y] + t.shine_ice * ice + t.shine_desert * dry[i] + t.shine_sea * sea * sin2[y];
+                    let shine = t.shine + t.shine_pole * sin2[y] + t.shine_ice * ice + t.shine_sheet * sheet[i] + t.shine_desert * dry[i] + t.shine_sea * sea * sin2[y];
                     let damp = if here > 12.0 { t.damp * wet[i] } else { 0.0 };
                     // Ice keeps the sea's warmth in.
                     let sea_store = t.sea_store + (1.5 * t.land_store - t.sea_store) * ice;

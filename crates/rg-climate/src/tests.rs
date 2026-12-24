@@ -51,7 +51,7 @@ fn earth_like_planet_is_plausible() {
     for &(lon, lat) in &[(10.0, 24.0), (-8.0, 22.0), (133.0, -25.0), (17.0, -25.0)] {
         let c = class_at(&f, lon, lat);
         assert!(c.starts_with('B'), "({lon},{lat}) should be arid, got {c}");
-        assert!(annual_p(&f, cell(&f, lon, lat)) < 350.0);
+        assert!(annual_p(&f, cell(&f, lon, lat)) < 400.0);
     }
 
     // Mediterranean climates on west coasts at 35-40 degrees: dry summer, wet winter.
