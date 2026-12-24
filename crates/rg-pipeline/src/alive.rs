@@ -5,9 +5,11 @@
 
 mod edits;
 mod map;
+mod nature;
 
 pub use edits::{AliveEdits, HandName, HandSound, another_name, by_hand, rename, set_edits, set_sound, sound_by_hand, typed, unname};
 pub use map::Areas;
+pub use nature::{Place, What};
 
 use crate::{Hydrology, Progress, Stage, World};
 use glam::DVec3;
@@ -38,6 +40,8 @@ pub struct Alive {
     pub realms: Realms,
     /// One per culture, in the order of `realms.cultures`.
     pub tongues: Vec<Tongue>,
+    /// Seas, lakes, ranges and rivers with a name.
+    pub nature: Vec<Place>,
     /// Sorted by (kind, id).
     pub names: Vec<Named>,
     /// The climate was made again since, and the people haven't followed it yet.
@@ -56,7 +60,7 @@ pub enum Tongue {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Named {
     pub kind: Kind,
-    /// The id of the thing: `SettlementId`, `StateId` or `CultureId` (kind `People`).
+    /// The id of the thing: `SettlementId`, `StateId`, `CultureId` (kind `People`) or `Place::id`.
     pub id: u64,
     /// The `CultureId` whose language the name is in. It stays when a border moves.
     pub culture: u32,
@@ -163,10 +167,15 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
     if !begin(Stage::Names) {
         return None;
     }
+    let mut nature = match hy {
+        Some(hydrology) => nature::find(&nature::Input { radius_km: radius_m / 1000.0, height_m, hydrology, realms: &realms }),
+        None => Vec::new(),
+    };
     let edits = &params.edits;
     let tongues = tongues_of(&realms.cultures, &edits.presets(seed, &realms.cultures, radius_m));
-    let names = give_names(seed, radius_m, edits, &realms.cultures, &tongues, nameless(&society, &realms), before);
+    let names = give_names(seed, radius_m, edits, &realms.cultures, &tongues, nameless(&society, &realms, &nature), before);
     if let (Some(_), Some(fine)) = (&w.normal, &w.hydrology) {
+        nature::follow_finer(&mut nature, fine);
         move_towns(&mut society, &w.tectonics.height_m, fine, to_m3s);
         for s in &mut realms.states {
             if let Some(t) = society.settlements.iter().find(|t| t.id.0 == s.id.0) {
@@ -174,7 +183,7 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
             }
         }
     }
-    Some(Alive { society, realms, tongues, names, behind: false })
+    Some(Alive { society, realms, tongues, nature, names, behind: false })
 }
 
 /// Normal's towns onto the coasts, lakes and rivers of a finer world: each to the nearest spot
@@ -293,7 +302,7 @@ fn culture_of(r: &Realms, cell: usize, dir: DVec3) -> Option<&Culture> {
 }
 
 /// Everything that gets a name, sorted by (kind, id). The names are still empty.
-fn nameless(s: &Society, r: &Realms) -> Vec<Named> {
+fn nameless(s: &Society, r: &Realms, nature: &[Place]) -> Vec<Named> {
     let empty = Name { text: String::new(), ascii: String::new(), say: String::new(), gloss: None };
     let row = |kind, id: u32, c: &Culture, setting| Named { kind, id: id as u64, culture: c.id.0, setting, name: empty.clone() };
     let mut rows: Vec<Named> = Vec::new();
@@ -305,6 +314,7 @@ fn nameless(s: &Society, r: &Realms) -> Vec<Named> {
         rows.extend(c.map(|c| row(Kind::State, t.id.0, c, Setting::default())));
     }
     rows.extend(r.cultures.iter().map(|c| row(Kind::People, c.id.0, c, Setting::default())));
+    rows.extend(nature.iter().map(|p| Named { kind: p.what.kind(), id: p.id as u64, culture: p.culture, setting: Setting::default(), name: empty.clone() }));
     rows.sort_by_key(|n| (n.kind, n.id));
     rows
 }
@@ -388,7 +398,8 @@ fn setting(t: &Settlement) -> Setting {
 
 /// Version of the `alive.*` chunks. Raise it for every new field, so that an older build refuses
 /// the file instead of dropping what it doesn't know when it saves.
-pub(crate) const VERSION: u32 = 1;
+/// 2: rivers, seas, lakes and mountain ranges.
+pub(crate) const VERSION: u32 = 2;
 
 /// The JSON in `alive.lists`. Keys and enum words are for ever (alive-world.md §2.6).
 #[derive(Serialize, Deserialize)]
@@ -402,6 +413,8 @@ struct Lists {
     state_borders: Borders,
     natural_ground: f64,
     tongues: Vec<Tongue>,
+    #[serde(default)]
+    nature: Vec<Place>,
     names: Vec<NameRow>,
     #[serde(default)]
     behind: bool,
@@ -445,6 +458,7 @@ pub fn to_chunks(w: &World) -> Vec<Chunk> {
         state_borders: r.state_borders.clone(),
         natural_ground: r.natural_ground,
         tongues: a.tongues.clone(),
+        nature: a.nature.clone(),
         names: a.names.iter().map(row).collect(),
         behind: a.behind,
     };
@@ -476,6 +490,7 @@ fn check(l: &Lists) -> Result<(), String> {
             Tongue::Own { preset } => Preset::ALL.iter().any(|p| p.name() == preset),
             Tongue::Daughter { parent, distance } => known(parent) && ["Dialect", "Sister", "Cousin"].contains(&distance.as_str()),
         })),
+        ("rivers, seas and mountains", l.nature.iter().all(|p| cell(p.id) && known(&p.culture) && p.into.is_none_or(|i| (i as usize) < l.nature.len()) && p.line.len() >= match p.what { What::River | What::Mountains => 2, _ => 0 })),
         ("names", l.names.iter().all(|n| known(&n.culture))),
     ];
     match ok.iter().find(|(_, ok)| !ok) {
@@ -487,7 +502,7 @@ fn check(l: &Lists) -> Result<(), String> {
 /// Of the lists, and of the settings in the header.
 pub(crate) fn check_version(v: &serde_json::Value) -> Result<(), String> {
     match v["version"].as_u64().unwrap_or(0) {
-        v if v == VERSION as u64 => Ok(()),
+        v if (1..=VERSION as u64).contains(&v) => Ok(()),
         v => Err(format!("this file's people and states are version {v}, and this build reads version {VERSION}. Use a newer RealmGenesis.")),
     }
 }
@@ -549,7 +564,7 @@ pub fn from_chunks(f: &WorldFile) -> Result<Option<Alive>, String> {
     };
     let mut names = l.names.into_iter().map(named).collect::<Result<Vec<_>, _>>()?;
     names.sort_by_key(|n| (n.kind, n.id)); // the order of `Kind` may differ between builds
-    Ok(Some(Alive { society, realms, tongues: l.tongues, names, behind: l.behind }))
+    Ok(Some(Alive { society, realms, tongues: l.tongues, nature: l.nature, names, behind: l.behind || l.version < VERSION }))
 }
 
 #[cfg(test)]
@@ -684,6 +699,7 @@ mod tests {
         let name = |k: &Kind| NameRow { kind: format!("{k:?}"), id: 1, culture: 0, place: "coast river hills forest cold dry".into(), text: "Thî".into(), ascii: "Thi".into(), say: "THEE".into(), gloss: Some("water".into()) };
         let lists = Lists {
             version: VERSION,
+            nature: [What::Ocean, What::Sea, What::Bay, What::Lake, What::River, What::Mountains].map(|what| Place { what, id: 2, culture: 0, at, room_km: 3.0, line: vec![at, at], area_km2: 4.0, summit_m: 5.0, into: Some(0) }).into(),
             behind: true,
             total_population: 9.0,
             settlements: sites.iter().enumerate().map(town).collect(),
@@ -714,7 +730,7 @@ mod tests {
     /// `BLESS=1` writes the sample again: only before real files of that version exist.
     #[test]
     fn the_words_in_the_file_stay() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/alive-1.json");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/alive-2.json");
         let now = serde_json::to_string_pretty(&one_of_each()).unwrap() + "\n";
         if std::env::var_os("BLESS").is_some() {
             std::fs::create_dir_all(std::path::Path::new(path).parent().unwrap()).unwrap();
@@ -725,6 +741,13 @@ mod tests {
         assert_eq!(serde_json::from_str::<serde_json::Value>(&now).unwrap(), kept);
         let lists: Lists = serde_json::from_value(kept["lists"].clone()).unwrap();
         assert_eq!(serde_json::to_value(&lists).unwrap(), kept["lists"]);
+
+        // Files of version 1 have no rivers and seas. The app offers to make the people again.
+        let old: serde_json::Value = serde_json::from_str(include_str!("../tests/data/alive-1.json")).unwrap();
+        check_version(&old["lists"]).unwrap();
+        let old: Lists = serde_json::from_value(old["lists"].clone()).unwrap();
+        check(&old).unwrap();
+        assert!(old.nature.is_empty());
     }
 
     #[test]
@@ -736,7 +759,7 @@ mod tests {
             let e = from_chunks(&file(&v)).unwrap_err();
             assert!(e.contains(says), "{e}");
         };
-        refuse(&|l| l["version"] = 2.into(), "newer RealmGenesis");
+        refuse(&|l| l["version"] = (VERSION + 1).into(), "newer RealmGenesis");
         refuse(&|l| l["state_borders"]["lines"][0]["line"] = serde_json::json!([]), "borders");
         refuse(&|l| l["cultures"][1]["parent"]["culture"] = 4.into(), "cultures");
         refuse(&|l| l["states"][0]["overlord"] = 9.into(), "states");

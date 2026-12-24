@@ -18,9 +18,9 @@ pub struct Card {
     typing: String,
     name: String,
     by_hand: bool,
-    lines: Vec<String>,
+    pub lines: Vec<String>,
     /// A word before the name of another thing; click to go there.
-    links: Vec<(&'static str, Vec<(String, Thing)>)>,
+    pub links: Vec<(&'static str, Vec<(String, Thing)>)>,
     /// For a culture: its sound, and whether the user chose it.
     sound: Option<(String, bool)>,
 }
@@ -50,12 +50,12 @@ pub fn make(w: &World, thing: Thing) -> Option<Card> {
         Kind::Settlement => town(a, thing.id, &mut card)?,
         Kind::State => state(a, thing.id, &mut card)?,
         Kind::People => culture(w, a, thing.id, &mut card)?,
-        _ => return None,
+        _ => super::nature::describe(a, thing, w.params.tectonics.radius_m / 1000.0, &mut card)?,
     }
     Some(card)
 }
 
-fn link(a: &Alive, kind: Kind, id: u32) -> (String, Thing) {
+pub fn link(a: &Alive, kind: Kind, id: u32) -> (String, Thing) {
     (a.name(kind, id).map_or(String::new(), |n| n.text.clone()), Thing { kind, id })
 }
 
@@ -185,7 +185,8 @@ fn go(app: &mut RealmApp, thing: Thing) {
     let at = match thing.kind {
         Kind::Settlement => a.society.settlements.iter().find(|t| t.id.0 == thing.id).map(|t| t.dir),
         Kind::State => r.states.iter().find(|s| s.id.0 == thing.id).map(|s| s.seat),
-        _ => r.cultures.iter().find(|c| c.id.0 == thing.id).map(|c| c.hearth),
+        Kind::People => r.cultures.iter().find(|c| c.id.0 == thing.id).map(|c| c.hearth),
+        _ => a.nature.iter().find(|p| p.what.kind() == thing.kind && p.id == thing.id).map(|p| p.at),
     };
     if let Some(d) = at {
         let (lat, lon) = (d.z.clamp(-1.0, 1.0).asin(), d.y.atan2(d.x));
@@ -207,7 +208,8 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
             let what = match thing.kind {
                 Kind::Settlement => "Town",
                 Kind::State => "State",
-                _ => "Culture",
+                Kind::People => "Culture",
+                _ => super::nature::word(app.world.as_ref().and_then(|w| w.alive.as_ref()), thing),
             };
             theme::section(ui, what);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close = ui.small_button("×").on_hover_text("Close (Esc)").clicked());

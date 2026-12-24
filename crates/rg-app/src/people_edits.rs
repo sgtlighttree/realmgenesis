@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 const MAX_ENTRIES: usize = 60;
 
-/// Something that can be selected: a town, a state or a culture (`Kind::People`).
+/// Something that can be selected: a town, a state, a culture (`Kind::People`), a river…
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Thing {
     pub kind: Kind,

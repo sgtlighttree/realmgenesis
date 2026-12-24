@@ -2,6 +2,7 @@
 //! generation itself.
 
 pub mod coasts;
+pub mod nature;
 pub mod people;
 pub mod people_card;
 pub mod theme;
@@ -551,7 +552,7 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
         && !app.coasts.placing
         && let Some((lat, lon)) = brush_at
     {
-        people::click(app, lat, lon);
+        people::click(app, response.interact_pointer_pos(), lat, lon);
     }
     people::draw(app, ui, rect, aspect, covered);
     let painter = ui.painter().with_clip_rect(rect);

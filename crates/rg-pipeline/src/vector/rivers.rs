@@ -9,15 +9,15 @@ use serde_json::json;
 
 /// One river. It keeps its name where a smaller one joins; at every confluence the tributary
 /// with the largest basin is the one that goes on.
-struct River {
+pub(crate) struct River {
     /// Its reaches (indices into `Hydrology::rivers`), downstream.
-    reaches: Vec<usize>,
+    pub reaches: Vec<usize>,
     /// Strahler order at its lower end.
     order: u32,
     /// Basin at its last reach, km².
-    area_km2: f64,
+    pub area_km2: f64,
     /// The river it joins (index), if any.
-    joins: Option<usize>,
+    pub joins: Option<usize>,
 }
 
 /// The Strahler order of every drawn reach: 1 at a source, and one more where two of the same
@@ -53,7 +53,7 @@ fn strahler(courses: &Courses, count: usize) -> Vec<u32> {
 }
 
 /// All rivers, the largest basin first.
-fn trace(courses: &Courses, areas: &[f32]) -> Vec<River> {
+pub(crate) fn trace(courses: &Courses, areas: &[f32]) -> Vec<River> {
     let order = strahler(courses, areas.len());
     let mut rivers = Vec::new();
     for source in courses.drawn().filter(|&i| courses.drawn_donor(i).is_none()) {

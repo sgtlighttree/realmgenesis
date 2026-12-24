@@ -8,6 +8,8 @@ pub mod extract;
 pub mod geojson;
 pub mod project;
 pub mod rivers;
+
+pub(crate) use rivers::trace as trace_rivers;
 pub mod svg_out;
 
 use crate::export_raster::{Files, Ground};

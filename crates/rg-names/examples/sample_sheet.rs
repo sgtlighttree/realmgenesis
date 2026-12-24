@@ -63,6 +63,7 @@ fn kind_word(kind: Kind) -> &'static str {
         Kind::River => "Rivers",
         Kind::Mountain => "Mountains",
         Kind::Sea => "Seas",
+        Kind::Lake => "Lakes",
         Kind::Region => "Regions",
         Kind::State => "States",
         Kind::People => "Peoples",

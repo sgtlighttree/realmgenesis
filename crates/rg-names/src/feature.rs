@@ -20,10 +20,12 @@ pub enum Kind {
     /// Id 0 is the people who speak the language; other ids are their branches and tribes.
     People,
     Person,
+    // New kinds go at the end: the number is part of what a name is made from.
+    Lake,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 8] = [
+    pub const ALL: [Kind; 9] = [
         Kind::Settlement,
         Kind::River,
         Kind::Mountain,
@@ -32,13 +34,14 @@ impl Kind {
         Kind::State,
         Kind::People,
         Kind::Person,
+        Kind::Lake,
     ];
 
     /// Shortest and longest display name, in letters (spaces and apostrophes included).
     pub fn length(self) -> (usize, usize) {
         match self {
             Kind::Settlement | Kind::River => (3, 12),
-            Kind::Mountain | Kind::Sea | Kind::Region | Kind::State => (4, 14),
+            Kind::Mountain | Kind::Sea | Kind::Lake | Kind::Region | Kind::State => (4, 14),
             Kind::People => (4, 12),
             Kind::Person => (6, 20),
         }
@@ -292,6 +295,14 @@ pub fn propose(lang: &Language, rng: &mut Rng, kind: Kind, id: u64, attempt: u32
                 meaningful(lang, what, Sea, spaced)
             }
             _ => named_after(lang, rng, Sea, false, spaced),
+        },
+        Kind::Lake => match rng.pick(&[(Meaningful, common(45)), (Named, 25), (Opaque, 30)]) {
+            Meaningful => {
+                let head = *rng.pick(&[(Lake, 4), (Water, 1)]);
+                meaningful(lang, modifier(rng, setting, head), head, spaced)
+            }
+            Named => named_after(lang, rng, Lake, false, spaced),
+            _ => plain(opaque(lang, rng)),
         },
         Kind::Region | Kind::State => {
             let state = kind == Kind::State;

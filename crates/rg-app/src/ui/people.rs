@@ -3,6 +3,7 @@
 //! `build` turns the world's people into marks once per world. `draw` projects them every
 //! frame, so nothing here touches the renderer or the world.
 
+use super::nature::{self, NatureMark};
 use super::people_card::Card;
 use crate::app::RealmApp;
 use crate::people_edits::Thing;
@@ -31,6 +32,8 @@ pub struct PeopleView {
     pub borders: bool,
     pub towns: bool,
     pub names: bool,
+    /// Names of seas, lakes, mountains and rivers.
+    pub nature: bool,
     /// The thing whose card is open.
     pub selected: Option<Thing>,
     pub card: Option<Card>,
@@ -39,13 +42,15 @@ pub struct PeopleView {
     /// `RG_SELECT=lat,lon`: select what is there once a world is shown.
     pub select_at: Option<(f64, f64)>,
     marks: Marks,
+    /// Where names stood in the last frame, to click on.
+    written: Vec<(Thing, Rect)>,
     /// Ground size of a screen point in the last frame, km. For the readout under the cursor.
     km_per_pt: f64,
 }
 
 impl Default for PeopleView {
     fn default() -> Self {
-        Self { shown: true, borders: true, towns: true, names: true, selected: None, card: None, waiting: Vec::new(), select_at: None, marks: Marks::default(), km_per_pt: 0.0 }
+        Self { shown: true, borders: true, towns: true, names: true, nature: true, selected: None, card: None, waiting: Vec::new(), select_at: None, marks: Marks::default(), written: Vec::new(), km_per_pt: 0.0 }
     }
 }
 
@@ -55,6 +60,7 @@ struct Marks {
     cultures: Areas,
     /// Seats of large states, seats of small ones, then the rest, largest first.
     towns: Vec<TownMark>,
+    nature: Vec<NatureMark>,
 }
 
 /// All states, or all cultures.
@@ -66,9 +72,15 @@ struct Areas {
 }
 
 #[derive(Clone, Copy)]
-struct Spot {
+pub struct Spot {
     dir: DVec3,
     height_m: f64,
+}
+
+impl Spot {
+    pub fn on(terrain: &TerrainSampler, dir: DVec3) -> Self {
+        Self { dir, height_m: terrain.macro_height(dir) }
+    }
 }
 
 struct BorderMark {
@@ -121,7 +133,7 @@ fn look_of(class: SettlementClass) -> Look {
 /// Everything that stays the same until the world changes.
 fn marks(world: &World, terrain: &TerrainSampler) -> Marks {
     let Some(a) = &world.alive else { return Marks::default() };
-    let spot = |dir: DVec3| Spot { dir, height_m: terrain.macro_height(dir) };
+    let spot = |dir: DVec3| Spot::on(terrain, dir);
     let name = |kind, id| a.name(kind, id).map_or(String::new(), |n| n.text.clone());
     // `all`: id, seat or hearth, and people of each.
     let areas = |kind: Kind, borders: &Borders, field: &CubeField<u16>, all: Vec<(u32, DVec3, f64)>| {
@@ -149,7 +161,7 @@ fn marks(world: &World, terrain: &TerrainSampler) -> Marks {
         towns.push((order, TownMark { id: t.id.0, name: name(Kind::Settlement, t.id.0), at: spot(t.dir), look }));
     }
     towns.sort_by_key(|t| t.0); // stable: largest first within each group
-    Marks { states, cultures, towns: towns.into_iter().map(|t| t.1).collect() }
+    Marks { states, cultures, towns: towns.into_iter().map(|t| t.1).collect(), nature: nature::marks(a, terrain) }
 }
 
 /// For every owner in `field`, the place on its land farthest from any border or coast, and how
@@ -201,6 +213,10 @@ pub fn relabel(app: &mut RealmApp) {
     for t in &mut marks.towns {
         t.name = name(Kind::Settlement, t.id);
     }
+    // The same list in the same order.
+    for (m, p) in marks.nature.iter_mut().zip(&a.nature) {
+        m.name = nature::title(a, p);
+    }
     refresh_card(app);
 }
 
@@ -236,8 +252,9 @@ fn thing_at(app: &RealmApp, dir: DVec3, km_per_pt: f64) -> Option<Thing> {
     }
 }
 
-/// A click in the view. Selects what is there; on the sea or land without a state, nothing.
-pub fn click(app: &mut RealmApp, lat: f64, lon: f64) {
+/// A click in the view. Selects the thing whose name is there, else the town or state at that
+/// place; on the sea or land without a state, nothing.
+pub fn click(app: &mut RealmApp, at: Option<Pos2>, lat: f64, lon: f64) {
     if !app.people.shown {
         return;
     }
@@ -245,22 +262,26 @@ pub fn click(app: &mut RealmApp, lat: f64, lon: f64) {
     if let (Some(thing), Some(text)) = (app.people.selected, app.people.card.as_ref().and_then(|c| c.unsent()).map(str::to_string)) {
         crate::people_edits::apply(app, crate::commands::Command::Rename { thing, text });
     }
+    let named = app.people.written.iter().find(|w| at.is_some_and(|p| w.1.contains(p))).map(|w| w.0);
+    if named.is_some() {
+        return select(app, named);
+    }
     let dry = app.terrain.as_ref().is_some_and(|t| t.macro_height(dir) > 0.0);
     let found = thing_at(app, dir, app.people.km_per_pt).filter(|t| dry || t.kind == Kind::Settlement);
     select(app, found);
 }
 
 /// From a place on the planet to the screen, for this frame.
-struct Screen<'a> {
+pub struct Screen<'a> {
     app: &'a RealmApp,
     globe: GlobeProjector,
-    rect: Rect,
+    pub rect: Rect,
     aspect: f64,
     exaggeration: f64,
 }
 
 impl Screen<'_> {
-    fn at(&self, s: Spot) -> Option<Pos2> {
+    pub fn at(&self, s: Spot) -> Option<Pos2> {
         let [fx, fy] = match self.app.view {
             ViewMode::Globe => self.globe.project(s.dir, s.height_m * self.exaggeration)?,
             ViewMode::Map => {
@@ -275,7 +296,7 @@ impl Screen<'_> {
 
     /// How strongly to draw a town or a name there: they fade out where the ground turns away from us,
     /// or they would hang over the globe's edge into space.
-    fn strength(&self, s: Spot) -> f32 {
+    pub fn strength(&self, s: Spot) -> f32 {
         if self.app.view == ViewMode::Map {
             return 1.0;
         }
@@ -292,6 +313,7 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         ViewMode::Globe => app.camera.metres_per_px(rect.height() as f64) / 1000.0,
         ViewMode::Map => app.map.width_rad * radius_km / rect.width() as f64,
     };
+    app.people.written.clear();
     let v = &app.people;
     if !v.shown {
         return;
@@ -316,6 +338,9 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
             draw_border(&painter, &screen, b, GOLD, half_world);
         }
     }
+    if let Some(m) = v.marks.nature.iter().find(|m| v.selected == Some(m.thing)) {
+        nature::draw_course(&painter, &screen, m, GOLD);
+    }
     let mut taken = covered;
     let mut towns: Vec<(&TownMark, Pos2)> = Vec::new();
     if v.towns {
@@ -333,11 +358,11 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
             towns.push((t, p));
         }
     }
-    if !v.names {
-        return;
+    let mut names = Names { painter: &painter, rect, taken, written: Vec::new(), count: 0, selected: v.selected };
+    if v.nature {
+        nature::draw_seas(&mut names, &screen, &v.marks.nature, v.km_per_pt);
     }
-    let mut names = Names { painter: &painter, rect, taken, count: 0 };
-    for s in &areas.names {
+    for s in areas.names.iter().filter(|_| v.names) {
         let room = (s.room_km / v.km_per_pt) as f32; // in points
         let Some(p) = screen.at(s.at) else { continue };
         if room < 10.0 {
@@ -348,9 +373,10 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         // A little higher or lower when something is in the way, as far as there is room.
         let lines = [0.0, -1.0, 1.0, -2.0, 2.0, -3.0, 3.0].into_iter().filter(|k: &f32| k.abs() < 1.5 || k.abs() * up.y < room * 0.7);
         let places: Vec<_> = lines.map(|k| (p + up * k, Align2::CENTER_CENTER)).collect();
-        names.put(&s.name, size, screen.strength(s.at), room * 3.6, &places);
+        let label = Label { thing: Thing { kind, id: s.id }, text: &s.name, size, spacing: 0.0, ink: INK, strength: screen.strength(s.at) };
+        names.put(&label, room * 3.6, &places);
     }
-    for (t, p) in towns.iter().filter(|(t, _)| v.km_per_pt <= t.look.name_km) {
+    for (t, p) in towns.iter().filter(|(t, _)| v.names && v.km_per_pt <= t.look.name_km) {
         let gap = t.look.size * 0.5 + 4.0;
         let places = [
             (*p + Vec2::new(gap, 0.0), Align2::LEFT_CENTER),
@@ -358,8 +384,15 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
             (*p - Vec2::new(0.0, gap), Align2::CENTER_BOTTOM),
             (*p + Vec2::new(0.0, gap), Align2::CENTER_TOP),
         ];
-        names.put(&t.name, t.look.font, screen.strength(t.at), f32::INFINITY, &places);
+        let thing = Thing { kind: Kind::Settlement, id: t.id };
+        let label = Label { thing, text: &t.name, size: t.look.font, spacing: 0.0, ink: INK, strength: screen.strength(t.at) };
+        names.put(&label, f32::INFINITY, &places);
     }
+    if v.nature {
+        nature::draw_rest(&mut names, &screen, &v.marks.nature, v.km_per_pt);
+    }
+    let written = names.written;
+    app.people.written = written;
 }
 
 fn draw_border(painter: &Painter, screen: &Screen, b: &BorderMark, ink: Color32, half_world: f32) {
@@ -401,37 +434,93 @@ fn draw_town(painter: &Painter, look: Look, strength: f32, p: Pos2) {
     }
 }
 
+/// A name to be written.
+pub struct Label<'a> {
+    pub thing: Thing,
+    pub text: &'a str,
+    pub size: f32,
+    /// Extra space between letters.
+    pub spacing: f32,
+    pub ink: Color32,
+    pub strength: f32,
+}
+
 /// Places names one after another, each only where nothing is yet.
-struct Names<'a> {
+pub struct Names<'a> {
     painter: &'a Painter,
     rect: Rect,
     taken: Vec<Rect>,
+    /// Where each name was written, for clicks.
+    written: Vec<(Thing, Rect)>,
     count: usize,
+    selected: Option<Thing>,
 }
 
 impl Names<'_> {
-    /// Draw `text` at the first of `places` that is free. Skips it when it is wider than `max_width`.
-    fn put(&mut self, text: &str, size: f32, strength: f32, max_width: f32, places: &[(Pos2, Align2)]) {
-        if self.count >= MAX_NAMES || text.is_empty() || strength <= 0.0 || !places.iter().any(|p| self.rect.contains(p.0)) {
-            return;
+    fn galley(&self, l: &Label) -> std::sync::Arc<egui::Galley> {
+        let format = egui::TextFormat { extra_letter_spacing: l.spacing, ..egui::TextFormat::simple(FontId::proportional(l.size), INK) };
+        self.painter.layout_job(egui::text::LayoutJob::single_section(l.text.to_string(), format))
+    }
+
+    pub fn width(&self, l: &Label) -> f32 {
+        self.galley(l).size().x
+    }
+
+    /// Write it at the first of `places` that is free, unless it is wider than `max_width`.
+    pub fn put(&mut self, l: &Label, max_width: f32, places: &[(Pos2, Align2)]) -> bool {
+        if self.full(l) || !places.iter().any(|p| self.rect.contains(p.0)) {
+            return false;
         }
-        let galley = self.painter.layout_no_wrap(text.to_string(), FontId::proportional(size), INK);
-        if galley.size().x > max_width {
-            return;
+        let galley = self.galley(l);
+        let size = galley.size();
+        size.x <= max_width && places.iter().any(|(p, align)| self.write(l, &galley, align.anchor_size(*p, size).center(), 0.0))
+    }
+
+    /// The same, but in the direction `along` (or against it: never upside down), and with the
+    /// text's middle on the places.
+    pub fn put_turned(&mut self, l: &Label, max_width: f32, along: Vec2, centres: &[Pos2]) -> bool {
+        if self.full(l) || !centres.iter().any(|p| self.rect.contains(*p)) {
+            return false;
         }
-        for (p, align) in places {
-            let r = align.anchor_size(*p, galley.size());
-            if !self.rect.contains_rect(r) || self.taken.iter().any(|t| t.intersects(r)) {
-                continue;
-            }
-            for d in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
-                self.painter.galley_with_override_text_color(r.min + Vec2::from(d), galley.clone(), HALO.gamma_multiply(strength));
-            }
-            self.painter.galley_with_override_text_color(r.min, galley, INK.gamma_multiply(strength));
+        let galley = self.galley(l);
+        let angle = if along.x < 0.0 { (-along).angle() } else { along.angle() };
+        galley.size().x <= max_width && centres.iter().any(|&p| self.write(l, &galley, p, angle))
+    }
+
+    fn full(&self, l: &Label) -> bool {
+        self.count >= MAX_NAMES || l.text.is_empty() || l.strength <= 0.0
+    }
+
+    fn write(&mut self, l: &Label, galley: &std::sync::Arc<egui::Galley>, centre: Pos2, angle: f32) -> bool {
+        let size = galley.size();
+        let turn = egui::emath::Rot2::from_angle(angle);
+        // A turned name takes a row of small boxes, not one large one.
+        let boxes = if angle == 0.0 { 1 } else { (size.x / size.y).ceil().max(1.0) as usize };
+        let step = size.x / boxes as f32;
+        let place = |k: usize| {
+            let middle = centre + turn * Vec2::new((k as f32 + 0.5) * step - size.x * 0.5, 0.0);
+            Rect::from_center_size(middle, Vec2::new(step, size.y))
+        };
+        if (0..boxes).map(place).any(|r| !self.rect.contains_rect(r) || self.taken.iter().any(|t| t.intersects(r))) {
+            return false;
+        }
+        let corner = centre - turn * (size * 0.5);
+        let text = |by: Vec2, color: Color32| {
+            let mut shape = egui::epaint::TextShape::new(corner + by, galley.clone(), color).with_override_text_color(color);
+            shape.angle = angle;
+            self.painter.add(shape);
+        };
+        for d in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+            text(Vec2::from(d), HALO.gamma_multiply(l.strength));
+        }
+        let ink = if self.selected == Some(l.thing) { GOLD } else { l.ink };
+        text(Vec2::ZERO, ink.gamma_multiply(l.strength));
+        for r in (0..boxes).map(place) {
             self.taken.push(r.expand(3.0));
-            self.count += 1;
-            return;
+            self.written.push((l.thing, r));
         }
+        self.count += 1;
+        true
     }
 }
 
@@ -482,8 +571,9 @@ pub fn switches(app: &mut RealmApp, ui: &mut egui::Ui) {
                     .on_hover_text("Solid: between two states. Dashed: the edge of land nobody holds.");
                 ui.checkbox(&mut app.people.towns, "Towns")
                     .on_hover_text("Squares are seats of states, dots are other towns. Zoom in for smaller ones.");
-                ui.checkbox(&mut app.people.names, "Names").on_hover_text("More names appear as you zoom in.");
+                ui.checkbox(&mut app.people.names, "Names").on_hover_text("Of towns and states. More of them appear as you zoom in.");
             });
+            ui.checkbox(&mut app.people.nature, "Seas, mountains, rivers").on_hover_text("Their names. Click a name for its card.");
         });
     });
 }

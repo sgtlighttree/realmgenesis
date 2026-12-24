@@ -11,7 +11,6 @@ use rg_settle::SettlementId;
 use serde::{Deserialize, Serialize};
 
 /// How far an edit looks for its place, km.
-const TOWN_REACH_KM: f64 = 60.0;
 const HEARTH_REACH_KM: f64 = 300.0;
 const LONGEST: usize = 40;
 
@@ -76,7 +75,15 @@ impl AliveEdits {
         }
         let ids: Vec<u64> = mine.iter().map(|&i| self.names[i].id).collect();
         let things: Vec<u64> = names.iter().filter(|n| n.kind == kind).map(|n| n.id).collect();
-        let reach = if kind == Kind::People { HEARTH_REACH_KM } else { TOWN_REACH_KM } * 1000.0 / radius_m;
+        let reach_km = match kind {
+            Kind::People => HEARTH_REACH_KM,
+            Kind::Sea => 400.0,
+            Kind::Mountain => 300.0,
+            Kind::River => 200.0,
+            Kind::Lake => 100.0,
+            _ => 60.0,
+        };
+        let reach = reach_km * 1000.0 / radius_m;
         mine.into_iter().zip(places(&ids, &things, reach)).collect()
     }
 
