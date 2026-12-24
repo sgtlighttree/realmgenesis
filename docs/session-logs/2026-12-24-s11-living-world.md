@@ -45,3 +45,26 @@ Suite on `1f9546b` (maps of states and cultures): **green, 284 passed**.
 - **Shared label rules** in `alive/labels.rs`, used by the app and the export.
 - **Exports:** states, cultures, borders, frontiers, towns, names in the SVGs; state and culture images with ids. "Export maps" now writes the vectors too: before, they could only be made with an example.
 - **Bug found on the way:** the regional map was covered by one far-away state. `Region::contains` looked in one direction only, and exactly there the outline of that state makes a tiny loop where two border lines meet. It now asks in seven directions and takes the majority; test `a_tiny_loop_in_an_outline_does_not_turn_it_inside_out`. The loop itself (one in all borders of seed 1) is left: the cut at the coast cleans it up.
+
+Suite on `0cc938f` (stage 3): 287 passed, 2 failed, both tests that list the kinds of names by hand; fixed in `a7a06c2`.
+
+### Review of stage 3 (fresh context), all eight findings fixed (`7cdc521`, `816ea68`)
+
+A strip of coast couldn't be clicked (the 39 km cell there counts as sea); range names over the 180° line got a wrong angle; "bay" didn't ask for a larger neighbour; "Black Sea Sea"; polygons in GeoJSON that crossed themselves after rounding (the cut is now done in whole steps of 1e-5°, so nothing is rounded afterwards); a wrong grey level for states without a culture; two texts. New test: no ring crosses itself, none runs beside the map's edge.
+
+## Stage 4: borders, states and towns by hand
+
+What was built: alive-world.md §6.3b. The simulation part came first (`rg-realms`, `rg-settle/src/by_hand.rs`, `alive/edits.rs`), then the tools.
+
+Tried in the real app under Xvfb with seed 1 at Normal: paint a strip of land and undo it; claim an area; dissolve a state; move a seat (its state comes along), undo and redo; a click on water (refused, with the reason in the bar); a new town, a state founded in it; paint for a culture; save and load. Found and fixed that way:
+
+- **Dissolving one state recoloured the whole planet.** Colours went by position in the list. They now come from the state's id, and `State::moved_from` keeps the colour when a seat moves. Neighbours of a change can still take another hue, because neighbours must differ.
+- A claim could only be closed with a double-click. It also closes on its first corner now.
+- The reason why a click did nothing was only in the status bar.
+
+Good to know:
+
+- Settling again takes 4.2-5 s at Normal in the cloud, for every border edit. Names stay instant.
+- Seed 1 saved before today changes slightly at its first edit (its people came from an older version of the generator).
+- A state founded in a small town between strong neighbours gets very little land (Kemot, 9,900 people: a dot). Raise its people, or claim land for it.
+- Land cut off from its seat by a painted strip becomes nobody's.
