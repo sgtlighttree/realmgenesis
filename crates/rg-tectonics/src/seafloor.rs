@@ -307,7 +307,11 @@ impl Ridges {
     pub fn floor(&self, grid: &Grid, p: &Params) -> Floor {
         let r = p.radius_m;
         if self.stretches.is_empty() {
-            return Floor { raw_age: vec![f64::MAX; grid.n], from: vec![[(NOBODY, 0.0); BLEND]; grid.n] };
+            // Oceans too small for a ridge: old floor here, younger there, in no pattern. (One age
+            // for all would be ranked by node number, which draws the grid's faces.)
+            let s_age = salt(p.seed, STREAM_SEAFLOOR + 5);
+            let raw_age = par_map(grid.n, |a| 90.0 + 60.0 * fbm(grid.dir[a], s_age, 2.5, 4, 0.5));
+            return Floor { raw_age, from: vec![[(NOBODY, 0.0); BLEND]; grid.n] };
         }
         // How far each stretch is, on a coarse grid: only the shares come from it.
         let coarse = Grid::new(128);
@@ -327,25 +331,32 @@ impl Ridges {
         let s_seam = salt(p.seed, STREAM_SEAFLOOR + 3);
         let each: Vec<([(u16, f32); BLEND], f64)> = par_map(grid.n, |a| {
             let d = grid.dir[a];
-            let mut near = [(NOBODY, f32::MAX); BLEND];
+            let wide = far.iter().map(|field| grid.lookup(field, a)).fold(f32::MAX, f32::min) as f64;
+            let soft = 0.10 * wide + 30_000.0;
+            // The largest shares, one more than are used.
+            let mut most = [(NOBODY, 0f32); BLEND + 1];
             for (i, field) in far.iter().enumerate() {
-                let mut x = (i as u16, grid.lookup(field, a));
-                for slot in near.iter_mut() {
-                    if x.1 < slot.1 {
+                let x = grid.lookup(field, a) as f64;
+                if x > 1.8 * wide + 4.0 * soft {
+                    continue;
+                }
+                // The line between two of them wanders, the more so far from the ridges.
+                let wander = 0.35 * fbm(d + DVec3::splat(3.0 * i as f64), s_seam, 7.0, 4, 0.6);
+                let mut x = (i as u16, (-(x + wander * wide - wide) / soft).exp() as f32);
+                for slot in most.iter_mut() {
+                    if x.1 > slot.1 {
                         std::mem::swap(slot, &mut x);
                     }
                 }
             }
-            // The line between two of them wanders, the more so far from the ridges.
-            let wide = near[0].1 as f64;
-            let share = |i: u16, x: f32| {
-                let wander = 0.35 * fbm(d + DVec3::splat(3.0 * i as f64), s_seam, 7.0, 4, 0.6);
-                (-(x as f64 + wander * wide - wide) / (0.10 * wide + 30_000.0)).exp()
-            };
-            let mut from = near.map(|(i, x)| (i, if i == NOBODY { 0.0 } else { share(i, x) as f32 }));
-            from.sort_by(|a, b| b.1.total_cmp(&a.1));
+            // Less what the first one left out would have: a stretch joins and leaves at zero.
+            let least = most[BLEND].1.max(0.03 * most[0].1);
+            let mut from: [(u16, f32); BLEND] = std::array::from_fn(|k| (most[k].0, (most[k].1 - least).max(0.0)));
+            if from[0].1 <= 0.0 {
+                from[0].1 = 1.0; // more than three alike
+            }
             let sum: f32 = from.iter().map(|f| f.1).sum();
-            from.iter_mut().for_each(|f| f.1 = if f.1 < 0.03 * sum { 0.0 } else { f.1 / sum });
+            from.iter_mut().for_each(|f| f.1 /= sum);
             let mut age = 0.0;
             for &(i, w) in from.iter().filter(|f| f.1 > 0.0) {
                 let s = &self.stretches[i as usize];
@@ -478,27 +489,40 @@ impl Stamps<'_> {
     }
 }
 
+fn deep_sea(crust: &Crust, a: usize) -> bool {
+    !crust.cont[a] && crust.edge_m[a] < -300_000.0
+}
+
+/// Where hot plumes rise under the deep sea, and the dice for what they build. Finer presets take
+/// Normal's: near a coast "deep sea" differs a little from grid to grid.
+pub fn hotspots(grid: &Grid, p: &Params, crust: &Crust) -> Vec<(DVec3, u64)> {
+    // Random places, not node indices, so they don't move with resolution (s03).
+    let mut rng = Rng::new(p.seed, 50);
+    let mut out = Vec::new();
+    for _ in 0..4 + p.plate_count / 3 {
+        let mut place = rng.unit_vec();
+        for _ in 0..30 {
+            if deep_sea(crust, grid.nearest_node(place)) {
+                break;
+            }
+            place = rng.unit_vec();
+        }
+        let dice = rng.next_u64();
+        if deep_sea(crust, grid.nearest_node(place)) {
+            out.push((place, dice));
+        }
+    }
+    out
+}
+
 /// Volcanoes on the sea floor, m: hotspot tracks, and seamounts scattered in clusters.
 /// `floor_m` is the height of the bare sea floor (negative).
 pub fn volcanoes(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel, floor_m: &[f32]) -> Vec<f32> {
     let mut stamps = Stamps { grid, radius_m: p.radius_m, field: vec![0.0; grid.n], seen: vec![0; grid.n], count: 0 };
-    let deep = |a: usize| !crust.cont[a] && crust.edge_m[a] < -300_000.0;
-    // Random places, not node indices, so they don't move with resolution (s03).
-    let mut rng = Rng::new(p.seed, 50);
-    for _ in 0..4 + p.plate_count / 3 {
-        let mut hotspot = rng.unit_vec();
-        for _ in 0..30 {
-            if deep(grid.nearest_node(hotspot)) {
-                break;
-            }
-            hotspot = rng.unit_vec();
-        }
+    let deep = |a: usize| deep_sea(crust, a);
+    for &(hotspot, dice) in &pm.hotspots {
+        let mut rng = Rng::new(dice, 51);
         let start = grid.nearest_node(hotspot);
-        // Everything else about it hangs on its own dice, so one track can't shift the others.
-        let mut rng = Rng::new(rng.next_u64(), 51);
-        if !deep(start) {
-            continue;
-        }
         // The plate slides over the hotspot, so the track runs back along the plate's motion;
         // once in its life the motion changed (the bend of the Hawaii-Emperor chain).
         let plate = &pm.plates[pm.plate_of[start] as usize];

@@ -478,11 +478,11 @@ impl InlandSeas {
         let far = SHORE_KM * 1000.0 / p.radius_m as f32;
         let filled: Vec<u32> = (0..grid.n as u32).filter(|&a| self.filled[a as usize]).collect();
         let near = grid.nearest_source(&filled, far);
-        for a in 0..grid.n {
+        for (a, &in_ocean) in ocean.iter().enumerate() {
             // From the first heights each time: filling a filled sea again would leave steps.
             c.parts[a][3] = self.before[a];
             let lift = FILLED_M * (1.0 - near.dist_rad[a] / far);
-            if near.src[a] == u32::MAX || lift <= 0.0 || !self.filled[a] && (self.stays[a] || ocean[a]) {
+            if near.src[a] == u32::MAX || lift <= 0.0 || !self.filled[a] && (self.stays[a] || in_ocean) {
                 continue;
             }
             let h = self.before[a] - level;

@@ -318,16 +318,16 @@ impl ClimateSample {
             }
             coarse_h += world.climate_heights.data[k].max(0.0) * wt;
         }
-        if fine_h > 0.0 {
-            let dt = -LAPSE * (fine_h - coarse_h);
-            for v in &mut t {
-                *v += dt;
-            }
-            let dry = (1.0 - p.iter().sum::<f32>() / WET_MM).max(0.0);
-            let more = (RAIN_WITH_HEIGHT * dry * (fine_h - coarse_h).clamp(-2000.0, 2000.0)).exp();
-            for v in &mut p {
-                *v *= more;
-            }
+        // At sea too: next to a high coast the climate cells hold the mountains' cold, which froze
+        // the water there (s10 review: 17 degrees too cold off a 4 km plateau).
+        let up = fine_h.max(0.0) - coarse_h;
+        for v in &mut t {
+            *v -= LAPSE * up;
+        }
+        let dry = (1.0 - p.iter().sum::<f32>() / WET_MM).max(0.0);
+        let more = (RAIN_WITH_HEIGHT * dry * up.clamp(-2000.0, 2000.0)).exp();
+        for v in &mut p {
+            *v *= more;
         }
         let mean_t = t.iter().sum::<f32>() / 12.0;
         Self { t, p, ice_fine: cold_weight(mean_t) * unit_noise }

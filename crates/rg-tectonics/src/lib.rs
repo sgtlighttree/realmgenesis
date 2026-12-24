@@ -180,11 +180,12 @@ pub struct Normal<'a> {
     /// 1 in the seas it filled in.
     pub filled_seas: &'a CubeField<f32>,
     pub ridges: &'a seafloor::Ridges,
+    pub hotspots: &'a [(DVec3, u64)],
 }
 
 impl<'a> Normal<'a> {
     pub fn of(snap: &'a TectonicSnapshot, plates: &'a plates::PlateModel) -> Self {
-        Self { height_m: &snap.height_m, filled_seas: &plates.filled_seas, ridges: &plates.ridges }
+        Self { height_m: &snap.height_m, filled_seas: &plates.filled_seas, ridges: &plates.ridges, hotspots: &plates.hotspots }
     }
 }
 
@@ -215,6 +216,10 @@ fn build(p: &TectonicsParams, normal: Option<Normal>) -> (TectonicSnapshot, plat
     pm.ridges = match normal {
         Some(n) => n.ridges.clone(),
         None => seafloor::Ridges::new(&grid, p, &crust, &pm),
+    };
+    pm.hotspots = match normal {
+        Some(n) => n.hotspots.to_vec(),
+        None => seafloor::hotspots(&grid, p, &crust),
     };
     let ridges = std::mem::take(&mut pm.ridges);
     ridges.hush(&grid, &mut pm);
