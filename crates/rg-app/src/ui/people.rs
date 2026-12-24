@@ -638,19 +638,19 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     }
     // Armies: those of the selected state always, the others when they are switched on.
     let mut flags: Vec<(u32, Rect)> = Vec::new();
-    for m in v.marks.armies.iter().filter(|_| kind == Kind::State) {
+    for m in v.marks.armies.iter().filter(|_| v.armies && kind == Kind::State) {
+        if let Some((t, p)) = m.garrison.and_then(|id| towns.iter().find(|t| t.0.id == id)) {
+            armies::draw_garrison(&painter, m, *p, screen.strength(t.at));
+        }
+    }
+    for m in v.marks.armies.iter().filter(|m| kind == Kind::State && m.garrison.is_none()) {
         let chosen = v.selected == Some(Thing { kind: Kind::State, id: m.state });
-        let from_km = if m.garrison { armies::GARRISON_KM } else { armies::ARMY_KM };
-        if !(v.armies && v.km_per_pt <= from_km || chosen && !m.garrison) {
+        if !(chosen || v.armies && v.km_per_pt <= armies::ARMY_KM) {
             continue;
         }
         let Some(p) = screen.at(m.at).filter(|p| rect.contains(*p)) else { continue };
         let strength = screen.strength(m.at);
         if strength <= 0.0 {
-            continue;
-        }
-        if m.garrison {
-            armies::draw_garrison(&painter, m, p, strength);
             continue;
         }
         let places = armies::places(p);
@@ -948,7 +948,7 @@ pub fn switches(app: &mut RealmApp, ui: &mut egui::Ui) {
             });
             ui.horizontal(|ui| {
                 ui.checkbox(&mut app.people.arms, "Coats of arms").on_hover_text("Of the states, beside their names.");
-                ui.checkbox(&mut app.people.armies, "Armies").on_hover_text("Flags: armies in the field and how many men they have. Closer by, small squares at the towns with a garrison. Those of a selected state are always shown.");
+                ui.checkbox(&mut app.people.armies, "Armies").on_hover_text("Flags: armies in the field and how many men they have. Crossed swords: towns with a garrison. The armies of a selected state are always shown.");
             });
             ui.checkbox(&mut app.people.landmarks, "Landmarks").on_hover_text("Volcanoes, waterfalls, gorges, passes, bridges, lighthouses, and what you add. They appear as you zoom in; each has a reason in the terrain, on its card.");
             ui.horizontal(|ui| {

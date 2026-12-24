@@ -131,7 +131,7 @@ What doesn't add up to a listed garrison is said as such: `and 1,200 in small po
 
 ### 3.4 In the app
 
-- Checkbox "Armies" (off at first). Garrisons: small filled squares in the state's colour; field armies: a flag in the state's colour with the number (`12k`). Those of the chosen state are shown always.
+- Checkbox "Armies" (off at first). Garrisons: crossed swords beside the town (squares are the seats of states); field armies: a flag in the state's colour with the number (`12k`). Those of the chosen state are shown always.
 - State card: soldiers (with the vassals'), garrisons with their reasons under the pointer, and a row for each field army: men, "Move", take away. Town card: `Garrison of 900 men: watches the border with Yirsüyer`.
 - Gazetteer: `states[].soldiers` and `armies`, `places[].garrison`. GeoJSON: a layer "Armies", `garrison` on towns, `soldiers` on states.
 

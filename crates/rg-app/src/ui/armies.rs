@@ -12,18 +12,18 @@ use rg_pipeline::alive::rg_realms::StateId;
 use rg_pipeline::alive::{Alive, Army, ArmyOf, colour_of};
 use rg_terrain::TerrainSampler;
 
-/// The zoom (km per point) from which on armies and garrisons are shown.
+/// The zoom (km per point) from which on armies are shown. Garrisons: as soon as their towns are.
 pub const ARMY_KM: f64 = 24.0;
-pub const GARRISON_KM: f64 = 6.0;
 pub const FLAG: Vec2 = Vec2::new(30.0, 17.0);
 const POLE: f32 = 9.0;
 
-/// An army in the field, or (`garrison`) soldiers in a town.
+/// An army in the field, or soldiers in a town.
 pub struct ArmyMark {
     pub state: u32,
     pub at: Spot,
     pub men: u32,
-    pub garrison: bool,
+    /// The town they guard.
+    pub garrison: Option<u32>,
     colour: Color32,
 }
 
@@ -34,10 +34,10 @@ pub fn marks(a: &Alive, terrain: &TerrainSampler) -> Vec<ArmyMark> {
         // Dark enough for white numbers.
         let colour = Color32::from_rgb((r as f32 * 0.6) as u8, (g as f32 * 0.6) as u8, (b as f32 * 0.6) as u8);
         let mut add = |at, men, garrison| out.push(ArmyMark { state: s.state.0, at: Spot::on(terrain, at), men, garrison, colour });
-        s.field.iter().filter_map(|f| Some((a.army_at(f)?, f.men))).for_each(|(at, men)| add(at, men, false));
+        s.field.iter().filter_map(|f| Some((a.army_at(f)?, f.men))).for_each(|(at, men)| add(at, men, None));
         for g in &s.garrisons {
             if let Some(t) = a.society.settlements.iter().find(|t| t.id == g.town) {
-                add(t.dir, g.men, true);
+                add(t.dir, g.men, Some(t.id.0));
             }
         }
     }
@@ -69,15 +69,24 @@ pub fn draw_flag(painter: &Painter, m: &ArmyMark, p: Pos2, centre: Pos2, strengt
     painter.text(centre, Align2::CENTER_CENTER, short(m.men), FontId::proportional(11.5), ink(Color32::WHITE));
 }
 
-/// A small square at the lower left of the town.
+/// Crossed swords at the lower left of the town, larger for more men.
 pub fn draw_garrison(painter: &Painter, m: &ArmyMark, p: Pos2, strength: f32) {
-    let size = match m.men {
-        0..500 => 4.0,
-        500..2000 => 5.5,
-        _ => 7.0,
+    let half = match m.men {
+        0..500 => 2.8,
+        500..2000 => 3.6,
+        _ => 4.6,
     };
-    let r = Rect::from_center_size(p + Vec2::new(-7.0, 6.0), Vec2::splat(size));
-    painter.rect(r, 0.0, m.colour.gamma_multiply(strength), Stroke::new(1.0, Color32::WHITE.gamma_multiply(strength)), egui::StrokeKind::Outside);
+    let c = p + Vec2::new(-8.5, 6.5);
+    for (width, ink) in [(3.4, Color32::from_black_alpha(190)), (1.4, Color32::from_rgb(255, 236, 200))] {
+        for side in [-1.0, 1.0] {
+            let blade = Vec2::new(side * half, -half);
+            // The guard, a third of the way up from the hilt.
+            let (guard, across) = (c - blade * 0.45, Vec2::new(side, 1.0) * half * 0.35);
+            let stroke = Stroke::new(width, ink.gamma_multiply(strength));
+            painter.line_segment([c - blade, c + blade], stroke);
+            painter.line_segment([guard - across, guard + across], stroke);
+        }
+    }
 }
 
 pub struct ArmyCard {
