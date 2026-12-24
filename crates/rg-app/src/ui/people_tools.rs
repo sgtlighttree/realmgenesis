@@ -33,11 +33,13 @@ pub struct Hand {
     /// The stroke in progress, or the corners of the claim so far.
     drawing: Vec<DVec3>,
     brush_km: f64,
+    /// Why the last click did nothing.
+    pub refused: Option<String>,
 }
 
 impl Default for Hand {
     fn default() -> Self {
-        Self { drawing: Vec::new(), brush_km: 250.0 }
+        Self { drawing: Vec::new(), brush_km: 250.0, refused: None }
     }
 }
 
@@ -47,6 +49,7 @@ const FREE: [u8; 3] = [200, 200, 190];
 pub fn take(app: &mut RealmApp, tool: Option<Tool>) {
     app.people.tool = tool;
     app.people.hand.drawing.clear();
+    app.people.hand.refused = None;
     if tool.is_some() {
         // One tool at a time; and what it changes should be visible.
         app.coasts.brush = None;
@@ -107,13 +110,14 @@ pub fn drag(app: &mut RealmApp, dragging: bool, released: bool, at: Option<(f64,
 /// A click in the view with a tool in hand. `twice`: a double click.
 pub fn click(app: &mut RealmApp, lat: f64, lon: f64, twice: bool) {
     let d = direction(lat, lon);
+    app.people.hand.refused = None;
     match app.people.tool {
         Some(tool @ Tool::Paint { .. }) => {
             let radius_rad = app.people.hand.brush_km * 500.0 / app.style.radius_m;
             app.push(Command::EditPeople(PeopleEdit::Draw { what: what(tool), area: Shape::Brush { path: vec![d], radius_rad } }));
         }
         // The first click of the two has already put the last corner there.
-        Some(Tool::Claim { .. }) if twice => close_claim(app),
+        Some(Tool::Claim { .. }) if twice || at_first_corner(app, d) => close_claim(app),
         Some(Tool::Claim { .. }) => app.people.hand.drawing.push(d),
         Some(Tool::Town { moving }) => {
             app.push(Command::EditPeople(match moving {
@@ -125,17 +129,23 @@ pub fn click(app: &mut RealmApp, lat: f64, lon: f64, twice: bool) {
     }
 }
 
+/// Like a pen tool, a claim also closes on its first corner.
+fn at_first_corner(app: &RealmApp, d: DVec3) -> bool {
+    let ring = &app.people.hand.drawing;
+    ring.len() > 2 && ring[0].angle_between(d) < 10.0 * app.people.km_per_pt * 1000.0 / app.style.radius_m
+}
+
 fn close_claim(app: &mut RealmApp) {
     let Some(tool) = app.people.tool else { return };
     let ring = std::mem::take(&mut app.people.hand.drawing);
     if ring.len() < 3 {
-        app.log("A claim needs at least three corners: click around the land, then double-click.");
+        app.people.hand.refused = Some("A claim needs at least three corners.".into());
         return;
     }
     // Both sides of a ring on a globe are finite; an area over half of it can't be told apart.
     let middle = ring.iter().sum::<DVec3>().normalize_or(DVec3::X);
     if ring.iter().any(|p| p.dot(middle) < 0.1) {
-        app.log("That area is too large for one claim. Draw it in parts.");
+        app.people.hand.refused = Some("That is too large for one claim. Draw it in parts.".into());
         return;
     }
     app.push(Command::EditPeople(PeopleEdit::Draw { what: what(tool), area: Shape::Polygon(ring) }));
@@ -177,11 +187,15 @@ pub fn overlay(app: &RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, hover: Op
             }
         }
         Tool::Claim { .. } => {
+            let closing = hover.is_some_and(|d| at_first_corner(app, d));
             let mut ring = hand.drawing.clone();
-            ring.extend(hover);
+            ring.extend(hover.filter(|_| !closing));
             claim_line(&canvas, &ring, ring.len() > 2, colour(app, what(tool)));
             for &d in &hand.drawing {
                 canvas.dot(d, 3.5, Color32::WHITE);
+            }
+            if closing {
+                canvas.dot(hand.drawing[0], 7.0, Color32::WHITE);
             }
         }
         Tool::Town { .. } => {
@@ -223,8 +237,8 @@ pub fn bar(app: &mut RealmApp, ui: &egui::Ui, view: Rect) {
         return take(app, None);
     }
     let mut done = false;
-    let at = egui::pos2(view.center().x, view.top() + 8.0);
-    egui::Area::new(egui::Id::unique("people-tool")).pivot(egui::Align2::CENTER_TOP).fixed_pos(at).constrain_to(view).show(ui.ctx(), |ui| {
+    let at = view.left_top() + egui::vec2(52.0, 8.0); // beside the button for the sidebar
+    egui::Area::new(egui::Id::unique("people-tool")).fixed_pos(at).constrain_to(view).show(ui.ctx(), |ui| {
         egui::Frame::window(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
                 match &mut tool {
@@ -239,7 +253,7 @@ pub fn bar(app: &mut RealmApp, ui: &egui::Ui, view: Rect) {
                     }
                     Tool::Claim { state } => {
                         let who = name(app, Thing { kind: Kind::State, id: *state }).unwrap_or_default();
-                        ui.label(format!("Claim land for {who}: click around it, double-click to finish"));
+                        ui.label(format!("Claim land for {who}: click around it, back to the first corner"));
                     }
                     Tool::Town { moving: None } => {
                         ui.label("Click where the new town should stand");
@@ -248,6 +262,9 @@ pub fn bar(app: &mut RealmApp, ui: &egui::Ui, view: Rect) {
                         let who = name(app, Thing { kind: Kind::Settlement, id: *id }).unwrap_or_default();
                         ui.label(format!("Click where {who} should stand"));
                     }
+                }
+                if let Some(why) = &app.people.hand.refused {
+                    ui.colored_label(egui::Color32::from_rgb(240, 180, 90), why);
                 }
                 done = ui.button("Done").on_hover_text("Esc").clicked();
             });

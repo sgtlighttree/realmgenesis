@@ -52,7 +52,7 @@ pub struct PeopleView {
     /// Where names stood in the last frame, to click on.
     written: Vec<(Thing, Rect)>,
     /// Ground size of a screen point in the last frame, km. For the readout under the cursor.
-    km_per_pt: f64,
+    pub km_per_pt: f64,
 }
 
 impl Default for PeopleView {

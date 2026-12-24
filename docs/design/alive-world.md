@@ -34,13 +34,13 @@ So people add about **3.3 s** to a 13 s world. The grid is fixed, so Ultra shoul
 | State | `StateId(u32)` | the town id of its seat |
 | Culture | `CultureId(u32)` | the cell of its hearth |
 | River, sea, range, region (stage 3) | `u64` | see the table in 6.4 |
-| Hand-made things (stage 4 on) | `u32`, counted up from 2³¹ | a counter in the file; never reused |
+| Towns made by hand (stage 4) | the cell they stand in, like all towns | moving a town to another cell gives it that cell's id; names and state follow (§6.3b) |
 
 Rules:
 
 1. **Ids go into files, edits, names and exports. List positions never do**, except inside one result (`State::culture`, `Realms::state` and so on are positions, and are only valid together with the lists they were made with).
 2. The same input gives the same ids. After a terrain change a town can land one cell further and get a new id: between terrain resolutions 320 and 640 only 46-51% of towns keep theirs (`settlements.md`). Section 5 says how edits survive that.
-3. Generated ids are below 6 · 257² = 396,294, so ids from 2³¹ can't collide with them.
+3. Ids are below 6 · 257² = 396,294 (`SettlementId::is_cell`); anything else in a file is damage.
 
 ### 2.2 Settings, edits, result
 
@@ -376,6 +376,8 @@ Nothing is thrown away silently. After Generate the console says `12 of 14 edits
 
 ### 6.1 Edits
 
+The plan; what was built is in 6.3a and 6.3b.
+
 ```rust
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -442,6 +444,22 @@ A click selects; a drag still moves the view. egui tells them apart (`Response::
 - `header.alive` carries the version as well, because a world without people has settings and edits too. `behind` in the lists: the climate was made again and the people haven't followed.
 - Settling again is one job (`UpdatePeople` without `From`): 5 s in the cloud at Normal. Climate reruns use it as well.
 - Edits go to the same id first, then to the closest thing of their kind (towns and states 60 km, cultures 300 km); without one they are listed in the panel and stay.
+
+### 6.3b Built (2026-12-24, s11): stage 4
+
+`rg-realms/src/edits.rs`, `rg-settle/src/by_hand.rs`, `rg-pipeline/src/alive/edits.rs`; app: `people_edits.rs`, `ui/people_tools.rs`, `ui/brush.rs` (shared with the coast brush). This replaces the sketches of 6.1 and 6.3 where they differ.
+
+**Rule: an edit changes only what is around it.** The generator makes all its choices (which towns are seats, where cultures start, who is lucky) as if nothing had been edited. The edits go on top. A removed town still counts when seats are ranked, so its rank isn't handed to a town on another continent; a population typed by hand doesn't count.
+
+- **Data:** `AliveEdits { names, sounds, borders, states, towns }`, each entry with the seed it was made in. People version 3 in the world file; 1 and 2 still open.
+- **Borders** (`HandBorder`): paint for a state or a culture, for nobody, or `Generated` (rubs earlier paint out); later strokes win. A claim is weaker than paint: the state gets the whole area, and where claims of two states overlap, the closer town decides.
+- **States** (`HandState { id, exists }`): any town can become a seat, any state can be dissolved. A dissolved state's towns stay, and neighbours take only what their usual reach covers, so land can become nobody's.
+- **Towns** (`TownEdit`): new, kept, moved, resized, removed. A moved town is a new one `instead_of` the old: it takes the name along, and as a seat its state. An edit looks for its town within 60 km when the terrain has changed; without land there it waits and the panel says so.
+- **Changes in two speeds.** Names change the world at once. Borders, states and towns change the settings, then the people are settled again in the background (about 5 s at Normal in the cloud); strokes stay visible as tinted bands until the world has caught up. Another edit restarts the job.
+- **One undo** for both kinds, together with the coast edits. An undo restarts the job only if places differ.
+- **Tools:** one at a time, with a bar at the top of the view. Esc puts the tool down (for a claim it drops the corners first). A claim closes on its first corner, with a double-click or Enter. Right-drag still turns the globe.
+- **Colours belong to the state** (made from its id), so an edit doesn't recolour the rest of the map.
+- Not there: painting a culture's border doesn't move its starting point, unless its start has been painted over; provinces come later.
 
 ### 6.4 Names of natural features (stage 3)
 

@@ -723,7 +723,7 @@ mod tests {
         let border = |kind| Border { line: vec![at, DVec3::Z], left: 0, right: NOBODY, kind, natural: 0.25 };
         let borders = Borders { lines: vec![border(BorderKind::Land), border(BorderKind::Frontier), border(BorderKind::Water)] };
         let detached = vec![Detached { cell: 7, dir: at, land_km2: 1.0, by_hand: true }];
-        let state = State { id: StateId(0), seat: at, culture: 0, great: true, strength: 1.0, land_km2: 5.0, people: 6.0, overlord: Some(0), detached };
+        let state = State { id: StateId(0), moved_from: Some(StateId(1)), seat: at, culture: 0, great: true, strength: 1.0, land_km2: 5.0, people: 6.0, overlord: Some(0), detached };
         let tongues = tongues_of(&cultures, &[]);
         let name = |k: &Kind| NameRow { kind: format!("{k:?}"), id: 1, culture: 0, place: "coast river hills forest cold dry".into(), text: "Thî".into(), ascii: "Thi".into(), say: "THEE".into(), gloss: Some("water".into()) };
         let lists = Lists {

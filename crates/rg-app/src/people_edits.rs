@@ -276,6 +276,7 @@ pub fn edit(app: &mut RealmApp, e: PeopleEdit) {
         Ok(false) => {}
         Err(why) => {
             app.status = why.clone();
+            app.people.hand.refused = Some(why.clone());
             app.log(why);
         }
     }

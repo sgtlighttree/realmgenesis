@@ -144,6 +144,9 @@ pub struct Detached {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct State {
     pub id: StateId,
+    /// The user moved its seat: the id it had before. It is still the same state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_from: Option<StateId>,
     pub seat: DVec3,
     /// Index into `Realms::cultures` of the culture at its seat (`NOBODY` if none).
     pub culture: u16,

@@ -86,12 +86,12 @@ fn ring(points: &[DVec2]) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::project::signed_area2;
     use super::super::{rivers::river_layer, tests::eroded_world, tests::ground, tests::layer};
     use super::*;
 
-    fn numbers(ring: &Value) -> Vec<DVec2> {
+    pub fn numbers(ring: &Value) -> Vec<DVec2> {
         ring.as_array().unwrap().iter().map(|p| DVec2::new(p[0].as_f64().unwrap(), p[1].as_f64().unwrap())).collect()
     }
 

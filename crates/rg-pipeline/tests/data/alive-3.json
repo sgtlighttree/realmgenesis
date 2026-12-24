@@ -681,6 +681,7 @@
         "great": true,
         "id": 0,
         "land_km2": 5.0,
+        "moved_from": 1,
         "overlord": 0,
         "people": 6.0,
         "seat": [

@@ -632,7 +632,7 @@ mod tests {
             assert_eq!(a.name(kind, id).unwrap().text, first.name(kind, old.id.0).unwrap().text);
             assert!(a.name(kind, old.id.0).is_none());
         }
-        assert!(a.realms.states.iter().any(|s| s.id.0 == id && s.seat == to && s.great == mine.great));
+        assert!(a.realms.states.iter().any(|s| s.id.0 == id && s.seat == to && s.great == mine.great && s.moved_from == Some(mine.id)));
         assert_eq!(state_at(&moved, yours.seat), Some(StateId(id)));
         assert_eq!(a.society.settlements.len(), first.society.settlements.len());
         assert!(p.edits.move_town(&moved, id, yours.seat).unwrap_err().contains("already stands"));

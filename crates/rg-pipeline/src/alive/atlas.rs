@@ -360,6 +360,22 @@ mod tests {
         assert_eq!(json("w_towns.geojson")["features"].as_array().unwrap().len(), a.society.settlements.len());
         let states = json("w_states.geojson");
         assert_eq!(states["features"].as_array().unwrap().len(), a.realms.states.len());
+        for file in [&states, &json("w_cultures.geojson")] {
+            for f in file["features"].as_array().unwrap() {
+                let g = &f["geometry"];
+                let polygons = if g["type"] == "Polygon" { vec![&g["coordinates"]] } else { g["coordinates"].as_array().unwrap().iter().collect() };
+                for polygon in polygons {
+                    let rings: Vec<Vec<DVec2>> = polygon.as_array().unwrap().iter().map(crate::vector::geojson::tests::numbers).collect();
+                    let open: Vec<_> = rings.iter().map(|r| r[1..].to_vec()).collect();
+                    assert_eq!(crate::vector::project::tests::crossings(&open.iter().collect::<Vec<_>>()), 0, "{}", f["properties"]["name"]);
+                    for r in &open {
+                        assert!((0..r.len()).all(|k| r[k] != r[(k + 2) % r.len()]), "there and back again");
+                        // A real corner can be close to the edge; rounding leaves one within a few steps.
+                        assert!(r.iter().all(|p| p.x.abs() <= 179.9998 || p.x.abs() == 180.0), "beside the edge of the map");
+                    }
+                }
+            }
+        }
 
         // The same share of the globe in the id map, the cut outlines and the simulation.
         let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(dir.join("w_states_id.png")).unwrap()));

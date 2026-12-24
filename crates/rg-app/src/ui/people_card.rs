@@ -325,10 +325,23 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
     }
 }
 
+/// 102287 → "102,287".
+fn grouped(n: u32) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn town_buttons(app: &mut RealmApp, ui: &mut egui::Ui, id: u32, t: &mut TownCard) {
     let edit = |app: &mut RealmApp, e| app.push(Command::EditPeople(e));
     ui.horizontal(|ui| {
-        let field = ui.add(egui::DragValue::new(&mut t.people).range(100..=50_000_000).speed(t.now as f64 * 0.01).update_while_editing(false).suffix(" people"));
+        let field = ui.add(egui::DragValue::new(&mut t.people).range(100..=50_000_000).speed(t.now as f64 * 0.01).update_while_editing(false).suffix(" people").custom_formatter(|n, _| grouped(n as u32)).custom_parser(|t| t.replace([',', ' '], "").trim_end_matches("people").parse().ok()));
         let field = field.on_hover_text("Drag, or click and type. A larger seat makes a stronger state.");
         if (field.drag_stopped() || field.changed() && !field.dragged()) && t.people != t.now {
             t.now = t.people;
@@ -437,5 +450,15 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
     if !waiting.is_empty() {
         let text = format!("Without a place now: {}. They come back with it.", waiting.join(", "));
         ui.label(egui::RichText::new(text).small().color(theme::MUTED)).on_hover_text("Names you gave to things that aren't in this version of the world.");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::grouped;
+
+    #[test]
+    fn numbers_have_commas() {
+        assert_eq!([7, 100, 4500, 102_287, 1_000_000].map(grouped), ["7", "100", "4,500", "102,287", "1,000,000"]);
     }
 }

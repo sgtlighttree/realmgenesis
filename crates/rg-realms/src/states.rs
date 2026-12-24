@@ -129,6 +129,7 @@ fn seats(ground: &Ground, towns: &[Town], culture_of: &[u16], params: &RealmPara
         let luck = (0.3 * ground.luck(grid.dir[node(id)], 5)).exp();
         State {
             id: StateId(id),
+            moved_from: None,
             seat,
             culture: culture_of[node(id)],
             great,
@@ -178,7 +179,7 @@ fn seats(ground: &Ground, towns: &[Town], culture_of: &[u16], params: &RealmPara
     // A seat that was moved rules from its new place.
     for s in &mut out {
         if let Some(t) = towns.iter().find(|t| t.instead_of == Some(s.id.0)) {
-            *s = found(t.id, t.dir, t.population as f64, s.great);
+            *s = State { moved_from: Some(s.id), ..found(t.id, t.dir, t.population as f64, s.great) };
         }
     }
     out.retain(|s| !edits.dissolved.contains(&s.id) && !towns.iter().any(|t| t.gone && t.id == s.id.0));

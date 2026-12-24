@@ -4,6 +4,7 @@ use super::{Alive, rg_realms::Realms};
 use crate::layers::{Layer, dir, lat_of_row, lon_of_col};
 use crate::palette::Rgb;
 use rg_geo::CubeField;
+use std::collections::BTreeSet;
 use rg_realms::{Borders, NOBODY};
 use std::f64::consts::PI;
 
@@ -94,28 +95,43 @@ pub fn colour_of(a: &super::Alive, kind: rg_names::Kind, id: u32) -> Option<Rgb>
     }
 }
 
-/// Neighbours differ: each state in turn takes the hue least like its neighbours'. Vassals wear
-/// their overlord's hue, paler.
-pub(crate) fn state_colours(r: &Realms) -> Vec<Rgb> {
-    const HUES: usize = 11;
-    let n = r.states.len();
-    let lord = |k: usize| r.states[k].overlord.map_or(k, |o| o as usize);
-    let mut touch = vec![std::collections::BTreeSet::new(); n];
-    for b in r.state_borders.lines.iter().filter(|b| b.left != NOBODY && b.right != NOBODY) {
-        let (p, q) = (lord(b.left as usize), lord(b.right as usize));
-        touch[p].insert(q);
-        touch[q].insert(p);
-    }
-    let mut hue: Vec<Option<usize>> = vec![None; n];
-    for k in (0..n).filter(|&k| r.states[k].overlord.is_none()) {
+const HUES: usize = 11;
+
+/// A hue of `HUES` for each thing, unlike those it touches. Each prefers a hue of its own, made
+/// from its id, and they choose in an order made from the ids too: when one of them comes, goes
+/// or grows, the colours far away stay.
+fn hues(ids: &[u32], touch: &[BTreeSet<usize>]) -> Vec<usize> {
+    let mixed = |k: usize| ids[k].wrapping_add(1).wrapping_mul(0x9E37_79B9).rotate_left(15).wrapping_mul(0x85EB_CA6B);
+    let mut order: Vec<usize> = (0..ids.len()).collect();
+    order.sort_by_key(|&k| (mixed(k), ids[k]));
+    let mut hue: Vec<Option<usize>> = vec![None; ids.len()];
+    for k in order {
         let clash = |h: usize| -> i32 {
             let gap = |o: usize| (o as i32 - h as i32).unsigned_abs() as usize;
             touch[k].iter().filter_map(|&o| hue[o]).map(|o| [9, 3, 1, 0, 0, 0][gap(o).min(HUES - gap(o))]).sum()
         };
-        hue[k] = (0..HUES).map(|h| (h * 4 + k) % HUES).min_by_key(|&h| clash(h));
+        let own = (mixed(k) >> 8) as usize;
+        hue[k] = (0..HUES).map(|h| (h * 4 + own) % HUES).min_by_key(|&h| clash(h));
     }
+    hue.into_iter().map(|h| h.unwrap_or(0)).collect()
+}
+
+/// Neighbours differ. Vassals wear their overlord's hue, paler.
+pub(crate) fn state_colours(r: &Realms) -> Vec<Rgb> {
+    let n = r.states.len();
+    let lord = |k: usize| r.states[k].overlord.map_or(k, |o| o as usize);
+    let mut touch = vec![BTreeSet::new(); n];
+    for b in r.state_borders.lines.iter().filter(|b| b.left != NOBODY && b.right != NOBODY) {
+        let (p, q) = (lord(b.left as usize), lord(b.right as usize));
+        if p != q {
+            touch[p].insert(q);
+            touch[q].insert(p);
+        }
+    }
+    let ids: Vec<u32> = r.states.iter().map(|s| s.moved_from.unwrap_or(s.id).0).collect();
+    let hue = hues(&ids, &touch);
     let colour = |k: usize| {
-        let h = hue[lord(k)].unwrap_or(0) as f64 / HUES as f64;
+        let h = hue[lord(k)] as f64 / HUES as f64;
         if r.states[k].overlord.is_some() { hsv(h, 0.22, 0.76) } else { hsv(h, 0.40, 0.68) }
     };
     (0..n).map(colour).collect()
@@ -124,12 +140,16 @@ pub(crate) fn state_colours(r: &Realms) -> Vec<Rgb> {
 /// A hue for each family; its cultures differ in strength and brightness.
 pub(crate) fn culture_colours(r: &Realms) -> Vec<Rgb> {
     let families: Vec<u16> = (0..r.cultures.len() as u16).filter(|&k| r.cultures[k as usize].family == k).collect();
+    let ids: Vec<u32> = families.iter().map(|&f| r.cultures[f as usize].id.0).collect();
+    // One hue is one family, also far away.
+    let others = |f: usize| (0..families.len()).filter(|&o| o != f).collect();
+    let hue = hues(&ids, &(0..families.len()).map(others).collect::<Vec<_>>());
     let mut members = vec![0usize; r.cultures.len()];
     let mut colour = |family: u16| {
-        let f = families.iter().position(|&f| f == family).unwrap_or(0);
+        let h = families.iter().position(|&f| f == family).map_or(0, |f| hue[f]) as f64 / HUES as f64;
         let m = members[family as usize];
         members[family as usize] += 1;
-        hsv((f as f64 * 0.382 + 0.015 * m as f64).fract(), [0.50, 0.30, 0.60, 0.24, 0.42][m % 5], [0.70, 0.80, 0.56, 0.68, 0.46][m % 5])
+        hsv((h + 0.015 * m as f64).fract(), [0.50, 0.30, 0.60, 0.24, 0.42][m % 5], [0.70, 0.80, 0.56, 0.68, 0.46][m % 5])
     };
     r.cultures.iter().map(|c| colour(c.family)).collect()
 }
@@ -138,6 +158,22 @@ pub(crate) fn culture_colours(r: &Realms) -> Vec<Rgb> {
 mod tests {
     use super::*;
     use crate::alive::{populate, tests::small_world};
+
+    #[test]
+    fn colours_stay_when_one_goes() {
+        // Fifty in a row, each beside the next two.
+        let ids: Vec<u32> = (0..50).map(|k| 1000 + 37 * k).collect();
+        let touch = |ids: &[u32]| -> Vec<BTreeSet<usize>> {
+            let near = |k: usize| (0..ids.len()).filter(|&o| o != k && ids[o].abs_diff(ids[k]) <= 74).collect();
+            (0..ids.len()).map(near).collect()
+        };
+        let before = hues(&ids, &touch(&ids));
+        assert!((0..49).all(|k| before[k] != before[k + 1]) && (0..48).all(|k| before[k] != before[k + 2]));
+        let fewer: Vec<u32> = ids.iter().copied().filter(|&i| i != ids[20]).collect();
+        let after = hues(&fewer, &touch(&fewer));
+        let changed = (0..50).filter(|&k| k != 20).filter(|&k| before[k] != after[k - usize::from(k > 20)]).count();
+        assert!(changed <= 4, "{changed} others changed");
+    }
 
     #[test]
     fn colours_fill_what_the_borders_enclose() {
