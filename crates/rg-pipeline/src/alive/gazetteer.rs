@@ -198,9 +198,22 @@ struct State {
     culture: Option<String>,
     overlord: Option<String>,
     neighbours: Vec<String>,
+    /// How it stands with those it knows, also over the sea; the worst first.
+    relations: Vec<StateRelation>,
     /// What the author of the world wrote about it.
     #[serde(skip_serializing_if = "Option::is_none")]
     note: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+struct StateRelation {
+    state: String,
+    /// "At war", "Hostile", "Cold", "Neutral", "Friendly" or "Allied".
+    stance: &'static str,
+    /// What speaks for and against it, with points.
+    reasons: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    by_hand: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -733,6 +746,7 @@ impl Writer<'_> {
             culture: r.cultures.get(s.culture as usize).map(|c| culture_id(c.id.0)),
             overlord: s.overlord.and_then(|o| r.states.get(o as usize)).map(|o| state_id(o.id.0)),
             neighbours: beside.into_iter().map(state_id).collect(),
+            relations: self.a.relations_of(s.id).into_iter().map(|(other, r)| StateRelation { state: state_id(other.0), stance: r.stance.word(), reasons: r.reasons.iter().map(|x| self.a.reason_words(x)).collect(), by_hand: r.by_hand }).collect(),
             note: self.note(Kind::State, s.id.0),
         }
     }

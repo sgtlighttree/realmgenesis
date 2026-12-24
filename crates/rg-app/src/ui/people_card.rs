@@ -10,12 +10,12 @@ use crate::ui::people::thousands;
 use rg_pipeline::Layer;
 use rg_pipeline::World;
 use rg_pipeline::alive::rg_names::{Kind, Preset};
-use rg_pipeline::alive::rg_realms::{BorderKind, Kinship, NOBODY, ProvinceKind, WayOfLife};
+use rg_pipeline::alive::rg_realms::{BorderKind, Kinship, NOBODY, ProvinceKind, StateId, WayOfLife};
 use rg_pipeline::alive::rg_routes::RoadClass;
 use rg_pipeline::alive::rg_settle::{PortKind, Settlement, SettlementClass, SettlementId, Site, TechLevel};
 use rg_pipeline::alive::religion::sacred;
 use rg_pipeline::alive::trade::{Deal, listed};
-use rg_pipeline::alive::{Alive, Good, LandmarkKind, NamedAfter, Scope, Tongue, by_hand, climate_words, note, sound_by_hand};
+use rg_pipeline::alive::{Alive, Good, LandmarkKind, NamedAfter, Relation, Scope, Stance, Tongue, by_hand, climate_words, note, sound_by_hand};
 
 /// What the card says. Made once when something is selected or changed.
 #[derive(Default)]
@@ -33,12 +33,21 @@ pub struct Card {
     /// For a religion: the town (`SettlementId`) where it was founded.
     ends_religion: Option<u32>,
     town: Option<TownCard>,
+    /// For a state: how it stands with those it knows.
+    relations: Vec<RelationRow>,
     /// What the user wrote about it: in the text field, and stored.
     note: String,
     stored_note: String,
     trade: Option<TradeCard>,
     /// For a town: the nearest ones over land, and by ship.
     trips: [Vec<Trip>; 2],
+}
+
+struct RelationRow {
+    stance: Stance,
+    by_hand: bool,
+    why: String,
+    with: (String, Thing),
 }
 
 /// What a town sells and buys, each with the town most of it goes to or comes from.
@@ -216,6 +225,12 @@ fn state(a: &Alive, id: u32, card: &mut Card) -> Option<()> {
     if a.provinces_of(at).len() > 1 {
         card.links.push(("Provinces", a.provinces_of(at).iter().map(|p| link(a, Kind::Region, p.id.0)).collect()));
     }
+    let row = |(other, r): (StateId, &Relation)| {
+        let reasons: Vec<String> = r.reasons.iter().map(|x| a.reason_words(x)).collect();
+        let why = if reasons.is_empty() { "Nothing speaks for or against it.".into() } else { reasons.join("\n") };
+        RelationRow { stance: r.stance, by_hand: r.by_hand, why, with: link(a, Kind::State, other.0) }
+    };
+    card.relations = a.relations_of(StateId(id)).into_iter().map(row).collect();
     let mut beside: Vec<u16> = Vec::new();
     for b in r.state_borders.lines.iter().filter(|b| b.kind == BorderKind::Land) {
         let other = if b.left as usize == at { b.right } else if b.right as usize == at { b.left } else { continue };
@@ -225,6 +240,8 @@ fn state(a: &Alive, id: u32, card: &mut Card) -> Option<()> {
     }
     beside.sort_unstable();
     card.lines.extend(known_for(a, |t| r.state.nearest(t.id.cell_centre()) as usize == at));
+    // Those with a relation have a line of their own. Overlord and vassals are above.
+    beside.retain(|_| a.relations.is_empty());
     card.links.push(("Neighbours", beside.iter().map(|&b| link(a, Kind::State, r.states[b as usize].id.0)).collect()));
     Some(())
 }
@@ -334,6 +351,35 @@ fn culture(w: &World, a: &Alive, id: u32, card: &mut Card) -> Option<()> {
     Some(())
 }
 
+/// Each with a menu to change it. Returns the state that was clicked.
+fn relations(app: &mut RealmApp, ui: &mut egui::Ui, id: u32, rows: &[RelationRow]) -> Option<Thing> {
+    let mut to = None;
+    for r in rows {
+        ui.horizontal(|ui| {
+            let mut set = |stance| app.push(Command::SetRelation { states: [id, r.with.1.id], stance });
+            let word = egui::RichText::new(r.stance.word()).color(super::people::stance_ink(r.stance));
+            let menu = ui.menu_button(word, |ui| {
+                for s in Stance::ALL {
+                    if ui.selectable_label(r.by_hand && s == r.stance, s.word()).clicked() {
+                        set(Some(s));
+                        ui.close();
+                    }
+                }
+                if r.by_hand && ui.button("As worked out").clicked() {
+                    set(None);
+                    ui.close();
+                }
+            });
+            let why = if r.by_hand { format!("You set this. Otherwise it would come from:\n{}", r.why) } else { r.why.clone() };
+            menu.response.on_hover_text(why);
+            if ui.link(&r.with.0).clicked() {
+                to = Some(r.with.1);
+            }
+        });
+    }
+    to
+}
+
 /// Turn the view to a thing and select it.
 fn go(app: &mut RealmApp, thing: Thing) {
     app.push(Command::Select(Some(thing)));
@@ -425,6 +471,10 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
                     ui.weak(format!("and {} more", things.len() - MOST));
                 }
             });
+        }
+        if !card.relations.is_empty() {
+            ui.add_space(4.0);
+            to = relations(app, ui, thing.id, &card.relations).or(to);
         }
         if let Some((word, chosen)) = &card.sound {
             ui.horizontal(|ui| {

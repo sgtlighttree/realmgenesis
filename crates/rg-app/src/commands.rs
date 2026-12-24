@@ -49,6 +49,8 @@ pub enum Command {
     SetSound { culture: u32, sound: Option<&'static str> },
     /// What the user writes about a thing. Empty: no note.
     WriteNote { thing: Thing, text: String },
+    /// How two states (`StateId`) stand; `None`: as it is worked out.
+    SetRelation { states: [u32; 2], stance: Option<rg_pipeline::alive::Stance> },
     /// Put a landmark on the map, or change one.
     EditLandmark(LandmarkEdit),
     /// Change borders, states, towns or roads by hand, then settle the people again.

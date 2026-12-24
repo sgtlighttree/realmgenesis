@@ -13,10 +13,10 @@ use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 use glam::{DVec2, DVec3};
 use rg_pipeline::{Layer, World};
 use rg_pipeline::alive::symbols::{self, Part};
-use rg_pipeline::alive::{Alive, Landmark, LandmarkKind, What};
+use rg_pipeline::alive::{Alive, Landmark, LandmarkKind, Stance, What};
 use rg_pipeline::alive::labels::{self, Boxes, Look};
 use rg_pipeline::alive::rg_names::Kind;
-use rg_pipeline::alive::rg_realms::{Border, BorderKind, Borders};
+use rg_pipeline::alive::rg_realms::{Border, BorderKind, Borders, StateId};
 use rg_pipeline::alive::rg_routes::RoadEdit;
 use rg_pipeline::alive::rg_settle::Settlement;
 use rg_render::ViewMode;
@@ -120,6 +120,8 @@ struct BorderMark {
     frontier: bool,
     /// Who is on both sides (ids).
     sides: [Option<u32>; 2],
+    /// Between two states that know each other.
+    stance: Option<Stance>,
 }
 
 struct AreaMark {
@@ -177,18 +179,19 @@ fn marks(world: &World, terrain: &TerrainSampler) -> Marks {
     let name = |kind, id| a.name(kind, id).map_or(String::new(), |n| n.text.clone());
     let areas = |kind: Kind, borders: &Borders, ids: Vec<u32>| {
         let id = |owner: u16| ids.get(owner as usize).copied();
-        let mark = |b: &Border| BorderMark { line: b.line.iter().map(|&d| spot(d)).collect(), frontier: b.kind == BorderKind::Frontier, sides: [id(b.left), id(b.right)] };
+        let mark = |b: &Border| BorderMark { line: b.line.iter().map(|&d| spot(d)).collect(), frontier: b.kind == BorderKind::Frontier, sides: [id(b.left), id(b.right)], stance: None };
         let borders = borders.lines.iter().filter(|b| b.kind != BorderKind::Water).map(mark).collect();
         let area = |s: labels::Area| AreaMark { id: s.id, name: area_name(a, kind, s.id), at: spot(s.at), room_km: s.room_km };
         Areas { borders, names: labels::areas(a, kind, terrain.radius_m / 1000.0).into_iter().map(area).collect() }
     };
     let r = &a.realms;
-    let states = areas(Kind::State, &r.state_borders, r.states.iter().map(|s| s.id.0).collect());
+    let mut states = areas(Kind::State, &r.state_borders, r.states.iter().map(|s| s.id.0).collect());
+    see_stances(a, &mut states);
     let cultures = areas(Kind::People, &r.culture_borders, r.cultures.iter().map(|c| c.id.0).collect());
     let religions = areas(Kind::Religion, &a.religion_borders, a.religions.iter().map(|r| r.id.0).collect());
     let ids: Vec<u32> = r.provinces.iter().map(|p| p.id.0).collect();
     let state_of = |o: u16| r.provinces.get(o as usize).map(|p| p.state);
-    let line = |b: &Border| BorderMark { line: b.line.iter().map(|&d| spot(d)).collect(), frontier: state_of(b.left) != state_of(b.right), sides: [b.left, b.right].map(|o| ids.get(o as usize).copied()) };
+    let line = |b: &Border| BorderMark { line: b.line.iter().map(|&d| spot(d)).collect(), frontier: state_of(b.left) != state_of(b.right), sides: [b.left, b.right].map(|o| ids.get(o as usize).copied()), stance: None };
     let area = |p: labels::Area| AreaMark { id: p.id, name: area_name(a, Kind::Region, p.id), at: spot(p.at), room_km: p.room_km };
     let provinces = Areas {
         borders: r.province_borders.lines.iter().filter(|b| b.kind != BorderKind::Water).map(line).collect(),
@@ -196,6 +199,23 @@ fn marks(world: &World, terrain: &TerrainSampler) -> Marks {
     };
     let town = |(t, look): (&Settlement, Look)| TownMark { id: t.id.0, name: name(Kind::Settlement, t.id.0), at: spot(t.dir), look };
     Marks { states, cultures, religions, provinces, towns: labels::towns(a).into_iter().map(town).collect(), landmarks: landmark_marks(a, terrain), nature: nature::marks(a, terrain), ways: ways::ways(&a.routes, &a.trade, terrain) }
+}
+
+fn see_stances(a: &Alive, states: &mut Areas) {
+    for b in &mut states.borders {
+        b.stance = if let [Some(p), Some(q)] = b.sides { a.relation(StateId(p), StateId(q)).map(|r| r.stance) } else { None };
+    }
+}
+
+pub fn stance_ink(s: Stance) -> Color32 {
+    match s {
+        Stance::War => Color32::from_rgb(255, 92, 78),
+        Stance::Hostile => Color32::from_rgb(255, 158, 84),
+        Stance::Cold => Color32::from_rgb(158, 190, 224),
+        Stance::Neutral => Color32::from_rgb(214, 214, 206),
+        Stance::Friendly => Color32::from_rgb(176, 224, 140),
+        Stance::Allied => Color32::from_rgb(98, 220, 160),
+    }
 }
 
 /// Call whenever the world changes.
@@ -232,6 +252,7 @@ pub fn relabel(app: &mut RealmApp) {
             s.name = area_name(a, kind, s.id);
         }
     }
+    see_stances(a, &mut marks.states);
     for t in &mut marks.towns {
         t.name = name(Kind::Settlement, t.id);
     }
@@ -266,6 +287,7 @@ fn refresh_card(app: &mut RealmApp) {
                 _ => "a road to a town that isn't there".into(),
             })
         }));
+        out.extend(count(waits.relations, "a relation you set", "relations you set"));
         out.extend(count(waits.landmarks, "a landmark you changed", "landmarks you changed"));
         out.extend(count(waits.borders, "a border you drew", "borders you drew"));
         out.extend(count(waits.founded, "a state or religion you founded", "states and religions you founded"));
@@ -545,12 +567,13 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     }
     if v.borders {
         for b in &areas.borders {
-            draw_border(&painter, &screen, b, INK, half_world);
+            let ink = b.stance.filter(|s| *s == Stance::War).map_or(INK, stance_ink);
+            draw_border(&painter, &screen, b, ink, half_world);
         }
         // The selected one's on top, in another colour.
         let selected = v.selected.filter(|t| t.kind == kind).map(|t| t.id);
         for b in areas.borders.iter().filter(|b| selected.is_some() && b.sides.contains(&selected)) {
-            draw_border(&painter, &screen, b, GOLD, half_world);
+            draw_border(&painter, &screen, b, b.stance.map_or(GOLD, stance_ink), half_world);
         }
     }
     if let Some(Thing { kind: Kind::Region, id }) = v.selected {
@@ -599,6 +622,7 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     if v.nature {
         nature::draw_seas(&mut names, &screen, &v.marks.nature);
     }
+    let chosen = v.selected.filter(|t| t.kind == Kind::State).map(|t| StateId(t.id));
     for s in areas.names.iter().filter(|_| v.names) {
         let thing = Thing { kind, id: s.id };
         let Some((p, room, strength)) = screen.place(thing, s.at, s.room_km) else { continue };
@@ -607,7 +631,15 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         let places: Vec<_> = labels::lines(room as f64, size).map(|k| (p + up * k as f32, Align2::CENTER_CENTER)).collect();
         let size = size as f32;
         let label = Label { thing, text: &s.name, size, spacing: 0.0, ink: INK, strength };
-        names.put(&label, room * 3.6, &places);
+        if !names.put(&label, room * 3.6, &places) {
+            continue;
+        }
+        // Under the name: how it stands with the selected state.
+        let stands = chosen.filter(|_| kind == Kind::State).and_then(|c| app.world.as_ref()?.alive.as_ref()?.relation(c, StateId(s.id)));
+        if let (Some(r), Some((_, above))) = (stands, names.written.last().copied()) {
+            let label = Label { thing, text: r.stance.word(), size: (size * 0.62).max(11.0), spacing: 0.0, ink: stance_ink(r.stance), strength };
+            names.put(&label, f32::INFINITY, &[(above.center_bottom(), Align2::CENTER_TOP), (above.center_top(), Align2::CENTER_BOTTOM)]);
+        }
     }
     for (t, p) in towns.iter().filter(|(t, _)| v.names && v.km_per_pt <= t.look.name_km) {
         let thing = Thing { kind: Kind::Settlement, id: t.id };

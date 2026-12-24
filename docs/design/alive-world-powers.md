@@ -9,7 +9,8 @@
 - **Diplomacy:** each pair of neighbouring states gets one relation, from friendly to war, and a list of reasons that anyone can read. You can set any pair by hand.
 - **Armies:** each state has a number of soldiers, a share of its people that depends on the time (Bean 1973) and on whether it is at war. They stand in garrisons where a reason in the terrain or the border puts them, and in field armies you can move by hand. Nothing marches or fights by itself.
 - **Coats of arms:** every state and province gets one, built from its place (port, mountain, forest, …) by the rules of heraldry, with the frequencies of medieval arms (Sampson). As data, as a sentence in blazon, and as a picture we draw ourselves.
-- Order: diplomacy, then armies (they need it), then arms (they need neither, only the vassals).
+- Order: diplomacy, then arms, then armies (they need diplomacy, and have the most open questions).
+- Reviewed by a fresh reader on 2026-12-24; what came of it is worked in (kept arms, luck by the state's first id, no trade points, no second pass, one shared last step).
 
 What a storyteller gets: "why are these two at war?" has an answer on the map, "how many men can they send?" has a number, and every land has a banner.
 
@@ -20,7 +21,7 @@ What a storyteller gets: "why are these two at war?" has an answer on the map, "
 A pair of states is listed if
 
 1. they share a border on land (seed 1: 68 pairs among 70 states), or
-2. a **sea route** joins a town of one with a town of the other, and it is among the 3 shortest such routes of either state [own]. Without this, island states would know nobody.
+2. a **sea route** joins a town of one with a town of the other, and it is among the 3 shortest such routes of either state [own]. River boats don't count, though they are in `Routes::sea` too. Without this, island states would know nobody.
 
 Pairs set by hand are listed always.
 
@@ -36,7 +37,7 @@ pub struct Relation {
 }
 ```
 
-Overlord and vassal are no stance: they stay in `State::overlord`, and such a pair isn't in the list.
+Overlord and vassal are no stance: they stay in `State::overlord`. Such a pair isn't in the list and can't be set by hand; an edit that says so waits (the overlord may have changed since).
 
 | Reason | Points [own] |
 |---|---|
@@ -46,16 +47,17 @@ Overlord and vassal are no stance: they stay in `State::overlord`, and such a pa
 | Long open border (over 500 km not natural) | −1 |
 | **Claim:** provinces of B whose seat has A's culture, while B's own seat has another | −1 each, at most −3 in all |
 | One has over 4 times the people of the other | −1 |
-| Trade: one of the 5 busiest routes of either crosses their border or joins them by sea | +1 |
 | Luck, from the seed and both ids | −2 … +2 |
 
-Points to stance: ≤ −5 war, −4 and −3 hostile, −2 and −1 cold, 0 to 2 neutral, 3 and 4 friendly, ≥ 5 allied. The limits are tuned until, over seeds 1-8, **4-10% of the pairs are at war** and 5-15% allied [own]. No source gives a share for the Middle Ages. What sources do say: two thirds of all full-scale wars since 1816 began between neighbours, and disputes over land are what raises the risk, more than the border itself [S1]. So the claim weighs the most.
+Several border lines of one pair count as one: lengths are added, `natural` is their mean by length. "Id" for luck is the first one a state had (`moved_from`), as for its colour: moving a capital by a cell must not start a war.
 
-**Second pass, once, from the results of the first** (so the order of the pairs doesn't matter): two states at war with, or hostile to, the same third get +1 for each such enemy, at most +2.
+Trade gives no points: its flows cross the whole network, so a town built far away could turn a friend into a stranger. The card may still *say* that two states trade.
+
+Points to stance: ≤ −5 war, −4 and −3 hostile, −2 and −1 cold, 0 to 2 neutral, 3 friendly, ≥ 4 allied. The limits are tuned until, over seeds 1-8, **4-10% of the pairs are at war** and 5-15% allied [own]. No source gives a share for the Middle Ages. What sources do say: two thirds of all full-scale wars since 1816 began between neighbours, and disputes over land are what raises the risk, more than the border itself [S1]. So the claim weighs the most.
 
 **Vassals:** a vassal joins its overlord's wars against states on its own list; it is never at war on its own (at most hostile), and two vassals of one lord are at most cold. A war between a vassal's neighbour and the vassal alone doesn't exist.
 
-**Edits change only what is around them** (the rule of stage 4): the score looks at the two states and their border, the second pass at common neighbours. A changed state changes its own pairs and at most those of its neighbours.
+**Edits change only what is around them** (the rule of stage 4): the score looks at the two states, the religion at their seats and their border. Only the choice of the 3 shortest sea routes can add or drop a pair further off.
 
 ### 2.3 By hand
 
@@ -86,7 +88,7 @@ Soldiers per 1000 people, all year round:
 
 "Around 1 per cent of the population has represented the ceiling for sustainable recruitment" before Louis XIV [S3]. Hostile neighbours put a state at 1/3 of the way from peace to war, cold ones at 1/10 [own].
 
-The levy is told apart in words: a medieval state at war can call up about **six times** its standing number for 40 days [S2]. The card says `12,000 soldiers · up to 70,000 for a summer`.
+The medieval figure is a mix: levies counted as a sixth, garrisons and men-at-arms in full [S2]. So the card says no number for a summer's levy, only `about 12,000 soldiers`.
 
 Nomads field more: × 2 [own], nearly all riders. Vassals have their own soldiers; the overlord's card adds `with vassals 31,000`.
 
@@ -103,20 +105,22 @@ Garrisons take 60% in peace, 40% at war [own]; the rest are field armies. Each g
 
 At most 12 garrisons per state plus one for each 5 million people, the heaviest first; below 50 men a garrison isn't listed. Without a frontier like that, half of the garrisons' men sit at the seat, the rest in the largest towns.
 
-**Field armies:** in peace one, at the seat (great states only). At war one for each enemy the state touches, at the town of its own nearest to the enemy's seat by road; sizes by the enemy's strength. Above 30,000 men an army is split [own]: more can't be fed from one road.
+**Field armies:** in peace one, at the seat (great states only). At war one for each enemy the state touches, at the town of its own nearest to the enemy's seat by road; sizes by the enemy's strength. 
 
 A state at war only overseas keeps its army at its largest port. **Fleets** are left out: I have no figures for ships, and the port and its army tell the story.
 
 ```rust
-pub struct Army { pub id: ArmyId, pub state: StateId, pub kind: ArmyKind /* Garrison, Field */,
-                  pub at: DVec3, pub town: Option<SettlementId>, pub men: u32, pub riders: u32, pub why: String }
+pub struct Garrison { pub town: SettlementId, pub men: u32, pub reason: GarrisonReason }
+pub struct FieldArmy { pub state: StateId, pub against: Option<StateId>, pub town: SettlementId, pub men: u32, pub riders: u32 }
 ```
 
-`ArmyId`: garrisons from the cell they stand in; field armies from the state and the enemy's id, so an army stays the same when others come and go.
+Reasons and enemies are ids; the sentence is made when it is shown, so a renamed state is right everywhere. Garrisons stand **in towns** only: a pass or bridge is held from the nearest town on the road to it, which gets the reason. That gives every garrison an id of its own (the town) and moves it along on a finer world. A field army is known by its state and enemy.
+
+What doesn't add up to a listed garrison is said as such: `and 1,200 in small posts`. If no road leads to the enemy's seat, the army stands in the state's town nearest to it as the crow flies.
 
 ### 3.3 By hand
 
-- `HandArmy { seed, id, what }`: new (own number range, like `HandLandmark`), moved, other size, gone. Names and notes work as for everything else (`Kind::Army`).
+- `HandArmy { seed, state, number, at, men, note }`: armies by hand, and a field army of the generator that was moved or changed becomes one. They have no names of their own; `Army of Desötenim facing Yirsüyer` says enough.
 - Tool "Army" beside "New landmark": click a place. A field army is moved with "Move", and while moving the ruler text says `6 days' march from Sadachuz`: 20 km a day, as armies do on longer expeditions [`alive-world-roads-and-provinces.md` S2], along roads if there are any.
 - An army whose state is gone waits, as other edits do.
 
@@ -147,17 +151,18 @@ pub fn shapes(a: &Arms) -> Vec<Shape>;   // filled outlines in a unit square, ba
 - **Rule of tincture:** no metal on metal, no colour on colour. Only 1-2% of real arms break it [S6]; ours never do. A parted field counts as neither, so it may carry either.
 - **Few tinctures:** medieval coats have 2.5 on average [S5]. At most three, a chief of an overlord aside.
 - **What is on it**, from 302 elements of 190 medieval coats [S5]: ordinaries 41%, animals 20%, geometric figures 18%, parted fields 11%, things 6%, plants 5%. A third of our states takes an ordinary with or without small charges; the rest get a symbol from their place. That is more symbols than real arms have, on purpose: they tell something.
-- **The symbol comes from the seat** and says why, as landmarks do: `anchor: a port`. Port → ship, anchor, fish. River → wavy bend or fess, bridge if it has one. Mountains over 1500 m → peaks; volcano nearby → flaming peak. Forest → tree, leaf. Steppe and nomads → horseshoe, bow, sun. Farmland → sheaf, plough, sickle. Best-selling good (`Trade`) → its thing: hammer, grapes, wool. March → tower, sword, axe. Seat of a religion → sun, star, crescent, flame. Several fit: luck decides, weighted by how rare the symbol is among the neighbours.
+- **The symbol comes from the seat** and says why, as landmarks do: `anchor: a port`. Port → ship, anchor, fish. River → wavy bend or fess, bridge if it has one. Mountains over 1500 m → peaks; volcano nearby → flaming peak. Forest → tree, leaf. Steppe and nomads → horseshoe, bow, sun. Farmland → sheaf, plough, sickle. Best-selling good (`Trade`) → its thing: hammer, grapes, wool. March → tower, sword, axe. Seat of a religion → sun, star, crescent, flame. Several fit: luck decides. (`Setting::forest` is never set by the code, and a bridge at a town isn't recorded: forest has to come from the biome at the seat, and there is no bridge symbol from facts.)
 - **Vassals:** own arms with a chief in the overlord's field tincture and its charge.
-- **Provinces:** crownland = the state's arms with a bordure; the others own symbols, with one tincture of their state.
-- **No two alike:** states are made in the order of their ids mixed with the seed; one that has the same field and symbol as an earlier one *within 5,000 km* draws again. Limiting it to those keeps far arms as they are after an edit.
+- **Provinces** come in a second round, if the states' arms please: crownland = the state's arms with a bordure; the others own symbols, with one tincture of their state.
+- **Arms are kept**, like names: a state that is still there keeps its coat, whatever happens to its trade or its neighbours. Only a new state, a new overlord (the chief) or "New arms" makes another. Without that, a road built far away could repaint a banner.
+- **No two alike:** a new coat that equals one in use draws again, up to 20 times. Since the others are kept, nothing passes on from state to state.
 - **Shields by culture:** heater, round, oval, kite, or a square banner, one per family of cultures. Heraldry with lions on heater shields is a European habit; the shield at least should differ.
 
 ### 4.3 The pictures
 
 - **Drawn by us**, as outlines (straight lines and Béziers) in the source, like the landmark symbols. Armoria's charges have no licence we could rely on, and WappenWiki is non-commercial (research doc §7.4).
 - About 40 charges in the first round, things and plants and geometry: tower, castle, bridge, ship, anchor, fish, wave, peak, flame, sun, star, mullet, crescent, roundel, lozenge, billet, tree, oak leaf, fleur-de-lis, rose, trefoil, sheaf, grapes, sickle, plough, horseshoe, wheel, hammer, pick, sword, axe, bow, arrow, key, crown, bell, chalice, horn, book, shell.
-- **Animals** (lion 11% of all elements, eagle 3% [S5]) are what one expects and the hardest to draw. First round: heads and simple outlines only, for ram, horse, boar, wolf, bear, eagle; judged by eye, and dropped if they look bad. A real lion rampant is a job for an illustrator: Matt can draw one in Illustrator, and `rg-arms` reads the path data of an SVG file at build time.
+- **Animals: not in the first round.** They are what one expects (lion 11% of all elements, eagle 3% [S5]) and the hardest to draw. A real lion rampant is a job for an illustrator: if Matt draws one in Illustrator, its path data goes into the source like all others.
 - One small filler in `rg-arms` turns outlines into pixels (even-odd rule, 4×4 samples per pixel). The app shows them as textures (egui fills only convex shapes), PNG export uses the same, SVG export takes the outlines themselves.
 
 ### 4.4 In the app
@@ -171,17 +176,17 @@ pub fn shapes(a: &Arms) -> Vec<Shape>;   // filled outlines in a unit square, ba
 ## 5. Files, names, speed
 
 - `alive.*` version 7: `alive.relations`, `alive.armies`, `alive.arms`; edits `relations`, `armies`, `arms`. Files up to 6 load without them ("Update" makes them). All stored, never made again on load.
-- Order in the people chain: Towns → Realms → nature → Roads → Trade → Religions → **Relations** → Landmarks → **Armies** (need passes and bridges) → Names → **Arms** (need nothing after them).
-- A relation, army or coat set by hand makes only its own step again, not the towns and roads. (A religion edit already has such a short way.) Changing arms must feel instant.
+- **One last step, `powers`**, over the finished `Alive`, the edits and what was there before: relations, arms, armies. It runs after `people`, after `believe_again`, and alone when only relations, arms or armies were changed by hand. That last way works at every preset, unlike the one for religions, because it reads towns by id and never spreads anything over the ground. Changing arms must feel instant.
+- Each new list of edits needs all of: `settle_ids`, `renumber`, `forget`, `owners_now`, `waiting`, `same_places`, undo in the app. And version 7 needs `check` and `is_incomplete`.
 - Aim: under 0.2 s for all three together.
 
 ## 6. How we know it works
 
 1. Seeds 1-8: share of pairs at war and allied in the ranges of §2.2; no state with more than 3 wars.
 2. An edit test per part: move a town, count what changed far away (as `far_roads_stay_when_a_town_goes`).
-3. Soldiers of a state = garrisons + field armies, to the man.
+3. Soldiers of a state = garrisons + field armies + small posts, to the man.
 4. Every garrison stands on land of its state; every field army at war on its own side.
-5. 10,000 coats: none breaks the rule of tincture, blazon and picture agree on the number of charges, no two alike among neighbours.
+5. 10,000 coats: none breaks the rule of tincture, blazon and picture agree on the number of charges, no two alike in a world.
 6. A sheet of 70 arms, looked at. This is the real test.
 
 **Not planned:** battles, moving fronts, wars that end, marriages, treaties with text. History is stage 9 at the earliest, and would need a time axis first.

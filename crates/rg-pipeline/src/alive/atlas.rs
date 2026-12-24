@@ -126,7 +126,12 @@ pub fn borders(a: &Alive, kind: Kind) -> [MapLayer; 2] {
         let style = Style { fill: None, stroke: Some(BORDER_INK), stroke_width: 1.0, dash };
         let line = |b: &rg_realms::Border| {
             let name = [who(b.left), who(b.right)].into_iter().flatten().collect::<Vec<_>>().join(" / ");
-            Feature::new(name, Shape::Line { points: b.line.clone(), closed: false })
+            let mut f = Feature::new(name, Shape::Line { points: b.line.clone(), closed: false });
+            let sides = [b.left, b.right].map(|o| r.states.get(o as usize).map(|s| s.id));
+            if let (Kind::State, [Some(p), Some(q)]) = (kind, sides) {
+                f.props.extend(a.relation(p, q).map(|r| ("stance".to_string(), r.stance.word().into())));
+            }
+            f
         };
         MapLayer::new(name, style, lines.iter().filter(|b| b.kind == of).map(line).collect())
     };

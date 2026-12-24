@@ -11,16 +11,18 @@ pub mod landmarks;
 pub mod symbols;
 mod map;
 mod nature;
+pub mod relations;
 pub mod religion;
 pub mod trade;
 mod ways;
 
 use rg_geo::DetMath;
-pub use edits::{AliveEdits, BorderEdit, HandBorder, HandLandmark, HandName, HandNote, HandReligion, HandRoad, HandSound, HandState, Notes, TownEdit, Waiting, another_name, by_hand, note, notes, rename, set_names, set_sound, sound_by_hand, typed, unname};
+pub use edits::{AliveEdits, BorderEdit, HandBorder, HandLandmark, HandName, HandNote, HandRelation, HandReligion, HandRoad, HandSound, HandState, Notes, TownEdit, Waiting, another_name, by_hand, note, notes, rename, set_names, set_sound, sound_by_hand, typed, unname};
 pub use gazetteer::{Scope, gazetteer};
 pub use landmarks::{Landmark, LandmarkKind, NamedAfter};
 pub use map::{Areas, colour_of};
 pub use nature::{Place, What};
+pub use relations::{Reason, Relation, Stance};
 pub use religion::{Belief, Religion, ReligionId};
 pub use trade::{Good, Market, Trade};
 pub use ways::{rivers, routes_of};
@@ -72,6 +74,8 @@ pub struct Alive {
     pub religion_borders: Borders,
     /// Sorted by `Landmark::key`. Those the user took away are in it, marked as `gone`.
     pub landmarks: Vec<Landmark>,
+    /// Sorted by `Relation::states`. Empty in files up to version 6.
+    pub relations: Vec<Relation>,
     /// Sorted by (kind, id).
     pub names: Vec<Named>,
     /// The climate was made again since, and the people haven't followed it yet.
@@ -256,7 +260,9 @@ fn believe_again(w: &World, a: &Alive, params: &AliveParams, before: Option<Befo
     let (religions, religion, religion_borders) = beliefs(seed, params, &ground, &a.society, &a.realms, &a.routes);
     let rows = nameless(&a.society, &a.realms, &a.nature, &a.landmarks, &religions);
     let names = give_names(seed, radius_m, &params.edits, &a.realms, &a.landmarks, &a.tongues, rows, before);
-    Some(Alive { religions, religion, religion_borders, names, ..a.clone() })
+    let mut a = Alive { religions, religion, religion_borders, names, ..a.clone() };
+    find_relations(&mut a, seed, radius_m, &params.edits);
+    Some(a)
 }
 
 /// Which religions there are, who follows them, and where they end.
@@ -357,14 +363,34 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
         let on_road = |r: &Routes| -> Vec<DVec3> { r.passes.iter().map(|p| p.at).chain(r.crossings.iter().map(|c| c.at)).collect() };
         let were = on_road(&routes);
         routes.follow(radius_m / 1000.0, |id| society.settlements.iter().find(|t| t.id.0 == id).map(|t| t.dir));
+        let courses = nature::Downriver::new(fine, 4.0e3);
         for s in routes.sea.iter_mut().filter(|s| s.river) {
-            let inner = 1..s.line.len() - 1; // the ends are towns
-            s.line[inner].iter_mut().for_each(|d| *d = nature::onto_river(fine, *d, 4.0e3));
-            s.line.dedup();
+            // Where the finer river goes another way, the line of Normal's stays.
+            let Some(course) = courses.along(&s.line) else { continue };
+            let last = s.line.len() - 1;
+            let mut line = vec![s.line[0]]; // the ends are towns
+            line.extend(course);
+            line.push(s.line[last]);
+            line.dedup();
+            s.line = line;
         }
         landmarks::follow_finer(&mut landmarks, &were, &on_road(&routes), &w.tectonics.height_m, fine, radius_m / 1000.0);
     }
-    Some(Alive { society, realms, tongues, nature, water, routes, trade, religions, religion, religion_borders, landmarks, names, behind: false })
+    let mut a = Alive { society, realms, tongues, nature, water, routes, trade, religions, religion, religion_borders, landmarks, relations: Vec::new(), names, behind: false };
+    find_relations(&mut a, seed, radius_m, edits);
+    Some(a)
+}
+
+/// The relations of a world, made anew: for probes.
+pub fn relations_of(w: &World) -> Vec<Relation> {
+    let mut a = w.alive.clone().expect("a world with people");
+    find_relations(&mut a, w.params.tectonics.seed, w.params.tectonics.radius_m, &w.params.alive.edits);
+    a.relations
+}
+
+/// The last step, after which nothing else changes: it needs only what is in `a`.
+fn find_relations(a: &mut Alive, seed: u64, radius_m: f64, edits: &AliveEdits) {
+    a.relations = relations::relations(a, seed, radius_m, &edits.of_relations(seed, a, radius_m));
 }
 
 /// The towns as the choice of states sees them: those of the generator, also where the user took
@@ -701,7 +727,7 @@ pub fn climate_words(koppen: u8) -> &'static str {
 /// the file instead of dropping what it doesn't know when it saves.
 /// 2: rivers, seas, lakes and mountain ranges. 3: borders, states and towns by hand.
 /// 4: roads and sea routes. 5: provinces, landmarks, trade and religions. 6: notes and roads by hand.
-pub(crate) const VERSION: u32 = 6;
+pub(crate) const VERSION: u32 = 7;
 
 /// The JSON in `alive.lists`. Keys and enum words are for ever (alive-world.md §2.6).
 #[derive(Serialize, Deserialize)]
@@ -723,6 +749,8 @@ struct Lists {
     nature: Vec<Place>,
     #[serde(default)]
     landmarks: Vec<Landmark>,
+    #[serde(default)]
+    relations: Vec<Relation>,
     #[serde(default)]
     trade: Trade,
     #[serde(default)]
@@ -776,6 +804,7 @@ pub fn to_chunks(w: &World) -> Vec<Chunk> {
         tongues: a.tongues.clone(),
         nature: a.nature.clone(),
         landmarks: a.landmarks.clone(),
+        relations: a.relations.clone(),
         trade: a.trade.clone(),
         religions: a.religions.clone(),
         religion_borders: a.religion_borders.clone(),
@@ -820,6 +849,7 @@ fn check(l: &Lists) -> Result<(), String> {
         ("landmarks", l.landmarks.iter().all(|m| cell(m.cell) && known(&m.culture) && (m.at.length() - 1.0).abs() < 1e-3) && l.landmarks.is_sorted_by_key(|m| m.key())),
         ("religions", l.religions.iter().enumerate().all(|(i, r)| cell(r.id.city().or(r.id.people()).unwrap_or(u32::MAX)) && r.id.people().is_none_or(|c| known(&c)) && known(&r.culture) && r.parent.is_none_or(|p| (p as usize) < i)) && borders(&l.religion_borders, l.religions.len())),
         ("goods", l.trade.markets.is_empty() || l.trade.markets.len() == l.settlements.len() && l.trade.markets.iter().zip(&l.settlements).all(|(m, t)| m.town == t.id.0)),
+        ("relations", l.relations.is_sorted_by_key(|r| r.states) && l.relations.iter().all(|r| r.states[0] < r.states[1] && r.states.iter().all(|id| l.states.iter().any(|s| s.id == *id)))),
         ("names", l.names.iter().all(|n| known(&n.culture))),
     ];
     match ok.iter().find(|(_, ok)| !ok) {
@@ -900,13 +930,13 @@ pub fn from_chunks(f: &WorldFile) -> Result<Option<Alive>, String> {
     };
     let mut names = l.names.into_iter().map(named).collect::<Result<Vec<_>, _>>()?;
     names.sort_by_key(|n| (n.kind, n.id)); // the order of `Kind` may differ between builds
-    Ok(Some(Alive { society, realms, tongues: l.tongues, nature: l.nature, water, routes, trade: l.trade, religions: l.religions, religion, religion_borders: l.religion_borders, landmarks: l.landmarks, names, behind: l.behind }))
+    Ok(Some(Alive { society, realms, tongues: l.tongues, nature: l.nature, water, routes, trade: l.trade, religions: l.religions, religion, religion_borders: l.religion_borders, landmarks: l.landmarks, relations: l.relations, names, behind: l.behind }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rg_routes::{RoadClass, RoadEdit};
+    use rg_routes::{RoadClass, RoadEdit, RoadEnd};
     use std::sync::OnceLock;
 
     /// The same for all tests, made once.
@@ -1073,7 +1103,8 @@ mod tests {
             total_population: 9.0,
             settlements: sites.iter().enumerate().map(town).collect(),
             cultures,
-            states: vec![state],
+            relations: Stance::ALL.iter().zip([Reason::SameCulture, Reason::KinCulture, Reason::SameReligion, Reason::OtherReligion, Reason::SplitReligion, Reason::NaturalBorder, Reason::OpenBorder { km: 600.0 }, Reason::Claim { by: StateId(0), provinces: vec![4] }, Reason::Unequal { stronger: StateId(2) }, Reason::History, Reason::Overlord(StateId(2))].chunks(2)).map(|(&stance, some)| Relation { states: [StateId(0), StateId(2)], stance, reasons: some.iter().map(|r| (r.clone(), -1)).collect(), by_hand: true }).collect(),
+            states: vec![state.clone(), State { id: StateId(2), ..state }],
             provinces: [ProvinceKind::Crownland, ProvinceKind::Plain, ProvinceKind::March, ProvinceKind::Island].map(|kind| Province { id: ProvinceId(4), seat: at, state: 0, kind, land_km2: 7.0, people: 8.0, parts: 2 }).into(),
             culture_borders: borders.clone(),
             state_borders: borders.clone(),
@@ -1098,7 +1129,8 @@ mod tests {
             states: vec![HandState { seed: 1, id: StateId(6), exists: false }],
             religions: vec![HandReligion { seed: 1, town: 6, exists: true }],
             notes: vec![HandNote { seed: 1, kind: "River".into(), id: 5, text: "Holy.".into() }],
-            roads: [RoadEdit::Build { from: 1, to: 2, class: RoadClass::Side }, RoadEdit::Remove { at, towns: vec![1] }].map(|what| HandRoad { seed: 1, what }).into(),
+            roads: [RoadEdit::Build { from: 1, to: 2, class: RoadClass::Side }, RoadEdit::Remove { at, ends: [RoadEnd::Town(1), RoadEnd::Fork(at)] }].map(|what| HandRoad { seed: 1, what }).into(),
+            relations: vec![HandRelation { seed: 1, states: [StateId(0), StateId(2)], stance: Stance::Allied }],
             towns: vec![TownEdit { seed: 1, town: HandTown { id: SettlementId(7), instead_of: Some(SettlementId(8)), at: Some(at), population: Some(9) } }],
         };
         let tech = [TechLevel::EarlyFarming, TechLevel::Classical, TechLevel::Medieval, TechLevel::EarlyModern, TechLevel::EarlyIndustrial];
@@ -1116,7 +1148,7 @@ mod tests {
     /// `BLESS=1` writes the sample again: only before real files of that version exist.
     #[test]
     fn the_words_in_the_file_stay() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/alive-6.json");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/alive-7.json");
         let now = serde_json::to_string_pretty(&one_of_each()).unwrap() + "\n";
         if std::env::var_os("BLESS").is_some() {
             std::fs::create_dir_all(std::path::Path::new(path).parent().unwrap()).unwrap();
@@ -1130,7 +1162,7 @@ mod tests {
         ways::from_chunks(kept["routes"].to_string().as_bytes(), &[0.6, 0.8, 0.0].repeat(8)).unwrap();
 
         // Older files. Version 1 has no rivers and seas: the app offers to make the people again.
-        for (version, text) in [(1, include_str!("../tests/data/alive-1.json")), (2, include_str!("../tests/data/alive-2.json")), (3, include_str!("../tests/data/alive-3.json")), (4, include_str!("../tests/data/alive-4.json")), (5, include_str!("../tests/data/alive-5.json"))] {
+        for (version, text) in [(1, include_str!("../tests/data/alive-1.json")), (2, include_str!("../tests/data/alive-2.json")), (3, include_str!("../tests/data/alive-3.json")), (4, include_str!("../tests/data/alive-4.json")), (5, include_str!("../tests/data/alive-5.json")), (6, include_str!("../tests/data/alive-6.json"))] {
             let old: serde_json::Value = serde_json::from_str(text).unwrap();
             check_version(&old["lists"]).unwrap();
             let lists: Lists = serde_json::from_value(old["lists"].clone()).unwrap();

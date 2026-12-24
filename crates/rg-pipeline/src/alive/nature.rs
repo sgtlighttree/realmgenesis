@@ -2,6 +2,7 @@
 //! they are found on Normal's ground, so they are the same at every preset.
 
 use rg_geo::DetMath;
+use std::collections::BTreeMap;
 use super::{REACH_RAD, culture_of, rg_realms::{NOBODY, Realms}, rg_settle::SettlementId};
 use crate::river_lines::Courses;
 use crate::{Hydrology, vector::trace_rivers};
@@ -369,12 +370,62 @@ pub(super) fn onto_river(fine: &Hydrology, d: DVec3, least_km2: f64) -> DVec3 {
     near.unwrap_or(d)
 }
 
+/// The large rivers of a finer world, each point with the next one down.
+pub(super) struct Downriver {
+    points: Vec<DVec3>,
+    down: BTreeMap<[u32; 3], DVec3>,
+}
+
+/// Single precision, as rivers are saved: the end of one stretch is exactly the start of the next.
+fn key(d: DVec3) -> [u32; 3] {
+    d.as_vec3().to_array().map(f32::to_bits)
+}
+
+impl Downriver {
+    pub(super) fn new(fine: &Hydrology, least_km2: f32) -> Downriver {
+        let as_saved = |d: DVec3| d.as_vec3().as_dvec3();
+        let large = || fine.rivers.iter().filter(|r| r.area_km2 > least_km2);
+        Downriver { points: large().map(|r| as_saved(r.from)).collect(), down: large().map(|r| (key(r.from), as_saved(r.to))).collect() }
+    }
+
+    /// The course that goes the way of `line`, from near its start down to near its end. One river
+    /// all the way: moving each point to the nearest river jumps between two that run side by side.
+    pub(super) fn along(&self, line: &[DVec3]) -> Option<Vec<DVec3>> {
+        let (start, end) = (*line.first()?, *line.last()?);
+        let longest = 1.7 * line.windows(2).map(|p| p[0].distance(p[1])).sum::<f64>() + 4.0 * REACH_RAD;
+        let beside = |p: DVec3| line.iter().map(|q| q.distance(p)).fold(f64::MAX, f64::min);
+        let from = |p: DVec3| -> Option<(f64, Vec<DVec3>)> {
+            let (mut path, mut length) = (vec![p], 0.0);
+            while let Some(&next) = self.down.get(&key(path[path.len() - 1])) {
+                length += next.distance(path[path.len() - 1]);
+                if length > longest {
+                    break;
+                }
+                path.push(next);
+            }
+            let to_end = |k: &usize| path[*k].distance(end);
+            let last = (0..path.len()).min_by(|p, q| to_end(p).total_cmp(&to_end(q)))?;
+            let off = to_end(&last);
+            path.truncate(last + 1);
+            let apart = path.iter().map(|&p| beside(p)).sum::<f64>() / path.len() as f64;
+            (path.len() > 1 && off <= REACH_RAD).then_some((apart + off + p.distance(start), path))
+        };
+        let near = self.points.iter().filter(|p| p.distance(start) <= REACH_RAD);
+        near.filter_map(|&p| from(p)).min_by(|p, q| p.0.total_cmp(&q.0)).map(|(_, path)| path)
+    }
+}
+
 /// Move the courses onto the rivers of a finer world, where those are close by.
 pub(super) fn follow_finer(places: &mut [Place], fine: &Hydrology) {
+    // Upstream they are smaller, but far larger than the streams beside them.
+    let courses = Downriver::new(fine, 8.0e3);
     for p in places.iter_mut().filter(|p| p.what == What::River) {
-        // Upstream it is smaller, but far larger than the streams beside it.
-        p.line.iter_mut().for_each(|d| *d = onto_river(fine, *d, 8.0e3));
-        p.line.dedup();
+        if let Some(course) = courses.along(&p.line) {
+            p.line = course;
+        } else {
+            p.line.iter_mut().for_each(|d| *d = onto_river(fine, *d, 8.0e3));
+            p.line.dedup();
+        }
         if p.line.len() < 2 {
             p.line = vec![p.at, p.at];
         }

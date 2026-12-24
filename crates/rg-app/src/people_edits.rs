@@ -1,7 +1,7 @@
 //! Changing the people of the shown world: names, notes, sounds, borders, states, towns, roads, and their undo
 //! (alive-world.md §6). The world itself is changed by `rg_pipeline::alive`.
 //!
-//! Names and notes change the world at once. Borders, states, towns and roads only change the settings
+//! Names, notes and relations change the world at once. Borders, states, towns and roads only change the settings
 //! (`app.params.alive.edits`); then the people are settled again in the background and the world
 //! catches up.
 
@@ -9,9 +9,9 @@ use crate::app::RealmApp;
 use crate::commands::Command;
 use rg_pipeline::World;
 use glam::DVec3;
-use rg_pipeline::alive::rg_realms::Shape;
+use rg_pipeline::alive::rg_realms::{Shape, StateId};
 use rg_pipeline::alive::rg_settle::Settlement;
-use rg_pipeline::alive::{self, AliveEdits, BorderEdit, HandBorder, Landmark, LandmarkKind, Named, Tongue};
+use rg_pipeline::alive::{self, AliveEdits, BorderEdit, HandBorder, Landmark, LandmarkKind, Named, Relation, Tongue};
 use rg_pipeline::alive::rg_names::{Kind, Preset};
 use rg_pipeline::alive::rg_routes::RoadClass;
 use std::sync::Arc;
@@ -75,6 +75,7 @@ struct Names {
     names: Vec<Named>,
     tongues: Vec<Tongue>,
     landmarks: Vec<Landmark>,
+    relations: Vec<Relation>,
 }
 
 /// Undo of people edits. The coast edits have their own (`history.rs`); every entry carries the
@@ -118,7 +119,7 @@ impl PeopleHistory {
 
     /// `edits`: the current ones. The world may not have caught up with all of them.
     fn state(&self, w: &World, edits: &AliveEdits) -> State {
-        let names = w.alive.as_ref().map(|a| Names { made: self.made, names: a.names.clone(), tongues: a.tongues.clone(), landmarks: a.landmarks.clone() });
+        let names = w.alive.as_ref().map(|a| Names { made: self.made, names: a.names.clone(), tongues: a.tongues.clone(), landmarks: a.landmarks.clone(), relations: a.relations.clone() });
         State { edits: edits.clone(), names }
     }
 
@@ -133,22 +134,23 @@ impl PeopleHistory {
         match (s.names, &mut w.alive) {
             (Some(n), Some(a)) if n.made == self.made && w.params.alive.edits.same_places(edits) => {
                 w.params.alive.edits = edits.clone();
-                (a.names, a.tongues, a.landmarks) = (n.names, n.tongues, n.landmarks);
+                (a.names, a.tongues, a.landmarks, a.relations) = (n.names, n.tongues, n.landmarks, n.relations);
             }
             _ => alive::set_names(w, edits),
         }
     }
 
-    /// Change names, notes, sounds or landmarks. Returns whether anything changed.
+    /// Change names, notes, sounds, landmarks or relations. Returns whether anything changed.
     fn edit(&mut self, w: &mut World, edits: &mut AliveEdits, change: impl FnOnce(&mut World)) -> bool {
         alive::set_names(w, edits); // names that a waiting edit brought along
         let before = self.state(w, edits);
         change(w);
         let now = &w.params.alive.edits;
-        if now.names == edits.names && now.sounds == edits.sounds && now.landmarks == edits.landmarks && now.notes == edits.notes {
+        if now.names == edits.names && now.sounds == edits.sounds && now.landmarks == edits.landmarks && now.notes == edits.notes && now.relations == edits.relations {
             return false;
         }
-        (edits.names, edits.sounds, edits.landmarks, edits.notes) = (now.names.clone(), now.sounds.clone(), now.landmarks.clone(), now.notes.clone());
+        (edits.names, edits.sounds, edits.landmarks) = (now.names.clone(), now.sounds.clone(), now.landmarks.clone());
+        (edits.notes, edits.relations) = (now.notes.clone(), now.relations.clone());
         self.remember(before);
         true
     }
@@ -246,6 +248,7 @@ pub fn apply(app: &mut RealmApp, c: Command) {
     let Some(w) = &mut app.world else { return };
     let w = Arc::make_mut(w);
     let (h, edits) = (&mut app.people_history, &mut app.params.alive.edits);
+    let mut refused = None;
     let done = match c {
         Command::Rename { thing, text } => match alive::typed(&text) {
             Some(name) if w.alive.as_ref().and_then(|a| a.name(thing.kind, thing.id)).is_some_and(|n| n.text == name.text) => false,
@@ -265,8 +268,18 @@ pub fn apply(app: &mut RealmApp, c: Command) {
             edits.write_note(w, thing.kind, thing.id, &text);
             alive::set_names(w, &edits);
         }),
+        Command::SetRelation { states, stance } => h.edit(w, edits, |w| {
+            let mut edits = w.params.alive.edits.clone();
+            match edits.set_relation(w, states.map(StateId), stance) {
+                Ok(()) => alive::set_names(w, &edits),
+                Err(why) => refused = Some(why),
+            }
+        }),
         _ => false,
     };
+    if let Some(why) = refused {
+        refuse(app, why);
+    }
     if done {
         app.coasts.history.end_redo();
     }
