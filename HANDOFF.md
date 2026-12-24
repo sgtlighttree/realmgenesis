@@ -15,8 +15,11 @@ Log: `docs/session-logs/2026-12-24-s11-living-world.md`. Branch `claude/determin
 - **Stage 3 is built:** layers "States" and "Cultures" (`alive/map.rs`); names and cards of seas, lakes, ranges and rivers (`alive/nature.rs`, app `ui/nature.rs`); names of whatever is larger than the view; "Export maps" also writes SVG and GeoJSON with states, borders, towns and names, and images with an id per state (`alive/atlas.rs`, `vector/`). What was built: alive-world.md §6.4, §7, §8.
 - **Stage 4 is built:** paint and claim borders, found and dissolve states, place, move, keep, resize and remove towns, all with ⌘Z. `rg-settle/src/by_hand.rs`, `rg-realms/src/edits.rs`, `alive/edits.rs`, app `ui/people_tools.rs`; alive-world.md §6.3b. Reviewed, ten findings fixed (log).
 - **Stage 5 is built:** roads, trails, bridges, passes, sea routes and ferries on globe and map ("Roads and ships"); a town's card lists the nearest towns with days on foot, riding and by ship, and the way lights up under the pointer; layers "Roads", "Trails", "Sea routes" in SVG and GeoJSON; the gazetteer (whole world with "Export maps", or "Write gazetteer" on a town's or state's card). `crates/rg-routes`, `alive/ways.rs`, `alive/gazetteer.rs`, app `ui/ways.rs`; alive-world-roads-and-provinces.md §1a, alive-world.md §8.1. Not built: roads by hand, river boats.
-- People in world files are version 4. Older ones open; the Peoples section offers "Update" (which also makes the roads).
-- **Waiting for Matt's look, and for a try of the SVG in Illustrator.** Then stage 6 (provinces, markers).
+- **Stage 6 is built:** provinces (`rg-realms/src/provinces.rs`) and landmarks (`alive/landmarks.rs`), both with cards, edits, layers in SVG and GeoJSON, and in the gazetteer; alive-world-roads-and-provinces.md §5, §6.
+- **Goal (Matt, 2026-12-24): "until you're satisfied with the alive world layer".** Next: stage 7 (trade, religions; same document §7, §8), then polish. Stage 8 needs a design first.
+- People in world files are version 5. Older ones open; the Peoples section offers "Update".
+- Tools: `resettle <world>` settles a saved world again and lists its landmarks.
+- **Waiting for Matt's look, and for a try of the SVG in Illustrator.** 
 - **Climate, unfinished:** the `climate-coasts` agent stopped at a usage limit. Its three commits are only local (`swarm/climate-coasts`); the last one (wind that turns along mountains) hasn't been scored.
 
 ## s10 (2026-12-22, cloud): terrain verdict, import fixes, agent swarm

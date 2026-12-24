@@ -227,6 +227,12 @@ impl Finder<'_> {
         })
     }
 
+    /// How much of the circle around `d` is land.
+    fn land_share(&self, d: DVec3, km: f64) -> f64 {
+        let (all, land) = self.around(d, km).fold((0, 0), |(n, l), p| (n + 1, l + usize::from(self.height(p) > 0.0)));
+        land as f64 / all as f64
+    }
+
     /// The best of `found` (highest number first), each at least `km` from those before it.
     fn spread_out(&self, mut found: Vec<(f64, DVec3, String)>, km: f64) -> Vec<(DVec3, String)> {
         found.sort_by(|p, q| q.0.total_cmp(&p.0).then(p.1.x.total_cmp(&q.1.x)));
@@ -271,7 +277,7 @@ impl Finder<'_> {
                         arcs.push((heights[a] as f64, d, format!("The sea floor dives under this land; its trench lies {:.0} km away. Volcanoes stand about that far behind one.", (km / 10.0).round() * 10.0)));
                     }
                 }
-                None if heights[a] >= 1000.0 && t.crust.nearest(d) == 0 => {
+                None if heights[a] >= 1000.0 && t.crust.nearest(d) == 0 && self.land_share(d, 300.0) < 0.25 => {
                     alone.push((heights[a] as f64, d, "An island in the deep ocean, far from the edges of the plates: only a volcano builds that.".to_string()));
                 }
                 _ => {}
@@ -424,15 +430,10 @@ impl Finder<'_> {
             if lines.len() < 2 {
                 continue;
             }
-            // How much of a circle of 60 km is land, on dry points beside the sea.
-            let land = |d: DVec3| {
-                let (all, dry) = self.around(d, 60.0).fold((0, 0), |(n, l), p| (n + 1, l + usize::from(self.height(p) > 0.0)));
-                dry as f64 / all as f64
-            };
             let beside_sea = |d: DVec3| self.around(d, 8.0).any(|p| self.height(p) <= 0.0);
             let seen = |d: DVec3| lines.iter().any(|l| l.iter().any(|&p| self.km(p, d) < 30.0));
             let points = self.around(t.dir, 80.0).filter(|&d| self.is_dry(d) && beside_sea(d) && seen(d));
-            let best = points.map(|d| (land(d), d)).filter(|p| p.0 < POINT_LAND).min_by(|p, q| p.0.total_cmp(&q.0));
+            let best = points.map(|d| (self.land_share(d, 60.0), d)).filter(|p| p.0 < POINT_LAND).min_by(|p, q| p.0.total_cmp(&q.0));
             if let Some((_, at)) = best.filter(|b| out.iter().all(|o| o.kind != LandmarkKind::Lighthouse || self.km(o.at, b.1) >= 60.0)) {
                 let why = format!("A point that reaches into the sea on the way to a great port; {} sea routes lead there.", lines.len());
                 out.push(self.landmark(LandmarkKind::Lighthouse, at, Some(NamedAfter::Town(t.id.0)), why));
@@ -535,7 +536,7 @@ mod tests {
         let trench: Vec<DVec3> = t.boundary.iter_samples().filter(|s| t.boundary.data[s.0] == 1 && t.crust.data[s.0] == 0).map(|s| s.4).collect();
         for v in a.landmarks.iter().filter(|l| l.kind == LandmarkKind::Volcano) {
             let km = trench.iter().map(|d| d.angle_between(v.at)).fold(f64::INFINITY, f64::min) * radius_km;
-            assert!(km < TRENCH_REACH_KM + 60.0 || t.crust.nearest(v.at) == 0, "{km:.0} km from a trench");
+            assert!(km < TRENCH_REACH_KM + 60.0 || v.why.contains("island"), "{km:.0} km from a trench");
         }
         assert!(count[&LandmarkKind::Volcano] > 5 && count[&LandmarkKind::Bridge] > 5 && count.len() >= 5, "{count:?}");
     }

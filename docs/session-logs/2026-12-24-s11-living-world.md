@@ -109,3 +109,16 @@ An edit stays local: one town less changes 6 of 4,193 roads, all within 2,000 km
 - Opening a version 3 file with hand edits would have made its people again without asking. `Alive::has_no_roads` is apart from `behind` now.
 
 Left: a pass exactly at a fork isn't noted.
+
+Suite on `9a13c33` (stage 5): **green, 316 passed**, clippy clean, gates unchanged. Drawing with roads, provinces and names at 3,000 km altitude: 9 ms per frame on the CPU of a quiet cloud machine (43 ms before was a busy one). Not measured on the M1.
+
+**New goal from Matt: "until you're satisfied with the alive world layer".** Order: stage 6, stage 7, each reviewed and looked at in the app, then polish.
+
+### Stage 6: provinces and landmarks
+
+Built as noted in alive-world-roads-and-provinces.md §5 and §6. What came up:
+
+- The first look at provinces: light dotted lines read as trails, "X PROVINCE" everywhere was noise. Now dark dashes, and half of them have own names.
+- The first landmarks: a "volcano" 29 m high, no gorge at all, and a volcano on a mainland whose card said "an island in the deep ocean". Thresholds now follow measured distributions (seed 1), and each claim is checked.
+- `a_finer_world_has_the_same_people` caught two flaws: volcanoes came from the finer world's plate map (Normal's is now kept in the file), and rivers saved in single precision could put a landmark into the next cell after loading (people now always read rivers as precise as the file has them).
+- Tried in the app: cards, New landmark, a note, clicking away while writing, undo. In the SVG: symbols and names, the arc along the coast of Fasnoel.

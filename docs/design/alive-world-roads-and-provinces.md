@@ -180,6 +180,8 @@ pub struct SeaRoute { pub from: u32, pub to: u32, pub line: Vec<DVec3>, pub km: 
 
 **Not for vassals inside a large state:** they are states already.
 
+**Built (2026-12-24, s11):** `rg-realms/src/provinces.rs`, chunk `alive.province`, people version 5. Different from above: about half of the names are the province's own, in the state's language (`has_own_name`), or a map says "X PROVINCE" everywhere; the lines are dark and dashed, because light dots looked like trails; a second click on a state picks the province; paint has no "Nobody" (land in a state always belongs to a province). Paint of a province that doesn't exist yet founds it, paint over its seat ends it. Seed 1: 986 provinces in 70 states, median 76,000 km².
+
 ## 6. Markers
 
 `rg-pipeline/src/markers.rs`. One rule for all: **a marker is a claim about the terrain, so it needs a reason in the terrain.** Each keeps its reason as text, shown when clicked.
@@ -202,6 +204,18 @@ Numbers without [S] are own guesses. Notes for the builder:
 - `trench` distance needs `Grid::nearest_source` from the convergent border cells of the *lower* plate. `crust` tells which side is oceanic; between two continents there is no arc.
 - **Id** = kind and cell. Two of a kind in one cell can't happen. By hand: add, move, remove, name, note (`alive.lists`, kept as edits).
 - Drawn as small symbols of our own (triangle, wave, bar…), no icon font. Same placement as town symbols.
+
+**Built (2026-12-24, s11) as "landmarks"**, because the user places them too: `alive/landmarks.rs` (finding, edits), `alive/symbols.rs` (symbols as points, for the app and SVG), names are `Kind::Landmark` with `Landmark::key` (kind, cell, by hand) as id. What differs, and why:
+
+- **Volcanoes** must stand 300 m above the lowest land within 40 km: a third of the spots at the right distance from a trench were hills. The one far from a trench must be an island (less than 25% land within 300 km), because its reason says so.
+- **Waterfalls** from 2.5 times as steep and 60 m of drop per stretch, **gorges** from 300 m on both banks. Our rivers are smooth: 4 times and 1,000 m leave four falls and no gorge on a planet.
+- **Lighthouses** below 42% land in the circle.
+- **Bridges, ferries, waterfalls and gorges** are called after the town or river beside them where that name is still free, the rest have own names.
+- **Inns and mines** aren't found: neither has a reason in the terrain. By hand there are castle, ruin, temple, battlefield, mine and "place", with a name and a note.
+- A generated landmark that is moved counts as removed there and placed by hand here.
+- The plates are Normal's (`World::normal.plates`, chunks `normal.plate_id/crust/boundary`), or a finer world would have other volcanoes.
+
+Seed 1: 94 volcanoes, 29 hot springs, 10 waterfalls, 11 gorges, 72 passes, 129 bridges, 21 ferries, 23 lighthouses.
 
 ## 7. Trade
 

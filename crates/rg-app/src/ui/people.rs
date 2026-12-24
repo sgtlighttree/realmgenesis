@@ -284,6 +284,9 @@ pub fn click(app: &mut RealmApp, at: Option<Pos2>, lat: f64, lon: f64) {
     if let (Some(thing), Some(text)) = (app.people.selected, app.people.card.as_ref().and_then(|c| c.unsent()).map(str::to_string)) {
         crate::people_edits::apply(app, crate::commands::Command::Rename { thing, text });
     }
+    if let (Some(thing), Some(text)) = (app.people.selected, app.people.card.as_ref().and_then(|c| c.unsent_note()).map(str::to_string)) {
+        crate::people_edits::edit_landmark(app, crate::people_edits::LandmarkEdit::Note { key: thing.id, text });
+    }
     let named = app.people.written.iter().find(|w| at.is_some_and(|p| w.1.contains(p))).map(|w| w.0);
     if named.is_some() {
         return select(app, named);

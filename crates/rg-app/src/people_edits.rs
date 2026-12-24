@@ -283,7 +283,7 @@ pub fn edit_landmark(app: &mut RealmApp, e: LandmarkEdit) {
             }
             LandmarkEdit::Note { key, text } => {
                 edits.write_note(w, *key, text);
-                Ok(Some(*key))
+                Ok(None)
             }
         };
         if result.is_ok() {

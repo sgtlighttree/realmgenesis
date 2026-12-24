@@ -542,7 +542,8 @@ Stage 1 places names of states and towns (3.3). Later kinds use the same `Names:
 | 3 | Seats, towns | ivory | beside the symbol |
 | 4 | Range | brown-white, spaced | along the range's long axis, turned (`TextShape::angle`), never upside down |
 | 5 | River | blue-white | along its straightest stretch longer than the name, turned |
-| 6 | Province, region | grey, small capitals | widest spot |
+| 6 | Landmark | pink-white | beside the symbol |
+| 7 | Province | grey, small capitals | widest spot |
 
 **As built (2026-12-24):** all of it except provinces and regions. The rules (sizes, zoom limits, keeping apart) are in `rg-pipeline/src/alive/labels.rs`, shared by the app and the exported maps. A click on any name opens its card; a click on water opens the sea's or lake's.
 

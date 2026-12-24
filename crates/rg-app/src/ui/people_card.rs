@@ -29,6 +29,7 @@ pub struct Card {
     town: Option<TownCard>,
     /// For a landmark: the note in the text field.
     note: Option<String>,
+    stored_note: String,
     /// For a town: the nearest ones over land, and by ship.
     trips: [Vec<Trip>; 2],
 }
@@ -52,6 +53,11 @@ impl Card {
     /// A name typed but not entered yet.
     pub fn unsent(&self) -> Option<&str> {
         (self.typing != self.name).then_some(self.typing.as_str())
+    }
+
+    /// Notes about a landmark that aren't stored yet.
+    pub fn unsent_note(&self) -> Option<&str> {
+        self.note.as_ref().filter(|n| n.trim() != self.stored_note).map(|n| n.as_str())
     }
 
     pub fn keep_typing(&mut self, text: String) {
@@ -183,6 +189,7 @@ fn landmark(w: &World, a: &Alive, key: u32, card: &mut Card) -> Option<()> {
         card.links.push(("In", vec![link(a, Kind::State, s.id.0)]));
     }
     card.note = Some(l.note.clone());
+    card.stored_note = l.note.clone();
     Some(())
 }
 
@@ -361,7 +368,7 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
         ui.add_space(4.0);
         if let Some(note) = &mut card.note {
             let r = ui.add(egui::TextEdit::multiline(note).desired_rows(2).desired_width(f32::INFINITY).hint_text("Your notes about it"));
-            if r.lost_focus() {
+            if r.lost_focus() && note.trim() != card.stored_note {
                 app.push(Command::EditLandmark(LandmarkEdit::Note { key: thing.id, text: note.clone() }));
             }
             ui.horizontal(|ui| {

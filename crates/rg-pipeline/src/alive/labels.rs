@@ -52,8 +52,8 @@ pub fn landmark(kind: LandmarkKind, by_hand: bool) -> Look {
     let look = |symbol_km, name_km| Look { square: false, size: 11.0, font: 11.0, symbol_km, name_km };
     match kind {
         _ if by_hand => look(8.0, 6.0),
-        LandmarkKind::Volcano => look(6.0, 4.0),
-        LandmarkKind::Waterfall | LandmarkKind::Gorge => look(4.0, 3.0),
+        LandmarkKind::Volcano => look(6.0, 4.5),
+        LandmarkKind::Waterfall | LandmarkKind::Gorge => look(4.5, 3.0),
         LandmarkKind::Pass | LandmarkKind::HotSpring | LandmarkKind::Lighthouse => look(2.5, 2.0),
         LandmarkKind::Bridge | LandmarkKind::Ferry => look(1.5, 1.0),
         _ => look(4.0, 3.0),
