@@ -412,6 +412,11 @@ pub fn relative_runoff_for_probe(planet: &PlanetParams, t: &TectonicSnapshot) ->
     relative_runoff(planet, t)
 }
 
+/// The two or three letters of a stored Köppen class, such as "Cfb"; empty when unknown.
+pub fn koppen_code(class: u8) -> &'static str {
+    rg_climate::Koppen::from_u8(class).map_or("", |k| k.code())
+}
+
 /// Re-run only the climate (after changing planet parameters).
 pub fn rerun_climate(world: &mut World, planet: &PlanetParams) {
     let mut planet = *planet;

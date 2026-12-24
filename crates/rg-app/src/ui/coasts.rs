@@ -61,6 +61,8 @@ pub struct CoastUi {
     crop_drag: Option<([f32; 2], [f32; 2])>,
     /// Undo/redo of the coast edits (s06).
     pub history: EditHistory,
+    /// Is there anything to undo, to redo? People edits count too (`people_edits.rs`).
+    pub can_step: [bool; 2],
     /// The history checkpoint Esc returns to while "Move patch" is on (taken at the import,
     /// or when the mode was switched on).
     move_mark: Option<usize>,
@@ -103,6 +105,7 @@ impl Default for CoastUi {
             tex: None,
             crop_drag: None,
             history: EditHistory::default(),
+            can_step: [false; 2],
             pending_step: None,
             move_mark: None,
             handle: None,
@@ -788,10 +791,8 @@ pub fn handle_keys(app: &mut RealmApp, ctx: &egui::Context) {
             || i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::Z);
         (redo, !redo && (i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z) || i.consume_key(egui::Modifiers::CTRL, egui::Key::Z)))
     });
-    if undo {
-        history_step(app, false);
-    } else if redo {
-        history_step(app, true);
+    if undo || redo {
+        crate::people_edits::step(app, redo);
     }
     let (esc, enter) = ctx.input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter)));
     if app.coasts.placing {
@@ -1307,10 +1308,10 @@ pub fn mask_overlay(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, aspect: f64
 fn edits_list(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, seed: u64) {
     ui.horizontal(|ui| {
         ui.label("edits");
-        if ui.add_enabled(st.history.can_undo(), egui::Button::new("Undo").small()).on_hover_text("⌘Z / Ctrl+Z").clicked() {
+        if ui.add_enabled(st.can_step[0], egui::Button::new("Undo").small()).on_hover_text("⌘Z / Ctrl+Z").clicked() {
             st.pending_step = Some(false);
         }
-        if ui.add_enabled(st.history.can_redo(), egui::Button::new("Redo").small()).on_hover_text("⇧⌘Z / Ctrl+Shift+Z").clicked() {
+        if ui.add_enabled(st.can_step[1], egui::Button::new("Redo").small()).on_hover_text("⇧⌘Z / Ctrl+Shift+Z").clicked() {
             st.pending_step = Some(true);
         }
         let here = c.strokes.iter().filter(|s| s.seed.is_none_or(|x| x == seed)).count();

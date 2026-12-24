@@ -2,6 +2,7 @@
 //! pushes `Command`s, and `RealmApp::apply` executes them. This seam is what lets the UI be
 //! redesigned (or swapped for another toolkit) without touching the core.
 
+use crate::people_edits::Thing;
 use rg_pipeline::Layer;
 use rg_render::ViewMode;
 
@@ -35,6 +36,16 @@ pub enum Command {
     ExportMaps,
     /// Show or hide borders, towns and names together (B).
     TogglePeople,
+    /// Show the card of a town, state or culture, or none.
+    Select(Option<Thing>),
+    /// Empty text = back to a generated name.
+    Rename { thing: Thing, text: String },
+    /// The generator's next idea.
+    NewName(Thing),
+    /// Let a culture's language sound like this preset (`None` = as generated).
+    SetSound { culture: u32, sound: Option<&'static str> },
+    /// Settle the people again with the current settings.
+    UpdatePeople,
     /// Save the planet view as a PNG in `~/RealmGenesis/shots/` (F12). Rendered by the app
     /// itself, so it needs no screen-recording permission.
     SaveScreenshot,

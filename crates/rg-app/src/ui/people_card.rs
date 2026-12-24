@@ -1,0 +1,348 @@
+//! The Peoples section of the sidebar and the card of the selected town, state or culture.
+
+use super::theme;
+use crate::app::RealmApp;
+use crate::commands::Command;
+use crate::people_edits::Thing;
+use crate::ui::people::thousands;
+use rg_pipeline::World;
+use rg_pipeline::alive::rg_names::{Kind, Preset};
+use rg_pipeline::alive::rg_realms::{BorderKind, Kinship, NOBODY, WayOfLife};
+use rg_pipeline::alive::rg_settle::{PortKind, SettlementClass, Site, TechLevel};
+use rg_pipeline::alive::{Alive, Tongue, by_hand};
+
+/// What the card says. Made once when something is selected or changed.
+#[derive(Default)]
+pub struct Card {
+    /// The name in the text field.
+    typing: String,
+    name: String,
+    by_hand: bool,
+    lines: Vec<String>,
+    /// A word before the name of another thing; click to go there.
+    links: Vec<(&'static str, Vec<(String, Thing)>)>,
+    /// For a culture: its sound, and whether the user chose it.
+    sound: Option<(String, bool)>,
+}
+
+impl Card {
+    /// A name typed but not entered yet.
+    pub fn unsent(&self) -> Option<&str> {
+        (self.typing != self.name).then_some(self.typing.as_str())
+    }
+}
+
+pub fn make(w: &World, thing: Thing) -> Option<Card> {
+    let a = w.alive.as_ref()?;
+    let n = a.name(thing.kind, thing.id)?;
+    let mut card = Card { typing: n.text.clone(), name: n.text.clone(), by_hand: by_hand(w, thing.kind, thing.id), ..Card::default() };
+    let mut meaning = String::new();
+    if !n.say.is_empty() {
+        meaning = format!("“{}”", n.say);
+    }
+    if let Some(g) = &n.gloss {
+        meaning += &format!(" · {g}");
+    }
+    if !meaning.is_empty() {
+        card.lines.push(meaning);
+    }
+    match thing.kind {
+        Kind::Settlement => town(a, thing.id, &mut card)?,
+        Kind::State => state(a, thing.id, &mut card)?,
+        Kind::People => culture(w, a, thing.id, &mut card)?,
+        _ => return None,
+    }
+    Some(card)
+}
+
+fn link(a: &Alive, kind: Kind, id: u32) -> (String, Thing) {
+    (a.name(kind, id).map_or(String::new(), |n| n.text.clone()), Thing { kind, id })
+}
+
+fn town(a: &Alive, id: u32, card: &mut Card) -> Option<()> {
+    let t = a.society.settlements.iter().find(|t| t.id.0 == id)?;
+    let class = match t.class {
+        SettlementClass::SmallTown => "Small town",
+        SettlementClass::Town => "Town",
+        SettlementClass::City => "City",
+        SettlementClass::GreatCity => "Great city",
+    };
+    card.lines.push(format!("{class}, {} people", thousands(t.population as f64)));
+    let site = match t.site {
+        Site::Inland => "Among its fields",
+        Site::Riverside => "On a river",
+        Site::Confluence => "Where two rivers meet",
+        Site::LakeShore => "On a lake",
+        Site::LakeOutlet => "Where a river leaves a lake",
+        Site::Coast => "On the open coast",
+        Site::Harbour => "In a sheltered bay",
+        Site::RiverMouth => "At a river mouth",
+    };
+    let port = match t.port.map(|p| p.kind) {
+        Some(PortKind::Sea) => ", sea port",
+        Some(PortKind::Lake) => ", lake port",
+        Some(PortKind::River) => ", river port",
+        None => "",
+    };
+    card.lines.push(format!("{site}{port}"));
+    card.lines.push(format!("{:.0} m · {}", t.elevation_m.max(0.0), climate(t.koppen)));
+    if a.realms.states.iter().any(|s| s.id.0 == id) {
+        card.links.push(("Seat of", vec![link(a, Kind::State, id)]));
+    } else if let Some(s) = a.state_at(t.id.cell_centre()) {
+        card.links.push(("In", vec![link(a, Kind::State, s.id.0)]));
+    } else {
+        card.lines.push("Belongs to no state".into());
+    }
+    if let Some(c) = a.realms.cultures.get(a.realms.culture.nearest(t.id.cell_centre()) as usize) {
+        card.links.push(("Culture", vec![link(a, Kind::People, c.id.0)]));
+    }
+    Some(())
+}
+
+fn state(a: &Alive, id: u32, card: &mut Card) -> Option<()> {
+    let r = &a.realms;
+    let at = r.states.iter().position(|s| s.id.0 == id)?;
+    let s = &r.states[at];
+    card.lines.push(format!("{} people · {} km²", thousands(s.people), thousands(s.land_km2)));
+    card.links.push(("Seat", vec![link(a, Kind::Settlement, id)]));
+    if let Some(c) = r.cultures.get(s.culture as usize) {
+        card.links.push(("Culture", vec![link(a, Kind::People, c.id.0)]));
+    }
+    if let Some(o) = s.overlord.and_then(|o| r.states.get(o as usize)) {
+        card.links.push(("Vassal of", vec![link(a, Kind::State, o.id.0)]));
+    }
+    let vassals: Vec<_> = r.states.iter().filter(|v| v.overlord == Some(at as u16)).map(|v| link(a, Kind::State, v.id.0)).collect();
+    card.links.push(("Overlord of", vassals));
+    let mut beside: Vec<u16> = Vec::new();
+    for b in r.state_borders.lines.iter().filter(|b| b.kind == BorderKind::Land) {
+        let other = if b.left as usize == at { b.right } else if b.right as usize == at { b.left } else { continue };
+        if other != NOBODY && !beside.contains(&other) {
+            beside.push(other);
+        }
+    }
+    beside.sort_unstable();
+    card.links.push(("Neighbours", beside.iter().map(|&b| link(a, Kind::State, r.states[b as usize].id.0)).collect()));
+    Some(())
+}
+
+fn culture(w: &World, a: &Alive, id: u32, card: &mut Card) -> Option<()> {
+    let r = &a.realms;
+    let at = r.cultures.iter().position(|c| c.id.0 == id)?;
+    let c = &r.cultures[at];
+    let way = match c.way {
+        WayOfLife::Farmers => "Farmers",
+        WayOfLife::RiverPeople => "People of the rivers",
+        WayOfLife::Seafarers => "Seafarers",
+        WayOfLife::Highlanders => "Highlanders",
+        WayOfLife::Nomads => "Nomads",
+        WayOfLife::Woodlanders => "Woodlanders",
+    };
+    card.lines.push(way.into());
+    card.lines.push(format!("{} people · {} km²", thousands(c.people), thousands(c.land_km2)));
+    if let Some(p) = c.parent {
+        let how = match p.kinship {
+            Kinship::Dialect => "Close kin of",
+            Kinship::Sister => "Sister of",
+            Kinship::Cousin => "Cousin of",
+        };
+        card.links.push((how, vec![link(a, Kind::People, r.cultures[p.culture as usize].id.0)]));
+    }
+    let states: Vec<_> = r.states.iter().filter(|s| s.culture as usize == at).map(|s| link(a, Kind::State, s.id.0)).collect();
+    card.links.push(("States", states));
+    let word = match &a.tongues[at] {
+        Tongue::Own { preset } => preset.clone(),
+        Tongue::Daughter { .. } => "Like its kin".into(),
+    };
+    let seed = w.params.tectonics.seed;
+    card.sound = Some((word, w.params.alive.edits.sounds.iter().any(|s| s.seed == seed && s.culture == id)));
+    Some(())
+}
+
+/// Köppen's classes in plain words.
+fn climate(koppen: u8) -> &'static str {
+    match rg_pipeline::koppen_code(koppen) {
+        "Af" | "Am" => "rainforest climate",
+        "Aw" => "savanna climate",
+        "BWh" => "hot desert",
+        "BWk" => "cold desert",
+        "BSh" => "hot steppe",
+        "BSk" => "cold steppe",
+        "Csa" | "Csb" | "Csc" => "mild, dry summers",
+        "Cwa" | "Cwb" | "Cwc" => "mild, dry winters",
+        "Cfa" => "hot, wet summers",
+        "Cfb" | "Cfc" => "mild and wet all year",
+        "ET" => "tundra",
+        "EF" => "ice",
+        code if code.starts_with('D') => "snowy winters",
+        _ => "",
+    }
+}
+
+/// Turn the view to a thing and select it.
+fn go(app: &mut RealmApp, thing: Thing) {
+    app.push(Command::Select(Some(thing)));
+    let Some(a) = app.world.as_ref().and_then(|w| w.alive.as_ref()) else { return };
+    let r = &a.realms;
+    let at = match thing.kind {
+        Kind::Settlement => a.society.settlements.iter().find(|t| t.id.0 == thing.id).map(|t| t.dir),
+        Kind::State => r.states.iter().find(|s| s.id.0 == thing.id).map(|s| s.seat),
+        _ => r.cultures.iter().find(|c| c.id.0 == thing.id).map(|c| c.hearth),
+    };
+    if let Some(d) = at {
+        let (lat, lon) = (d.z.clamp(-1.0, 1.0).asin(), d.y.atan2(d.x));
+        (app.camera.lat, app.camera.lon) = (lat, lon);
+        (app.map.center_lat, app.map.center_lon) = (lat, lon);
+    }
+}
+
+/// The card, at the right edge of the view.
+pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
+    let Some(thing) = app.people.selected.filter(|_| app.people.shown) else { return };
+    let Some(mut card) = app.people.card.take() else { return };
+    let width = 250.0;
+    let place = egui::pos2((view.right() - width - 30.0).max(view.left() + 8.0), view.top() + 52.0);
+    let (mut close, mut to) = (false, None);
+    egui::Window::new("people-card").title_bar(false).resizable(false).fixed_pos(place).constrain_to(view).show(ui.ctx(), |ui| {
+        ui.set_width(width);
+        ui.horizontal(|ui| {
+            let what = match thing.kind {
+                Kind::Settlement => "Town",
+                Kind::State => "State",
+                _ => "Culture",
+            };
+            theme::section(ui, what);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close = ui.small_button("×").on_hover_text("Close (Esc)").clicked());
+        });
+        let field = ui.add(egui::TextEdit::singleline(&mut card.typing).desired_width(f32::INFINITY).font(egui::TextStyle::Heading));
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            card.typing = card.name.clone();
+        }
+        if field.lost_focus() && card.typing != card.name {
+            app.push(Command::Rename { thing, text: card.typing.clone() });
+        }
+        field.on_hover_text("Type a name and press Enter. Empty: back to a generated one.");
+        ui.horizontal(|ui| {
+            if ui.button("New name").on_hover_text("Another idea in the same language").clicked() {
+                app.push(Command::NewName(thing));
+            }
+            if card.by_hand {
+                let tip = "You gave this name; it stays when the world is made again. Click to go back to a generated one.";
+                if ui.button("Use generated").on_hover_text(tip).clicked() {
+                    app.push(Command::Rename { thing, text: String::new() });
+                }
+            }
+        });
+        ui.add_space(4.0);
+        for l in &card.lines {
+            ui.label(l);
+        }
+        for (word, things) in card.links.iter().filter(|(_, t)| !t.is_empty()) {
+            ui.horizontal_wrapped(|ui| {
+                ui.weak(*word);
+                const MOST: usize = 12;
+                for (name, t) in things.iter().take(MOST) {
+                    if ui.link(name).clicked() {
+                        to = Some(*t);
+                    }
+                }
+                if things.len() > MOST {
+                    ui.weak(format!("and {} more", things.len() - MOST));
+                }
+            });
+        }
+        if let Some((word, chosen)) = &card.sound {
+            ui.horizontal(|ui| {
+                ui.weak("Sounds");
+                let mut pick = None;
+                egui::ComboBox::from_id_salt("sound").selected_text(word).show_ui(ui, |ui| {
+                    if ui.selectable_label(!chosen, "As generated").clicked() {
+                        pick = Some(None);
+                    }
+                    for p in Preset::ALL {
+                        if ui.selectable_label(*chosen && p.name() == word, p.name()).on_hover_text(p.sound()).clicked() {
+                            pick = Some(Some(p.name()));
+                        }
+                    }
+                });
+                if let Some(sound) = pick {
+                    app.push(Command::SetSound { culture: thing.id, sound });
+                }
+            });
+            ui.label(egui::RichText::new("A new sound renames everything in this language and its daughters, except names you gave.").small().color(theme::MUTED));
+        }
+    });
+    app.people.card = Some(card);
+    if let Some(t) = to {
+        go(app, t);
+    } else if close {
+        app.push(Command::Select(None));
+    }
+}
+
+/// The Peoples section of the sidebar.
+pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
+    theme::section(ui, "Peoples");
+    if let Some(a) = app.world.as_ref().and_then(|w| w.alive.as_ref()) {
+        let text = format!(
+            "{} people · {} towns · {} states · {} cultures",
+            thousands(a.society.total_population),
+            a.society.settlements.len(),
+            a.realms.states.len(),
+            a.realms.cultures.len()
+        );
+        ui.label(egui::RichText::new(text).small());
+    }
+    let mut changed = false;
+    let working = app.people_job.is_some();
+    ui.add_enabled_ui(!app.generating() && !working, |ui| {
+        let p = &mut app.params.alive;
+        ui.horizontal(|ui| {
+            let word = |t: TechLevel| match t {
+                TechLevel::EarlyFarming => "Early farming",
+                TechLevel::Classical => "Classical",
+                TechLevel::Medieval => "Medieval",
+                TechLevel::EarlyModern => "Early modern",
+                TechLevel::EarlyIndustrial => "Early industrial",
+            };
+            egui::ComboBox::from_id_salt("tech").selected_text(word(p.settle.tech)).show_ui(ui, |ui| {
+                for t in [TechLevel::EarlyFarming, TechLevel::Classical, TechLevel::Medieval, TechLevel::EarlyModern, TechLevel::EarlyIndustrial] {
+                    changed |= ui.selectable_value(&mut p.settle.tech, t, word(t)).changed();
+                }
+            });
+            ui.label("technology").on_hover_text("How many people the land can feed, and how many of them live in towns.");
+        });
+        let mut slider = |ui: &mut egui::Ui, s: egui::Slider, tip: &str| {
+            let r = ui.add(s).on_hover_text(tip);
+            changed |= r.drag_stopped() || (r.changed() && !r.dragged());
+        };
+        slider(ui, egui::Slider::new(&mut p.settle.settlement_density, 0.0..=3.0).text("towns ×"), "0 leaves only the capitals.");
+        let mut n = p.realms.cultures.unwrap_or(0);
+        let auto = |n: f64, _: std::ops::RangeInclusive<usize>| if n < 0.5 { "auto".to_string() } else { format!("{n:.0}") };
+        slider(ui, egui::Slider::new(&mut n, 0..=60).custom_formatter(auto).text("cultures"), "auto: by how much good land there is.");
+        p.realms.cultures = (n > 0).then_some(n);
+        slider(ui, egui::Slider::new(&mut p.realms.lesser_states, 0.0..=4.0).text("small states ×"), "How many small states there are beside each large one.");
+        slider(ui, egui::Slider::new(&mut p.realms.reach, 0.2..=3.0).logarithmic(true).text("reach ×"), "How far states hold land. Less leaves more land to nobody.");
+    });
+    let (has_world, has_people) = (app.world.is_some(), app.world.as_ref().is_some_and(|w| w.alive.is_some()));
+    if has_world && !has_people {
+        let text = "Nobody lives here yet. Choose Normal or higher, with river erosion on, and generate: people settle along rivers, and Draft has none.";
+        ui.label(egui::RichText::new(text).small().color(theme::MUTED));
+        return;
+    }
+    let stale = app.people_behind || app.world.as_ref().is_some_and(|w| w.params.alive != app.params.alive);
+    if has_people && changed && stale {
+        app.push(Command::UpdatePeople);
+    } else if has_people && stale && !working && !app.generating() && !ui.input(|i| i.pointer.any_down()) {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("The people don't follow the settings yet.").small());
+            if ui.small_button("Update").clicked() {
+                app.push(Command::UpdatePeople);
+            }
+        });
+    }
+    let waiting: Vec<String> = app.world.as_ref().map_or(Vec::new(), |w| w.params.alive.edits.waiting(w).iter().map(|n| n.text.clone()).collect());
+    if !waiting.is_empty() {
+        let text = format!("Without a place now: {}. They come back with it.", waiting.join(", "));
+        ui.label(egui::RichText::new(text).small().color(theme::MUTED)).on_hover_text("Names you gave to towns or states that aren't in this version of the world.");
+    }
+}

@@ -1,12 +1,13 @@
 use crate::commands::Command;
 use crate::console::Console;
 use crate::exporting::ExportJob;
-use crate::worldgen::{GenJob, Poll};
+use crate::worldgen::{GenJob, PeopleJob, Poll};
 use crate::ui;
 use rg_pipeline::{Equirect, Layer, World, WorldParams};
 use crate::tiles::TileFeeder;
 use rg_render::{EarthCamera, GradientImage, HeightImage, LayerImage, MapView, PlanetRenderer, RenderStyle, SelectView, ViewMode};
 use rg_terrain::{TerrainSampler, TileGenerator};
+use std::sync::Arc;
 
 /// Display resolution of baked layers: about 4 pixels per base-grid cell across the
 /// equator, rounded up to a multiple of 256 and kept within a range. The web range is lower
@@ -151,7 +152,8 @@ pub fn now_s() -> f64 {
 pub struct RealmApp {
     pub params: WorldParams,
     pub display: DisplayParams,
-    pub world: Option<World>,
+    /// Shared with the thread that settles its people again; changes go through `Arc::make_mut`.
+    pub world: Option<Arc<World>>,
     pub layer: Layer,
     pub view: ViewMode,
     pub camera: EarthCamera,
@@ -214,6 +216,13 @@ pub struct RealmApp {
     close_requested: bool,
     /// World generation running on a background thread (native only; see `worldgen.rs`).
     gen_job: Option<GenJob>,
+    /// The people being settled again after a change of their settings.
+    pub people_job: Option<PeopleJob>,
+    /// The climate changed and the people haven't followed yet.
+    pub people_behind: bool,
+    /// The settings that job works with.
+    people_params: rg_pipeline::alive::AliveParams,
+    pub people_history: crate::people_edits::PeopleHistory,
     /// Maps being written on a background thread (native only; see `exporting.rs`).
     pub(crate) export_job: Option<ExportJob>,
     renderer: Option<PlanetRenderer>,
@@ -266,6 +275,10 @@ impl RealmApp {
             view_rect: egui::Rect::ZERO,
             ui_shot_done: Default::default(),
             gen_job: None,
+            people_job: None,
+            people_behind: false,
+            people_params: Default::default(),
+            people_history: Default::default(),
             export_job: None,
             renderer: None,
             feeder: TileFeeder::new(),
@@ -301,7 +314,8 @@ impl RealmApp {
     /// `RG_RIVER_LINES=0` (rivers from the distance field at every zoom, for comparisons);
     /// `RG_EXAG=<×>` and `RG_KEEP_RELIEF=1` (relief); `RG_CONV_SMOOTH=<km>` (uplift blend); `RG_SHOT=<png>` saves the planet view once the
     /// world, normals and tiles have settled (`RG_SHOT_UI=1`: the whole window), and `RG_SHOT_EXIT=1` then quits;
-    /// `RG_SAVE=1` saves the first world, `RG_LOAD=1` starts from the latest saved one.
+    /// `RG_SAVE=1` saves the first world, `RG_LOAD=1` starts from the latest saved one;
+    /// `RG_SELECT=<lat>,<lon>` opens the card of the state there.
     fn apply_env_overrides(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -433,6 +447,9 @@ impl RealmApp {
             if let Some(v) = deg("RG_MAP_WIDTH") {
                 self.map = MapView { center_lon: self.camera.lon, center_lat: self.camera.lat, width_rad: v };
             }
+            if let Some((lat, lon)) = var("RG_SELECT").and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?)))) {
+                self.people.select_at = Some((lat.to_radians(), lon.to_radians()));
+            }
             if var("RG_PEOPLE").as_deref() == Some("0") {
                 self.people.shown = false;
             }
@@ -484,6 +501,10 @@ impl RealmApp {
             }
             return Some(format!("{frame} Generating world · {what} · {elapsed:.1} s · Esc to cancel"));
         }
+        if let Some(job) = &self.people_job {
+            let what = job.latest.map_or("starting", |p| p.stage.label());
+            return Some(format!("{frame} Settling the people · {what} · {:.1} s", now_s - job.started_s));
+        }
         if let Some(job) = &self.export_job {
             return Some(format!("{frame} Exporting maps · {}%", job.percent()));
         }
@@ -526,8 +547,15 @@ impl RealmApp {
                 self.log(if self.feeder.paused() { "Background rendering stopped." } else { "Background rendering resumed." });
             }
             Command::TogglePeople => self.people.shown = !self.people.shown,
+            Command::Select(thing) => crate::ui::people::select(self, thing),
+            Command::Rename { .. } | Command::NewName(_) | Command::SetSound { .. } => crate::people_edits::apply(self, c),
+            Command::UpdatePeople if self.generating() => {}
+            Command::UpdatePeople => self.update_people(),
             Command::ToggleConsole => self.console_open = !self.console_open,
             Command::CancelGeneration => {
+                if let Some(job) = &self.people_job {
+                    job.cancel();
+                }
                 if let Some(job) = self.gen_job.as_ref().filter(|j| !j.cancelling()) {
                     job.cancel();
                     self.log("Cancelling: generation stops at the next step.");
@@ -565,8 +593,9 @@ impl RealmApp {
             self.world_history.remove(0);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        match GenJob::spawn(self.params.clone(), now_s()) {
+        match GenJob::generate(self.params.clone(), now_s()) {
             Ok(job) => {
+                self.people_job = None;
                 self.log(format!("Generating world: seed {seed}, {res} cells per face"));
                 self.gen_job = Some(job);
             }
@@ -600,7 +629,14 @@ impl RealmApp {
                     self.push(Command::SaveWorld);
                 }
                 let t = world.timings.clone();
-                self.world = Some(*world);
+                let mut world = *world;
+                if world.params.alive.edits != self.params.alive.edits {
+                    // Something was renamed while this world was being made.
+                    world.params.alive.edits = self.params.alive.edits.clone();
+                    rg_pipeline::alive::names_again(&mut world);
+                }
+                self.world = Some(Arc::new(world));
+                self.people_behind = false;
                 self.after_world_changed(rs, true);
                 self.log(format!(
                     "World ready in {:.1} s (tectonics {:.0} ms, erosion {:.0} ms, climate {:.0} ms)",
@@ -619,6 +655,47 @@ impl RealmApp {
                 self.log("⚠ World generation failed (its thread stopped). The previous world is still shown.");
             }
         }
+    }
+
+    /// Settle the shown world again with the current settings.
+    fn update_people(&mut self) {
+        let Some(world) = &self.world else { return };
+        self.people_params = self.params.alive.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        match PeopleJob::settle(Arc::clone(world), self.people_params.clone(), now_s()) {
+            Ok(job) => self.people_job = Some(job),
+            Err(e) => self.log(format!("⚠ Couldn't settle the people: {e}")),
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let made = rg_pipeline::alive::populate_as(world, &self.people_params, &|_| true);
+            self.take_people(made);
+        }
+    }
+
+    fn take_people(&mut self, made: Option<rg_pipeline::alive::Alive>) {
+        let (Some(world), Some(alive)) = (&mut self.world, made) else { return };
+        let w = Arc::make_mut(world);
+        w.alive = Some(alive);
+        w.params.alive = self.people_params.clone();
+        self.people_behind = false;
+        crate::ui::people::rebuild(self);
+    }
+
+    fn poll_people(&mut self, ctx: &egui::Context) {
+        let Some(job) = &mut self.people_job else { return };
+        let started = job.started_s;
+        let made = match job.poll().1 {
+            Poll::Working => return ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+            Poll::Done(alive) => Some(*alive),
+            Poll::Cancelled | Poll::Failed => None,
+        };
+        self.people_job = None;
+        self.log(match made {
+            Some(_) => format!("People settled in {:.1} s", now_s() - started),
+            None => "The people stay as they were.".into(),
+        });
+        self.take_people(made);
     }
 
     /// Report a finished export (native).
@@ -641,11 +718,16 @@ impl RealmApp {
         match c {
             Command::Regenerate => self.regenerate(rs),
             Command::RerunClimate => {
-                if let Some(w) = self.world.as_mut() {
-                    rg_pipeline::rerun_climate(w, &self.params.planet);
-                    repopulate(w);
+                self.people_job = None;
+                if let Some(w) = &mut self.world {
+                    rg_pipeline::rerun_climate(Arc::make_mut(w), &self.params.planet);
                 }
                 self.after_world_changed(rs, false);
+                // People follow the climate, a few seconds later.
+                if self.world.as_ref().is_some_and(|w| rg_pipeline::alive::can_populate(w)) {
+                    self.people_behind = true;
+                    self.update_people();
+                }
             }
             _ => {}
         }
@@ -654,7 +736,7 @@ impl RealmApp {
     fn regenerate(&mut self, rs: &egui_wgpu::RenderState) {
         let mut world = rg_pipeline::generate(&self.params);
         repopulate(&mut world);
-        self.world = Some(world);
+        self.world = Some(Arc::new(world));
         self.after_world_changed(rs, true);
     }
 
@@ -969,6 +1051,7 @@ impl eframe::App for RealmApp {
         };
         self.poll_generation(&rs, ui.ctx());
         self.poll_export(ui.ctx());
+        self.poll_people(ui.ctx());
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_normals(&rs, ui.ctx());
         // Deferred (slow) commands queued last frame run now, after their busy message

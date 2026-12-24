@@ -20,7 +20,7 @@ pub struct ExportJob {
 impl ExportJob {
     /// Write the maps of `world` (its own copy, so the app can go on to another world) into
     /// `folder` as `<name>_height.png` and so on.
-    pub fn spawn(world: World, width: u32, folder: PathBuf, name: String) -> Result<Self, String> {
+    pub fn spawn(world: Arc<World>, width: u32, folder: PathBuf, name: String) -> Result<Self, String> {
         let (tx, rx) = channel();
         let (percent, stop) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)));
         let (shown, stop_flag, dir) = (Arc::clone(&percent), Arc::clone(&stop), folder.clone());
@@ -69,7 +69,7 @@ mod tests {
         p.tectonics.res = 32;
         p.erosion.enabled = false;
         let dir = std::env::temp_dir().join(format!("rg-export-test-{}", std::process::id()));
-        let job = ExportJob::spawn(rg_pipeline::generate(&p), 256, dir.clone(), "world-1".into()).unwrap();
+        let job = ExportJob::spawn(Arc::new(rg_pipeline::generate(&p)), 256, dir.clone(), "world-1".into()).unwrap();
         let files = loop {
             if let Some(r) = job.poll() {
                 break r.unwrap();

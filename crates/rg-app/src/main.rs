@@ -8,6 +8,7 @@ mod files;
 mod history;
 mod normals;
 mod worldgen;
+mod people_edits;
 mod qos;
 mod tiles;
 mod ui;

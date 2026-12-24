@@ -3,6 +3,7 @@
 
 pub mod coasts;
 pub mod people;
+pub mod people_card;
 pub mod theme;
 
 use crate::app::RealmApp;
@@ -41,7 +42,7 @@ fn shortcuts(app: &mut RealmApp, ui: &mut egui::Ui) {
     if ui.ctx().egui_wants_keyboard_input() {
         return;
     }
-    let view = app.view;
+    let (view, selected) = (app.view, app.people.selected.is_some());
     let keys = ui.input(|i| {
         let mut v = Vec::new();
         if i.key_pressed(egui::Key::G) {
@@ -51,7 +52,8 @@ fn shortcuts(app: &mut RealmApp, ui: &mut egui::Ui) {
             v.push(Command::RandomizeSeed);
         }
         if i.key_pressed(egui::Key::Escape) {
-            v.push(Command::CancelGeneration);
+            // First the open card, then the work in the background.
+            v.push(if selected { Command::Select(None) } else { Command::CancelGeneration });
         }
         if i.key_pressed(egui::Key::B) {
             v.push(Command::TogglePeople);
@@ -158,9 +160,10 @@ fn controls(app: &mut RealmApp, ui: &mut egui::Ui) {
         ui.add(egui::Slider::new(&mut t.mountain_scale, 0.3..=2.0).text("mountains"));
         ui.add(egui::Slider::new(&mut t.roughness, 0.3..=2.0).text("roughness"));
         detail_picker(ui, &mut t.res, t.radius_m);
+        app.coasts.can_step = [false, true].map(|redo| crate::people_edits::next_step(app, redo).is_some());
         coasts::coasts_section(app, ui);
         if let Some(redo) = app.coasts.pending_step.take() {
-            coasts::history_step(app, redo);
+            crate::people_edits::step(app, redo);
         }
         // ---------------------------------------------------------------- erosion
         let e = &mut app.params.erosion;
@@ -215,6 +218,9 @@ fn controls(app: &mut RealmApp, ui: &mut egui::Ui) {
         }
     });
     ui.label(egui::RichText::new("Sun, winds, currents and rain, fitted on Earth. Takes a few seconds.").small().color(theme::MUTED));
+
+    // ---------------------------------------------------------------- peoples
+    people_card::section(app, ui);
 
     // ---------------------------------------------------------------- view
     section(ui, "View");
@@ -551,6 +557,13 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
     if response.hovered() || response.dragged() {
         coasts::place_cursor(app, ui, rect, aspect, response.hover_pos(), response.dragged());
     }
+    if response.clicked()
+        && app.coasts.brush.is_none()
+        && !app.coasts.placing
+        && let Some((lat, lon)) = brush_at
+    {
+        people::click(app, lat, lon);
+    }
     // R3.3: strokes, the stroke in progress and the circle cursor while a brush is active.
     if app.coasts.brush.is_some() {
         let hover_ll = response.hover_pos().or(response.interact_pointer_pos()).and_then(|p| lat_lon_at(app, p));
@@ -565,6 +578,7 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
         app.legend_rect = None;
         return;
     }
+    people_card::show(app, ui, rect);
     app.legend_rect = app.display.legend.then(|| legend_panel(app.layer, ui, rect));
     // Sidebar toggle, top-left of the viewport. Added after the viewport's drag area so
     // it wins the click.
@@ -760,7 +774,10 @@ fn world_history_ui(app: &mut RealmApp, ui: &mut egui::Ui) {
             }
         });
     if let Some(i) = restore {
+        // Names stay: they belong to their seed, not to a moment.
+        let edits = std::mem::take(&mut app.params.alive.edits);
         app.params = app.world_history[i].clone();
+        app.params.alive.edits = edits;
         coasts::after_params_replaced(app);
         app.push(Command::Regenerate);
     }

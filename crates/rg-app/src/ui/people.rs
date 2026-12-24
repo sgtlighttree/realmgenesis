@@ -3,12 +3,14 @@
 //! `build` turns the world's people into marks once per world. `draw` projects them every
 //! frame, so nothing here touches the renderer or the world.
 
+use super::people_card::Card;
 use crate::app::RealmApp;
+use crate::people_edits::Thing;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 use glam::DVec3;
 use rg_pipeline::World;
 use rg_pipeline::alive::rg_names::Kind;
-use rg_pipeline::alive::rg_realms::{BorderKind, NOBODY, Realms};
+use rg_pipeline::alive::rg_realms::{Border, BorderKind, NOBODY, Realms};
 use rg_pipeline::alive::rg_settle::{SOCIETY_RES, SettlementClass, Society};
 use rg_render::ViewMode;
 use rg_render::graticule::GlobeProjector;
@@ -16,6 +18,8 @@ use rg_terrain::TerrainSampler;
 use std::f64::consts::{PI, TAU};
 
 const INK: Color32 = Color32::from_rgb(246, 242, 230);
+/// The selected thing.
+const GOLD: Color32 = Color32::from_rgb(255, 206, 92);
 const HALO: Color32 = Color32::from_black_alpha(170);
 /// More names than this at once is noise.
 const MAX_NAMES: usize = 150;
@@ -26,6 +30,11 @@ pub struct PeopleView {
     pub borders: bool,
     pub towns: bool,
     pub names: bool,
+    /// The thing whose card is open.
+    pub selected: Option<Thing>,
+    pub card: Option<Card>,
+    /// `RG_SELECT=lat,lon`: select what is there once a world is shown.
+    pub select_at: Option<(f64, f64)>,
     marks: Marks,
     /// Ground size of a screen point in the last frame, km. For the readout under the cursor.
     km_per_pt: f64,
@@ -33,7 +42,7 @@ pub struct PeopleView {
 
 impl Default for PeopleView {
     fn default() -> Self {
-        Self { shown: true, borders: true, towns: true, names: true, marks: Marks::default(), km_per_pt: 0.0 }
+        Self { shown: true, borders: true, towns: true, names: true, selected: None, card: None, select_at: None, marks: Marks::default(), km_per_pt: 0.0 }
     }
 }
 
@@ -56,9 +65,12 @@ struct BorderMark {
     line: Vec<Spot>,
     /// Against land nobody holds.
     frontier: bool,
+    /// The states on both sides (ids).
+    states: [Option<u32>; 2],
 }
 
 struct StateMark {
+    id: u32,
     name: String,
     at: Spot,
     /// Distance from the label to the nearest border or coast.
@@ -66,6 +78,7 @@ struct StateMark {
 }
 
 struct TownMark {
+    id: u32,
     name: String,
     at: Spot,
     look: Look,
@@ -101,12 +114,14 @@ fn marks(world: &World, terrain: &TerrainSampler) -> Marks {
     let spot = |dir: DVec3| Spot { dir, height_m: terrain.macro_height(dir) };
     let name = |kind, id| a.name(kind, id).map_or(String::new(), |n| n.text.clone());
     let borders = a.realms.state_borders.lines.iter().filter(|b| b.kind != BorderKind::Water);
-    let borders = borders.map(|b| BorderMark { line: b.line.iter().map(|&d| spot(d)).collect(), frontier: b.kind == BorderKind::Frontier }).collect();
+    let id = |owner: u16| a.realms.states.get(owner as usize).map(|s| s.id.0);
+    let mark = |b: &Border| BorderMark { line: b.line.iter().map(|&d| spot(d)).collect(), frontier: b.kind == BorderKind::Frontier, states: [id(b.left), id(b.right)] };
+    let borders = borders.map(mark).collect();
 
     let room = room_for_names(&a.realms, &a.society, terrain.radius_m / 1000.0);
     let mut order: Vec<usize> = (0..a.realms.states.len()).collect();
     order.sort_by(|&p, &q| a.realms.states[q].people.total_cmp(&a.realms.states[p].people));
-    let state = |k: usize| StateMark { name: name(Kind::State, a.realms.states[k].id.0).to_uppercase(), at: spot(room[k].0), room_km: room[k].1 };
+    let state = |k: usize| StateMark { id: a.realms.states[k].id.0, name: name(Kind::State, a.realms.states[k].id.0).to_uppercase(), at: spot(room[k].0), room_km: room[k].1 };
     let states = order.into_iter().map(state).collect();
 
     let mut towns: Vec<(u8, TownMark)> = Vec::new();
@@ -117,7 +132,7 @@ fn marks(world: &World, terrain: &TerrainSampler) -> Marks {
             Some(_) => (1, SMALL_SEAT),
             None => (2, look_of(t.class)),
         };
-        towns.push((order, TownMark { name: name(Kind::Settlement, t.id.0), at: spot(t.dir), look }));
+        towns.push((order, TownMark { id: t.id.0, name: name(Kind::Settlement, t.id.0), at: spot(t.dir), look }));
     }
     towns.sort_by_key(|t| t.0); // stable: largest first within each group
     Marks { borders, states, towns: towns.into_iter().map(|t| t.1).collect() }
@@ -151,6 +166,60 @@ pub fn rebuild(app: &mut RealmApp) {
         (Some(w), Some(t)) => marks(w, t),
         _ => Marks::default(),
     };
+    app.people_history.made_anew();
+    if let Some((lat, lon)) = app.people.select_at.take() {
+        let found = thing_at(app, DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()), f64::INFINITY);
+        app.people.selected = found;
+    }
+    let selected = app.people.selected;
+    select(app, selected);
+}
+
+/// Names changed; everything else is as it was.
+pub fn relabel(app: &mut RealmApp) {
+    let Some(a) = app.world.as_ref().and_then(|w| w.alive.as_ref()) else { return };
+    let name = |kind, id| a.name(kind, id).map_or(String::new(), |n| n.text.clone());
+    for s in &mut app.people.marks.states {
+        s.name = name(Kind::State, s.id).to_uppercase();
+    }
+    for t in &mut app.people.marks.towns {
+        t.name = name(Kind::Settlement, t.id);
+    }
+    let selected = app.people.selected;
+    select(app, selected);
+}
+
+/// Open the card of a thing. Closes it when the thing doesn't exist (any more).
+pub fn select(app: &mut RealmApp, thing: Option<Thing>) {
+    let card = thing.zip(app.world.as_ref()).and_then(|(t, w)| super::people_card::make(w, t));
+    app.people.selected = thing.filter(|_| card.is_some());
+    app.people.card = card;
+}
+
+/// The town whose symbol is at most `reach` (radians) away and shown at this zoom, else the state.
+fn thing_at(app: &RealmApp, dir: DVec3, km_per_pt: f64) -> Option<Thing> {
+    let a = app.world.as_ref()?.alive.as_ref()?;
+    let reach = 10.0 * km_per_pt * 1000.0 / app.style.radius_m; // 10 points
+    let visible = app.people.marks.towns.iter().filter(|t| app.people.towns && km_per_pt <= t.look.symbol_km);
+    let town = visible.map(|t| (t.at.dir.angle_between(dir), t.id)).min_by(|p, q| p.0.total_cmp(&q.0));
+    match town {
+        Some((d, id)) if d < reach => Some(Thing { kind: Kind::Settlement, id }),
+        _ => a.state_at(dir).map(|s| Thing { kind: Kind::State, id: s.id.0 }),
+    }
+}
+
+/// A click in the view. Selects what is there; on the sea or land without a state, nothing.
+pub fn click(app: &mut RealmApp, lat: f64, lon: f64) {
+    if !app.people.shown {
+        return;
+    }
+    let dir = DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+    if let (Some(thing), Some(text)) = (app.people.selected, app.people.card.as_ref().and_then(|c| c.unsent()).map(str::to_string)) {
+        crate::people_edits::apply(app, crate::commands::Command::Rename { thing, text });
+    }
+    let dry = app.terrain.as_ref().is_some_and(|t| t.macro_height(dir) > 0.0);
+    let found = thing_at(app, dir, app.people.km_per_pt).filter(|t| dry || t.kind == Kind::Settlement);
+    select(app, found);
 }
 
 /// From a place on the planet to the screen, for this frame.
@@ -209,7 +278,12 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
             ViewMode::Map => (PI / app.map.width_rad) as f32 * rect.width(),
         };
         for b in &v.marks.borders {
-            draw_border(&painter, &screen, b, half_world);
+            draw_border(&painter, &screen, b, INK, half_world);
+        }
+        // The selected state's on top, in another colour.
+        let selected = v.selected.filter(|t| t.kind == Kind::State).map(|t| t.id);
+        for b in v.marks.borders.iter().filter(|b| selected.is_some() && b.states.contains(&selected)) {
+            draw_border(&painter, &screen, b, GOLD, half_world);
         }
     }
     let mut taken = covered;
@@ -222,6 +296,9 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
                 continue;
             }
             draw_town(&painter, t.look, strength, p);
+            if v.selected == Some(Thing { kind: Kind::Settlement, id: t.id }) {
+                painter.circle_stroke(p, t.look.size + 3.0, Stroke::new(1.6, GOLD));
+            }
             taken.push(Rect::from_center_size(p, Vec2::splat(t.look.size + 3.0)));
             towns.push((t, p));
         }
@@ -252,7 +329,7 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     }
 }
 
-fn draw_border(painter: &Painter, screen: &Screen, b: &BorderMark, half_world: f32) {
+fn draw_border(painter: &Painter, screen: &Screen, b: &BorderMark, ink: Color32, half_world: f32) {
     let near = screen.rect.expand(40.0);
     let flush = |run: &mut Vec<Pos2>| {
         let run = std::mem::take(run);
@@ -261,10 +338,10 @@ fn draw_border(painter: &Painter, screen: &Screen, b: &BorderMark, half_world: f
         }
         if b.frontier {
             painter.extend(Shape::dashed_line(&run, Stroke::new(2.6, HALO), 5.0, 4.0));
-            painter.extend(Shape::dashed_line(&run, Stroke::new(1.2, INK), 5.0, 4.0));
+            painter.extend(Shape::dashed_line(&run, Stroke::new(1.2, ink), 5.0, 4.0));
         } else {
             painter.add(Shape::line(run.clone(), Stroke::new(3.4, HALO)));
-            painter.add(Shape::line(run, Stroke::new(1.6, INK)));
+            painter.add(Shape::line(run, Stroke::new(1.6, ink)));
         }
     };
     let mut run: Vec<Pos2> = Vec::new();
@@ -336,16 +413,20 @@ pub fn describe(app: &RealmApp, dir: DVec3) -> Option<String> {
     let near = a.society.settlements.iter().max_by(|p, q| p.dir.dot(dir).total_cmp(&q.dir.dot(dir)))?;
     if near.dir.angle_between(dir) < reach {
         let seat = if a.realms.states.iter().any(|s| s.id.0 == near.id.0) { "seat, " } else { "" };
-        out += &format!(" · {} ({seat}{} people)", a.name(Kind::Settlement, near.id.0)?.text, thousands(near.population));
+        out += &format!(" · {} ({seat}{} people)", a.name(Kind::Settlement, near.id.0)?.text, thousands(near.population as f64));
     }
     Some(out)
 }
 
-/// 48213 → "48,000" (two figures that mean something, no false precision).
-fn thousands(n: u32) -> String {
-    let step = 10u32.pow(n.max(1).ilog10().saturating_sub(1));
-    let n = (n + step / 2) / step * step;
-    let digits = n.to_string();
+/// 48213 → "48,000" (two figures that mean something, no false precision); millions in words.
+pub fn thousands(n: f64) -> String {
+    let step = 10f64.powf(n.max(1.0).log10().floor() - 1.0).max(1.0);
+    let n = (n / step).round() * step;
+    if n >= 1e6 {
+        let m = n / 1e6;
+        return if m < 10.0 { format!("{m:.1} M") } else { format!("{m:.0} M") };
+    }
+    let digits = format!("{n:.0}");
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
@@ -372,10 +453,6 @@ pub fn switches(app: &mut RealmApp, ui: &mut egui::Ui) {
             });
         });
     });
-    if has_world && !has_people {
-        let text = "Nobody lives here yet. Choose Normal or higher, with river erosion on, and generate: people settle along rivers, and Draft has none.";
-        ui.label(egui::RichText::new(text).small().color(super::theme::MUTED));
-    }
 }
 
 #[cfg(test)]
@@ -384,9 +461,9 @@ mod tests {
 
     #[test]
     fn numbers_are_rounded_for_reading() {
-        assert_eq!(thousands(48_213), "48,000");
-        assert_eq!(thousands(1_249), "1,200");
-        assert_eq!(thousands(1_260_000), "1,300,000");
-        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(48_213.0), "48,000");
+        assert_eq!(thousands(1_249.0), "1,200");
+        assert_eq!(thousands(1_260_000.0), "1.3 M");
+        assert_eq!(thousands(0.0), "0");
     }
 }

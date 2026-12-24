@@ -93,6 +93,11 @@ pub fn can_populate(w: &World) -> bool {
 /// Put people on a finished world. `None` when `on` asked to stop.
 /// Uses `w.params.alive`; the caller stores the result in `w.alive`.
 pub fn populate(w: &World, on: &dyn Fn(Progress) -> bool) -> Option<Alive> {
+    populate_as(w, &w.params.alive, on)
+}
+
+/// As [`populate`], with other settings than the world's.
+pub fn populate_as(w: &World, params: &AliveParams, on: &dyn Fn(Progress) -> bool) -> Option<Alive> {
     let begin = |stage| on(Progress { stage, step: 0, steps: 0 });
     let seed = w.params.tectonics.seed;
     let radius_m = w.params.tectonics.radius_m;
@@ -117,7 +122,7 @@ pub fn populate(w: &World, on: &dyn Fn(Progress) -> bool) -> Option<Alive> {
         climate_heights: Some(climate_heights),
         axial_tilt_deg: w.params.planet.axial_tilt_deg,
     };
-    let mut society = rg_settle::settle(&input, &SettleParams { seed, ..w.params.alive.settle });
+    let mut society = rg_settle::settle(&input, &SettleParams { seed, ..params.settle });
 
     if !begin(Stage::Realms) {
         return None;
@@ -141,12 +146,12 @@ pub fn populate(w: &World, on: &dyn Fn(Progress) -> bool) -> Option<Alive> {
         habitability: &society.habitability,
         towns: &towns,
     };
-    let mut realms = rg_realms::realms(&input, &RealmParams { seed, ..w.params.alive.realms }, &Edits::default());
+    let mut realms = rg_realms::realms(&input, &RealmParams { seed, ..params.realms }, &Edits::default());
 
     if !begin(Stage::Names) {
         return None;
     }
-    let edits = &w.params.alive.edits;
+    let edits = &params.edits;
     let tongues = tongues_of(&realms.cultures, &edits.presets(seed, &realms.cultures, radius_m));
     let mut names = name_everything(&mut book_of(seed, &realms.cultures, &tongues), &society, &realms);
     edits.apply(seed, &mut names, radius_m);

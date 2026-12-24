@@ -50,7 +50,10 @@ fn run(app: &mut RealmApp, c: &Command, rs: &egui_wgpu::RenderState) -> Result<S
             let wf = rg_world::WorldFile::read_from(std::io::BufReader::new(file)).map_err(|e| e.to_string())?;
             let world = rg_pipeline::file::from_file(&wf)?;
             app.params = world.params.clone();
-            app.world = Some(world);
+            app.world = Some(std::sync::Arc::new(world));
+            app.people_job = None;
+            app.people_behind = false;
+            app.people_history.clear();
             app.after_world_changed(rs, true);
             Ok(format!("Loaded {}", latest.display()))
         }

@@ -8,6 +8,7 @@
 
 use rg_pipeline::mask::{Conditioning, RasterMask};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_ENTRIES: usize = 80;
 const MAX_RASTER_BYTES: usize = 1 << 30; // 1 GiB of distinct rasters held only by history
@@ -19,10 +20,17 @@ pub struct Snapshot {
     pub file_name: String,
 }
 
+/// The next number for an edit, counting coast and people edits together (`people_edits.rs`).
+pub fn next_edit() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
+}
+
 #[derive(Default)]
 pub struct EditHistory {
-    undo: Vec<Snapshot>,
-    redo: Vec<Snapshot>,
+    /// The number of each edit, and the state on its other side.
+    undo: Vec<(u64, Snapshot)>,
+    redo: Vec<(u64, Snapshot)>,
     /// A change is in progress under a held pointer (a slider or patch drag): later changes
     /// in the same gesture don't add entries.
     gesture_open: bool,
@@ -61,7 +69,7 @@ impl EditHistory {
     /// Record `cur` as an undo point now (before an import, or entering "Move patch").
     /// Returns the entry's index, for [`Self::cancel_to`].
     pub fn checkpoint(&mut self, cur: &Conditioning, file_name: &str) -> usize {
-        self.undo.push(Snapshot { cond: cur.clone(), file_name: file_name.to_string() });
+        self.undo.push((next_edit(), Snapshot { cond: cur.clone(), file_name: file_name.to_string() }));
         self.redo.clear();
         self.skip_track = true;
         self.gesture_open = false;
@@ -78,7 +86,7 @@ impl EditHistory {
         }
         if !same_edits(&before.cond, after) {
             if !self.gesture_open {
-                self.undo.push(before.clone());
+                self.undo.push((next_edit(), before.clone()));
                 self.redo.clear();
                 self.trim();
             }
@@ -88,24 +96,24 @@ impl EditHistory {
         }
     }
 
-    pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+    pub fn undo_at(&self) -> Option<u64> {
+        self.undo.last().map(|e| e.0)
     }
 
-    pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+    pub fn redo_at(&self) -> Option<u64> {
+        self.redo.last().map(|e| e.0)
     }
 
     pub fn undo(&mut self, cur: &mut Snapshot) -> bool {
-        let Some(prev) = self.undo.pop() else { return false };
-        self.redo.push(std::mem::replace(cur, prev));
+        let Some((at, prev)) = self.undo.pop() else { return false };
+        self.redo.push((at, std::mem::replace(cur, prev)));
         self.skip_track = true;
         true
     }
 
     pub fn redo(&mut self, cur: &mut Snapshot) -> bool {
-        let Some(next) = self.redo.pop() else { return false };
-        self.undo.push(std::mem::replace(cur, next));
+        let Some((at, next)) = self.redo.pop() else { return false };
+        self.undo.push((at, std::mem::replace(cur, next)));
         self.skip_track = true;
         true
     }
@@ -117,7 +125,7 @@ impl EditHistory {
             return;
         }
         self.undo.truncate(mark + 1);
-        *cur = self.undo.pop().unwrap();
+        *cur = self.undo.pop().unwrap().1;
         self.skip_track = true;
     }
 
@@ -135,7 +143,7 @@ impl EditHistory {
     fn raster_bytes(&self) -> usize {
         let mut seen: Vec<*const Vec<f32>> = Vec::new();
         let mut bytes = 0;
-        for m in self.undo.iter().chain(&self.redo).flat_map(|s| s.cond.masks.iter()) {
+        for m in self.undo.iter().chain(&self.redo).flat_map(|(_, s)| s.cond.masks.iter()) {
             let p = Arc::as_ptr(&m.data);
             if !seen.contains(&p) {
                 seen.push(p);
@@ -184,7 +192,7 @@ mod tests {
         assert!(cur.cond.strokes.is_empty());
         assert!(h.redo(&mut cur) && h.redo(&mut cur));
         assert_eq!(cur.cond.guard_km, 902.0);
-        assert!(!h.can_redo());
+        assert!(h.redo_at().is_none());
     }
 
     #[test]
@@ -197,6 +205,6 @@ mod tests {
         h.track(&snap(&c0), &cur.cond, false);
         h.cancel_to(mark, &mut cur);
         assert_eq!(cur.cond.guard_km, 800.0);
-        assert!(!h.can_undo());
+        assert!(h.undo_at().is_none());
     }
 }
