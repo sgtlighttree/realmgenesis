@@ -42,6 +42,8 @@ pub struct Alive {
     pub tongues: Vec<Tongue>,
     /// Seas, lakes, ranges and rivers with a name.
     pub nature: Vec<Place>,
+    /// Which sea or lake each water cell belongs to: index into `nature`, or `NOBODY`.
+    pub water: CubeField<u16>,
     /// Sorted by (kind, id).
     pub names: Vec<Named>,
     /// The climate was made again since, and the people haven't followed it yet.
@@ -83,6 +85,15 @@ impl Alive {
     pub fn state_at(&self, dir: DVec3) -> Option<&State> {
         self.realms.states.get(self.realms.state.nearest(dir) as usize)
     }
+
+    /// The sea or lake with a name at this place.
+    pub fn water_at(&self, dir: DVec3) -> Option<&Place> {
+        self.nature.get(self.water.nearest(dir) as usize)
+    }
+}
+
+fn no_water() -> CubeField<u16> {
+    CubeField { res: SOCIETY_RES, data: vec![NOBODY; 6 * (SOCIETY_RES as usize + 1).pow(2)] }
 }
 
 /// The grid that towns, cultures and states live on.
@@ -167,9 +178,9 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
     if !begin(Stage::Names) {
         return None;
     }
-    let mut nature = match hy {
+    let (mut nature, water) = match hy {
         Some(hydrology) => nature::find(&nature::Input { radius_km: radius_m / 1000.0, height_m, hydrology, realms: &realms }),
-        None => Vec::new(),
+        None => (Vec::new(), no_water()),
     };
     let edits = &params.edits;
     let tongues = tongues_of(&realms.cultures, &edits.presets(seed, &realms.cultures, radius_m));
@@ -183,7 +194,7 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
             }
         }
     }
-    Some(Alive { society, realms, tongues, nature, names, behind: false })
+    Some(Alive { society, realms, tongues, nature, water, names, behind: false })
 }
 
 /// Normal's towns onto the coasts, lakes and rivers of a finer world: each to the nearest spot
@@ -471,6 +482,7 @@ pub fn to_chunks(w: &World) -> Vec<Chunk> {
         Chunk::f32s("alive.land_km2", &s.land_km2.data),
         Chunk::u16s("alive.culture", &r.culture.data),
         Chunk::u16s("alive.state", &r.state.data),
+        Chunk::u16s("alive.water", &a.water.data),
     ]
 }
 
@@ -545,6 +557,7 @@ pub fn from_chunks(f: &WorldFile) -> Result<Option<Alive>, String> {
         let kind = Kind::ALL.into_iter().find(|k| format!("{k:?}") == n.kind).ok_or(format!("unknown kind of name: {}", n.kind))?;
         Ok(Named { kind, id: n.id, culture: n.culture, setting: place_from(&n.place), name: Name { text: n.text, ascii: n.ascii, say: n.say, gloss: n.gloss } })
     };
+    let water = if l.version < 2 { no_water() } else { owners("alive.water", l.nature.len())? };
     let society = Society {
         habitability: field("alive.habitability")?,
         capacity_per_km2: field("alive.capacity_per_km2")?,
@@ -564,7 +577,7 @@ pub fn from_chunks(f: &WorldFile) -> Result<Option<Alive>, String> {
     };
     let mut names = l.names.into_iter().map(named).collect::<Result<Vec<_>, _>>()?;
     names.sort_by_key(|n| (n.kind, n.id)); // the order of `Kind` may differ between builds
-    Ok(Some(Alive { society, realms, tongues: l.tongues, nature: l.nature, names, behind: l.behind || l.version < VERSION }))
+    Ok(Some(Alive { society, realms, tongues: l.tongues, nature: l.nature, water, names, behind: l.behind || l.version < VERSION }))
 }
 
 #[cfg(test)]

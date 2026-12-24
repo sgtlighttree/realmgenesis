@@ -33,22 +33,25 @@ pub fn marks(a: &Alive, terrain: &TerrainSampler) -> Vec<NatureMark> {
 
 /// As written on the map.
 pub fn title(a: &Alive, p: &Place) -> String {
-    let name = a.name(p.what.kind(), p.id).map_or("", |n| &n.text);
     match p.what {
-        What::Ocean | What::Sea | What::Bay => p.what.title(name).to_uppercase(),
-        _ => p.what.title(name),
+        What::Ocean | What::Sea | What::Bay => plain_title(a, p).to_uppercase(),
+        _ => plain_title(a, p),
     }
 }
 
+/// As written in a sentence: "Vailol Ocean".
+pub fn plain_title(a: &Alive, p: &Place) -> String {
+    p.what.title(a.name(p.what.kind(), p.id).map_or("", |n| &n.text))
+}
+
 /// Seas come before states and towns, the rest after them.
-pub fn draw_seas(names: &mut Names, screen: &Screen, marks: &[NatureMark], km_per_pt: f64) {
+pub fn draw_seas(names: &mut Names, screen: &Screen, marks: &[NatureMark]) {
     for m in marks.iter().filter(|m| m.thing.kind == Kind::Sea) {
-        let room = (m.room_km / km_per_pt) as f32;
-        let Some(p) = screen.at(m.at).filter(|_| room >= 14.0) else { continue };
+        let Some((p, room, strength)) = screen.place(m.thing, m.at, m.room_km).filter(|p| p.1 >= 14.0) else { continue };
         let size = (room * 0.16).clamp(11.0, 22.0);
         let up = Vec2::new(0.0, size * 1.4);
         let places: Vec<_> = [0.0, -1.0, 1.0, -2.0, 2.0].map(|k| (p + up * k, Align2::CENTER_CENTER)).into();
-        let label = Label { thing: m.thing, text: &m.name, size, spacing: size * 0.18, ink: WATER_INK, strength: screen.strength(m.at) };
+        let label = Label { thing: m.thing, text: &m.name, size, spacing: size * 0.18, ink: WATER_INK, strength };
         names.put(&label, room * 3.2, &places);
     }
 }
@@ -141,7 +144,7 @@ pub fn describe(a: &Alive, thing: Thing, radius_km: f64, card: &mut Card) -> Opt
         What::Mountains => format!("{km} km long · up to {} m", thousands(p.summit_m)),
         _ => area,
     });
-    let link_to = |q: &Place| (title(a, q), Thing { kind: q.what.kind(), id: q.id });
+    let link_to = |q: &Place| (plain_title(a, q), Thing { kind: q.what.kind(), id: q.id });
     if let Some(q) = p.into.and_then(|i| a.nature.get(i as usize)) {
         card.links.push(("Flows into", vec![link_to(q)]));
     }

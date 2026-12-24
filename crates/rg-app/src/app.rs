@@ -1029,9 +1029,9 @@ impl RealmApp {
         out += &format!(" · {mean_t:.1} °C · {p:.0} mm/yr");
         if h >= 0.0 {
             out += &format!(" · {}", s.koppen(lat).code());
-            if let Some(who) = crate::ui::people::describe(self, d) {
-                out += &format!(" · {who}");
-            }
+        }
+        if let Some(who) = crate::ui::people::describe(self, d) {
+            out += &format!(" · {who}");
         }
         Some(out)
     }

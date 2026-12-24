@@ -253,7 +253,7 @@ fn thing_at(app: &RealmApp, dir: DVec3, km_per_pt: f64) -> Option<Thing> {
 }
 
 /// A click in the view. Selects the thing whose name is there, else the town or state at that
-/// place; on the sea or land without a state, nothing.
+/// place, else the sea or lake.
 pub fn click(app: &mut RealmApp, at: Option<Pos2>, lat: f64, lon: f64) {
     if !app.people.shown {
         return;
@@ -266,9 +266,10 @@ pub fn click(app: &mut RealmApp, at: Option<Pos2>, lat: f64, lon: f64) {
     if named.is_some() {
         return select(app, named);
     }
+    let water = app.world.as_ref().and_then(|w| w.alive.as_ref()?.water_at(dir)).map(|w| Thing { kind: w.what.kind(), id: w.id });
     let dry = app.terrain.as_ref().is_some_and(|t| t.macro_height(dir) > 0.0);
-    let found = thing_at(app, dir, app.people.km_per_pt).filter(|t| dry || t.kind == Kind::Settlement);
-    select(app, found);
+    let found = thing_at(app, dir, app.people.km_per_pt).filter(|t| dry && water.is_none() || t.kind == Kind::Settlement);
+    select(app, found.or(water.filter(|w| !dry || w.kind == Kind::Lake)));
 }
 
 /// From a place on the planet to the screen, for this frame.
@@ -278,6 +279,7 @@ pub struct Screen<'a> {
     pub rect: Rect,
     aspect: f64,
     exaggeration: f64,
+    sight: Option<Sight>,
 }
 
 impl Screen<'_> {
@@ -294,6 +296,30 @@ impl Screen<'_> {
         Some(self.rect.min + Vec2::new(fx as f32 * self.rect.width(), fy as f32 * self.rect.height()))
     }
 
+    /// What is under a point of the screen.
+    fn ground(&self, p: Pos2) -> Option<DVec3> {
+        let f = (p - self.rect.min) / self.rect.size();
+        let (lat, lon) = match self.app.view {
+            ViewMode::Globe => self.app.camera.pick(f.x as f64, f.y as f64, self.aspect)?,
+            ViewMode::Map => {
+                let (lon, lat) = self.app.map.lonlat_at(f.x as f64, f.y as f64, self.aspect);
+                (lat.abs() <= PI / 2.0).then_some((lat, lon))?
+            }
+        };
+        Some(DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()))
+    }
+
+    /// Where the name of a sea, state or culture goes, with the room around it in points: its own
+    /// widest spot, or when that is out of sight, the widest part in view.
+    pub fn place(&self, thing: Thing, at: Spot, room_km: f64) -> Option<(Pos2, f32, f32)> {
+        let own = self.at(at).filter(|p| self.rect.shrink(20.0).contains(*p) && self.strength(at) > 0.6);
+        match (own, &self.sight) {
+            (Some(p), _) => Some((p, (room_km / self.app.people.km_per_pt) as f32, self.strength(at))),
+            (None, Some(s)) => s.place(thing).map(|(p, room)| (p, room, 1.0)),
+            (None, None) => None,
+        }
+    }
+
     /// How strongly to draw a town or a name there: they fade out where the ground turns away from us,
     /// or they would hang over the globe's edge into space.
     pub fn strength(&self, s: Spot) -> f32 {
@@ -303,6 +329,71 @@ impl Screen<'_> {
         let ground = s.dir * (self.app.camera.radius_m + s.height_m.max(0.0) * self.exaggeration);
         let tilt = s.dir.angle_between(self.app.camera.eye() - ground).to_degrees();
         ((75.0 - tilt) / 10.0).clamp(0.0, 1.0) as f32
+    }
+}
+
+/// What the view shows at points `STEP` apart, to name what is larger than the view: its own
+/// label may be far outside.
+struct Sight {
+    corner: Pos2,
+    columns: usize,
+    things: Vec<Option<Thing>>,
+    /// Steps to the nearest point where something else is.
+    inside: Vec<u32>,
+}
+
+impl Sight {
+    const STEP: f32 = 36.0;
+
+    fn new(screen: &Screen, covered: &[Rect]) -> Option<Self> {
+        let a = screen.app.world.as_ref()?.alive.as_ref()?;
+        let cultures = screen.app.layer == Layer::Cultures;
+        let (columns, rows) = ((screen.rect.width() / Self::STEP) as usize, (screen.rect.height() / Self::STEP) as usize);
+        let corner = screen.rect.min + Vec2::splat(Self::STEP * 0.5);
+        let thing = |k: usize| {
+            let p = corner + Vec2::new((k % columns) as f32, (k / columns) as f32) * Self::STEP;
+            let dir = screen.ground(p)?;
+            if covered.iter().any(|r| r.contains(p)) || screen.strength(Spot { dir, height_m: 0.0 }) < 1.0 {
+                return None;
+            }
+            if let Some(w) = a.water_at(dir) {
+                return Some(Thing { kind: w.what.kind(), id: w.id });
+            }
+            // States and cultures run on a little beyond the coast.
+            (a.society.land_km2.nearest(dir) > 0.0).then_some(())?;
+            if cultures {
+                let c = a.realms.cultures.get(a.realms.culture.nearest(dir) as usize)?;
+                return Some(Thing { kind: Kind::People, id: c.id.0 });
+            }
+            a.state_at(dir).map(|s| Thing { kind: Kind::State, id: s.id.0 })
+        };
+        let things: Vec<Option<Thing>> = (0..columns * rows).map(thing).collect();
+        // From the edges inwards, one ring after the other.
+        let mut inside = vec![0; things.len()];
+        for ring in 1..=(columns.max(rows) as u32) {
+            let before = inside.clone();
+            for y in 1..rows.saturating_sub(1) {
+                for x in 1..columns.saturating_sub(1) {
+                    let k = y * columns + x;
+                    let around = [k - columns - 1, k - columns, k - columns + 1, k - 1, k + 1, k + columns - 1, k + columns, k + columns + 1];
+                    if things[k].is_some() && around.iter().all(|&n| things[n] == things[k] && before[n] + 1 >= ring) {
+                        inside[k] = ring;
+                    }
+                }
+            }
+            if before == inside {
+                break;
+            }
+        }
+        Some(Self { corner, columns, things, inside })
+    }
+
+    /// The best point for this thing's name, and the room around it in points.
+    fn place(&self, thing: Thing) -> Option<(Pos2, f32)> {
+        let mine = (0..self.things.len()).filter(|&k| self.things[k] == Some(thing) && self.inside[k] > 0);
+        let best = mine.max_by_key(|&k| (self.inside[k], std::cmp::Reverse(k)))?;
+        let at = Vec2::new((best % self.columns) as f32, (best / self.columns) as f32) * Self::STEP;
+        Some((self.corner + at, self.inside[best] as f32 * Self::STEP))
     }
 }
 
@@ -320,7 +411,11 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     }
     let painter = ui.painter().with_clip_rect(rect);
     let globe = GlobeProjector::new(&app.camera, aspect);
-    let screen = Screen { app, globe, rect, aspect, exaggeration: app.stats.exaggeration };
+    let mut screen = Screen { app, globe, rect, aspect, exaggeration: app.stats.exaggeration, sight: None };
+    if v.names || v.nature {
+        screen.sight = Sight::new(&screen, &covered);
+    }
+    let screen = screen;
     // The map of cultures has their borders and names instead of the states'.
     let (kind, areas) = if app.layer == Layer::Cultures { (Kind::People, &v.marks.cultures) } else { (Kind::State, &v.marks.states) };
     if v.borders {
@@ -360,11 +455,11 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     }
     let mut names = Names { painter: &painter, rect, taken, written: Vec::new(), count: 0, selected: v.selected };
     if v.nature {
-        nature::draw_seas(&mut names, &screen, &v.marks.nature, v.km_per_pt);
+        nature::draw_seas(&mut names, &screen, &v.marks.nature);
     }
     for s in areas.names.iter().filter(|_| v.names) {
-        let room = (s.room_km / v.km_per_pt) as f32; // in points
-        let Some(p) = screen.at(s.at) else { continue };
+        let thing = Thing { kind, id: s.id };
+        let Some((p, room, strength)) = screen.place(thing, s.at, s.room_km) else { continue };
         if room < 10.0 {
             continue;
         }
@@ -373,7 +468,7 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         // A little higher or lower when something is in the way, as far as there is room.
         let lines = [0.0, -1.0, 1.0, -2.0, 2.0, -3.0, 3.0].into_iter().filter(|k: &f32| k.abs() < 1.5 || k.abs() * up.y < room * 0.7);
         let places: Vec<_> = lines.map(|k| (p + up * k, Align2::CENTER_CENTER)).collect();
-        let label = Label { thing: Thing { kind, id: s.id }, text: &s.name, size, spacing: 0.0, ink: INK, strength: screen.strength(s.at) };
+        let label = Label { thing, text: &s.name, size, spacing: 0.0, ink: INK, strength };
         names.put(&label, room * 3.6, &places);
     }
     for (t, p) in towns.iter().filter(|(t, _)| v.names && v.km_per_pt <= t.look.name_km) {
@@ -524,9 +619,12 @@ impl Names<'_> {
     }
 }
 
-/// For the readout under the cursor: the state and the town there.
+/// For the readout under the cursor: the state and the town there, or the sea.
 pub fn describe(app: &RealmApp, dir: DVec3) -> Option<String> {
     let a = app.world.as_ref()?.alive.as_ref()?;
+    if app.terrain.as_ref()?.macro_height(dir) < 0.0 {
+        return a.water_at(dir).map(|w| nature::plain_title(a, w));
+    }
     let mut out = match a.state_at(dir) {
         Some(s) => a.name(Kind::State, s.id.0)?.text.clone(),
         None => "unclaimed".to_string(),

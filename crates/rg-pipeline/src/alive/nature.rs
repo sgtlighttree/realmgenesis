@@ -1,7 +1,7 @@
 //! Seas, lakes, rivers and mountain ranges worth a name (alive-world.md §6.4). Like the people,
 //! they are found on Normal's ground, so they are the same at every preset.
 
-use super::{REACH_RAD, culture_of, rg_realms::Realms, rg_settle::SettlementId};
+use super::{REACH_RAD, culture_of, rg_realms::{NOBODY, Realms}, rg_settle::SettlementId};
 use crate::river_lines::Courses;
 use crate::{Hydrology, vector::trace_rivers};
 use glam::DVec3;
@@ -89,21 +89,23 @@ pub(super) struct Input<'a> {
 
 const NONE: u32 = u32::MAX;
 
-/// Seas first, then lakes, ranges and rivers, each with the largest first.
-pub(super) fn find(input: &Input) -> Vec<Place> {
+/// Seas first, then lakes, ranges and rivers, each with the largest first. And which sea or lake
+/// each cell belongs to.
+pub(super) fn find(input: &Input) -> (Vec<Place>, CubeField<u16>) {
     let grid = super::society_grid();
     let height: Vec<f32> = grid.dir.iter().map(|&d| input.height_m.sample(d)).collect();
     // As the app draws them (`layers.rs`): 2 m of water make a lake.
     let lake: Vec<bool> = grid.dir.iter().zip(&height).map(|(&d, &h)| h > 0.0 && input.hydrology.lake_depth_m.sample(d) > 2.0).collect();
     let f = Finder { input, grid, height, lake };
     let mut out = Vec::new();
-    // Which place each cell's water belongs to.
     let mut water = vec![NONE; f.grid.n];
     f.seas(&mut out, &mut water);
     f.lakes(&mut out, &mut water);
     f.ranges(&mut out);
     f.rivers(&mut out, &water);
-    out
+    let cells = f.grid.sample_node.iter().map(|&n| if water[n as usize] == NONE { NOBODY } else { water[n as usize] as u16 });
+    let water = CubeField { res: f.grid.res, data: cells.collect() };
+    (out, water)
 }
 
 struct Finder<'a> {
@@ -384,13 +386,13 @@ mod tests {
             assert!(a.name(p.what.kind(), p.id).is_some_and(|n| !n.text.is_empty()));
             let h = w.tectonics.height_m.sample(p.at);
             match p.what.kind() {
-                Kind::Sea => assert!(h <= 0.0 && p.room_km > 0.0),
+                Kind::Sea => assert!(h <= 0.0 && p.room_km > 0.0 && a.water_at(p.at) == Some(p)),
                 Kind::Mountain => assert!(h > 500.0 && p.summit_m >= 900.0 && p.line.len() == 2),
                 Kind::River => {
                     assert!(p.line.len() >= 2);
                     assert!(p.into.is_none_or(|i| a.nature[i as usize].what != What::Mountains));
                 }
-                _ => assert!(h > 0.0),
+                _ => assert!(h > 0.0 && a.water_at(p.at) == Some(p)),
             }
         }
     }
