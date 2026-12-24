@@ -160,6 +160,246 @@
         "way": "Woodlanders"
       }
     ],
+    "landmarks": [
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Volcano",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "HotSpring",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Waterfall",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Gorge",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Pass",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Bridge",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "Town": 1
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Ferry",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Lighthouse",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Castle",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Ruin",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Temple",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Battlefield",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Mine",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Other",
+        "note": "A note.",
+        "why": "A reason."
+      }
+    ],
     "names": [
       {
         "ascii": "Thi",
@@ -247,6 +487,16 @@
         "gloss": "water",
         "id": 1,
         "kind": "Lake",
+        "place": "coast river hills forest cold dry",
+        "say": "THEE",
+        "text": "Thî"
+      },
+      {
+        "ascii": "Thi",
+        "culture": 0,
+        "gloss": "water",
+        "id": 1,
+        "kind": "Landmark",
         "place": "coast river hills forest cold dry",
         "say": "THEE",
         "text": "Thî"
@@ -1087,6 +1337,21 @@
               "Owner": 9
             }
           }
+        }
+      ],
+      "landmarks": [
+        {
+          "added": true,
+          "at": [
+            0.0,
+            0.6,
+            0.8
+          ],
+          "cell": 5,
+          "gone": false,
+          "kind": "Ruin",
+          "note": "Haunted.",
+          "seed": 1
         }
       ],
       "names": [

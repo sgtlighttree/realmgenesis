@@ -38,7 +38,9 @@ pub(super) fn lay(w: &World, rivers: &[RiverStretch], society: &Society, realms:
 /// The rivers with their discharge. `mean_runoff_mm`: of the planet's land, per year.
 pub(super) fn rivers_of(hydrology: Option<&crate::Hydrology>, mean_runoff_mm: f64) -> Vec<RiverStretch> {
     let to_m3s = to_m3s(mean_runoff_mm);
-    let stretch = |r: &rg_erosion::RiverSegment| RiverStretch { from: r.from, to: r.to, discharge_m3s: (r.area_km2 as f64 * to_m3s) as f32 };
+    // As precise as in the world file, so that a loaded world gives the same people.
+    let as_saved = |d: glam::DVec3| d.as_vec3().as_dvec3();
+    let stretch = |r: &rg_erosion::RiverSegment| RiverStretch { from: as_saved(r.from), to: as_saved(r.to), discharge_m3s: (r.area_km2 as f64 * to_m3s) as f32 };
     hydrology.iter().flat_map(|h| &h.rivers).map(stretch).collect()
 }
 

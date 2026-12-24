@@ -71,6 +71,16 @@ pub struct Ground {
     pub hydrology: Hydrology,
     pub climate_heights: LatLonGrid<f32>,
     pub climate: ClimateFields,
+    /// None in files from before there were landmarks.
+    pub plates: Option<PlateMap>,
+}
+
+/// Plates, crust and borders as in `TectonicSnapshot`.
+#[derive(Clone)]
+pub struct PlateMap {
+    pub plate_id: CubeField<u16>,
+    pub crust: CubeField<u8>,
+    pub boundary: CubeField<u8>,
 }
 
 #[derive(Clone)]
@@ -344,6 +354,7 @@ fn generate_refined(params: WorldParams, canon: u32, on: &dyn Fn(Progress) -> bo
         },
         climate_heights: normal_heights,
         climate: normal_climate,
+        plates: Some(PlateMap { plate_id: canon_tect.plate_id.clone(), crust: canon_tect.crust.clone(), boundary: canon_tect.boundary.clone() }),
     };
     Some(World { params, tectonics: fine, hydrology, climate_heights, climate, normal: Some(Box::new(normal)), alive: None, timings: Timings { tectonics_ms, erosion_ms, climate_ms } })
 }

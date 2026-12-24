@@ -3,6 +3,7 @@
 
 use super::{Alive, rg_names::Kind, society_grid};
 use glam::{DVec2, DVec3};
+use super::LandmarkKind;
 use rg_realms::NOBODY;
 use rg_settle::{Settlement, SettlementClass};
 
@@ -44,6 +45,19 @@ pub fn towns(a: &Alive) -> Vec<(&Settlement, Look)> {
     }
     out.sort_by_key(|t| t.0); // stable: largest first within each group
     out.into_iter().map(|t| (t.1, t.2)).collect()
+}
+
+/// How a landmark is drawn: from further away when the user has put it there.
+pub fn landmark(kind: LandmarkKind, by_hand: bool) -> Look {
+    let look = |symbol_km, name_km| Look { square: false, size: 11.0, font: 11.0, symbol_km, name_km };
+    match kind {
+        _ if by_hand => look(8.0, 6.0),
+        LandmarkKind::Volcano => look(6.0, 4.0),
+        LandmarkKind::Waterfall | LandmarkKind::Gorge => look(4.0, 3.0),
+        LandmarkKind::Pass | LandmarkKind::HotSpring | LandmarkKind::Lighthouse => look(2.5, 2.0),
+        LandmarkKind::Bridge | LandmarkKind::Ferry => look(1.5, 1.0),
+        _ => look(4.0, 3.0),
+    }
 }
 
 /// Where the name of a state or culture goes.

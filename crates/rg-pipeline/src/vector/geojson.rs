@@ -28,7 +28,7 @@ pub fn geojson(layer: &MapLayer) -> String {
                 let (rings, pieces) = Projection::Equirect.line(points, *closed);
                 one_or_many("LineString", rings.iter().filter_map(|r| ring(r)).chain(pieces.iter().filter_map(|p| line(p))).collect())
             }
-            Shape::Point { at, .. } | Shape::Text { at, .. } => {
+            Shape::Point { at, .. } | Shape::Symbol { at, .. } | Shape::Text { at, .. } => {
                 let at = Projection::Equirect.project(*at).map(|p| positions(&[p]).remove(0));
                 at.map(|p| format!("{{\"type\":\"Point\",\"coordinates\":{p}}}"))
             }

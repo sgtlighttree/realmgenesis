@@ -2,7 +2,7 @@
 //! model can use without seeing a map (alive-world.md §8.1). Made from the world each time.
 //! Fixed sentence patterns, no AI; the same world gives the same bytes.
 
-use super::{Alive, What, climate_words};
+use super::{Alive, Landmark, LandmarkKind, What, climate_words};
 use crate::World;
 use glam::DVec3;
 use rg_names::Kind;
@@ -41,6 +41,7 @@ struct File {
     provinces: Vec<Province>,
     cultures: Vec<Culture>,
     features: Vec<Feature>,
+    landmarks: Vec<Sight>,
     /// Names of everything mentioned above that has no entry of its own, because it lies outside
     /// the scope.
     outside: BTreeMap<String, String>,
@@ -134,7 +135,10 @@ struct Route {
     through: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     crosses: Vec<String>,
-    /// Heights of the passes on the way, m.
+    /// Those passes on the way that have a name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    passes: Vec<String>,
+    /// Heights of all passes on the way, m.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     passes_m: Vec<f64>,
     /// Months (1-12) in which ice stops the ships.
@@ -202,6 +206,22 @@ struct Feature {
     flows_into: Option<String>,
 }
 
+/// A landmark.
+#[derive(Clone, Serialize)]
+struct Sight {
+    id: String,
+    name: String,
+    kind: &'static str,
+    lat: f64,
+    lon: f64,
+    /// Why it is there, from the terrain or the roads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
+    /// What the author of the world wrote about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+}
+
 fn round(v: f64, digits: i32) -> f64 {
     let f = 10f64.powi(digits);
     (v * f).round() / f + 0.0
@@ -215,6 +235,9 @@ fn state_id(id: u32) -> String {
 }
 fn province_id(id: u32) -> String {
     format!("province:{id}")
+}
+fn landmark_id(l: &Landmark) -> String {
+    format!("landmark:{}", l.key())
 }
 fn culture_id(id: u32) -> String {
     format!("culture:{id}")
@@ -278,6 +301,7 @@ pub fn gazetteer(w: &World, scope: Scope, north_deg: f64) -> Result<String, Stri
         provinces: a.realms.provinces.iter().map(|p| g.province(p)).filter(|p| all || provinces.contains(&p.id)).collect(),
         cultures: a.realms.cultures.iter().map(|c| g.culture(c)).filter(|c| all || cultures.contains(&c.id)).collect(),
         features,
+        landmarks: a.sights().filter(|l| all || towns.iter().any(|t| t.dir.angle_between(l.at) * g.radius_km <= 150.0)).map(|l| g.sight(l)).collect(),
         places,
         outside: BTreeMap::new(),
     };
@@ -317,6 +341,7 @@ fn text(file: &File) -> serde_json::Result<String> {
         ("provinces", list(&file.provinces)?),
         ("cultures", list(&file.cultures)?),
         ("features", list(&file.features)?),
+        ("landmarks", list(&file.landmarks)?),
         ("outside", serde_json::to_string(&file.outside)?),
     ];
     let parts: Vec<String> = parts.iter().map(|(key, value)| format!("\"{key}\":{value}")).collect();
@@ -345,7 +370,7 @@ impl Writer<'_> {
         for v in [serde_json::to_value(&file.places), serde_json::to_value(&file.states), serde_json::to_value(&file.provinces), serde_json::to_value(&file.cultures), serde_json::to_value(&file.features)] {
             mentioned(&v.unwrap_or_default(), &mut ids);
         }
-        let here = file.places.iter().map(|p| &p.id).chain(file.states.iter().map(|s| &s.id)).chain(file.provinces.iter().map(|p| &p.id)).chain(file.cultures.iter().map(|c| &c.id)).chain(file.features.iter().map(|f| &f.id));
+        let here = file.places.iter().map(|p| &p.id).chain(file.states.iter().map(|s| &s.id)).chain(file.provinces.iter().map(|p| &p.id)).chain(file.cultures.iter().map(|c| &c.id)).chain(file.features.iter().map(|f| &f.id)).chain(file.landmarks.iter().map(|l| &l.id));
         for id in here {
             ids.remove(id);
         }
@@ -357,6 +382,7 @@ impl Writer<'_> {
                 "state" => self.name(Kind::State, n),
                 "province" => self.name(Kind::Region, n),
                 "culture" => self.name(Kind::People, n),
+                "landmark" => self.a.landmark_title(self.a.landmark(n)?),
                 _ => self.title(self.a.nature.iter().find(|p| p.id == n && feature_kind(p.what) == kind)?),
             };
             Some((id, name))
@@ -528,6 +554,7 @@ impl Writer<'_> {
         let ahead = |leg: &Leg| if let Leg::Road(k, out) = *leg { Some((k, out)) } else { None };
         let mut crosses = Vec::new();
         let mut passes_m = Vec::new();
+        let mut passes = Vec::new();
         for (k, out) in j.legs.iter().filter_map(ahead) {
             let mut here: Vec<String> = routes.crossings.iter().filter(|c| c.road == k).map(|c| crossing(&c)).collect();
             if !out {
@@ -535,6 +562,8 @@ impl Writer<'_> {
             }
             crosses.extend(here);
             passes_m.extend(routes.passes.iter().filter(|p| p.road == k).map(|p| round(p.height_m as f64, -1)));
+            let named = |p: &rg_routes::Pass| self.a.sights().find(|l| l.kind == LandmarkKind::Pass && l.at.angle_between(p.at) * self.radius_km < 1.0);
+            passes.extend(routes.passes.iter().filter(|p| p.road == k).filter_map(named).map(landmark_id));
         }
         let ships = j.legs.iter().filter_map(|l| if let Leg::Ship(k, _) = l { Some(self.travel.ship(*k).months) } else { None });
         let open = ships.fold(0xFFF, |all, m| all & m);
@@ -556,6 +585,7 @@ impl Writer<'_> {
             },
             through,
             crosses,
+            passes,
             passes_m,
             frozen_months: (0..12).filter(|m| open & (1 << m) == 0).map(|m| m + 1).collect(),
         }
@@ -647,6 +677,12 @@ impl Writer<'_> {
         }
     }
 
+    fn sight(&self, l: &Landmark) -> Sight {
+        let (lat, lon) = degrees(l.at);
+        let text = |t: &String| Some(t.clone()).filter(|t| !t.is_empty());
+        Sight { id: landmark_id(l), name: self.a.landmark_title(l), kind: l.kind.word(), lat: round(lat, 3), lon: round(lon, 3), why: text(&l.why), note: text(&l.note) }
+    }
+
     fn feature(&self, p: &super::Place) -> Feature {
         let km = p.line.windows(2).map(|q| q[0].angle_between(q[1])).sum::<f64>() * self.radius_km;
         let line = matches!(p.what, What::River | What::Mountains);
@@ -718,7 +754,7 @@ mod tests {
         let list = |v: &serde_json::Value, key: &str| v[key].as_array().unwrap().clone();
         let places = list(&world, "places");
         assert_eq!(places.len(), a.society.settlements.len());
-        let ids: BTreeSet<String> = ["places", "states", "provinces", "cultures", "features"].iter().flat_map(|k| list(&world, k)).map(|p| p["id"].as_str().unwrap().to_string()).collect();
+        let ids: BTreeSet<String> = ["places", "states", "provinces", "cultures", "features", "landmarks"].iter().flat_map(|k| list(&world, k)).map(|p| p["id"].as_str().unwrap().to_string()).collect();
         let exists = |v: &serde_json::Value| v.is_null() || ids.contains(v.as_str().unwrap());
         let (mut near, mut roads) = (0, 0);
         for p in &places {
@@ -784,7 +820,7 @@ mod tests {
         for file in [&some, &small] {
             let mut ids = BTreeSet::new();
             let own = |k: &str| list(file, k).iter().map(|p| p["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-            let known: BTreeSet<String> = ["places", "states", "provinces", "cultures", "features"].iter().flat_map(|k| own(k)).collect();
+            let known: BTreeSet<String> = ["places", "states", "provinces", "cultures", "features", "landmarks"].iter().flat_map(|k| own(k)).collect();
             mentioned(file, &mut ids);
             for id in ids.difference(&known) {
                 assert!(file["outside"][id].as_str().is_some_and(|n| !n.is_empty()), "{id}");

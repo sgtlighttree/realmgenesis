@@ -2,7 +2,7 @@
 
 use super::labels::{self, Boxes, upright};
 use super::map::{culture_colours, state_colours};
-use super::{Alive, Place, What, rg_names::Kind};
+use super::{Alive, Landmark, Place, What, rg_names::Kind, symbols};
 use crate::World;
 use crate::palette::Rgb;
 use crate::vector::extract::Region;
@@ -23,6 +23,7 @@ const ROCK_INK: Rgb = [112, 84, 56];
 const ROAD_INK: Rgb = [150, 84, 48];
 const BORDER_INK: Rgb = [122, 52, 44];
 const PROVINCE_INK: Rgb = [112, 102, 96];
+const LANDMARK_INK: Rgb = [96, 52, 88];
 
 fn degrees(d: DVec3) -> (f64, f64) {
     let round = |v: f64| (v.to_degrees() * 1000.0).round() / 1000.0;
@@ -179,6 +180,22 @@ pub fn towns(a: &Alive, unit: f64) -> MapLayer {
     MapLayer::new("Towns", Style { fill: Some(INK), stroke: Some([255, 252, 240]), stroke_width: 0.5 * unit, dash: None }, features)
 }
 
+/// Landmarks as symbols, for a map of `km_per_pt`: those the app shows at that zoom. 0: all.
+pub fn landmarks(a: &Alive, unit: f64, km_per_pt: f64) -> MapLayer {
+    let near = |l: &&Landmark| km_per_pt <= labels::landmark(l.kind, l.by_hand).symbol_km;
+    let feature = |l: &Landmark| {
+        let size = labels::landmark(l.kind, l.by_hand).size * unit;
+        let mut f = Feature::new(a.landmark_title(l), Shape::Symbol { at: l.at, size, parts: symbols::symbol(l.kind) });
+        f.group = l.kind.word().into();
+        f.props = vec![("id".into(), json!(l.key())), ("kind".into(), json!(l.kind))];
+        f.props.extend([("why", &l.why), ("note", &l.note)].into_iter().filter(|t| !t.1.is_empty()).map(|(k, t)| (k.to_string(), json!(t))));
+        f
+    };
+    let mut features: Vec<Feature> = a.sights().filter(near).map(feature).collect();
+    features.sort_by(|p, q| p.group.cmp(&q.group)); // those by hand come last in the list
+    MapLayer::new("Landmarks", Style { fill: Some(LANDMARK_INK), stroke: Some(LANDMARK_INK), stroke_width: 1.1 * unit, dash: None }, features)
+}
+
 /// Seas, lakes, ranges and rivers as points, for tools that place their own labels.
 pub fn places(a: &Alive) -> MapLayer {
     let point = |p: &Place| {
@@ -268,6 +285,13 @@ pub fn names(world: &World, a: &Alive, kind: Kind, sheet: &Sheet, unit: f64) -> 
             w.boxes.taken.push([p - half, p + half]);
         }
     }
+    let sights: Vec<_> = a.sights().filter(|_| kind != Kind::People).map(|l| (l, labels::landmark(l.kind, l.by_hand))).collect();
+    for (l, look) in sights.iter().filter(|l| km_per_pt <= l.1.symbol_km) {
+        if let Some(p) = w.at(l.at) {
+            let half = DVec2::splat(look.size * 0.5 + 1.0);
+            w.boxes.taken.push([p - half, p + half]);
+        }
+    }
     let title = |p: &Place| p.what.title(&text(a, p.what.kind(), p.id));
     for p in a.nature.iter().filter(|p| p.what.kind() == Kind::Sea) {
         let room = p.room_km / km_per_pt;
@@ -282,13 +306,14 @@ pub fn names(world: &World, a: &Alive, kind: Kind, sheet: &Sheet, unit: f64) -> 
             w.stacked(&Writing { text: &text(a, kind, s.id).to_uppercase(), group, size, spacing: 0.0, ink: INK }, s.at, room);
         }
     }
-    for (t, look) in towns.iter().filter(|t| km_per_pt <= t.1.name_km) {
-        let Some(p) = w.at(t.dir) else { continue };
-        let name = text(a, Kind::Settlement, t.id.0);
+    let named_towns = towns.iter().filter(|t| km_per_pt <= t.1.name_km).map(|(t, look)| (t.dir, *look, text(a, Kind::Settlement, t.id.0), "Towns", INK));
+    let named_sights = sights.iter().filter(|l| km_per_pt <= l.1.name_km).map(|(l, look)| (l.at, *look, a.landmark_title(l), "Landmarks", LANDMARK_INK));
+    for (at, look, name, group, ink) in named_towns.chain(named_sights) {
+        let Some(p) = w.at(at) else { continue };
         let x = look.size * 0.5 + 3.0 + width_of(&name, look.font, 0.0) * 0.5;
         let y = look.size * 0.5 + 2.0 + look.font * 0.6;
         let around = [DVec2::new(x, 0.0), DVec2::new(-x, 0.0), DVec2::new(0.0, -y), DVec2::new(0.0, y)].map(|d| p + d);
-        w.put(&Writing { text: &name, group: "Towns", size: look.font, spacing: 0.0, ink: INK }, f64::INFINITY, around, 0.0);
+        w.put(&Writing { text: &name, group, size: look.font, spacing: 0.0, ink }, f64::INFINITY, around, 0.0);
     }
     if kind != Kind::People && km_per_pt <= labels::PROVINCE_KM {
         for p in labels::areas(a, Kind::Region, radius_km).iter().filter(|p| a.shares_state(p.id)) {
@@ -302,7 +327,7 @@ pub fn names(world: &World, a: &Alive, kind: Kind, sheet: &Sheet, unit: f64) -> 
         w.nature(p, &title(p));
     }
     // One group per kind. The order in a group stays.
-    w.out.sort_by_key(|f| ["Seas", "Lakes", "Rivers", "Mountains", "Towns", "Provinces", "States", "Cultures"].iter().position(|g| *g == f.group));
+    w.out.sort_by_key(|f| ["Seas", "Lakes", "Rivers", "Mountains", "Landmarks", "Towns", "Provinces", "States", "Cultures"].iter().position(|g| *g == f.group));
     MapLayer::new("Names", Style::default(), w.out)
 }
 
@@ -408,6 +433,10 @@ mod tests {
     use crate::vector::project::Within;
     use crate::vector::{VectorOptions, export_vectors};
 
+    fn json_of(text: &str) -> serde_json::Value {
+        serde_json::from_str(text).unwrap()
+    }
+
     #[test]
     fn people_are_in_the_exports() {
         let mut w = small_world();
@@ -420,15 +449,19 @@ mod tests {
         export_rasters(&w, 1024, &dir, "w", &|_| true).unwrap();
         let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
 
+        let sights = json_of(&read("w_landmarks.geojson"));
+        assert_eq!(sights["features"].as_array().unwrap().len(), a.sights().count());
+        assert!(sights["features"][0]["properties"]["why"].is_string());
+
         // All seats have their name on the map, at most once.
         let map = read("w_map.svg");
         let great: Vec<String> = a.realms.states.iter().filter(|s| s.great).map(|s| text(a, Kind::Settlement, s.id.0)).collect();
         let there = great.iter().filter(|n| map.contains(&format!(">{n}</text>"))).count();
         assert!(!great.is_empty() && there * 10 >= great.len() * 8, "{there} of {} seats", great.len());
-        assert!(map.contains("stroke-dasharray") && read("w_cultures.svg").contains("data-name=\"Culture borders\""));
+        assert!(map.contains("<g id=\"Landmarks\"") && map.contains("stroke-dasharray") && read("w_cultures.svg").contains("data-name=\"Culture borders\""));
 
         // GeoJSON: as many states and towns as there are, and the land the simulation gave them.
-        let json = |file: &str| -> serde_json::Value { serde_json::from_str(&read(file)).unwrap() };
+        let json = |file: &str| -> serde_json::Value { json_of(&read(file)) };
         assert_eq!(json("w_towns.geojson")["features"].as_array().unwrap().len(), a.society.settlements.len());
         let ways: usize = ["w_roads.geojson", "w_trails.geojson", "w_sea-routes.geojson"].iter().map(|f| json(f)["features"].as_array().unwrap().len()).sum();
         assert_eq!(ways, a.routes.lines().count());

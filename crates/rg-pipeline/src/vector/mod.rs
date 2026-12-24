@@ -14,6 +14,7 @@ pub mod svg_out;
 
 use crate::export_raster::{Files, Ground};
 use crate::alive::atlas;
+use crate::alive::symbols::Part;
 use crate::World;
 use extract::{contours, regions, sample_lattice, Region, Ring};
 use glam::DVec3;
@@ -32,6 +33,8 @@ pub enum Shape {
     Line { points: Vec<DVec3>, closed: bool },
     /// A dot or a square, `size` units of the SVG across.
     Point { at: DVec3, size: f64, square: bool },
+    /// A symbol of strokes and filled shapes, `size` units across. Upright on every map.
+    Symbol { at: DVec3, size: f64, parts: &'static [Part] },
     /// The feature's name, written with its middle at `at`. Lengths in units of the SVG; turned
     /// clockwise. It belongs to the one sheet it was laid out for.
     Text { at: DVec3, size: f64, spacing: f64, angle_deg: f64 },
@@ -199,6 +202,7 @@ fn with_people(world: &World, ground: &[MapLayer], kind: Kind, sheet: &Sheet, un
     }
     layers.extend(atlas::borders(a, kind));
     if kind != Kind::People {
+        layers.push(atlas::landmarks(a, unit, sheet.km_per_unit(world.params.tectonics.radius_m / 1000.0) * unit));
         layers.push(atlas::towns(a, unit));
     }
     layers.push(atlas::names(world, a, kind, sheet, unit));
@@ -263,6 +267,9 @@ pub fn export_vectors(world: &World, options: &VectorOptions, extra: &[MapLayer]
             layers.push(atlas::areas(a, Kind::People, land_of(&ground)));
             layers.push(atlas::areas(a, Kind::Region, land_of(&ground)));
             layers.push(atlas::places(a));
+            // On the sheet are only the more notable ones.
+            layers.retain(|l| l.name != "Landmarks");
+            layers.push(atlas::landmarks(a, WORLD_POINT, 0.0));
             if let Ok(text) = crate::alive::gazetteer(world, crate::alive::Scope::World, 0.0) {
                 put(format!("{name}_gazetteer.json"), text)?;
             }

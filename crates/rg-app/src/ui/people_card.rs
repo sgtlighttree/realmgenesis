@@ -5,14 +5,14 @@ use crate::app::RealmApp;
 use crate::commands::Command;
 use super::people_tools::{PaintTo, Tool};
 use super::ways::{Trip, trips};
-use crate::people_edits::{PeopleEdit, Thing};
+use crate::people_edits::{LandmarkEdit, PeopleEdit, Thing};
 use crate::ui::people::thousands;
 use rg_pipeline::Layer;
 use rg_pipeline::World;
 use rg_pipeline::alive::rg_names::{Kind, Preset};
 use rg_pipeline::alive::rg_realms::{BorderKind, Kinship, NOBODY, ProvinceKind, WayOfLife};
-use rg_pipeline::alive::rg_settle::{PortKind, SettlementClass, Site, TechLevel};
-use rg_pipeline::alive::{Alive, Scope, Tongue, by_hand, climate_words, sound_by_hand};
+use rg_pipeline::alive::rg_settle::{PortKind, SettlementClass, SettlementId, Site, TechLevel};
+use rg_pipeline::alive::{Alive, LandmarkKind, NamedAfter, Scope, Tongue, by_hand, climate_words, sound_by_hand};
 
 /// What the card says. Made once when something is selected or changed.
 #[derive(Default)]
@@ -27,6 +27,8 @@ pub struct Card {
     /// For a culture: its sound, and whether the user chose it.
     sound: Option<(String, bool)>,
     town: Option<TownCard>,
+    /// For a landmark: the note in the text field.
+    note: Option<String>,
     /// For a town: the nearest ones over land, and by ship.
     trips: [Vec<Trip>; 2],
 }
@@ -76,6 +78,7 @@ pub fn make(w: &World, thing: Thing) -> Option<Card> {
         Kind::State => state(a, thing.id, &mut card)?,
         Kind::Region => province(a, thing.id, &mut card)?,
         Kind::People => culture(w, a, thing.id, &mut card)?,
+        Kind::Landmark => landmark(w, a, thing.id, &mut card)?,
         _ => super::nature::describe(a, thing, w.params.tectonics.radius_m / 1000.0, &mut card)?,
     }
     Some(card)
@@ -163,6 +166,26 @@ fn state(a: &Alive, id: u32, card: &mut Card) -> Option<()> {
     Some(())
 }
 
+fn landmark(w: &World, a: &Alive, key: u32, card: &mut Card) -> Option<()> {
+    let l = a.landmark(key)?;
+    card.lines.push(if l.by_hand { "You put it here.".into() } else { l.why.clone() });
+    let height = w.tectonics.height_m.sample(l.at);
+    if height > 0.0 {
+        card.lines.push(format!("About {} m above the sea", thousands(height as f64)));
+    }
+    match l.after {
+        Some(NamedAfter::Town(id)) => card.links.push(("Near", vec![link(a, Kind::Settlement, id)])),
+        Some(NamedAfter::River(id)) => card.links.push(("On the river", vec![link(a, Kind::River, id)])),
+        None => {}
+    }
+    let cell = SettlementId(l.cell).cell_centre();
+    if let Some(s) = a.state_at(cell) {
+        card.links.push(("In", vec![link(a, Kind::State, s.id.0)]));
+    }
+    card.note = Some(l.note.clone());
+    Some(())
+}
+
 fn province(a: &Alive, id: u32, card: &mut Card) -> Option<()> {
     let r = &a.realms;
     let p = r.provinces.iter().find(|p| p.id.0 == id)?;
@@ -224,6 +247,7 @@ fn go(app: &mut RealmApp, thing: Thing) {
         Kind::State => r.states.iter().find(|s| s.id.0 == thing.id).map(|s| s.seat),
         Kind::People => r.cultures.iter().find(|c| c.id.0 == thing.id).map(|c| c.hearth),
         Kind::Region => r.provinces.iter().find(|p| p.id.0 == thing.id).map(|p| p.seat),
+        Kind::Landmark => a.landmark(thing.id).map(|l| l.at),
         _ => a.nature.iter().find(|p| p.what.kind() == thing.kind && p.id == thing.id).map(|p| p.at),
     };
     if let Some(d) = at {
@@ -248,6 +272,7 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
                 Kind::State => "State",
                 Kind::Region => "Province",
                 Kind::People => "Culture",
+                Kind::Landmark => rg_pipeline::alive::landmarks::of_key(thing.id).map_or("", |k| k.0.word()),
                 _ => super::nature::word(app.world.as_ref().and_then(|w| w.alive.as_ref()), thing),
             };
             theme::section(ui, what);
@@ -334,6 +359,22 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
             ui.label(egui::RichText::new("A new sound renames everything in this language and its daughters, except names you gave.").small().color(theme::MUTED));
         }
         ui.add_space(4.0);
+        if let Some(note) = &mut card.note {
+            let r = ui.add(egui::TextEdit::multiline(note).desired_rows(2).desired_width(f32::INFINITY).hint_text("Your notes about it"));
+            if r.lost_focus() {
+                app.push(Command::EditLandmark(LandmarkEdit::Note { key: thing.id, text: note.clone() }));
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Move").on_hover_text("Click a new place for it. It keeps its name and your notes.").clicked()
+                    && let Some((kind, ..)) = rg_pipeline::alive::landmarks::of_key(thing.id)
+                {
+                    app.push(Command::TakeTool(Some(Tool::Landmark { kind, moving: Some(thing.id) })));
+                }
+                if ui.button("Remove").on_hover_text("Undo with ⌘Z.").clicked() {
+                    app.push(Command::EditLandmark(LandmarkEdit::Remove(thing.id)));
+                }
+            });
+        }
         if let Some(t) = &mut card.town {
             town_buttons(app, ui, thing.id, t);
         }
@@ -492,6 +533,9 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if ui.button("New town").on_hover_text("Then click where it should stand").clicked() {
                 app.push(Command::TakeTool(Some(Tool::Town { moving: None })));
+            }
+            if ui.button("New landmark").on_hover_text("A castle, a ruin, a mine or anything else. Choose what at the top of the view, then click where it should be.").clicked() {
+                app.push(Command::TakeTool(Some(Tool::Landmark { kind: LandmarkKind::Castle, moving: None })));
             }
             let what = if borders == 1 { "Clear 1 border edit".into() } else { format!("Clear {borders} border edits") };
             if borders > 0 && ui.button(what).on_hover_text("Everything you painted and claimed in this world. Undo with ⌘Z.").clicked() {

@@ -5,10 +5,11 @@
 //! terrain or the settings change, it goes to the nearest thing of its kind; with none close by
 //! it waits, and takes effect again when its place comes back. Edits are never thrown away.
 //!
-//! Names and sounds change a finished world at once ([`set_names`]). The others need the people to
+//! Names, sounds and landmarks change a finished world at once ([`set_names`]). The others need the people to
 //! be settled again: change `AliveEdits` with its methods, then call `settle_again`.
 
-use super::{Before, Named, Tongue, book_of, give_names, society_grid, tongues_of};
+use super::landmarks::{self, Landmark, LandmarkKind};
+use super::{Before, Named, Tongue, book_of, find_cultures, give_names, landmark_rows, society_grid, tongues_of};
 use crate::World;
 use glam::DVec3;
 use rg_geo::CubeField;
@@ -19,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 /// How far an edit looks for its place, km.
 const HEARTH_REACH_KM: f64 = 300.0;
+const LANDMARK_REACH_KM: f64 = 100.0;
 const LONGEST: usize = 40;
 /// Kinds whose id is a town: the town itself and what it rules.
 const SEATS: [Kind; 3] = [Kind::Settlement, Kind::State, Kind::Region];
@@ -32,6 +34,22 @@ pub struct AliveEdits {
     pub borders: Vec<HandBorder>,
     pub states: Vec<HandState>,
     pub towns: Vec<TownEdit>,
+    pub landmarks: Vec<HandLandmark>,
+}
+
+/// A landmark put there, taken away or written about by hand.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HandLandmark {
+    pub seed: u64,
+    pub kind: LandmarkKind,
+    /// As in `Landmark`.
+    pub cell: u32,
+    pub at: DVec3,
+    /// It exists only because of this edit. Otherwise the generator made it.
+    pub added: bool,
+    pub gone: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 /// Land painted or claimed.
@@ -104,6 +122,9 @@ impl AliveEdits {
         }
         let ids: Vec<u64> = mine.iter().map(|&i| self.names[i].id).collect();
         let things: Vec<u64> = names.iter().filter(|n| n.kind == kind).map(|n| n.id).collect();
+        if kind == Kind::Landmark {
+            return mine.into_iter().zip(landmark_places(&ids, &things, LANDMARK_REACH_KM * 1000.0 / radius_m)).collect();
+        }
         let reach_km = match kind {
             Kind::People => HEARTH_REACH_KM,
             Kind::Sea => 400.0,
@@ -148,8 +169,77 @@ impl AliveEdits {
         Waiting {
             names: names.filter(|(_, id)| id.is_none()).map(|(i, _)| &self.names[i]).collect(),
             towns: self.towns_of(seed).iter().filter(|t| t.at.is_some() && !there(t.id)).count(),
+            landmarks: landmarks::waiting(&a.landmarks, &self.landmarks_of(seed), LANDMARK_REACH_KM * 1000.0 / radius_m),
             borders: self.borders.iter().filter(|b| b.seed == seed && b.what.seat().is_some_and(|id| !known(id))).count(),
         }
+    }
+
+    fn landmarks_of(&self, seed: u64) -> Vec<&HandLandmark> {
+        self.landmarks.iter().filter(|l| l.seed == seed).collect()
+    }
+
+    /// The generated landmarks in `found` with the edits of this world on them.
+    pub(super) fn on_landmarks(&self, seed: u64, found: &[Landmark], radius_m: f64) -> Vec<Landmark> {
+        landmarks::with_edits(found, &self.landmarks_of(seed), LANDMARK_REACH_KM * 1000.0 / radius_m)
+    }
+
+    /// Put a landmark there. Returns its key. It changes the world with [`set_names`], as do the
+    /// next three.
+    pub fn add_landmark(&mut self, w: &World, kind: LandmarkKind, at: DVec3) -> Result<u32, String> {
+        self.put_landmark(w, kind, at, None)
+    }
+
+    fn put_landmark(&mut self, w: &World, kind: LandmarkKind, at: DVec3, moving: Option<u32>) -> Result<u32, String> {
+        let a = w.alive.as_ref().ok_or("Nobody lives here.")?;
+        let seed = w.params.tectonics.seed;
+        let cell = SettlementId::at(&society_grid(), at).0;
+        if a.sights().any(|l| (l.kind, l.cell) == (kind, cell) && Some(l.key()) != moving) {
+            return Err(format!("There is a {} right beside it already.", kind.word().to_lowercase()));
+        }
+        self.landmarks.push(HandLandmark { seed, kind, cell, at, added: true, gone: false, note: String::new() });
+        Ok(landmarks::key(kind, cell, true))
+    }
+
+    /// It keeps its name and note, and counts as placed by hand from then on.
+    pub fn move_landmark(&mut self, w: &World, key: u32, to: DVec3) -> Result<u32, String> {
+        let a = w.alive.as_ref().ok_or("Nobody lives here.")?;
+        let l = a.landmark(key).ok_or("That landmark isn't there any more.")?;
+        let seed = w.params.tectonics.seed;
+        self.remove_landmark(w, key);
+        let new = self.put_landmark(w, l.kind, to, Some(key))?;
+        self.landmarks.last_mut().expect("just added").note = l.note.clone();
+        let word = format!("{:?}", Kind::Landmark);
+        self.names.retain(|n| n.seed != seed || n.kind != word || n.id != key as u64);
+        self.names.extend(a.name(Kind::Landmark, key).map(|n| HandName::new(seed, Kind::Landmark, new, n.clone())));
+        Ok(new)
+    }
+
+    pub fn remove_landmark(&mut self, w: &World, key: u32) {
+        let Some(l) = w.alive.as_ref().and_then(|a| a.landmark(key)) else { return };
+        let seed = w.params.tectonics.seed;
+        if l.by_hand {
+            self.landmarks.retain(|e| !(e.added && (e.seed, e.kind, e.cell) == (seed, l.kind, l.cell)));
+            let word = format!("{:?}", Kind::Landmark);
+            self.names.retain(|n| n.seed != seed || n.kind != word || n.id != key as u64);
+        } else {
+            self.landmark_edit(seed, l).gone = true;
+        }
+    }
+
+    pub fn write_note(&mut self, w: &World, key: u32, note: &str) {
+        let Some(l) = w.alive.as_ref().and_then(|a| a.landmark(key)) else { return };
+        self.landmark_edit(w.params.tectonics.seed, l).note = note.trim().to_string();
+        self.landmarks.retain(|e| e.added || e.gone || !e.note.is_empty());
+    }
+
+    /// The edit of this landmark, made if there is none.
+    fn landmark_edit(&mut self, seed: u64, l: &Landmark) -> &mut HandLandmark {
+        let mine = |e: &HandLandmark| (e.seed, e.kind, e.cell, e.added) == (seed, l.kind, l.cell, l.by_hand);
+        let i = self.landmarks.iter().position(mine).unwrap_or_else(|| {
+            self.landmarks.push(HandLandmark { seed, kind: l.kind, cell: l.cell, at: l.at, added: false, gone: false, note: String::new() });
+            self.landmarks.len() - 1
+        });
+        &mut self.landmarks[i]
     }
 
     /// The towns by hand in this world.
@@ -231,7 +321,7 @@ impl AliveEdits {
         list(self) == list(other)
     }
 
-    /// The same, but only names and sounds, which don't need the people to be settled again.
+    /// The same, but not names, sounds and landmarks, which don't need the people to be settled again.
     pub fn same_places(&self, other: &AliveEdits) -> bool {
         self.borders == other.borders && self.states == other.states && self.towns == other.towns
     }
@@ -418,12 +508,29 @@ impl HandName {
     }
 }
 
+/// `places` for landmarks: each looks among those of its own kind. One placed by hand is there
+/// or it isn't; nothing else takes its name.
+fn landmark_places(edits: &[u64], things: &[u64], reach_rad: f64) -> Vec<Option<u64>> {
+    let mut out: Vec<Option<u64>> = edits.iter().map(|e| things.contains(e).then_some(*e)).collect();
+    for kind in LandmarkKind::ALL {
+        let cell = |id: u64| landmarks::of_key(u32::try_from(id).ok()?).filter(|k| k.0 == kind && !k.2).map(|k| k.1 as u64);
+        let mine: Vec<usize> = (0..edits.len()).filter(|&i| cell(edits[i]).is_some()).collect();
+        let ids: Vec<u64> = mine.iter().filter_map(|&i| cell(edits[i])).collect();
+        let cells: Vec<u64> = things.iter().filter_map(|&t| cell(t)).collect();
+        for (i, found) in mine.into_iter().zip(places(&ids, &cells, reach_rad)) {
+            out[i] = found.map(|c| landmarks::key(kind, c as u32, false) as u64);
+        }
+    }
+    out
+}
+
 /// Edits without a place in the world as it is now.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Waiting<'a> {
     pub names: Vec<&'a HandName>,
     pub towns: usize,
     pub borders: usize,
+    pub landmarks: usize,
 }
 
 /// A name as the user typed it. `None` when there is nothing in it.
@@ -494,13 +601,14 @@ fn sound_index_of(w: &World, culture: u32) -> Option<usize> {
     placed.into_iter().find(|s| s.1 == culture).map(|(i, _)| i)
 }
 
-/// Take over the names and sounds of these edits. Only what they change gets another name. Works
+/// Take over the names, sounds and landmarks of these edits. Only what they change gets another name. Works
 /// without people too. The other edits of the world stay: they need `settle_again`.
 pub fn set_names(w: &mut World, edits: &AliveEdits) {
     let (seed, radius_m) = (w.params.tectonics.seed, w.params.tectonics.radius_m);
     let before = w.params.alive.edits.clone();
     w.params.alive.edits.names = edits.names.clone();
     w.params.alive.edits.sounds = edits.sounds.clone();
+    w.params.alive.edits.landmarks = edits.landmarks.clone();
     let edits = &w.params.alive.edits;
     let Some(a) = w.alive.as_mut().filter(|_| before != *edits) else { return };
     let (realms, cultures) = (&a.realms, &a.realms.cultures);
@@ -509,8 +617,15 @@ pub fn set_names(w: &mut World, edits: &AliveEdits) {
     let touched = |c: u32| was.iter().chain(&now).any(|s| s.0 == c);
     let made = tongues_of(cultures, &now).into_iter().zip(cultures).zip(&a.tongues);
     let tongues: Vec<Tongue> = made.map(|((new, c), old)| if touched(c.id.0) { new } else { old.clone() }).collect();
+    let mut rows = a.names.clone();
+    if before.landmarks != edits.landmarks {
+        a.landmarks = edits.on_landmarks(seed, &a.landmarks, radius_m);
+        find_cultures(&mut a.landmarks, realms);
+        rows.retain(|n| n.kind != Kind::Landmark);
+        rows.extend(landmark_rows(&a.landmarks)); // the last kind, in order
+    }
     let old = Before { names: &a.names, cultures, tongues: &a.tongues, edits: &before };
-    a.names = give_names(seed, radius_m, edits, realms, &tongues, a.names.clone(), Some(old));
+    a.names = give_names(seed, radius_m, edits, realms, &a.landmarks, &tongues, rows, Some(old));
     a.tongues = tongues;
 }
 

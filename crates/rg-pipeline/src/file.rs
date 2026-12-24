@@ -71,7 +71,7 @@ pub fn to_file(w: &World) -> WorldFile {
     // A file without people has settings and edits too, so they carry the version themselves.
     header["alive"]["version"] = crate::alive::VERSION.into();
     if let Some(n) = &w.normal {
-        header["normal"] = json!({"height_res": n.height_m.res, "hydrology_res": n.hydrology.drainage_km2.res});
+        header["normal"] = json!({"height_res": n.height_m.res, "plates_res": n.plates.as_ref().map(|p| p.crust.res), "hydrology_res": n.hydrology.drainage_km2.res});
     }
     WorldFile {
         header,
@@ -89,6 +89,11 @@ pub fn to_file(w: &World) -> WorldFile {
         .chain(w.hydrology.iter().flat_map(|h| hydrology_chunks("", h)))
         .chain(w.normal.iter().flat_map(|n| {
             let mut chunks = vec![Chunk::f32s("normal.height_m", &n.height_m.data)];
+            if let Some(p) = &n.plates {
+                chunks.push(Chunk::u16s("normal.plate_id", &p.plate_id.data));
+                chunks.push(Chunk::u8s("normal.crust", &p.crust.data));
+                chunks.push(Chunk::u8s("normal.boundary", &p.boundary.data));
+            }
             chunks.extend(climate_chunks("normal.", &n.climate_heights, &n.climate));
             chunks.extend(hydrology_chunks("normal.", &n.hydrology));
             chunks
@@ -230,7 +235,21 @@ pub fn from_file(f: &WorldFile) -> Result<World, String> {
             let height = floats(f, "normal.height_m", 6 * (res as usize + 1).pow(2))?;
             let (climate_heights, climate) = read_climate(f, "normal.", cw, chh)?;
             let hydrology = read_hydrology(f, "normal.", num(n, "hydrology_res")? as u32)?;
-            Some(Box::new(crate::Ground { height_m: CubeField { res, data: height }, hydrology, climate_heights, climate }))
+            let plates = match n["plates_res"].as_u64() {
+                Some(res) => {
+                    let (res, count) = (res as u32, 6 * (res as usize + 1).pow(2));
+                    let bytes = |name: &str| -> Result<CubeField<u8>, String> {
+                        let data = f.chunk(name).ok_or(format!("missing chunk {name}"))?.bytes.clone();
+                        check_len(name, data.len(), count)?;
+                        Ok(CubeField { res, data })
+                    };
+                    let id = f.chunk("normal.plate_id").and_then(|c| c.as_u16s()).ok_or("missing chunk normal.plate_id")?;
+                    check_len("normal.plate_id", id.len(), count)?;
+                    Some(crate::PlateMap { plate_id: CubeField { res, data: id.to_vec() }, crust: bytes("normal.crust")?, boundary: bytes("normal.boundary")? })
+                }
+                None => None,
+            };
+            Some(Box::new(crate::Ground { height_m: CubeField { res, data: height }, hydrology, climate_heights, climate, plates }))
         }
         None => None,
     };

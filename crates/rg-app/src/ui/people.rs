@@ -12,7 +12,8 @@ use crate::people_edits::Thing;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 use glam::{DVec2, DVec3};
 use rg_pipeline::{Layer, World};
-use rg_pipeline::alive::What;
+use rg_pipeline::alive::symbols::{self, Part};
+use rg_pipeline::alive::{Alive, Landmark, LandmarkKind, What};
 use rg_pipeline::alive::labels::{self, Boxes, Look};
 use rg_pipeline::alive::rg_names::Kind;
 use rg_pipeline::alive::rg_realms::{Border, BorderKind, Borders};
@@ -26,6 +27,7 @@ const INK: Color32 = Color32::from_rgb(246, 242, 230);
 /// The selected thing.
 const GOLD: Color32 = Color32::from_rgb(255, 206, 92);
 const PROVINCE_INK: Color32 = Color32::from_rgb(206, 200, 188);
+const LANDMARK_INK: Color32 = Color32::from_rgb(244, 214, 236);
 /// Dark, so that nobody takes it for a road.
 const PROVINCE_LINE: Color32 = Color32::from_black_alpha(150);
 const HALO: Color32 = Color32::from_black_alpha(170);
@@ -43,6 +45,7 @@ pub struct PeopleView {
     /// A journey to show, for this frame (`ways::Trip::legs`).
     pub journey: Vec<rg_pipeline::alive::rg_routes::travel::Leg>,
     pub towns: bool,
+    pub landmarks: bool,
     pub names: bool,
     /// Names of seas, lakes, mountains and rivers.
     pub nature: bool,
@@ -67,7 +70,7 @@ pub struct PeopleView {
 
 impl Default for PeopleView {
     fn default() -> Self {
-        Self { shown: true, borders: true, provinces: true, roads: true, journey: Vec::new(), towns: true, names: true, nature: true, selected: None, card: None, waiting: Vec::new(), select_next: None, tool: None, hand: Hand::default(), select_at: None, marks: Marks::default(), written: Vec::new(), km_per_pt: 0.0 }
+        Self { shown: true, borders: true, provinces: true, roads: true, journey: Vec::new(), towns: true, landmarks: true, names: true, nature: true, selected: None, card: None, waiting: Vec::new(), select_next: None, tool: None, hand: Hand::default(), select_at: None, marks: Marks::default(), written: Vec::new(), km_per_pt: 0.0 }
     }
 }
 
@@ -79,6 +82,8 @@ struct Marks {
     provinces: Areas,
     /// In the order of `labels::towns`.
     towns: Vec<TownMark>,
+    /// In the order in which they get a place.
+    landmarks: Vec<LandmarkMark>,
     nature: Vec<NatureMark>,
     ways: Ways,
 }
@@ -126,6 +131,21 @@ struct TownMark {
     look: Look,
 }
 
+struct LandmarkMark {
+    key: u32,
+    kind: LandmarkKind,
+    title: String,
+    at: Spot,
+    look: Look,
+}
+
+fn landmark_marks(a: &Alive, terrain: &TerrainSampler) -> Vec<LandmarkMark> {
+    let mark = |l: &Landmark| LandmarkMark { key: l.key(), kind: l.kind, title: a.landmark_title(l), at: Spot::on(terrain, l.at), look: labels::landmark(l.kind, l.by_hand) };
+    let mut out: Vec<LandmarkMark> = a.sights().map(mark).collect();
+    out.sort_by(|p, q| q.look.symbol_km.total_cmp(&p.look.symbol_km));
+    out
+}
+
 /// Everything that stays the same until the world changes.
 fn marks(world: &World, terrain: &TerrainSampler) -> Marks {
     let Some(a) = &world.alive else { return Marks::default() };
@@ -150,7 +170,7 @@ fn marks(world: &World, terrain: &TerrainSampler) -> Marks {
         names: labels::areas(a, Kind::Region, terrain.radius_m / 1000.0).into_iter().filter(|p| a.shares_state(p.id)).map(area).collect(),
     };
     let town = |(t, look): (&Settlement, Look)| TownMark { id: t.id.0, name: name(Kind::Settlement, t.id.0), at: spot(t.dir), look };
-    Marks { states, cultures, provinces, towns: labels::towns(a).into_iter().map(town).collect(), nature: nature::marks(a, terrain), ways: ways::ways(&a.routes, terrain) }
+    Marks { states, cultures, provinces, towns: labels::towns(a).into_iter().map(town).collect(), landmarks: landmark_marks(a, terrain), nature: nature::marks(a, terrain), ways: ways::ways(&a.routes, terrain) }
 }
 
 /// Call whenever the world changes.
@@ -190,6 +210,10 @@ pub fn relabel(app: &mut RealmApp) {
     for t in &mut marks.towns {
         t.name = name(Kind::Settlement, t.id);
     }
+    // These can be new ones.
+    if let Some(t) = &app.terrain {
+        marks.landmarks = landmark_marks(a, t);
+    }
     // The same list in the same order.
     for (m, p) in marks.nature.iter_mut().zip(&a.nature) {
         m.name = nature::title(a, p);
@@ -208,6 +232,7 @@ fn refresh_card(app: &mut RealmApp) {
         };
         let mut out: Vec<String> = waits.names.iter().map(|n| n.text.clone()).collect();
         out.extend(count(waits.towns, "a town you placed", "towns you placed"));
+        out.extend(count(waits.landmarks, "a landmark you changed", "landmarks you changed"));
         out.extend(count(waits.borders, "a border you drew", "borders you drew"));
         out
     };
@@ -482,6 +507,19 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
             towns.push((t, p));
         }
     }
+    let mut standing: Vec<(&LandmarkMark, Pos2)> = Vec::new();
+    for l in v.marks.landmarks.iter().filter(|l| v.landmarks && kind == Kind::State && v.km_per_pt <= l.look.symbol_km) {
+        let Some(p) = screen.at(l.at).filter(|p| rect.contains(*p)) else { continue };
+        let chosen = v.selected == Some(Thing { kind: Kind::Landmark, id: l.key });
+        let (own, strength) = (Rect::from_center_size(p, Vec2::splat(l.look.size as f32 + 2.0)), screen.strength(l.at));
+        // Two symbols on top of each other can't be read. Closer by, there is room.
+        if strength <= 0.0 || !chosen && taken.iter().any(|t| t.intersects(own)) {
+            continue;
+        }
+        draw_symbol(&painter, l.kind, p, l.look.size as f32 * 0.5, if chosen { GOLD } else { LANDMARK_INK }.gamma_multiply(strength), HALO.gamma_multiply(strength));
+        taken.push(own);
+        standing.push((l, p));
+    }
     let mut names = Names { painter: &painter, rect, boxes: Boxes { frame: box_of(rect), taken: taken.into_iter().map(box_of).collect() }, written: Vec::new(), count: 0, selected: v.selected };
     if v.nature {
         nature::draw_seas(&mut names, &screen, &v.marks.nature);
@@ -497,16 +535,17 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         names.put(&label, room * 3.6, &places);
     }
     for (t, p) in towns.iter().filter(|(t, _)| v.names && v.km_per_pt <= t.look.name_km) {
-        let gap = t.look.size as f32 * 0.5 + 4.0;
-        let places = [
-            (*p + Vec2::new(gap, 0.0), Align2::LEFT_CENTER),
-            (*p - Vec2::new(gap, 0.0), Align2::RIGHT_CENTER),
-            (*p - Vec2::new(0.0, gap), Align2::CENTER_BOTTOM),
-            (*p + Vec2::new(0.0, gap), Align2::CENTER_TOP),
-        ];
         let thing = Thing { kind: Kind::Settlement, id: t.id };
         let label = Label { thing, text: &t.name, size: t.look.font as f32, spacing: 0.0, ink: INK, strength: screen.strength(t.at) };
-        names.put(&label, f32::INFINITY, &places);
+        names.put(&label, f32::INFINITY, &beside(*p, t.look.size));
+    }
+    for (l, p) in &standing {
+        let thing = Thing { kind: Kind::Landmark, id: l.key };
+        names.written.push((thing, Rect::from_center_size(*p, Vec2::splat(l.look.size as f32 + 4.0)))); // to click on
+        if v.names && v.km_per_pt <= l.look.name_km {
+            let label = Label { thing, text: &l.title, size: l.look.font as f32, spacing: 0.0, ink: LANDMARK_INK, strength: screen.strength(l.at) };
+            names.put(&label, f32::INFINITY, &beside(*p, l.look.size));
+        }
     }
     for p in v.marks.provinces.names.iter().filter(|_| provinces && v.names) {
         let thing = Thing { kind: Kind::Region, id: p.id };
@@ -533,6 +572,30 @@ fn draw_border(painter: &Painter, screen: &Screen, b: &BorderMark, ink: Color32,
         } else {
             painter.add(Shape::line(run.clone(), Stroke::new(3.4, HALO)));
             painter.add(Shape::line(run, Stroke::new(1.6, ink)));
+        }
+    }
+}
+
+/// Where the name of a symbol can go.
+fn beside(p: Pos2, size: f64) -> [(Pos2, Align2); 4] {
+    let gap = size as f32 * 0.5 + 4.0;
+    [
+        (p + Vec2::new(gap, 0.0), Align2::LEFT_CENTER),
+        (p - Vec2::new(gap, 0.0), Align2::RIGHT_CENTER),
+        (p - Vec2::new(0.0, gap), Align2::CENTER_BOTTOM),
+        (p + Vec2::new(0.0, gap), Align2::CENTER_TOP),
+    ]
+}
+
+/// `half`: half its size.
+fn draw_symbol(painter: &Painter, kind: LandmarkKind, at: Pos2, half: f32, ink: Color32, halo: Color32) {
+    let points = |l: &[[f32; 2]]| l.iter().map(|q| at + Vec2::new(q[0], q[1]) * half).collect::<Vec<_>>();
+    for (more, colour) in [(2.6, halo), (0.0, ink)] {
+        for part in symbols::symbol(kind) {
+            painter.add(match part {
+                Part::Line(l) => Shape::line(points(l), Stroke::new(1.2 + more, colour)),
+                Part::Fill(l) => Shape::convex_polygon(points(l), colour, Stroke::new(more, colour)),
+            });
         }
     }
 }
@@ -706,6 +769,7 @@ pub fn switches(app: &mut RealmApp, ui: &mut egui::Ui) {
                     .on_hover_text("Squares are seats of states, dots are other towns. Zoom in for smaller ones.");
                 ui.checkbox(&mut app.people.names, "Names").on_hover_text("Of towns and states. More of them appear as you zoom in.");
             });
+            ui.checkbox(&mut app.people.landmarks, "Landmarks").on_hover_text("Volcanoes, waterfalls, gorges, passes, bridges, lighthouses, and what you add. They appear as you zoom in; each has a reason in the terrain, on its card.");
             ui.checkbox(&mut app.people.roads, "Roads and ships").on_hover_text("They appear as you zoom in: main roads and dashed sea routes first, then side roads and dashed trails. A town's card tells how long journeys take.");
             ui.checkbox(&mut app.people.nature, "Seas, mountains, rivers").on_hover_text("Their names. Click a name for its card.");
         });

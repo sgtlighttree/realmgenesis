@@ -8,6 +8,7 @@
 
 use super::project::{Projection, Within};
 use super::{Feature, MapLayer, Shape};
+use crate::alive::symbols::Part;
 use glam::{DVec2, DVec3};
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -141,6 +142,19 @@ fn element(f: &Feature, sheet: &Sheet, within: &Within) -> Option<(&'static str,
                 ("circle", format!("cx=\"{}\" cy=\"{}\" r=\"{}\"/>", num(p.x), num(p.y), num(size * 0.5)))
             })
         }
+        Shape::Symbol { at, size, parts } => {
+            let p = on_sheet(at)?;
+            let points = |line: &[[f32; 2]]| {
+                let one = |q: &[f32; 2]| format!("{},{}", num(p.x + q[0] as f64 * size * 0.5), num(p.y + q[1] as f64 * size * 0.5));
+                line.iter().map(one).collect::<Vec<_>>().join(" ")
+            };
+            // One object for each symbol, made of lines and shapes.
+            let part = |part: &Part| match part {
+                Part::Line(l) => format!("<path fill=\"none\" d=\"M{}\"/>", points(l)),
+                Part::Fill(l) => format!("<path stroke=\"none\" d=\"M{}Z\"/>", points(l)),
+            };
+            Some(("g", format!(">{}</g>", parts.iter().map(part).collect::<String>())))
+        }
         Shape::Text { at, size, spacing, angle_deg } => {
             let p = on_sheet(at)?;
             let (x, y) = (num(p.x), num(p.y));
@@ -194,7 +208,7 @@ fn path(f: &Feature, sheet: &Sheet, within: &Within) -> String {
             rings.iter().for_each(|r| add(r, true));
             pieces.iter().for_each(|p| add(p, false));
         }
-        Shape::Point { .. } | Shape::Text { .. } => {}
+        Shape::Point { .. } | Shape::Symbol { .. } | Shape::Text { .. } => {}
     }
     d
 }

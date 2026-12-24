@@ -11,17 +11,27 @@ use rg_pipeline::World;
 use glam::DVec3;
 use rg_pipeline::alive::rg_realms::Shape;
 use rg_pipeline::alive::rg_settle::Settlement;
-use rg_pipeline::alive::{self, AliveEdits, BorderEdit, HandBorder, Named, Tongue};
+use rg_pipeline::alive::{self, AliveEdits, BorderEdit, HandBorder, Landmark, LandmarkKind, Named, Tongue};
 use rg_pipeline::alive::rg_names::{Kind, Preset};
 use std::sync::Arc;
 
 const MAX_ENTRIES: usize = 60;
 
-/// Something that can be selected: a town, a state, a province (`Kind::Region`), a culture (`Kind::People`), a river…
+/// Something that can be selected: a town, a state, a province (`Kind::Region`),
+/// a landmark (`Landmark::key`), a culture (`Kind::People`), a river…
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Thing {
     pub kind: Kind,
     pub id: u32,
+}
+
+/// `key`: `Landmark::key`. These change the world at once.
+#[derive(Clone, Debug)]
+pub enum LandmarkEdit {
+    Add { kind: LandmarkKind, at: DVec3 },
+    Move { key: u32, to: DVec3 },
+    Remove(u32),
+    Note { key: u32, text: String },
 }
 
 /// An edit after which the people are settled again.
@@ -58,6 +68,7 @@ struct Names {
     made: u64,
     names: Vec<Named>,
     tongues: Vec<Tongue>,
+    landmarks: Vec<Landmark>,
 }
 
 /// Undo of people edits. The coast edits have their own (`history.rs`); every entry carries the
@@ -101,7 +112,7 @@ impl PeopleHistory {
 
     /// `edits`: the current ones. The world may not have caught up with all of them.
     fn state(&self, w: &World, edits: &AliveEdits) -> State {
-        let names = w.alive.as_ref().map(|a| Names { made: self.made, names: a.names.clone(), tongues: a.tongues.clone() });
+        let names = w.alive.as_ref().map(|a| Names { made: self.made, names: a.names.clone(), tongues: a.tongues.clone(), landmarks: a.landmarks.clone() });
         State { edits: edits.clone(), names }
     }
 
@@ -116,22 +127,22 @@ impl PeopleHistory {
         match (s.names, &mut w.alive) {
             (Some(n), Some(a)) if n.made == self.made && w.params.alive.edits.same_places(edits) => {
                 w.params.alive.edits = edits.clone();
-                (a.names, a.tongues) = (n.names, n.tongues);
+                (a.names, a.tongues, a.landmarks) = (n.names, n.tongues, n.landmarks);
             }
             _ => alive::set_names(w, edits),
         }
     }
 
-    /// Change names or sounds. Returns whether anything changed.
+    /// Change names, sounds or landmarks. Returns whether anything changed.
     fn edit(&mut self, w: &mut World, edits: &mut AliveEdits, change: impl FnOnce(&mut World)) -> bool {
         alive::set_names(w, edits); // names that a waiting edit brought along
         let before = self.state(w, edits);
         change(w);
         let now = &w.params.alive.edits;
-        if now.names == edits.names && now.sounds == edits.sounds {
+        if now.names == edits.names && now.sounds == edits.sounds && now.landmarks == edits.landmarks {
             return false;
         }
-        (edits.names, edits.sounds) = (now.names.clone(), now.sounds.clone());
+        (edits.names, edits.sounds, edits.landmarks) = (now.names.clone(), now.sounds.clone(), now.landmarks.clone());
         self.remember(before);
         true
     }
@@ -249,6 +260,48 @@ pub fn apply(app: &mut RealmApp, c: Command) {
         app.coasts.history.end_redo();
     }
     crate::ui::people::relabel(app); // also when nothing changed: the card's text field shows the name again
+}
+
+/// Landmarks need nobody to be settled again.
+pub fn edit_landmark(app: &mut RealmApp, e: LandmarkEdit) {
+    if app.generating() {
+        return refuse(app, "A world is being generated. Try again once that's done.".into());
+    }
+    if busy(app) {
+        return;
+    }
+    let Some(w) = &mut app.world else { return };
+    let mut result = Ok(None);
+    let done = app.people_history.edit(Arc::make_mut(w), &mut app.params.alive.edits, |w| {
+        let mut edits = w.params.alive.edits.clone();
+        result = match &e {
+            LandmarkEdit::Add { kind, at } => edits.add_landmark(w, *kind, *at).map(Some),
+            LandmarkEdit::Move { key, to } => edits.move_landmark(w, *key, *to).map(Some),
+            LandmarkEdit::Remove(key) => {
+                edits.remove_landmark(w, *key);
+                Ok(None)
+            }
+            LandmarkEdit::Note { key, text } => {
+                edits.write_note(w, *key, text);
+                Ok(Some(*key))
+            }
+        };
+        if result.is_ok() {
+            alive::set_names(w, &edits);
+        }
+    });
+    match result {
+        Err(why) => return refuse(app, why),
+        Ok(Some(id)) => app.people.selected = Some(Thing { kind: Kind::Landmark, id }),
+        Ok(None) => {}
+    }
+    if done {
+        app.coasts.history.end_redo();
+        if matches!(app.people.tool, Some(crate::ui::people_tools::Tool::Landmark { .. })) {
+            crate::ui::people_tools::take(app, None);
+        }
+    }
+    crate::ui::people::relabel(app);
 }
 
 /// Borders, states and towns.

@@ -4,12 +4,12 @@
 use super::brush::{self, Canvas};
 use crate::app::RealmApp;
 use crate::commands::Command;
-use crate::people_edits::{PeopleEdit, Thing};
+use crate::people_edits::{LandmarkEdit, PeopleEdit, Thing};
 use egui::{Color32, Rect};
 use glam::DVec3;
 use rg_pipeline::alive::rg_names::Kind;
 use rg_pipeline::alive::rg_realms::{CultureId, ProvinceId, Shape, StateId, To};
-use rg_pipeline::alive::{BorderEdit, colour_of};
+use rg_pipeline::alive::{BorderEdit, LandmarkKind, colour_of};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tool {
@@ -19,6 +19,8 @@ pub enum Tool {
     Claim { state: u32 },
     /// The next click puts a town there: a new one, or this one.
     Town { moving: Option<u32> },
+    /// The next click puts a landmark there: a new one, or this one.
+    Landmark { kind: LandmarkKind, moving: Option<u32> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -57,6 +59,7 @@ pub fn take(app: &mut RealmApp, tool: Option<Tool>) {
         app.people.shown = true;
         match tool {
             Some(Tool::Town { .. }) => app.people.towns = true,
+            Some(Tool::Landmark { .. }) => app.people.landmarks = true,
             _ => app.people.borders = true,
         }
     }
@@ -87,7 +90,7 @@ fn what(tool: Tool) -> BorderEdit {
             PaintTo::Generated => To::Generated,
         }),
         Tool::Claim { state } => BorderEdit::Claim(StateId(state)),
-        Tool::Town { .. } => unreachable!("towns aren't drawn"),
+        Tool::Town { .. } | Tool::Landmark { .. } => unreachable!("towns aren't drawn"),
     }
 }
 
@@ -129,6 +132,10 @@ pub fn click(app: &mut RealmApp, lat: f64, lon: f64, twice: bool) {
                 None => PeopleEdit::AddTown(d),
             }));
         }
+        Some(Tool::Landmark { kind, moving }) => app.push(Command::EditLandmark(match moving {
+            Some(key) => LandmarkEdit::Move { key, to: d },
+            None => LandmarkEdit::Add { kind, at: d },
+        })),
         None => {}
     }
 }
@@ -204,7 +211,7 @@ pub fn overlay(app: &RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, hover: Op
                 canvas.dot(hand.drawing[0], 7.0, Color32::WHITE);
             }
         }
-        Tool::Town { .. } => {
+        Tool::Town { .. } | Tool::Landmark { .. } => {
             if let Some(d) = hover {
                 canvas.dot(d, 5.0, Color32::BLACK);
                 canvas.dot(d, 3.5, Color32::WHITE);
@@ -237,6 +244,7 @@ pub fn bar(app: &mut RealmApp, ui: &egui::Ui, view: Rect) {
         Tool::Paint { thing, .. } => name(app, thing).is_none(),
         Tool::Claim { state } => name(app, Thing { kind: Kind::State, id: state }).is_none(),
         Tool::Town { moving } => moving.is_some_and(|id| name(app, Thing { kind: Kind::Settlement, id }).is_none()),
+        Tool::Landmark { moving, .. } => moving.is_some_and(|id| name(app, Thing { kind: Kind::Landmark, id }).is_none()),
     };
     // It can vanish while the tool is in hand (undo, new settings).
     if gone && app.people_job.is_none() {
@@ -269,6 +277,18 @@ pub fn bar(app: &mut RealmApp, ui: &egui::Ui, view: Rect) {
                     Tool::Town { moving: Some(id) } => {
                         let who = name(app, Thing { kind: Kind::Settlement, id: *id }).unwrap_or_default();
                         ui.label(format!("Click where {who} should stand"));
+                    }
+                    Tool::Landmark { moving: Some(id), .. } => {
+                        let who = name(app, Thing { kind: Kind::Landmark, id: *id }).unwrap_or_default();
+                        ui.label(format!("Click where {who} should be"));
+                    }
+                    Tool::Landmark { kind, moving: None } => {
+                        egui::ComboBox::from_id_salt("landmark").height(400.0).selected_text(kind.word()).show_ui(ui, |ui| {
+                            for k in LandmarkKind::ALL {
+                                ui.selectable_value(kind, k, k.word());
+                            }
+                        });
+                        ui.label("Click where it should be");
                     }
                 }
                 if let Some(why) = &app.people.hand.refused {

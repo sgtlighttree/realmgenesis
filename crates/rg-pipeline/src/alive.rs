@@ -7,12 +7,15 @@ mod edits;
 pub mod atlas;
 mod gazetteer;
 pub mod labels;
+pub mod landmarks;
+pub mod symbols;
 mod map;
 mod nature;
 mod ways;
 
-pub use edits::{AliveEdits, BorderEdit, HandBorder, HandName, HandSound, HandState, TownEdit, Waiting, another_name, by_hand, rename, set_names, set_sound, sound_by_hand, typed, unname};
+pub use edits::{AliveEdits, BorderEdit, HandBorder, HandLandmark, HandName, HandSound, HandState, TownEdit, Waiting, another_name, by_hand, rename, set_names, set_sound, sound_by_hand, typed, unname};
 pub use gazetteer::{Scope, gazetteer};
+pub use landmarks::{Landmark, LandmarkKind, NamedAfter};
 pub use map::{Areas, colour_of};
 pub use nature::{Place, What};
 pub use ways::{rivers, routes_of};
@@ -26,6 +29,7 @@ use rg_routes::Routes;
 use rg_settle::{Port, PortKind, Settled, SettleInput, SettleParams, Settlement, SettlementId, Society, SOCIETY_RES};
 use rg_world::{Chunk, ChunkKind, WorldFile};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub use {rg_names, rg_realms, rg_routes, rg_settle};
 
@@ -53,6 +57,8 @@ pub struct Alive {
     pub water: CubeField<u16>,
     /// Roads and sea routes.
     pub routes: Routes,
+    /// Sorted by `Landmark::key`. Those the user took away are in it, marked as `gone`.
+    pub landmarks: Vec<Landmark>,
     /// Sorted by (kind, id).
     pub names: Vec<Named>,
     /// The climate was made again since, and the people haven't followed it yet.
@@ -71,7 +77,8 @@ pub enum Tongue {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Named {
     pub kind: Kind,
-    /// The id of the thing: `SettlementId`, `StateId`, `CultureId` (kind `People`) or `Place::id`.
+    /// The id of the thing: `SettlementId`, `StateId`, `CultureId` (kind `People`), `ProvinceId`
+    /// (kind `Region`), `Place::id` or `Landmark::key`.
     pub id: u64,
     /// The `CultureId` whose language the name is in. It stays when a border moves.
     pub culture: u32,
@@ -108,6 +115,21 @@ impl Alive {
     /// The province at this place, with the same warning as for [`Self::state_at`].
     pub fn province_at(&self, dir: DVec3) -> Option<&Province> {
         self.realms.provinces.get(self.realms.province.nearest(dir) as usize)
+    }
+
+    /// The landmarks to show.
+    pub fn sights(&self) -> impl Iterator<Item = &Landmark> {
+        self.landmarks.iter().filter(|l| !l.gone)
+    }
+
+    /// By `Landmark::key`.
+    pub fn landmark(&self, key: u32) -> Option<&Landmark> {
+        self.sights().find(|l| l.key() == key)
+    }
+
+    /// As on a map: "Mount Orrun".
+    pub fn landmark_title(&self, l: &Landmark) -> String {
+        l.kind.title(self.name(Kind::Landmark, l.key()).map_or("", |n| &n.text))
     }
 
     /// The provinces of a state (index into `realms.states`), its own seat's first.
@@ -213,11 +235,15 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
     if !begin(Stage::Roads) {
         return None;
     }
-    // At the same time: neither needs the other.
-    let (names, mut routes) = rg_tectonics::util::join(
-        || give_names(seed, radius_m, edits, &realms, &tongues, nameless(&society, &realms, &nature), before),
-        || ways::lay(w, &rivers, &society, &realms, params.settle.tech),
-    );
+    let mut routes = ways::lay(w, &rivers, &society, &realms, params.settle.tech);
+    let (plate_id, crust, boundary) = match w.normal.as_ref().and_then(|n| n.plates.as_ref()) {
+        Some(p) => (&p.plate_id, &p.crust, &p.boundary),
+        None => (&w.tectonics.plate_id, &w.tectonics.crust, &w.tectonics.boundary),
+    };
+    let found = landmarks::find(&landmarks::Input { radius_km: radius_m / 1000.0, plate_id, crust, boundary, height_m, lake_depth_m: hy.map(|h| &h.lake_depth_m), rivers: &rivers, nature: &nature, society: &society, routes: &routes, tech: params.settle.tech });
+    let mut landmarks = edits.on_landmarks(seed, &found, radius_m);
+    find_cultures(&mut landmarks, &realms);
+    let names = give_names(seed, radius_m, edits, &realms, &landmarks, &tongues, nameless(&society, &realms, &nature, &landmarks), before);
     if let (Some(_), Some(fine)) = (&w.normal, &w.hydrology) {
         nature::follow_finer(&mut nature, fine);
         let pinned: Vec<SettlementId> = hand_towns.iter().filter(|t| t.at.is_some()).map(|t| t.id).collect();
@@ -228,9 +254,12 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
                 *seat = t.dir;
             }
         }
+        let on_road = |r: &Routes| -> Vec<DVec3> { r.passes.iter().map(|p| p.at).chain(r.crossings.iter().map(|c| c.at)).collect() };
+        let were = on_road(&routes);
         routes.follow(radius_m / 1000.0, |id| society.settlements.iter().find(|t| t.id.0 == id).map(|t| t.dir));
+        landmarks::follow_finer(&mut landmarks, &were, &on_road(&routes), &w.tectonics.height_m, fine, radius_m / 1000.0);
     }
-    Some(Alive { society, realms, tongues, nature, water, routes, names, behind: false })
+    Some(Alive { society, realms, tongues, nature, water, routes, landmarks, names, behind: false })
 }
 
 /// The towns as the choice of states sees them: those of the generator, also where the user took
@@ -367,7 +396,7 @@ fn culture_of(r: &Realms, cell: usize, dir: DVec3) -> Option<&Culture> {
 }
 
 /// Everything that gets a name, sorted by (kind, id). The names are still empty.
-fn nameless(s: &Society, r: &Realms, nature: &[Place]) -> Vec<Named> {
+fn nameless(s: &Society, r: &Realms, nature: &[Place], landmarks: &[Landmark]) -> Vec<Named> {
     let empty = Name { text: String::new(), ascii: String::new(), say: String::new(), gloss: None };
     let row = |kind, id: u32, c: &Culture, setting| Named { kind, id: id as u64, culture: c.id.0, setting, name: empty.clone() };
     let mut rows: Vec<Named> = Vec::new();
@@ -384,8 +413,21 @@ fn nameless(s: &Society, r: &Realms, nature: &[Place]) -> Vec<Named> {
     }
     rows.extend(r.cultures.iter().map(|c| row(Kind::People, c.id.0, c, Setting::default())));
     rows.extend(nature.iter().map(|p| Named { kind: p.what.kind(), id: p.id as u64, culture: p.culture, setting: Setting::default(), name: empty.clone() }));
+    rows.extend(landmark_rows(landmarks));
     rows.sort_by_key(|n| (n.kind, n.id));
     rows
+}
+
+fn landmark_rows(landmarks: &[Landmark]) -> impl Iterator<Item = Named> {
+    let name = Name { text: String::new(), ascii: String::new(), say: String::new(), gloss: None };
+    landmarks.iter().filter(|l| !l.gone).map(move |l| Named { kind: Kind::Landmark, id: l.key() as u64, culture: l.culture, setting: Setting::default(), name: name.clone() })
+}
+
+/// Whose language each landmark has its name from.
+fn find_cultures(landmarks: &mut [Landmark], r: &Realms) {
+    for l in landmarks {
+        l.culture = culture_of(r, l.cell as usize, l.at).map_or(0, |c| c.id.0);
+    }
 }
 
 /// The people as they were, to keep names from.
@@ -412,12 +454,31 @@ impl Before<'_> {
 
 /// The one place where things get their names. In this order: the names given by hand; what
 /// had a generated name in the same language keeps it; the rest get new ones. Some provinces are
-/// called after their seat.
-fn give_names(seed: u64, radius_m: f64, edits: &AliveEdits, realms: &Realms, tongues: &[Tongue], mut rows: Vec<Named>, before: Option<Before>) -> Vec<Named> {
+/// called after their seat, and some landmarks after a town or river.
+#[allow(clippy::too_many_arguments)]
+fn give_names(seed: u64, radius_m: f64, edits: &AliveEdits, realms: &Realms, landmarks: &[Landmark], tongues: &[Tongue], mut rows: Vec<Named>, before: Option<Before>) -> Vec<Named> {
     let cultures = &realms.cultures;
     let mut book = book_of(seed, cultures, tongues);
     let by_hand = edits.placed(seed, &rows, radius_m);
-    let after_seat = |n: &Named| n.kind == Kind::Region && !has_own_name(realms, n.id) && !by_hand.iter().any(|(_, id)| *id == (n.kind, n.id));
+    let named_after: BTreeMap<u64, (Kind, u64)> = {
+        let is_there = |t: &(Kind, u64)| rows.binary_search_by_key(t, |n| (n.kind, n.id)).is_ok();
+        let after = landmarks.iter().filter_map(|l| {
+            let thing = match l.after? {
+                NamedAfter::Town(id) => (Kind::Settlement, id as u64),
+                NamedAfter::River(id) => (Kind::River, id as u64),
+            };
+            Some((l.key() as u64, thing))
+        });
+        after.filter(|a| is_there(&a.1)).collect()
+    };
+    let borrowed = |n: &Named| {
+        let is = match n.kind {
+            Kind::Region => !has_own_name(realms, n.id),
+            Kind::Landmark => named_after.contains_key(&n.id),
+            _ => false,
+        };
+        is && !by_hand.iter().any(|(_, id)| *id == (n.kind, n.id))
+    };
     for (i, id) in &by_hand {
         let e = &edits.names[*i];
         if let Some(n) = rows.iter().find(|n| (n.kind, n.id) == *id) {
@@ -427,7 +488,7 @@ fn give_names(seed: u64, radius_m: f64, edits: &AliveEdits, realms: &Realms, ton
     if let Some(b) = before {
         let same: Vec<u32> = cultures.iter().map(|c| c.id.0).filter(|&c| b.same_language(c, cultures, tongues)).collect();
         let not_generated: Vec<(Kind, u64)> = b.edits.placed(seed, b.names, radius_m).iter().chain(&by_hand).map(|p| p.1).collect();
-        for n in rows.iter().filter(|n| !after_seat(n)) {
+        for n in rows.iter().filter(|n| !borrowed(n)) {
             let id = (n.kind, n.id);
             let Ok(i) = b.names.binary_search_by_key(&id, |o| (o.kind, o.id)) else { continue };
             if b.names[i].culture == n.culture && same.contains(&n.culture) && !not_generated.contains(&id) {
@@ -435,10 +496,16 @@ fn give_names(seed: u64, radius_m: f64, edits: &AliveEdits, realms: &Realms, ton
             }
         }
     }
-    let wanted: Vec<Request> = rows.iter().filter(|n| !after_seat(n)).map(Named::request).collect();
+    let wanted: Vec<Request> = rows.iter().filter(|n| !borrowed(n)).map(Named::request).collect();
     let mut names = book.name_all(&wanted).into_iter();
     for i in 0..rows.len() {
-        rows[i].name = if after_seat(&rows[i]) { province_name(realms, &rows, rows[i].id) } else { names.next().expect("one for each") };
+        // Towns, states and rivers come before provinces and landmarks in the list.
+        let n = &rows[i];
+        rows[i].name = match n.kind {
+            _ if !borrowed(n) => names.next().expect("one for each"),
+            Kind::Landmark => rows[rows.binary_search_by_key(&named_after[&n.id], |n| (n.kind, n.id)).expect("it is there")].name.clone(),
+            _ => province_name(realms, &rows, n.id),
+        };
     }
     rows
 }
@@ -514,7 +581,7 @@ pub fn climate_words(koppen: u8) -> &'static str {
 /// Version of the `alive.*` chunks. Raise it for every new field, so that an older build refuses
 /// the file instead of dropping what it doesn't know when it saves.
 /// 2: rivers, seas, lakes and mountain ranges. 3: borders, states and towns by hand.
-/// 4: roads and sea routes. 5: provinces.
+/// 4: roads and sea routes. 5: provinces and landmarks.
 pub(crate) const VERSION: u32 = 5;
 
 /// The JSON in `alive.lists`. Keys and enum words are for ever (alive-world.md §2.6).
@@ -535,6 +602,8 @@ struct Lists {
     tongues: Vec<Tongue>,
     #[serde(default)]
     nature: Vec<Place>,
+    #[serde(default)]
+    landmarks: Vec<Landmark>,
     names: Vec<NameRow>,
     #[serde(default)]
     behind: bool,
@@ -581,6 +650,7 @@ pub fn to_chunks(w: &World) -> Vec<Chunk> {
         natural_ground: r.natural_ground,
         tongues: a.tongues.clone(),
         nature: a.nature.clone(),
+        landmarks: a.landmarks.clone(),
         names: a.names.iter().map(row).collect(),
         behind: a.behind,
     };
@@ -618,6 +688,7 @@ fn check(l: &Lists) -> Result<(), String> {
             Tongue::Daughter { parent, distance } => known(parent) && ["Dialect", "Sister", "Cousin"].contains(&distance.as_str()),
         })),
         ("rivers, seas and mountains", l.nature.iter().all(|p| cell(p.id) && known(&p.culture) && p.into.is_none_or(|i| (i as usize) < l.nature.len()) && p.line.len() >= match p.what { What::River | What::Mountains => 2, _ => 0 })),
+        ("landmarks", l.landmarks.iter().all(|m| cell(m.cell) && known(&m.culture) && (m.at.length() - 1.0).abs() < 1e-3) && l.landmarks.is_sorted_by_key(|m| m.key())),
         ("names", l.names.iter().all(|n| known(&n.culture))),
     ];
     match ok.iter().find(|(_, ok)| !ok) {
@@ -696,7 +767,7 @@ pub fn from_chunks(f: &WorldFile) -> Result<Option<Alive>, String> {
     };
     let mut names = l.names.into_iter().map(named).collect::<Result<Vec<_>, _>>()?;
     names.sort_by_key(|n| (n.kind, n.id)); // the order of `Kind` may differ between builds
-    Ok(Some(Alive { society, realms, tongues: l.tongues, nature: l.nature, water, routes, names, behind: l.behind }))
+    Ok(Some(Alive { society, realms, tongues: l.tongues, nature: l.nature, water, routes, landmarks: l.landmarks, names, behind: l.behind }))
 }
 
 #[cfg(test)]
@@ -836,6 +907,7 @@ mod tests {
         let lists = Lists {
             version: VERSION,
             nature: [What::Ocean, What::Sea, What::Bay, What::Lake, What::River, What::Mountains].map(|what| Place { what, id: 2, culture: 0, at, room_km: 3.0, line: vec![at, at], area_km2: 4.0, summit_m: 5.0, into: Some(0) }).into(),
+            landmarks: LandmarkKind::ALL.map(|kind| Landmark { kind, cell: 3, at, culture: 0, after: Some(if kind == LandmarkKind::Ferry { NamedAfter::Town(1) } else { NamedAfter::River(2) }), why: "A reason.".into(), note: "A note.".into(), by_hand: true, gone: true }).into(),
             behind: true,
             total_population: 9.0,
             settlements: sites.iter().enumerate().map(town).collect(),
@@ -858,6 +930,7 @@ mod tests {
                 let whats = [BorderEdit::State(To::Owner(StateId(3))), BorderEdit::State(To::Nobody), BorderEdit::Culture(To::Generated), BorderEdit::Culture(To::Owner(CultureId(4))), BorderEdit::Claim(StateId(5)), BorderEdit::Province(To::Owner(ProvinceId(9)))];
                 whats.into_iter().map(|what| HandBorder { seed: 1, area: if what == BorderEdit::Claim(StateId(5)) { ring.clone() } else { brush.clone() }, what }).collect()
             },
+            landmarks: vec![HandLandmark { seed: 1, kind: LandmarkKind::Ruin, cell: 5, at, added: true, gone: false, note: "Haunted.".into() }],
             states: vec![HandState { seed: 1, id: StateId(6), exists: false }],
             towns: vec![TownEdit { seed: 1, town: HandTown { id: SettlementId(7), instead_of: Some(SettlementId(8)), at: Some(at), population: Some(9) } }],
         };
