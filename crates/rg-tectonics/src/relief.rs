@@ -402,13 +402,15 @@ pub struct InlandSeas {
     stays: Vec<bool>,
     /// Seas turned into land.
     pub filled: Vec<bool>,
+    /// Near a filled sea: water that turns up here as the sea level rises is filled too.
+    around: Vec<bool>,
     /// The heights before any filling.
     before: Vec<f32>,
 }
 
 impl InlandSeas {
     pub fn new(c: &Composed) -> Self {
-        Self { stays: vec![false; c.parts.len()], filled: vec![false; c.parts.len()], before: c.raw() }
+        Self { stays: vec![false; c.parts.len()], filled: vec![false; c.parts.len()], around: vec![false; c.parts.len()], before: c.raw() }
     }
 
     /// Lift most cut-off seas above the sea `level`; true if there were any. `normal` is this
@@ -460,15 +462,18 @@ impl InlandSeas {
         seas.first().into_iter().flatten().for_each(|&a| ocean[a as usize] = true);
         for sea in seas.iter().skip(1) {
             let middle = sea.iter().map(|&a| grid.dir[a as usize]).sum::<DVec3>().normalize_or(grid.dir[sea[0] as usize]);
+            let share = |of: &dyn Fn(usize) -> bool| sea.iter().filter(|&&a| of(a as usize)).count() as f64 / sea.len() as f64;
             let wanted = match normal {
-                Some(n) => 2 * sea.iter().filter(|&&a| n.height_m.sample(grid.dir[a as usize]) <= 0.0).count() > sea.len(),
-                None => draw(middle) < keep,
+                Some(n) => share(&|a| n.height_m.sample(grid.dir[a]) <= 0.0) > 0.5,
+                None => draw(middle) < keep && share(&|a| self.around[a]) == 0.0,
             };
-            let any = |of: &[bool]| sea.iter().any(|&a| of[a as usize]);
-            let stay = any(&self.stays) || (wanted && !any(&self.filled));
+            // A few nodes of a kept sea don't save a large new one that the rising level joined to it.
+            let stay = share(&|a| self.stays[a]) > 0.3 || wanted;
             found = found || !stay;
-            let set = if stay { &mut self.stays } else { &mut self.filled };
-            sea.iter().for_each(|&a| set[a as usize] = true);
+            for &a in sea {
+                self.stays[a as usize] = stay;
+                self.filled[a as usize] = !stay;
+            }
         }
         if !found {
             return false;
@@ -477,10 +482,11 @@ impl InlandSeas {
         // ends up a little higher, floods them and leaves a ring-shaped lake.
         let far = SHORE_KM * 1000.0 / p.radius_m as f32;
         let filled: Vec<u32> = (0..grid.n as u32).filter(|&a| self.filled[a as usize]).collect();
-        let near = grid.nearest_source(&filled, far);
+        let near = grid.nearest_source(&filled, 2.0 * far);
         for (a, &in_ocean) in ocean.iter().enumerate() {
             // From the first heights each time: filling a filled sea again would leave steps.
             c.parts[a][3] = self.before[a];
+            self.around[a] = near.src[a] != u32::MAX;
             let lift = FILLED_M * (1.0 - near.dist_rad[a] / far);
             if near.src[a] == u32::MAX || lift <= 0.0 || !self.filled[a] && (self.stays[a] || in_ocean) {
                 continue;

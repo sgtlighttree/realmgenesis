@@ -474,8 +474,29 @@ mod tests {
                 ring += if cut { w } else { 0.0 };
             }
         }
-        println!("SEAS filled {filled:.5} wet {wet:.5} ring {ring:.5}");
+        println!("SEAS  filled {filled:.5} wet {wet:.5} ring {ring:.5}");
         assert!(filled > 0.002 && wet < 0.02 * filled && ring < 0.02 * filled, "of {filled}, {wet} is sea and {ring} cut off");
+    }
+
+    /// s10: with some seas kept, the draw also kept rings of sea that the rising sea level left
+    /// round filled ones (seed 3, near the south pole).
+    #[test]
+    fn no_sea_rings_a_filled_one() {
+        let (mut filled, mut ring) = (0.0, 0.0);
+        for seed in 1..=6 {
+            let p = TectonicsParams { res: 160, seed, ..Default::default() };
+            let (snap, plates, _) = generate_with_model(&p);
+            let grid = grid::Grid::new(160);
+            let of = |a: usize| plates.filled_seas.data[grid.node_sample[a] as usize] > 0.5;
+            let near = grid.nearest_source(&(0..grid.n as u32).filter(|&a| of(a as usize)).collect::<Vec<_>>(), 200e3 / 6371e3);
+            for (a, cut) in cut_off(&snap).into_iter().enumerate() {
+                let w = grid.weight[a] as f64;
+                filled += if of(a) { w } else { 0.0 };
+                ring += if cut && near.src[a] != u32::MAX { w } else { 0.0 };
+            }
+        }
+        println!("RING {ring:.5} of {filled:.5}");
+        assert!(filled > 0.01 && ring < 0.02 * filled, "{ring} of {filled}");
     }
 
     #[test]
