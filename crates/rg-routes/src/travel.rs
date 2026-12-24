@@ -59,6 +59,9 @@ pub struct Travel<'a> {
     legs: Vec<Vec<(u32, Leg)>>,
 }
 
+/// For each knot: seconds from the start, and the knot and leg one arrives by.
+type Reached = BTreeMap<u32, (u64, Option<(u32, Leg)>)>;
+
 impl<'a> Travel<'a> {
     pub fn new(routes: &'a Routes) -> Self {
         let mut legs = vec![Vec::new(); routes.knots.len()];
@@ -99,7 +102,7 @@ impl<'a> Travel<'a> {
         let Some(start) = self.routes.knots.iter().position(|k| k.town == Some(id)) else { return Vec::new() };
         let mut found = Vec::new();
         // Time in seconds: whole numbers, so that the order is always the same.
-        let mut best: BTreeMap<u32, (u64, Option<(u32, Leg)>)> = BTreeMap::from([(start as u32, (0, None))]);
+        let mut best: Reached = BTreeMap::from([(start as u32, (0, None))]);
         let mut heap = BinaryHeap::from([Reverse((0u64, start as u32))]);
         while let Some(Reverse((t, a))) = heap.pop() {
             if t > best[&a].0 {
@@ -127,7 +130,7 @@ impl<'a> Travel<'a> {
         found
     }
 
-    fn journey(&self, to: u32, mut at: u32, best: &BTreeMap<u32, (u64, Option<(u32, Leg)>)>) -> Journey {
+    fn journey(&self, to: u32, mut at: u32, best: &Reached) -> Journey {
         let mut j = Journey { to, walk_days: 0.0, ship_days: 0.0, road_km: 0.0, sea_km: 0.0, legs: Vec::new() };
         while let Some((before, leg)) = best[&at].1 {
             let (all, ship) = self.days(leg);

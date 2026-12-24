@@ -4,6 +4,7 @@
 pub mod brush;
 pub mod coasts;
 pub mod nature;
+pub mod ways;
 pub mod people;
 pub mod people_card;
 pub mod people_tools;

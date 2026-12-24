@@ -111,8 +111,8 @@ pub enum Stage {
     /// The four steps of `alive::populate`.
     Towns,
     Realms,
-    Roads,
     Names,
+    Roads,
 }
 
 impl Stage {
@@ -125,7 +125,7 @@ impl Stage {
             Stage::Refine => "refine (detail)",
             Stage::Towns => "people and towns",
             Stage::Realms => "cultures and states",
-            Stage::Roads => "roads and sea routes",
+            Stage::Roads => "names and roads",
             Stage::Names => "names",
         }
     }

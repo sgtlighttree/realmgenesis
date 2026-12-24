@@ -6,6 +6,7 @@
 use super::nature::{self, NatureMark};
 use super::people_card::Card;
 use super::people_tools::{Hand, Tool};
+use super::ways::{self, Ways, runs};
 use crate::app::RealmApp;
 use crate::people_edits::Thing;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2};
@@ -32,6 +33,10 @@ pub struct PeopleView {
     /// The master switch (B).
     pub shown: bool,
     pub borders: bool,
+    /// Roads and sea routes.
+    pub roads: bool,
+    /// A journey to show, for this frame (`ways::Trip::legs`).
+    pub journey: Vec<rg_pipeline::alive::rg_routes::travel::Leg>,
     pub towns: bool,
     pub names: bool,
     /// Names of seas, lakes, mountains and rivers.
@@ -57,7 +62,7 @@ pub struct PeopleView {
 
 impl Default for PeopleView {
     fn default() -> Self {
-        Self { shown: true, borders: true, towns: true, names: true, nature: true, selected: None, card: None, waiting: Vec::new(), select_next: None, tool: None, hand: Hand::default(), select_at: None, marks: Marks::default(), written: Vec::new(), km_per_pt: 0.0 }
+        Self { shown: true, borders: true, roads: true, journey: Vec::new(), towns: true, names: true, nature: true, selected: None, card: None, waiting: Vec::new(), select_next: None, tool: None, hand: Hand::default(), select_at: None, marks: Marks::default(), written: Vec::new(), km_per_pt: 0.0 }
     }
 }
 
@@ -68,6 +73,7 @@ struct Marks {
     /// In the order of `labels::towns`.
     towns: Vec<TownMark>,
     nature: Vec<NatureMark>,
+    ways: Ways,
 }
 
 /// All states, or all cultures.
@@ -80,7 +86,7 @@ struct Areas {
 
 #[derive(Clone, Copy)]
 pub struct Spot {
-    dir: DVec3,
+    pub dir: DVec3,
     height_m: f64,
 }
 
@@ -129,7 +135,7 @@ fn marks(world: &World, terrain: &TerrainSampler) -> Marks {
     let states = areas(Kind::State, &r.state_borders, r.states.iter().map(|s| s.id.0).collect());
     let cultures = areas(Kind::People, &r.culture_borders, r.cultures.iter().map(|c| c.id.0).collect());
     let town = |(t, look): (&Settlement, Look)| TownMark { id: t.id.0, name: name(Kind::Settlement, t.id.0), at: spot(t.dir), look };
-    Marks { states, cultures, towns: labels::towns(a).into_iter().map(town).collect(), nature: nature::marks(a, terrain) }
+    Marks { states, cultures, towns: labels::towns(a).into_iter().map(town).collect(), nature: nature::marks(a, terrain), ways: ways::ways(&a.routes, terrain) }
 }
 
 /// Call whenever the world changes.
@@ -392,12 +398,21 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     let screen = screen;
     // The map of cultures has their borders and names instead of the states'.
     let (kind, areas) = if app.layer == Layer::Cultures { (Kind::People, &v.marks.cultures) } else { (Kind::State, &v.marks.states) };
-    if v.borders {
-        // On the map, a line across the seam opposite the centre would jump a whole world.
-        let half_world = match app.view {
-            ViewMode::Globe => f32::INFINITY,
-            ViewMode::Map => (PI / app.map.width_rad) as f32 * rect.width(),
+    // On the map, a line across the seam opposite the centre would jump a whole world.
+    let half_world = match app.view {
+        ViewMode::Globe => f32::INFINITY,
+        ViewMode::Map => (PI / app.map.width_rad) as f32 * rect.width(),
+    };
+    if v.roads {
+        let (lat, lon, horizon) = match app.view {
+            // A little further than the horizon at sea level, for roads on mountains behind it.
+            ViewMode::Globe => (app.camera.lat, app.camera.lon, (app.camera.radius_m / app.camera.eye().length()).min(1.0).acos() + 0.05),
+            ViewMode::Map => (app.map.center_lat, app.map.center_lon, app.map.width_rad),
         };
+        let centre = DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+        v.marks.ways.draw(&painter, &screen, v.km_per_pt, centre, horizon, half_world);
+    }
+    if v.borders {
         for b in &areas.borders {
             draw_border(&painter, &screen, b, INK, half_world);
         }
@@ -410,6 +425,7 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     if let Some(m) = v.marks.nature.iter().find(|m| v.selected == Some(m.thing)) {
         nature::draw_course(&painter, &screen, m, GOLD);
     }
+    v.marks.ways.draw_journey(&painter, &screen, &v.journey, half_world, GOLD);
     let mut taken = covered;
     let mut towns: Vec<(&TownMark, Pos2)> = Vec::new();
     if v.towns {
@@ -458,15 +474,11 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     }
     let written = names.written;
     app.people.written = written;
+    app.people.journey.clear(); // the card asks for it again as long as the pointer is there
 }
 
 fn draw_border(painter: &Painter, screen: &Screen, b: &BorderMark, ink: Color32, half_world: f32) {
-    let near = screen.rect.expand(40.0);
-    let flush = |run: &mut Vec<Pos2>| {
-        let run = std::mem::take(run);
-        if run.len() < 2 {
-            return;
-        }
+    for run in runs(screen, &b.line, half_world) {
         if b.frontier {
             painter.extend(Shape::dashed_line(&run, Stroke::new(2.6, HALO), 5.0, 4.0));
             painter.extend(Shape::dashed_line(&run, Stroke::new(1.2, ink), 5.0, 4.0));
@@ -474,17 +486,7 @@ fn draw_border(painter: &Painter, screen: &Screen, b: &BorderMark, ink: Color32,
             painter.add(Shape::line(run.clone(), Stroke::new(3.4, HALO)));
             painter.add(Shape::line(run, Stroke::new(1.6, ink)));
         }
-    };
-    let mut run: Vec<Pos2> = Vec::new();
-    for s in &b.line {
-        let p = screen.at(*s);
-        let joins = |a: &Pos2, b: Pos2| (a.x - b.x).abs() < half_world && near.intersects(Rect::from_two_pos(*a, b));
-        if !p.is_some_and(|p| run.last().is_none_or(|a| joins(a, p))) {
-            flush(&mut run);
-        }
-        run.extend(p);
     }
-    flush(&mut run);
 }
 
 fn draw_town(painter: &Painter, look: Look, strength: f32, p: Pos2) {
@@ -652,6 +654,7 @@ pub fn switches(app: &mut RealmApp, ui: &mut egui::Ui) {
                     .on_hover_text("Squares are seats of states, dots are other towns. Zoom in for smaller ones.");
                 ui.checkbox(&mut app.people.names, "Names").on_hover_text("Of towns and states. More of them appear as you zoom in.");
             });
+            ui.checkbox(&mut app.people.roads, "Roads and ships").on_hover_text("Main roads and sea routes; zoom in for side roads and dashed trails. A town's card tells how long journeys take.");
             ui.checkbox(&mut app.people.nature, "Seas, mountains, rivers").on_hover_text("Their names. Click a name for its card.");
         });
     });

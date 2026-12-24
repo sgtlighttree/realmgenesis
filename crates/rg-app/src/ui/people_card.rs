@@ -4,6 +4,7 @@ use super::theme;
 use crate::app::RealmApp;
 use crate::commands::Command;
 use super::people_tools::{PaintTo, Tool};
+use super::ways::{Trip, trips};
 use crate::people_edits::{PeopleEdit, Thing};
 use crate::ui::people::thousands;
 use rg_pipeline::Layer;
@@ -26,6 +27,8 @@ pub struct Card {
     /// For a culture: its sound, and whether the user chose it.
     sound: Option<(String, bool)>,
     town: Option<TownCard>,
+    /// For a town: the nearest ones over land, and by ship.
+    trips: [Vec<Trip>; 2],
 }
 
 /// What can be changed about a town.
@@ -119,6 +122,7 @@ fn town(w: &World, a: &Alive, id: u32, card: &mut Card) -> Option<()> {
     if let Some(c) = a.realms.cultures.get(a.realms.culture.nearest(t.id.cell_centre()) as usize) {
         card.links.push(("Culture", vec![link(a, Kind::People, c.id.0)]));
     }
+    card.trips = trips(a, id);
     Some(())
 }
 
@@ -277,6 +281,25 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
                     ui.weak(format!("and {} more", things.len() - MOST));
                 }
             });
+        }
+        for (word, trips) in ["On the road", "By ship"].into_iter().zip(&card.trips).filter(|t| !t.1.is_empty()) {
+            ui.add_space(2.0);
+            ui.weak(word);
+            for t in trips {
+                let row = ui.horizontal(|ui| {
+                    let name = ui.link(&t.to.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(egui::RichText::new(&t.text).small()));
+                    name
+                });
+                if row.inner.clicked() {
+                    to = Some(t.to.1);
+                }
+                // The way lights up on the map.
+                if row.response.on_hover_text(&t.tip).contains_pointer() {
+                    app.people.journey = t.legs.clone();
+                    ui.ctx().request_repaint();
+                }
+            }
         }
         if let Some((word, chosen)) = &card.sound {
             ui.horizontal(|ui| {

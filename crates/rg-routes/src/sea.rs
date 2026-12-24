@@ -1,6 +1,6 @@
 //! Ships: how the wind speeds or slows each step over the water, and which ports are joined.
 
-use crate::land::{cell_of, tangents};
+use crate::land::{cell_of, mirror, tangents};
 use crate::lines::{length_km, pulled, rounded};
 use crate::roads::without_longest;
 use crate::travel::{By, HARBOUR_DAYS, Travel};
@@ -57,10 +57,17 @@ impl<'a> Sea<'a> {
         sea.at = par_map(grid.n, |a| sea.place_in(a));
         sea.coast = par_map(grid.n, |a| grid.neighbors(a).iter().any(|&b| input.height_m.sample(grid.dir[b as usize]) > 0.0));
         let cost = par_map(grid.n, |a| {
+            // Every way once, from its lower cell.
             let step = |&b: &u32| {
-                let (p, q) = (a.min(b as usize), a.max(b as usize));
-                let Some((from, to)) = sea.at[p].zip(sea.at[q]).filter(|w| sea.is_open(w.0, w.1)) else { return NO_WAY };
+                let (p, q) = (a, b as usize);
+                if p > q {
+                    return NO_WAY;
+                }
+                let Some((from, to)) = sea.at[p].zip(sea.at[q]) else { return NO_WAY };
                 let coast = sea.coast[p] && sea.coast[q];
+                if (sea.coast[p] || sea.coast[q]) && !sea.is_open(from, to) {
+                    return NO_WAY;
+                }
                 // Four months tell the seasons apart, and keep this quick.
                 let months = [0, 3, 6, 9].map(|m| Some(sea.days(from, to, m, coast)? + sea.days(to, from, m, coast)?));
                 let open: Vec<f64> = months.into_iter().flatten().collect();
@@ -69,6 +76,7 @@ impl<'a> Sea<'a> {
             grid.neighbors(a).iter().map(step).collect::<Vec<_>>()
         });
         sea.cost = cost.into_iter().flatten().collect();
+        mirror(grid, &mut sea.cost);
         sea
     }
 

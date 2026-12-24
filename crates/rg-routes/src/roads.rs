@@ -101,14 +101,14 @@ struct Builder<'a> {
 impl Builder<'_> {
     /// Build the quickest way between two cells, on old roads where they help.
     fn join(&mut self, p: usize, q: usize, limit: u32, class: RoadClass) {
-        self.to_goal(p, limit, class, |_, a| a == q);
+        self.join_to(p, limit, class, |_, a| a == q);
     }
 
     fn join_to_main(&mut self, p: usize) {
-        self.to_goal(p, LONGEST, RoadClass::Main, |joined, a| joined[a]);
+        self.join_to(p, LONGEST, RoadClass::Main, |joined, a| joined[a]);
     }
 
-    fn to_goal(&mut self, start: usize, limit: u32, new: RoadClass, goal: impl Fn(&[bool], usize) -> bool) {
+    fn join_to(&mut self, start: usize, limit: u32, new: RoadClass, goal: impl Fn(&[bool], usize) -> bool) {
         let Builder { land, class, joined, search } = self;
         // A main road is worth a small detour: it has inns and bridges.
         let cost = |e: usize, _| match class[e] {

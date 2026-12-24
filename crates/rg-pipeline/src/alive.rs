@@ -171,11 +171,6 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
     };
     let mut realms = rg_realms::realms(&input, &RealmParams { seed, ..params.realms }, &params.edits.of_realms(seed, &society, radius_m, height_m));
 
-    if !begin(Stage::Roads) {
-        return None;
-    }
-    let mut routes = ways::lay(w, &rivers, &society, &realms, params.settle.tech);
-
     if !begin(Stage::Names) {
         return None;
     }
@@ -185,7 +180,15 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
     };
     let edits = &params.edits;
     let tongues = tongues_of(&realms.cultures, &edits.presets(seed, &realms.cultures, radius_m));
-    let names = give_names(seed, radius_m, edits, &realms.cultures, &tongues, nameless(&society, &realms, &nature), before);
+
+    if !begin(Stage::Roads) {
+        return None;
+    }
+    // At the same time: neither needs the other.
+    let (names, mut routes) = rg_tectonics::util::join(
+        || give_names(seed, radius_m, edits, &realms.cultures, &tongues, nameless(&society, &realms, &nature), before),
+        || ways::lay(w, &rivers, &society, &realms, params.settle.tech),
+    );
     if let (Some(_), Some(fine)) = (&w.normal, &w.hydrology) {
         nature::follow_finer(&mut nature, fine);
         let pinned: Vec<SettlementId> = hand_towns.iter().filter(|t| t.at.is_some()).map(|t| t.id).collect();
@@ -822,7 +825,7 @@ mod tests {
     #[test]
     fn stops_when_asked() {
         let w = small_world();
-        for stop_at in [Stage::Towns, Stage::Realms, Stage::Roads, Stage::Names] {
+        for stop_at in [Stage::Towns, Stage::Realms, Stage::Names, Stage::Roads] {
             assert!(populate(&w, &|p| p.stage != stop_at).is_none());
         }
     }

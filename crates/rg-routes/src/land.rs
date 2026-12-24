@@ -35,8 +35,11 @@ pub struct Land<'a> {
     pub road_s: Vec<u32>,
     /// How much slower than in easy country, per cell.
     hardship: Vec<f32>,
+    /// Around 1: see [`Land::effort`].
+    luck: Vec<f32>,
     /// The rivers in and next to each cell that has any.
     rivers: BTreeMap<u32, Vec<RiverStretch>>,
+    has_river: Vec<bool>,
 }
 
 /// A river met on the way.
@@ -49,13 +52,18 @@ pub struct Met {
 
 impl<'a> Land<'a> {
     pub fn new(input: &'a RoutesInput<'a>, grid: &'a Grid, towns: &[TownAt]) -> Self {
-        let mut land = Land { grid, input, radius_km: input.radius_m / 1000.0, at: Vec::new(), road_s: Vec::new(), hardship: Vec::new(), rivers: rivers(input, grid) };
+        let mut land = Land { grid, input, radius_km: input.radius_m / 1000.0, at: Vec::new(), road_s: Vec::new(), hardship: Vec::new(), luck: Vec::new(), has_river: Vec::new(), rivers: rivers(input, grid) };
+        land.has_river = vec![false; grid.n];
+        for &a in land.rivers.keys() {
+            land.has_river[a as usize] = true;
+        }
         land.hardship = par_map(grid.n, |a| land.hardship_of(grid.dir[a]));
         land.at = par_map(grid.n, |a| land.place_in(a));
         // The smallest first, so that the largest town of a cell stays.
         for t in towns.iter().rev() {
             land.at[grid.nearest_node(t.dir)] = Some(t.dir);
         }
+        land.luck = par_map(grid.n, |a| if land.at[a].is_some() { (1.3 * fbm(grid.dir[a], 0x4F0A_D5E1, 90.0, 3, 0.6)).exp() as f32 } else { 1.0 });
         let steps = par_map(grid.n, |a| {
             // Every way once, from its lower cell.
             let step = |&b: &u32| {
@@ -65,20 +73,18 @@ impl<'a> Land<'a> {
             grid.neighbors(a).iter().map(step).collect::<Vec<_>>()
         });
         land.road_s = steps.into_iter().flatten().collect();
-        for a in 0..grid.n {
-            for e in grid.adj_start[a] as usize..grid.adj_start[a + 1] as usize {
-                let b = grid.adj[e] as usize;
-                if b < a {
-                    let back = grid.neighbors(b).iter().position(|&c| c as usize == a).expect("neighbours of each other");
-                    land.road_s[e] = land.road_s[grid.adj_start[b] as usize + back];
-                }
-            }
-        }
+        mirror(grid, &mut land.road_s);
         land
     }
 
     pub fn is_dry(&self, d: DVec3) -> bool {
-        self.input.height_m.sample(d) > 0.0 && self.input.lake_depth_m.is_none_or(|l| l.nearest(d) <= 0.0)
+        self.dry_height(d).is_some()
+    }
+
+    /// Metres above the sea; `None` on water.
+    fn dry_height(&self, d: DVec3) -> Option<f64> {
+        let h = self.height(d);
+        (h > 0.0 && self.input.lake_depth_m.is_none_or(|l| l.nearest(d) <= 0.0)).then_some(h)
     }
 
     pub fn height(&self, d: DVec3) -> f64 {
@@ -104,10 +110,8 @@ impl<'a> Land<'a> {
         for k in 0..SUB * SUB {
             let (x, y) = ((k % SUB - SUB / 2) as f64 * step, (k / SUB - SUB / 2) as f64 * step);
             let p = (d + east * x + north * y).normalize();
-            if !self.is_dry(p) {
-                continue;
-            }
-            let score = self.height(p) + 300.0 * x.hypot(y) / self.grid.spacing_rad();
+            let Some(h) = self.dry_height(p) else { continue };
+            let score = h + 300.0 * x.hypot(y) / self.grid.spacing_rad();
             if best.is_none_or(|b| score < b.0) {
                 best = Some((score, p));
             }
@@ -124,10 +128,8 @@ impl<'a> Land<'a> {
         let mut before = self.height(p);
         for k in 1..=n {
             let d = p.lerp(q, k as f64 / n as f64).normalize();
-            if k < n && !self.is_dry(d) {
-                return None;
-            }
-            let h = self.height(d);
+            // The ends are towns, or were found dry.
+            let h = if k < n { self.dry_height(d)? } else { self.height(d) };
             hours += walk_h((h - before).abs(), km / n as f64) * self.hardship[self.grid.nearest_node(d)] as f64;
             before = h;
         }
@@ -138,8 +140,8 @@ impl<'a> Land<'a> {
     /// Hours as the builders of a road see them. A little luck in the ground keeps roads over
     /// plains from being ruled lines along the grid.
     pub fn effort(&self, p: DVec3, q: DVec3) -> Option<f64> {
-        let luck = fbm((p + q).normalize(), 0x4F0A_D5E1, 90.0, 3, 0.6);
-        Some(self.road_h(p, q)? * (1.3 * luck).exp())
+        let luck = |d: DVec3| self.luck[self.grid.nearest_node(d)] as f64;
+        Some(self.road_h(p, q)? * 0.5 * (luck(p) + luck(q)))
     }
 
     /// How much slower than in easy country. Our estimates, as in `rg-settle`.
@@ -154,8 +156,12 @@ impl<'a> Land<'a> {
     /// The rivers to cross on the straight way from `p` to `q`, in order. A way that swings
     /// over a river and back again doesn't have to cross it.
     pub fn rivers_met(&self, p: DVec3, q: DVec3) -> Vec<Met> {
+        let steps = (2.0 * p.distance(q) / self.grid.spacing_rad()).ceil().max(1.0) as usize;
+        let mut cells: Vec<usize> = (0..=steps).map(|k| self.grid.nearest_node(p.lerp(q, k as f64 / steps as f64).normalize())).collect();
+        cells.dedup();
+        cells.retain(|&a| self.has_river[a]);
         let mut met = Vec::new();
-        if self.rivers.is_empty() {
+        if cells.is_empty() {
             return met;
         }
         // Flat coordinates around the middle: ways are short.
@@ -163,10 +169,7 @@ impl<'a> Land<'a> {
         let (east, north) = tangents(mid);
         let flat = |d: DVec3| DVec2::new(d.dot(east), d.dot(north));
         let (fp, fq) = (flat(p), flat(q));
-        let steps = (2.0 * p.distance(q) / self.grid.spacing_rad()).ceil().max(1.0) as usize;
-        let mut cells: Vec<u32> = (0..=steps).map(|k| self.grid.nearest_node(p.lerp(q, k as f64 / steps as f64).normalize()) as u32).collect();
-        cells.dedup();
-        for r in cells.iter().filter_map(|a| self.rivers.get(a)).flatten() {
+        for r in cells.iter().filter_map(|&a| self.rivers.get(&(a as u32))).flatten() {
             if let Some(t) = crossing(fp, fq, flat(r.from), flat(r.to)) {
                 met.push(Met { t, discharge_m3s: r.discharge_m3s });
             }
@@ -174,6 +177,19 @@ impl<'a> Land<'a> {
         met.sort_by(|a, b| a.t.total_cmp(&b.t));
         met.dedup_by(|a, b| a.t == b.t); // one stretch, listed in two cells
         without_returns(met, 1.0)
+    }
+}
+
+/// Give every way (entries of `grid.adj`) in the direction to the lower cell the value it has in the other.
+pub fn mirror(grid: &Grid, value: &mut [u32]) {
+    for a in 0..grid.n {
+        for e in grid.adj_start[a] as usize..grid.adj_start[a + 1] as usize {
+            let b = grid.adj[e] as usize;
+            if b < a {
+                let back = grid.neighbors(b).iter().position(|&c| c as usize == a).expect("neighbours of each other");
+                value[e] = value[grid.adj_start[b] as usize + back];
+            }
+        }
     }
 }
 
