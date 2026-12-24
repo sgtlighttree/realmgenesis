@@ -353,3 +353,77 @@ fn paint_can_be_rubbed_out() {
     let edits = Edits { state_paint: vec![paint(0.1, To::Nobody), paint(0.2, To::Generated)], ..Default::default() };
     assert!(realms(&p.input(), &RealmParams::default(), &edits).state == r.state);
 }
+
+/// Every cell of a state is in one of its provinces, each province is in one piece with its seat
+/// or made of whole parts of the state, and their lines are the state's own where both run.
+#[test]
+fn provinces_cover_their_state() {
+    let (p, r) = (Planet::get(), divided());
+    let grid = Grid::new(p.people.res);
+    let land: Vec<bool> = ground::Ground::new(&p.input(), &grid, 1).cells.iter().map(|c| c.is_land).collect();
+    let at = |f: &CubeField<u16>, a: usize| f.data[grid.node_sample[a] as usize];
+    for a in 0..grid.n {
+        let state = r.provinces.get(at(&r.province, a) as usize).map_or(NOBODY, |p| p.state);
+        assert_eq!(state, at(&r.state, a), "on land and along the coast");
+    }
+    for (k, s) in r.states.iter().enumerate() {
+        let mine: Vec<&Province> = r.provinces.iter().filter(|p| p.state == k as u16).collect();
+        assert!(mine[0].id.0 == s.id.0 && mine[0].kind == ProvinceKind::Crownland);
+        let (land, people) = mine.iter().fold((0.0, 0.0), |(l, n), p| (l + p.land_km2, n + p.people));
+        assert!((land / s.land_km2 - 1.0).abs() < 1e-9 && (people / s.people - 1.0).abs() < 1e-9);
+    }
+    let mut ids: Vec<ProvinceId> = r.provinces.iter().map(|p| p.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert!(ids.len() == r.provinces.len() && ids.len() > r.states.len(), "{} provinces, {} states", ids.len(), r.states.len());
+    for (k, q) in r.provinces.iter().enumerate() {
+        let seat = grid.sample_node[q.id.0 as usize] as usize;
+        assert_eq!(at(&r.province, seat), k as u16, "a province holds its seat");
+        let home = joined(&grid, &land, seat, |a| at(&r.province, a) == k as u16);
+        let of_state = joined(&grid, &land, seat, |a| at(&r.state, a) == q.state);
+        let strays = (0..grid.n).filter(|&a| land[a] && at(&r.province, a) == k as u16 && !home[a]);
+        assert!(strays.into_iter().all(|a| !of_state[a]), "province {k} has an exclave that land joins to it");
+    }
+    let bits = |d: &DVec3| d.to_array().map(f64::to_bits);
+    let state_points: std::collections::BTreeSet<_> = r.state_borders.lines.iter().flat_map(|b| &b.line).map(bits).collect();
+    let state_of = |o: u16| r.provinces.get(o as usize).map_or(NOBODY, |p| p.state);
+    let (mut on, mut off) = (0, 0);
+    for b in r.province_borders.lines.iter().filter(|b| state_of(b.left) != state_of(b.right)) {
+        for q in &b.line {
+            if state_points.contains(&bits(q)) { on += 1 } else { off += 1 }
+        }
+    }
+    // Where a line folds back, each may leave out other points.
+    assert!(off * 200 < on, "{off} of {on} points beside the state border");
+}
+
+/// Paint moves land inside a state, founds a province around a town and ends one.
+#[test]
+fn provinces_can_be_painted() {
+    let (p, before) = (Planet::get(), divided());
+    let big = before.states.iter().max_by(|a, b| a.land_km2.total_cmp(&b.land_km2)).unwrap();
+    let k = before.states.iter().position(|s| s.id == big.id).unwrap() as u16;
+    let mine: Vec<&Province> = before.provinces.iter().filter(|q| q.state == k).collect();
+    let (first, other) = (mine[0], mine[1]);
+    let run = |paint: Vec<(DVec3, To<ProvinceId>)>| {
+        let province_paint = paint.into_iter().map(|(d, to)| Paint { area: Shape::Brush { path: vec![d], radius_rad: 0.02 }, to }).collect();
+        realms(&p.input(), &RealmParams::default(), &Edits { province_paint, ..Default::default() })
+    };
+    let holder = |r: &Realms, d: DVec3| r.provinces.get(owner_at(&r.province, d) as usize).map(|p| p.id);
+    let there = |r: &Realms, id: ProvinceId| r.provinces.iter().any(|q| q.id == id);
+    // Over the seat of another: that one is gone. No state changes.
+    let r = run(vec![(other.seat, To::Owner(first.id))]);
+    assert!(holder(&r, other.seat) == Some(first.id) && !there(&r, other.id) && r.state == before.state);
+    let r = run(vec![(other.seat, To::Nobody)]);
+    assert!(!there(&r, other.id) && holder(&r, other.seat).is_some());
+    // The state's own seat can lie in a province of another town.
+    let r = run(vec![(first.seat, To::Owner(other.id))]);
+    assert!(holder(&r, first.seat) == Some(other.id) && !there(&r, first.id));
+    // A town that rules nothing yet.
+    let plain = p.towns.iter().find(|t| owner_at(&before.state, t.dir) == k && !there(before, ProvinceId(t.id))).unwrap();
+    let r = run(vec![(plain.dir, To::Owner(ProvinceId(plain.id)))]);
+    assert_eq!(holder(&r, plain.dir), Some(ProvinceId(plain.id)));
+    // Nobody paints in another state.
+    let foreign = before.states.iter().find(|s| s.id != big.id).unwrap();
+    assert!(run(vec![(foreign.seat, To::Owner(first.id))]).province == before.province);
+}

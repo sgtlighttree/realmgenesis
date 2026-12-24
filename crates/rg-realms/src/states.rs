@@ -63,7 +63,8 @@ pub fn states(ground: &Ground, towns: &[Town], cultures: &[Culture], culture_of:
         Sail { embark_h: embark_h / s.strength, h_per_km: 1.0 / (8.0 * s.strength), hop_km }
     };
     let sources: Vec<(usize, u16)> = seat_of.iter().enumerate().map(|(k, &a)| (a, k as u16)).collect();
-    let rules = Rules { walk: &walk, sail: &sail, limit_h: REACH_H * params.reach, lock: Some(&locks) };
+    let may_enter = |o: u16, a: usize| locks[a] == FREE || locks[a] == o;
+    let rules = Rules { walk: &walk, sail: &sail, limit_h: REACH_H * params.reach, may_enter: Some(&may_enter) };
     let mut owner = if params.generated { flood(ground, &sources, &rules).owner } else { vec![NOBODY; grid.n] };
     let mut fixed: Vec<bool> = locks.iter().map(|&l| l != FREE).collect();
     for a in 0..grid.n {
@@ -83,9 +84,9 @@ pub fn states(ground: &Ground, towns: &[Town], cultures: &[Culture], culture_of:
                 fixed[a] = true;
             }
         }
-        relax(ground, &mut owner, &fixed, 15);
+        relax(ground, &mut owner, &fixed, 15, None);
         let lands = Landmasses::new(ground);
-        absorb(ground, &mut owner, |p| {
+        absorb(ground, &mut owner, None, |p| {
             let by_hand = p.cells.iter().any(|&a| painted[a as usize]);
             if by_hand || lands.is_whole(p) {
                 return true;
@@ -141,7 +142,7 @@ fn seats(ground: &Ground, towns: &[Town], culture_of: &[u16], params: &RealmPara
         let mut near = vec![FAR; grid.n];
         let walk = |_: u16, _: usize, _: usize, step: &Step| step.walk_h as f64 + 0.5 * step.cross_h as f64;
         let boat = |_| Sail { embark_h: 20.0, h_per_km: 1.0 / 8.0, hop_km: 300.0 };
-        let rules = Rules { walk: &walk, sail: &boat, limit_h: 4.0 * SEAT_SPACING_H, lock: None };
+        let rules = Rules { walk: &walk, sail: &boat, limit_h: 4.0 * SEAT_SPACING_H, may_enter: None };
         let mark = |near: &mut [u32], a: usize| {
             for (n, t) in near.iter_mut().zip(flood(ground, &[(a, 0)], &rules).time) {
                 *n = (*n).min(t);

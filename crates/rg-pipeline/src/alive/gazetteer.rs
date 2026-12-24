@@ -38,6 +38,7 @@ struct File {
     modes: Modes,
     places: Vec<Place>,
     states: Vec<State>,
+    provinces: Vec<Province>,
     cultures: Vec<Culture>,
     features: Vec<Feature>,
     /// Names of everything mentioned above that has no entry of its own, because it lies outside
@@ -84,6 +85,7 @@ struct Place {
     lat: f64,
     lon: f64,
     state: Option<String>,
+    province: Option<String>,
     culture: Option<String>,
     terrain: Terrain,
     climate: Climate,
@@ -166,6 +168,16 @@ struct State {
 }
 
 #[derive(Clone, Serialize)]
+struct Province {
+    id: String,
+    name: String,
+    state: String,
+    seat: String,
+    people: f64,
+    land_km2: f64,
+}
+
+#[derive(Clone, Serialize)]
 struct Culture {
     id: String,
     name: String,
@@ -200,6 +212,9 @@ fn town_id(id: u32) -> String {
 }
 fn state_id(id: u32) -> String {
     format!("state:{id}")
+}
+fn province_id(id: u32) -> String {
+    format!("province:{id}")
 }
 fn culture_id(id: u32) -> String {
     format!("culture:{id}")
@@ -243,6 +258,7 @@ pub fn gazetteer(w: &World, scope: Scope, north_deg: f64) -> Result<String, Stri
     // The states, cultures and features that the places speak of.
     let all = scope == Scope::World;
     let states: BTreeSet<&String> = places.iter().filter_map(|p| p.state.as_ref()).collect();
+    let provinces: BTreeSet<&String> = places.iter().filter_map(|p| p.province.as_ref()).collect();
     let cultures: BTreeSet<&String> = places.iter().filter_map(|p| p.culture.as_ref()).collect();
     let rivers: BTreeSet<&String> = places.iter().filter_map(|p| p.terrain.river.as_ref()).collect();
     let near = |p: &super::Place| towns.iter().any(|t| t.dir.angle_between(p.at) * g.radius_km <= 300.0 + p.room_km);
@@ -259,6 +275,7 @@ pub fn gazetteer(w: &World, scope: Scope, north_deg: f64) -> Result<String, Stri
             ship: Mode { km_per_day: None, note: "by the wind on each route, in the best six months; out and home differ" },
         },
         states: a.realms.states.iter().enumerate().map(|(k, s)| g.state(k, s)).filter(|s| all || states.contains(&s.id)).collect(),
+        provinces: a.realms.provinces.iter().map(|p| g.province(p)).filter(|p| all || provinces.contains(&p.id)).collect(),
         cultures: a.realms.cultures.iter().map(|c| g.culture(c)).filter(|c| all || cultures.contains(&c.id)).collect(),
         features,
         places,
@@ -297,6 +314,7 @@ fn text(file: &File) -> serde_json::Result<String> {
         ("modes", serde_json::to_string(&file.modes)?),
         ("places", list(&file.places)?),
         ("states", list(&file.states)?),
+        ("provinces", list(&file.provinces)?),
         ("cultures", list(&file.cultures)?),
         ("features", list(&file.features)?),
         ("outside", serde_json::to_string(&file.outside)?),
@@ -324,10 +342,10 @@ impl Writer<'_> {
 
     fn outside(&self, file: &File) -> BTreeMap<String, String> {
         let mut ids = BTreeSet::new();
-        for v in [serde_json::to_value(&file.places), serde_json::to_value(&file.states), serde_json::to_value(&file.cultures), serde_json::to_value(&file.features)] {
+        for v in [serde_json::to_value(&file.places), serde_json::to_value(&file.states), serde_json::to_value(&file.provinces), serde_json::to_value(&file.cultures), serde_json::to_value(&file.features)] {
             mentioned(&v.unwrap_or_default(), &mut ids);
         }
-        let here = file.places.iter().map(|p| &p.id).chain(file.states.iter().map(|s| &s.id)).chain(file.cultures.iter().map(|c| &c.id)).chain(file.features.iter().map(|f| &f.id));
+        let here = file.places.iter().map(|p| &p.id).chain(file.states.iter().map(|s| &s.id)).chain(file.provinces.iter().map(|p| &p.id)).chain(file.cultures.iter().map(|c| &c.id)).chain(file.features.iter().map(|f| &f.id));
         for id in here {
             ids.remove(id);
         }
@@ -337,6 +355,7 @@ impl Writer<'_> {
             let name = match kind {
                 "settlement" => self.name(Kind::Settlement, n),
                 "state" => self.name(Kind::State, n),
+                "province" => self.name(Kind::Region, n),
                 "culture" => self.name(Kind::People, n),
                 _ => self.title(self.a.nature.iter().find(|p| p.id == n && feature_kind(p.what) == kind)?),
             };
@@ -395,6 +414,7 @@ impl Writer<'_> {
             lat: round(lat, 3),
             lon: round(lon, 3),
             state: state.map(state_id),
+            province: a.province_at(centre).map(|p| province_id(p.id.0)),
             culture: culture.map(culture_id),
             terrain: Terrain { elevation_m: round(t.elevation_m.max(0.0) as f64, 0), land: self.land(t.dir), water, river: river.map(|r| self.feature_id(r)) },
             climate: self.climate(t),
@@ -598,6 +618,17 @@ impl Writer<'_> {
         }
     }
 
+    fn province(&self, p: &rg_realms::Province) -> Province {
+        Province {
+            id: province_id(p.id.0),
+            name: self.name(Kind::Region, p.id.0),
+            state: state_id(self.a.realms.states[p.state as usize].id.0),
+            seat: town_id(p.id.0),
+            people: round(p.people, -2),
+            land_km2: round(p.land_km2, -2),
+        }
+    }
+
     fn culture(&self, c: &rg_realms::Culture) -> Culture {
         Culture {
             id: culture_id(c.id.0),
@@ -687,7 +718,7 @@ mod tests {
         let list = |v: &serde_json::Value, key: &str| v[key].as_array().unwrap().clone();
         let places = list(&world, "places");
         assert_eq!(places.len(), a.society.settlements.len());
-        let ids: BTreeSet<String> = ["places", "states", "cultures", "features"].iter().flat_map(|k| list(&world, k)).map(|p| p["id"].as_str().unwrap().to_string()).collect();
+        let ids: BTreeSet<String> = ["places", "states", "provinces", "cultures", "features"].iter().flat_map(|k| list(&world, k)).map(|p| p["id"].as_str().unwrap().to_string()).collect();
         let exists = |v: &serde_json::Value| v.is_null() || ids.contains(v.as_str().unwrap());
         let (mut near, mut roads) = (0, 0);
         for p in &places {
@@ -753,7 +784,7 @@ mod tests {
         for file in [&some, &small] {
             let mut ids = BTreeSet::new();
             let own = |k: &str| list(file, k).iter().map(|p| p["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-            let known: BTreeSet<String> = ["places", "states", "cultures", "features"].iter().flat_map(|k| own(k)).collect();
+            let known: BTreeSet<String> = ["places", "states", "provinces", "cultures", "features"].iter().flat_map(|k| own(k)).collect();
             mentioned(file, &mut ids);
             for id in ids.difference(&known) {
                 assert!(file["outside"][id].as_str().is_some_and(|n| !n.is_empty()), "{id}");

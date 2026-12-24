@@ -59,7 +59,8 @@ pub fn cultures(ground: &Ground, params: &RealmParams, edits: &Edits) -> (Vec<Cu
         (step.walk_h as f64 * ground_factor * foreign * high * along * 0.5 * (p.wander + q.wander) + barrier) / list[o].expansion
     };
     let sail_of = |o: u16| sail(list[o as usize].way);
-    let rules = Rules { walk: &walk, sail: &sail_of, limit_h: f64::MAX, lock: Some(&locks) };
+    let may_enter = |o: u16, a: usize| locks[a] == FREE || locks[a] == o;
+    let rules = Rules { walk: &walk, sail: &sail_of, limit_h: f64::MAX, may_enter: Some(&may_enter) };
     let mut owner = if params.generated { flood(ground, &sources, &rules).owner } else { vec![NOBODY; ground.grid.n] };
     if params.generated {
         // Islands beyond everybody's reach were still settled by someone: the nearest people.
@@ -82,8 +83,8 @@ pub fn cultures(ground: &Ground, params: &RealmParams, edits: &Edits) -> (Vec<Cu
     let fixed: Vec<bool> = locks.iter().map(|&l| l != FREE).collect();
     if params.generated {
         let lands = Landmasses::new(ground);
-        relax(ground, &mut owner, &fixed, 12);
-        absorb(ground, &mut owner, |p| p.cells.len() >= 25 || p.cells.iter().any(|&a| fixed[a as usize]) || p.owner != NOBODY && lands.is_whole(p));
+        relax(ground, &mut owner, &fixed, 12, None);
+        absorb(ground, &mut owner, None, |p| p.cells.len() >= 25 || p.cells.iter().any(|&a| fixed[a as usize]) || p.owner != NOBODY && lands.is_whole(p));
     }
 
     for (a, &o) in owner.iter().enumerate() {
@@ -158,7 +159,7 @@ fn found(ground: &Ground, params: &RealmParams, edits: &Edits) -> (Vec<Culture>,
             step.walk_h as f64 * 0.5 * (f[ground.cells[a].country as usize] + f[ground.cells[b].country as usize])
         };
         let boat = |_| Sail { embark_h: 20.0, h_per_km: 1.0 / 6.0, hop_km: 800.0 };
-        let way_out = flood(ground, &[(cell, 0)], &Rules { walk: &walk, sail: &boat, limit_h: 3.0 * HEARTH_SPACING_H, lock: None }).time;
+        let way_out = flood(ground, &[(cell, 0)], &Rules { walk: &walk, sail: &boat, limit_h: 3.0 * HEARTH_SPACING_H, may_enter: None }).time;
         for (s, &t) in score.iter_mut().zip(&way_out) {
             if t != FAR {
                 let near = t as f64 / 3600.0 / HEARTH_SPACING_H;

@@ -4,7 +4,7 @@
 
 use crate::flood::FREE;
 use crate::ground::Ground;
-use crate::{CultureId, StateId, Town, NOBODY};
+use crate::{CultureId, ProvinceId, StateId, Town, NOBODY};
 use glam::DVec3;
 use rg_tectonics::util::par_map;
 
@@ -90,6 +90,9 @@ pub struct Edits {
     pub culture_paint: Vec<Paint<CultureId>>,
     pub state_paint: Vec<Paint<StateId>>,
     pub claims: Vec<Claim>,
+    /// Counts only inside the province's own state. Paint of a province that doesn't exist founds it
+    /// around that town; paint over a province's seat, also with `Nobody`, ends it.
+    pub province_paint: Vec<Paint<ProvinceId>>,
     /// States that exist although the generator didn't think of them. The id is the seat.
     pub founded: Vec<StateId>,
     /// States that don't exist although it did. Their land goes to whoever can reach it.

@@ -161,6 +161,35 @@ pub struct State {
     pub detached: Vec<Detached>,
 }
 
+/// Names a province for good: the grid cell of its seat (the seat's `Town::id`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub struct ProvinceId(pub u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub enum ProvinceKind {
+    /// Around the state's own seat.
+    Crownland,
+    Plain,
+    /// Much of its border is against another state or nobody's land.
+    March,
+    /// Nothing but whole islands.
+    Island,
+}
+
+/// A part of a state, ruled from one of its towns.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Province {
+    pub id: ProvinceId,
+    pub seat: DVec3,
+    /// Index into `Realms::states`.
+    pub state: u16,
+    pub kind: ProvinceKind,
+    pub land_km2: f64,
+    pub people: f64,
+    /// How many pieces of land it is made of; more than one = islands.
+    pub parts: u32,
+}
+
 /// The result, on the realm grid.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Realms {
@@ -172,9 +201,23 @@ pub struct Realms {
     /// Parents before their children.
     pub cultures: Vec<Culture>,
     pub states: Vec<State>,
+    /// Index into `provinces`, or [`NOBODY`]. Covers exactly what `state` covers.
+    pub province: CubeField<u16>,
+    /// Those of a state stand together, the one around its seat first.
+    pub provinces: Vec<Province>,
     pub culture_borders: Borders,
     pub state_borders: Borders,
+    /// All of them, also where they are state borders (then on the very same line).
+    pub province_borders: Borders,
     /// Share of all the steps between neighbouring land cells that cross a sizeable river or
     /// crest: what [`crate::Border::natural`] would average if borders ignored the terrain.
     pub natural_ground: f64,
+}
+
+impl Realms {
+    /// The land borders between provinces of the same state.
+    pub fn inner_province_borders(&self) -> impl Iterator<Item = &crate::Border> {
+        let state = |o: u16| self.provinces.get(o as usize).map(|p| p.state);
+        self.province_borders.lines.iter().filter(move |b| b.kind == crate::BorderKind::Land && state(b.left) == state(b.right))
+    }
 }

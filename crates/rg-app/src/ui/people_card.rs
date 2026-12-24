@@ -10,7 +10,7 @@ use crate::ui::people::thousands;
 use rg_pipeline::Layer;
 use rg_pipeline::World;
 use rg_pipeline::alive::rg_names::{Kind, Preset};
-use rg_pipeline::alive::rg_realms::{BorderKind, Kinship, NOBODY, WayOfLife};
+use rg_pipeline::alive::rg_realms::{BorderKind, Kinship, NOBODY, ProvinceKind, WayOfLife};
 use rg_pipeline::alive::rg_settle::{PortKind, SettlementClass, Site, TechLevel};
 use rg_pipeline::alive::{Alive, Scope, Tongue, by_hand, climate_words, sound_by_hand};
 
@@ -42,6 +42,8 @@ struct TownCard {
     generated: bool,
     /// The state it rules.
     rules: Option<String>,
+    /// It lies in a state but rules none of its provinces.
+    may_rule_province: bool,
 }
 
 impl Card {
@@ -72,6 +74,7 @@ pub fn make(w: &World, thing: Thing) -> Option<Card> {
     match thing.kind {
         Kind::Settlement => town(w, a, thing.id, &mut card)?,
         Kind::State => state(a, thing.id, &mut card)?,
+        Kind::Region => province(a, thing.id, &mut card)?,
         Kind::People => culture(w, a, thing.id, &mut card)?,
         _ => super::nature::describe(a, thing, w.params.tectonics.radius_m / 1000.0, &mut card)?,
     }
@@ -93,7 +96,9 @@ fn town(w: &World, a: &Alive, id: u32, card: &mut Card) -> Option<()> {
     card.lines.push(class.into());
     let edit = w.params.alive.edits.town(w.params.tectonics.seed, id);
     let rules = a.realms.states.iter().any(|s| s.id.0 == id).then(|| link(a, Kind::State, id).0);
-    card.town = Some(TownCard { people: t.population, now: t.population, by_hand: edit.is_some(), generated: edit.is_none_or(|e| e.instead_of.is_some()), rules });
+    let province = a.province_at(t.id.cell_centre()).filter(|p| a.shares_state(p.id.0));
+    let may_rule_province = rules.is_none() && a.state_at(t.id.cell_centre()).is_some() && a.realms.provinces.iter().all(|p| p.id.0 != id);
+    card.town = Some(TownCard { may_rule_province, people: t.population, now: t.population, by_hand: edit.is_some(), generated: edit.is_none_or(|e| e.instead_of.is_some()), rules });
     let site = match t.site {
         Site::Inland => "Among its fields",
         Site::Riverside => "On a river",
@@ -119,6 +124,9 @@ fn town(w: &World, a: &Alive, id: u32, card: &mut Card) -> Option<()> {
     } else {
         card.lines.push("Belongs to no state".into());
     }
+    if let Some(p) = province {
+        card.links.push((if p.id.0 == id { "Seat of" } else { "Province" }, vec![link(a, Kind::Region, p.id.0)]));
+    }
     if let Some(c) = a.realms.cultures.get(a.realms.culture.nearest(t.id.cell_centre()) as usize) {
         card.links.push(("Culture", vec![link(a, Kind::People, c.id.0)]));
     }
@@ -140,6 +148,9 @@ fn state(a: &Alive, id: u32, card: &mut Card) -> Option<()> {
     }
     let vassals: Vec<_> = r.states.iter().filter(|v| v.overlord == Some(at as u16)).map(|v| link(a, Kind::State, v.id.0)).collect();
     card.links.push(("Overlord of", vassals));
+    if a.provinces_of(at).len() > 1 {
+        card.links.push(("Provinces", a.provinces_of(at).iter().map(|p| link(a, Kind::Region, p.id.0)).collect()));
+    }
     let mut beside: Vec<u16> = Vec::new();
     for b in r.state_borders.lines.iter().filter(|b| b.kind == BorderKind::Land) {
         let other = if b.left as usize == at { b.right } else if b.right as usize == at { b.left } else { continue };
@@ -149,6 +160,25 @@ fn state(a: &Alive, id: u32, card: &mut Card) -> Option<()> {
     }
     beside.sort_unstable();
     card.links.push(("Neighbours", beside.iter().map(|&b| link(a, Kind::State, r.states[b as usize].id.0)).collect()));
+    Some(())
+}
+
+fn province(a: &Alive, id: u32, card: &mut Card) -> Option<()> {
+    let r = &a.realms;
+    let p = r.provinces.iter().find(|p| p.id.0 == id)?;
+    let what = match p.kind {
+        ProvinceKind::Crownland => "The land around the state's seat",
+        ProvinceKind::Plain => "A province in the interior",
+        ProvinceKind::March => "A border province",
+        ProvinceKind::Island => "Islands",
+    };
+    card.lines.push(what.into());
+    card.lines.push(format!("{} people · {} km²", thousands(p.people), thousands(p.land_km2)));
+    card.links.push(("In", vec![link(a, Kind::State, r.states[p.state as usize].id.0)]));
+    card.links.push(("Seat", vec![link(a, Kind::Settlement, id)]));
+    let mut towns: Vec<_> = a.society.settlements.iter().filter(|t| t.id.0 != id && a.province_at(t.id.cell_centre()).is_some_and(|q| q.id == p.id)).collect();
+    towns.sort_by_key(|t| t.rank);
+    card.links.push(("Towns", towns.iter().map(|t| link(a, Kind::Settlement, t.id.0)).collect()));
     Some(())
 }
 
@@ -193,6 +223,7 @@ fn go(app: &mut RealmApp, thing: Thing) {
         Kind::Settlement => a.society.settlements.iter().find(|t| t.id.0 == thing.id).map(|t| t.dir),
         Kind::State => r.states.iter().find(|s| s.id.0 == thing.id).map(|s| s.seat),
         Kind::People => r.cultures.iter().find(|c| c.id.0 == thing.id).map(|c| c.hearth),
+        Kind::Region => r.provinces.iter().find(|p| p.id.0 == thing.id).map(|p| p.seat),
         _ => a.nature.iter().find(|p| p.what.kind() == thing.kind && p.id == thing.id).map(|p| p.at),
     };
     if let Some(d) = at {
@@ -215,6 +246,7 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
             let what = match thing.kind {
                 Kind::Settlement => "Town",
                 Kind::State => "State",
+                Kind::Region => "Province",
                 Kind::People => "Culture",
                 _ => super::nature::word(app.world.as_ref().and_then(|w| w.alive.as_ref()), thing),
             };
@@ -335,6 +367,15 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
                     app.push(Command::EditPeople(PeopleEdit::State { id: thing.id, exists: false }));
                 }
             });
+        } else if thing.kind == Kind::Region {
+            ui.horizontal(|ui| {
+                if ui.button("Paint land").on_hover_text("Move its borders with a brush, inside its state").clicked() {
+                    paint(app, Layer::States);
+                }
+                if ui.button("Dissolve").on_hover_text("Its neighbours in the state take the land. Its towns stay.").clicked() {
+                    app.push(Command::EditPeople(PeopleEdit::Province { id: thing.id, exists: false }));
+                }
+            });
         } else if thing.kind == Kind::People && ui.button("Paint land").on_hover_text("Say where this culture lives. Towns there get names in its language, except those you named.").clicked() {
             paint(app, Layer::Cultures);
         }
@@ -387,6 +428,9 @@ fn town_buttons(app: &mut RealmApp, ui: &mut egui::Ui, id: u32, t: &mut TownCard
     });
     if t.rules.is_none() && ui.button("Found a state here").on_hover_text("This town becomes the seat of a new state. A small town between strong neighbours gets little land: give it more people, or claim land for the state.").clicked() {
         edit(app, PeopleEdit::State { id, exists: true });
+    }
+    if t.may_rule_province && ui.button("Make it a province").on_hover_text("This town becomes the seat of a province of its own, inside the state.").clicked() {
+        edit(app, PeopleEdit::Province { id, exists: true });
     }
 }
 
@@ -455,12 +499,12 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
             }
         });
     }
-    let stale = app.world.as_ref().is_some_and(|w| w.params.alive != app.params.alive || w.alive.as_ref().is_some_and(|a| a.behind || a.has_no_roads()));
+    let stale = app.world.as_ref().is_some_and(|w| w.params.alive != app.params.alive || w.alive.as_ref().is_some_and(|a| a.behind || a.is_incomplete()));
     if has_people && changed && stale {
         app.push(Command::UpdatePeople);
     } else if has_people && stale && !working && !app.generating() && !ui.input(|i| i.pointer.any_down()) {
         // On lines of its own, so that it wraps instead of widening the sidebar.
-        let behind = app.world.as_ref().is_some_and(|w| w.alive.as_ref().is_some_and(|a| a.behind || a.has_no_roads()));
+        let behind = app.world.as_ref().is_some_and(|w| w.alive.as_ref().is_some_and(|a| a.behind || a.is_incomplete()));
         let text = if behind { "Since these people were made, the climate, your edits or the app changed: borders, seas or rivers may be missing or off." } else { "The people don't follow the settings yet." };
         ui.label(egui::RichText::new(text).small());
         if ui.small_button("Update").clicked() {

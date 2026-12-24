@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 const MAX_ENTRIES: usize = 60;
 
-/// Something that can be selected: a town, a state, a culture (`Kind::People`), a river…
+/// Something that can be selected: a town, a state, a province (`Kind::Region`), a culture (`Kind::People`), a river…
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Thing {
     pub kind: Kind,
@@ -40,6 +40,8 @@ pub enum PeopleEdit {
     RemoveTown(u32),
     /// Found a state with this town as its seat, or dissolve the one it rules.
     State { id: u32, exists: bool },
+    /// The same for a province within its state.
+    Province { id: u32, exists: bool },
 }
 
 /// The edits, and what the world was called with them.
@@ -279,6 +281,7 @@ pub fn edit(app: &mut RealmApp, e: PeopleEdit) {
                 town(id)?;
                 edits.set_state(w, id, exists);
             }
+            PeopleEdit::Province { id, exists } => edits.set_province(w, id, exists),
         }
         Ok(())
     });

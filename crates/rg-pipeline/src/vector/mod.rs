@@ -194,6 +194,9 @@ fn with_people(world: &World, ground: &[MapLayer], kind: Kind, sheet: &Sheet, un
     let coast = MapLayer { name: "Coastline".into(), style: Style { fill: None, ..ground[0].style.clone() }, ..ground[0].clone() };
     layers.splice(1..1, [atlas::areas(a, kind, land_of(ground)), coast]);
     layers.extend(atlas::ways(a));
+    if kind != Kind::People {
+        layers.push(atlas::province_borders(a));
+    }
     layers.extend(atlas::borders(a, kind));
     if kind != Kind::People {
         layers.push(atlas::towns(a, unit));
@@ -258,6 +261,7 @@ pub fn export_vectors(world: &World, options: &VectorOptions, extra: &[MapLayer]
             put(format!("{name}_cultures.svg"), svg(&with_people(world, &ground, Kind::People, &sheet, WORLD_POINT), &sheet, name))?;
             layers.pop(); // the names: they belong to the sheet
             layers.push(atlas::areas(a, Kind::People, land_of(&ground)));
+            layers.push(atlas::areas(a, Kind::Region, land_of(&ground)));
             layers.push(atlas::places(a));
             if let Ok(text) = crate::alive::gazetteer(world, crate::alive::Scope::World, 0.0) {
                 put(format!("{name}_gazetteer.json"), text)?;

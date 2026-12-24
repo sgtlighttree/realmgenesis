@@ -7,7 +7,7 @@ use crate::NOBODY;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-/// Not decided by hand (in a list of [`flood`] locks).
+/// Not decided by hand (in a list of locks, see `edits::paint_locks`).
 pub const FREE: u16 = u16::MAX - 1;
 pub const FAR: u32 = u32::MAX;
 
@@ -18,8 +18,8 @@ pub struct Rules<'a> {
     pub sail: &'a dyn Fn(u16) -> Sail,
     /// Nobody goes on after this many hours.
     pub limit_h: f64,
-    /// Per cell: [`FREE`], or the only owner that may pass ([`NOBODY`] = none may).
-    pub lock: Option<&'a [u16]>,
+    /// May this owner go through this cell? `None` = all may everywhere.
+    pub may_enter: Option<&'a dyn Fn(u16, usize) -> bool>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -58,7 +58,7 @@ pub fn flood(ground: &Ground, sources: &[(usize, u16)], rules: &Rules) -> Spread
         }
         let o = s.owner[a];
         for (b, step) in ground.around(a) {
-            if rules.lock.is_some_and(|l| l[b] != FREE && l[b] != o) {
+            if rules.may_enter.is_some_and(|may| !may(o, b)) {
                 continue;
             }
             let (from, to) = (ground.cells[a].is_land, ground.cells[b].is_land);

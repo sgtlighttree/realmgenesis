@@ -22,6 +22,7 @@ const WATER_INK: Rgb = [52, 92, 124];
 const ROCK_INK: Rgb = [112, 84, 56];
 const ROAD_INK: Rgb = [150, 84, 48];
 const BORDER_INK: Rgb = [122, 52, 44];
+const PROVINCE_INK: Rgb = [112, 102, 96];
 
 fn degrees(d: DVec3) -> (f64, f64) {
     let round = |v: f64| (v.to_degrees() * 1000.0).round() / 1000.0;
@@ -32,7 +33,7 @@ fn text(a: &Alive, kind: Kind, id: u32) -> String {
     a.name(kind, id).map_or(String::new(), |n| n.text.clone())
 }
 
-/// The land of every state, or every culture (`Kind::People`), cut at the coast.
+/// The land of every state, culture (`Kind::People`) or province (`Kind::Region`), cut at the coast.
 pub fn areas(a: &Alive, kind: Kind, land: Arc<Vec<Region>>) -> MapLayer {
     let r = &a.realms;
     // Paler than on the globe: names and rivers have to be readable on top.
@@ -45,7 +46,20 @@ pub fn areas(a: &Alive, kind: Kind, land: Arc<Vec<Region>>) -> MapLayer {
             features.push(Feature { fill: pale(colour), props, ..Feature::new(name, shape) });
         }
     };
-    let name = if kind == Kind::People {
+    let name = if kind == Kind::Region {
+        for (k, p) in r.provinces.iter().enumerate() {
+            let state = &r.states[p.state as usize];
+            let props = vec![
+                ("id".into(), json!(p.id.0)),
+                ("seat".into(), json!(text(a, Kind::Settlement, p.id.0))),
+                ("state".into(), json!(text(a, Kind::State, state.id.0))),
+                ("people".into(), json!(p.people.round())),
+                ("land_km2".into(), json!(p.land_km2.round())),
+            ];
+            add(&r.province_borders, k, text(a, kind, p.id.0), [200, 200, 200], props);
+        }
+        "Provinces"
+    } else if kind == Kind::People {
         for (k, (c, colour)) in r.cultures.iter().zip(culture_colours(r)).enumerate() {
             let props = vec![("id".into(), json!(c.id.0)), ("people".into(), json!(c.people.round())), ("land_km2".into(), json!(c.land_km2.round()))];
             add(&r.culture_borders, k, text(a, kind, c.id.0), colour, props);
@@ -93,6 +107,17 @@ pub fn borders(a: &Alive, kind: Kind) -> [MapLayer; 2] {
     [layer(&format!("{what} borders"), BorderKind::Land, None), layer(&format!("{what} frontiers"), BorderKind::Frontier, Some([4.0, 3.0]))]
 }
 
+/// The lines between provinces of the same state.
+pub fn province_borders(a: &Alive) -> MapLayer {
+    let r = &a.realms;
+    let style = Style { fill: None, stroke: Some(BORDER_INK), stroke_width: 0.6, dash: Some([0.8, 2.2]) };
+    let line = |b: &rg_realms::Border| {
+        let name = [b.left, b.right].map(|o| text(a, Kind::Region, r.provinces[o as usize].id.0)).join(" / ");
+        Feature::new(name, Shape::Line { points: b.line.clone(), closed: false })
+    };
+    MapLayer::new("Province borders", style, r.inner_province_borders().map(line).collect())
+}
+
 /// Roads, trails and sea routes, as three layers.
 pub fn ways(a: &Alive) -> [MapLayer; 3] {
     let r = &a.routes;
@@ -131,12 +156,14 @@ pub fn ways(a: &Alive) -> [MapLayer; 3] {
 pub fn towns(a: &Alive, unit: f64) -> MapLayer {
     let mut features: Vec<Feature> = labels::towns(a).into_iter().map(|(t, look)| {
         let state = a.state_at(t.id.cell_centre()).map(|s| text(a, Kind::State, s.id.0));
+        let province = a.province_at(t.id.cell_centre()).map(|p| text(a, Kind::Region, p.id.0));
         let shape = Shape::Point { at: t.dir, size: look.size * unit, square: look.square };
         let props = vec![
             ("id".into(), json!(t.id.0)),
             ("people".into(), json!(t.population)),
             ("seat".into(), json!(look.square)),
             ("state".into(), json!(state)),
+            ("province".into(), json!(province)),
         ];
         let group = match t.class {
             _ if look.square => "Seats",
@@ -263,11 +290,19 @@ pub fn names(world: &World, a: &Alive, kind: Kind, sheet: &Sheet, unit: f64) -> 
         let around = [DVec2::new(x, 0.0), DVec2::new(-x, 0.0), DVec2::new(0.0, -y), DVec2::new(0.0, y)].map(|d| p + d);
         w.put(&Writing { text: &name, group: "Towns", size: look.font, spacing: 0.0, ink: INK }, f64::INFINITY, around, 0.0);
     }
+    if kind != Kind::People && km_per_pt <= labels::PROVINCE_KM {
+        for p in labels::areas(a, Kind::Region, radius_km).iter().filter(|p| a.shares_state(p.id)) {
+            let room = p.room_km / km_per_pt;
+            if let Some(size) = labels::province_size(room) {
+                w.stacked(&Writing { text: &text(a, Kind::Region, p.id).to_uppercase(), group: "Provinces", size, spacing: size * 0.08, ink: PROVINCE_INK }, p.at, room);
+            }
+        }
+    }
     for p in &a.nature {
         w.nature(p, &title(p));
     }
     // One group per kind. The order in a group stays.
-    w.out.sort_by_key(|f| ["Seas", "Lakes", "Rivers", "Mountains", "Towns", "States", "Cultures"].iter().position(|g| *g == f.group));
+    w.out.sort_by_key(|f| ["Seas", "Lakes", "Rivers", "Mountains", "Towns", "Provinces", "States", "Cultures"].iter().position(|g| *g == f.group));
     MapLayer::new("Names", Style::default(), w.out)
 }
 

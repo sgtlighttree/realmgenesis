@@ -7,8 +7,9 @@ use crate::NOBODY;
 /// Let each land cell go over to the owner that most of its surroundings have. A neighbour
 /// across a river or crest counts for less, so borders slide until they rest on one. (This
 /// lowers the total border length weighted by how open the ground is: a Potts model,
-/// iterated conditional modes.) Cells with `fixed` keep their owner.
-pub fn relax(ground: &Ground, owner: &mut [u16], fixed: &[bool], passes: usize) {
+/// iterated conditional modes.) Cells with `fixed` keep their owner. `within`: only cells with
+/// the same value here influence each other, so land stays inside its state.
+pub fn relax(ground: &Ground, owner: &mut [u16], fixed: &[bool], passes: usize, within: Option<&[u16]>) {
     // Weight of a neighbour across a full barrier.
     const ACROSS: f64 = 0.15;
     let spacing_km = ground.grid.spacing_rad() * ground.radius_km;
@@ -21,7 +22,7 @@ pub fn relax(ground: &Ground, owner: &mut [u16], fixed: &[bool], passes: usize) 
             }
             votes.clear();
             for (b, step) in ground.around(a) {
-                if !ground.cells[b].is_land {
+                if !ground.cells[b].is_land || within.is_some_and(|w| w[a] != w[b]) {
                     continue;
                 }
                 let open = (1.0 - step.cross_h as f64 / 25.0).max(ACROSS);
@@ -79,8 +80,8 @@ pub fn pieces(ground: &Ground, label: impl Fn(usize) -> Option<u16>) -> (Vec<Pie
 }
 
 /// Give every piece that `keep` refuses to the neighbour with the longest shared edge, or to
-/// nobody if it has none.
-pub fn absorb(ground: &Ground, owner: &mut [u16], keep: impl Fn(&Piece) -> bool) {
+/// nobody if it has none. `within` as for [`relax`].
+pub fn absorb(ground: &Ground, owner: &mut [u16], within: Option<&[u16]>, keep: impl Fn(&Piece) -> bool) {
     // Absorbing can join or strand other pieces, so look again; a few rounds settle it.
     for _ in 0..8 {
         let (all, _) = pieces(ground, |a| ground.cells[a].is_land.then_some(owner[a]));
@@ -90,7 +91,7 @@ pub fn absorb(ground: &Ground, owner: &mut [u16], keep: impl Fn(&Piece) -> bool)
             for &a in &piece.cells {
                 for &b in ground.grid.neighbors(a as usize) {
                     let o = owner[b as usize];
-                    if o == piece.owner || !ground.cells[b as usize].is_land {
+                    if o == piece.owner || !ground.cells[b as usize].is_land || within.is_some_and(|w| w[a as usize] != w[b as usize]) {
                         continue;
                     }
                     match touch.iter_mut().find(|t| t.0 == o) {

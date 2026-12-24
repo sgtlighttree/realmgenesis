@@ -25,6 +25,7 @@ use std::f64::consts::{PI, TAU};
 const INK: Color32 = Color32::from_rgb(246, 242, 230);
 /// The selected thing.
 const GOLD: Color32 = Color32::from_rgb(255, 206, 92);
+const PROVINCE_INK: Color32 = Color32::from_rgb(206, 200, 188);
 const HALO: Color32 = Color32::from_black_alpha(170);
 /// More names than this at once is noise.
 const MAX_NAMES: usize = 150;
@@ -33,6 +34,8 @@ pub struct PeopleView {
     /// The master switch (B).
     pub shown: bool,
     pub borders: bool,
+    /// The lines and names of provinces, from close by.
+    pub provinces: bool,
     /// Roads and sea routes.
     pub roads: bool,
     /// A journey to show, for this frame (`ways::Trip::legs`).
@@ -62,7 +65,7 @@ pub struct PeopleView {
 
 impl Default for PeopleView {
     fn default() -> Self {
-        Self { shown: true, borders: true, roads: true, journey: Vec::new(), towns: true, names: true, nature: true, selected: None, card: None, waiting: Vec::new(), select_next: None, tool: None, hand: Hand::default(), select_at: None, marks: Marks::default(), written: Vec::new(), km_per_pt: 0.0 }
+        Self { shown: true, borders: true, provinces: true, roads: true, journey: Vec::new(), towns: true, names: true, nature: true, selected: None, card: None, waiting: Vec::new(), select_next: None, tool: None, hand: Hand::default(), select_at: None, marks: Marks::default(), written: Vec::new(), km_per_pt: 0.0 }
     }
 }
 
@@ -70,6 +73,8 @@ impl Default for PeopleView {
 struct Marks {
     states: Areas,
     cultures: Areas,
+    /// Only borders inside a state, and names where a state has more than one.
+    provinces: Areas,
     /// In the order of `labels::towns`.
     towns: Vec<TownMark>,
     nature: Vec<NatureMark>,
@@ -134,8 +139,15 @@ fn marks(world: &World, terrain: &TerrainSampler) -> Marks {
     let r = &a.realms;
     let states = areas(Kind::State, &r.state_borders, r.states.iter().map(|s| s.id.0).collect());
     let cultures = areas(Kind::People, &r.culture_borders, r.cultures.iter().map(|c| c.id.0).collect());
+    let ids: Vec<u32> = r.provinces.iter().map(|p| p.id.0).collect();
+    let line = |b: &Border| BorderMark { line: b.line.iter().map(|&d| spot(d)).collect(), frontier: false, sides: [b.left, b.right].map(|o| ids.get(o as usize).copied()) };
+    let area = |p: labels::Area| AreaMark { id: p.id, name: name(Kind::Region, p.id).to_uppercase(), at: spot(p.at), room_km: p.room_km };
+    let provinces = Areas {
+        borders: r.inner_province_borders().map(line).collect(),
+        names: labels::areas(a, Kind::Region, terrain.radius_m / 1000.0).into_iter().filter(|p| a.shares_state(p.id)).map(area).collect(),
+    };
     let town = |(t, look): (&Settlement, Look)| TownMark { id: t.id.0, name: name(Kind::Settlement, t.id.0), at: spot(t.dir), look };
-    Marks { states, cultures, towns: labels::towns(a).into_iter().map(town).collect(), nature: nature::marks(a, terrain), ways: ways::ways(&a.routes, terrain) }
+    Marks { states, cultures, provinces, towns: labels::towns(a).into_iter().map(town).collect(), nature: nature::marks(a, terrain), ways: ways::ways(&a.routes, terrain) }
 }
 
 /// Call whenever the world changes.
@@ -167,7 +179,7 @@ pub fn relabel(app: &mut RealmApp) {
     let Some(a) = app.world.as_ref().and_then(|w| w.alive.as_ref()) else { return refresh_card(app) };
     let name = |kind, id| a.name(kind, id).map_or(String::new(), |n| n.text.clone());
     let marks = &mut app.people.marks;
-    for (kind, areas) in [(Kind::State, &mut marks.states), (Kind::People, &mut marks.cultures)] {
+    for (kind, areas) in [(Kind::State, &mut marks.states), (Kind::People, &mut marks.cultures), (Kind::Region, &mut marks.provinces)] {
         for s in &mut areas.names {
             s.name = name(kind, s.id).to_uppercase();
         }
@@ -221,7 +233,16 @@ fn thing_at(app: &RealmApp, dir: DVec3, km_per_pt: f64) -> Option<Thing> {
             let c = a.realms.cultures.get(a.realms.culture.nearest(dir) as usize);
             c.map(|c| Thing { kind: Kind::People, id: c.id.0 })
         }
-        _ => a.state_at(dir).map(|s| Thing { kind: Kind::State, id: s.id.0 }),
+        _ => {
+            let state = a.state_at(dir).map(|s| Thing { kind: Kind::State, id: s.id.0 });
+            // The first click gets the state, the next one there the province.
+            let province = a.province_at(dir).filter(|p| app.people.provinces && km_per_pt <= labels::PROVINCE_KM && a.shares_state(p.id.0));
+            let inside = |t: Thing| t.kind == Kind::Region && a.realms.provinces.iter().any(|p| p.id.0 == t.id && a.state_at(dir).is_some_and(|s| a.realms.states[p.state as usize].id == s.id));
+            match (app.people.selected, province) {
+                (Some(now), Some(p)) if state == Some(now) || inside(now) && now.id != p.id.0 => Some(Thing { kind: Kind::Region, id: p.id.0 }),
+                _ => state,
+            }
+        }
     }
 }
 
@@ -412,6 +433,13 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         let centre = DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
         v.marks.ways.draw(&painter, &screen, v.km_per_pt, centre, horizon, half_world);
     }
+    let provinces = v.provinces && kind == Kind::State && v.km_per_pt <= labels::PROVINCE_KM;
+    if provinces {
+        let selected = v.selected.filter(|t| t.kind == Kind::Region).map(|t| t.id);
+        for b in &v.marks.provinces.borders {
+            draw_dotted(&painter, &screen, b, if selected.is_some() && b.sides.contains(&selected) { GOLD } else { PROVINCE_INK }, half_world);
+        }
+    }
     if v.borders {
         for b in &areas.borders {
             draw_border(&painter, &screen, b, INK, half_world);
@@ -469,6 +497,15 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         let label = Label { thing, text: &t.name, size: t.look.font as f32, spacing: 0.0, ink: INK, strength: screen.strength(t.at) };
         names.put(&label, f32::INFINITY, &places);
     }
+    for p in v.marks.provinces.names.iter().filter(|_| provinces && v.names) {
+        let thing = Thing { kind: Kind::Region, id: p.id };
+        let room = (p.room_km / v.km_per_pt) as f32;
+        let (Some(at), Some(size)) = (screen.at(p.at), labels::province_size(room as f64)) else { continue };
+        let up = Vec2::new(0.0, size as f32 * 1.3);
+        let places: Vec<_> = labels::lines(room as f64, size).map(|k| (at + up * k as f32, Align2::CENTER_CENTER)).collect();
+        let size = size as f32;
+        names.put(&Label { thing, text: &p.name, size, spacing: size * 0.08, ink: PROVINCE_INK, strength: screen.strength(p.at) }, room * 3.4, &places);
+    }
     if v.nature {
         nature::draw_rest(&mut names, &screen, &v.marks.nature, v.km_per_pt);
     }
@@ -486,6 +523,13 @@ fn draw_border(painter: &Painter, screen: &Screen, b: &BorderMark, ink: Color32,
             painter.add(Shape::line(run.clone(), Stroke::new(3.4, HALO)));
             painter.add(Shape::line(run, Stroke::new(1.6, ink)));
         }
+    }
+}
+
+fn draw_dotted(painter: &Painter, screen: &Screen, b: &BorderMark, ink: Color32, half_world: f32) {
+    for run in runs(screen, &b.line, half_world) {
+        painter.extend(Shape::dashed_line(&run, Stroke::new(2.4, HALO), 1.5, 4.0));
+        painter.extend(Shape::dashed_line(&run, Stroke::new(1.4, ink), 1.5, 4.0));
     }
 }
 
@@ -650,6 +694,10 @@ pub fn switches(app: &mut RealmApp, ui: &mut egui::Ui) {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut app.people.borders, "Borders")
                     .on_hover_text("Solid: between two states. Dashed: the edge of land nobody holds.");
+                ui.checkbox(&mut app.people.provinces, "Provinces")
+                    .on_hover_text("Dotted lines inside the states. They appear as you zoom in. Click a state, then again for the province there.");
+            });
+            ui.horizontal(|ui| {
                 ui.checkbox(&mut app.people.towns, "Towns")
                     .on_hover_text("Squares are seats of states, dots are other towns. Zoom in for smaller ones.");
                 ui.checkbox(&mut app.people.names, "Names").on_hover_text("Of towns and states. More of them appear as you zoom in.");

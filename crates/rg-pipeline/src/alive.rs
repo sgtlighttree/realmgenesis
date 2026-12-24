@@ -21,7 +21,7 @@ use crate::{Hydrology, Progress, Stage, World};
 use glam::DVec3;
 use rg_geo::CubeField;
 use rg_names::{Distance, Key, Kind, Name, NameBook, Preset, Request, Setting};
-use rg_realms::{Borders, Culture, Kinship, RealmParams, Realms, RealmsInput, State, Town, NOBODY};
+use rg_realms::{Borders, Culture, Kinship, Province, ProvinceKind, RealmParams, Realms, RealmsInput, State, Town, NOBODY};
 use rg_routes::Routes;
 use rg_settle::{Port, PortKind, Settled, SettleInput, SettleParams, Settlement, SettlementId, Society, SOCIETY_RES};
 use rg_world::{Chunk, ChunkKind, WorldFile};
@@ -86,6 +86,11 @@ impl Alive {
         self.routes.knots.is_empty() && !self.society.settlements.is_empty()
     }
 
+    /// Made by an older build that didn't know all of what is made today.
+    pub fn is_incomplete(&self) -> bool {
+        self.has_no_roads() || self.realms.provinces.is_empty() && !self.realms.states.is_empty()
+    }
+
     pub fn name(&self, kind: Kind, id: u32) -> Option<&Name> {
         self.named(kind, id).map(|n| &n.name)
     }
@@ -100,13 +105,30 @@ impl Alive {
         self.realms.states.get(self.realms.state.nearest(dir) as usize)
     }
 
+    /// The province at this place, with the same warning as for [`Self::state_at`].
+    pub fn province_at(&self, dir: DVec3) -> Option<&Province> {
+        self.realms.provinces.get(self.realms.province.nearest(dir) as usize)
+    }
+
+    /// The provinces of a state (index into `realms.states`), its own seat's first.
+    pub fn provinces_of(&self, state: usize) -> &[Province] {
+        let all = &self.realms.provinces;
+        let from = all.partition_point(|p| (p.state as usize) < state);
+        &all[from..all.partition_point(|p| p.state as usize <= state)]
+    }
+
+    /// Does the state of this province have others too? If not, the state's name says it all.
+    pub fn shares_state(&self, province: u32) -> bool {
+        self.realms.provinces.iter().find(|p| p.id.0 == province).is_some_and(|p| self.provinces_of(p.state as usize).len() > 1)
+    }
+
     /// The sea or lake with a name at this place.
     pub fn water_at(&self, dir: DVec3) -> Option<&Place> {
         self.nature.get(self.water.nearest(dir) as usize)
     }
 }
 
-fn no_water() -> CubeField<u16> {
+fn nothing() -> CubeField<u16> {
     CubeField { res: SOCIETY_RES, data: vec![NOBODY; 6 * (SOCIETY_RES as usize + 1).pow(2)] }
 }
 
@@ -183,7 +205,7 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
     }
     let (mut nature, water) = match hy {
         Some(hydrology) => nature::find(&nature::Input { radius_km: radius_m / 1000.0, height_m, hydrology, realms: &realms }),
-        None => (Vec::new(), no_water()),
+        None => (Vec::new(), nothing()),
     };
     let edits = &params.edits;
     let tongues = tongues_of(&realms.cultures, &edits.presets(seed, &realms.cultures, radius_m));
@@ -193,16 +215,17 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
     }
     // At the same time: neither needs the other.
     let (names, mut routes) = rg_tectonics::util::join(
-        || give_names(seed, radius_m, edits, &realms.cultures, &tongues, nameless(&society, &realms, &nature), before),
+        || give_names(seed, radius_m, edits, &realms, &tongues, nameless(&society, &realms, &nature), before),
         || ways::lay(w, &rivers, &society, &realms, params.settle.tech),
     );
     if let (Some(_), Some(fine)) = (&w.normal, &w.hydrology) {
         nature::follow_finer(&mut nature, fine);
         let pinned: Vec<SettlementId> = hand_towns.iter().filter(|t| t.at.is_some()).map(|t| t.id).collect();
         move_towns(&mut society, &pinned, &w.tectonics.height_m, fine, ways::to_m3s(mean_runoff_mm));
-        for s in &mut realms.states {
-            if let Some(t) = society.settlements.iter().find(|t| t.id.0 == s.id.0) {
-                s.seat = t.dir;
+        let seats = realms.states.iter_mut().map(|s| (s.id.0, &mut s.seat)).chain(realms.provinces.iter_mut().map(|p| (p.id.0, &mut p.seat)));
+        for (id, seat) in seats {
+            if let Some(t) = society.settlements.iter().find(|t| t.id.0 == id) {
+                *seat = t.dir;
             }
         }
         routes.follow(radius_m / 1000.0, |id| society.settlements.iter().find(|t| t.id.0 == id).map(|t| t.dir));
@@ -355,6 +378,9 @@ fn nameless(s: &Society, r: &Realms, nature: &[Place]) -> Vec<Named> {
         let c = r.cultures.get(t.culture as usize).or_else(|| culture_of(r, t.id.0 as usize, t.seat));
         rows.extend(c.map(|c| row(Kind::State, t.id.0, c, Setting::default())));
     }
+    for p in &r.provinces {
+        rows.extend(culture_of(r, p.id.0 as usize, p.seat).map(|c| row(Kind::Region, p.id.0, c, Setting::default())));
+    }
     rows.extend(r.cultures.iter().map(|c| row(Kind::People, c.id.0, c, Setting::default())));
     rows.extend(nature.iter().map(|p| Named { kind: p.what.kind(), id: p.id as u64, culture: p.culture, setting: Setting::default(), name: empty.clone() }));
     rows.sort_by_key(|n| (n.kind, n.id));
@@ -384,10 +410,13 @@ impl Before<'_> {
 }
 
 /// The one place where things get their names. In this order: the names given by hand; what
-/// had a generated name in the same language keeps it; the rest get new ones.
-fn give_names(seed: u64, radius_m: f64, edits: &AliveEdits, cultures: &[Culture], tongues: &[Tongue], mut rows: Vec<Named>, before: Option<Before>) -> Vec<Named> {
+/// had a generated name in the same language keeps it; the rest get new ones. A province is
+/// called after its seat.
+fn give_names(seed: u64, radius_m: f64, edits: &AliveEdits, realms: &Realms, tongues: &[Tongue], mut rows: Vec<Named>, before: Option<Before>) -> Vec<Named> {
+    let cultures = &realms.cultures;
     let mut book = book_of(seed, cultures, tongues);
     let by_hand = edits.placed(seed, &rows, radius_m);
+    let after_seat = |n: &Named| n.kind == Kind::Region && !by_hand.iter().any(|(_, id)| *id == (n.kind, n.id));
     for (i, id) in &by_hand {
         let e = &edits.names[*i];
         if let Some(n) = rows.iter().find(|n| (n.kind, n.id) == *id) {
@@ -396,8 +425,8 @@ fn give_names(seed: u64, radius_m: f64, edits: &AliveEdits, cultures: &[Culture]
     }
     if let Some(b) = before {
         let same: Vec<u32> = cultures.iter().map(|c| c.id.0).filter(|&c| b.same_language(c, cultures, tongues)).collect();
-        let not_generated: Vec<(Kind, u64)> = b.edits.placed(seed, b.names, radius_m).into_iter().chain(by_hand).map(|p| p.1).collect();
-        for n in &rows {
+        let not_generated: Vec<(Kind, u64)> = b.edits.placed(seed, b.names, radius_m).iter().chain(&by_hand).map(|p| p.1).collect();
+        for n in rows.iter().filter(|n| n.kind != Kind::Region) {
             let id = (n.kind, n.id);
             let Ok(i) = b.names.binary_search_by_key(&id, |o| (o.kind, o.id)) else { continue };
             if b.names[i].culture == n.culture && same.contains(&n.culture) && !not_generated.contains(&id) {
@@ -405,11 +434,27 @@ fn give_names(seed: u64, radius_m: f64, edits: &AliveEdits, cultures: &[Culture]
             }
         }
     }
-    let wanted: Vec<Request> = rows.iter().map(Named::request).collect();
-    for (n, name) in rows.iter_mut().zip(book.name_all(&wanted)) {
-        n.name = name;
+    let wanted: Vec<Request> = rows.iter().filter(|n| !after_seat(n)).map(Named::request).collect();
+    let mut names = book.name_all(&wanted).into_iter();
+    for i in 0..rows.len() {
+        rows[i].name = if after_seat(&rows[i]) { province_name(realms, &rows, rows[i].id) } else { names.next().expect("one for each") };
     }
     rows
+}
+
+/// "March of Tesil". The towns and states in `rows` have their names already.
+fn province_name(realms: &Realms, rows: &[Named], id: u64) -> Name {
+    // A state founded where no town stands still has a name.
+    let seat = [Kind::Settlement, Kind::State].into_iter().find_map(|kind| rows.iter().find(|n| (n.kind, n.id) == (kind, id)));
+    let (text, ascii) = seat.map_or(("", ""), |n| (&n.name.text, &n.name.ascii));
+    let (before, after) = match realms.provinces.iter().find(|p| p.id.0 as u64 == id).map(|p| (p.kind, p.parts)) {
+        Some((ProvinceKind::Crownland, _)) => ("", " Crownland"),
+        Some((ProvinceKind::March, _)) => ("March of ", ""),
+        Some((ProvinceKind::Island, 1)) => ("Isle of ", ""),
+        Some((ProvinceKind::Island, _)) => ("Isles of ", ""),
+        _ => ("", " Province"),
+    };
+    Name { text: format!("{before}{text}{after}"), ascii: format!("{before}{ascii}{after}"), say: String::new(), gloss: None }
 }
 
 impl Named {
@@ -461,8 +506,8 @@ pub fn climate_words(koppen: u8) -> &'static str {
 /// Version of the `alive.*` chunks. Raise it for every new field, so that an older build refuses
 /// the file instead of dropping what it doesn't know when it saves.
 /// 2: rivers, seas, lakes and mountain ranges. 3: borders, states and towns by hand.
-/// 4: roads and sea routes.
-pub(crate) const VERSION: u32 = 4;
+/// 4: roads and sea routes. 5: provinces.
+pub(crate) const VERSION: u32 = 5;
 
 /// The JSON in `alive.lists`. Keys and enum words are for ever (alive-world.md §2.6).
 #[derive(Serialize, Deserialize)]
@@ -472,8 +517,12 @@ struct Lists {
     settlements: Vec<Settlement>,
     cultures: Vec<Culture>,
     states: Vec<State>,
+    #[serde(default)]
+    provinces: Vec<Province>,
     culture_borders: Borders,
     state_borders: Borders,
+    #[serde(default)]
+    province_borders: Borders,
     natural_ground: f64,
     tongues: Vec<Tongue>,
     #[serde(default)]
@@ -517,8 +566,10 @@ pub fn to_chunks(w: &World) -> Vec<Chunk> {
         settlements: s.settlements.clone(),
         cultures: r.cultures.clone(),
         states: r.states.clone(),
+        provinces: r.provinces.clone(),
         culture_borders: r.culture_borders.clone(),
         state_borders: r.state_borders.clone(),
+        province_borders: r.province_borders.clone(),
         natural_ground: r.natural_ground,
         tongues: a.tongues.clone(),
         nature: a.nature.clone(),
@@ -534,6 +585,7 @@ pub fn to_chunks(w: &World) -> Vec<Chunk> {
         Chunk::f32s("alive.land_km2", &s.land_km2.data),
         Chunk::u16s("alive.culture", &r.culture.data),
         Chunk::u16s("alive.state", &r.state.data),
+        Chunk::u16s("alive.province", &r.province.data),
         Chunk::u16s("alive.water", &a.water.data),
     ];
     chunks.extend(ways::to_chunks(&a.routes));
@@ -551,7 +603,8 @@ fn check(l: &Lists) -> Result<(), String> {
         ("towns", l.settlements.iter().all(|t| cell(t.id.0))),
         ("cultures", l.cultures.iter().enumerate().all(|(i, c)| cell(c.id.0) && (c.family as usize) < cultures && c.parent.is_none_or(|p| (p.culture as usize) < i))),
         ("states", l.states.iter().all(|s| cell(s.id.0) && owner(s.culture, cultures) && s.overlord.is_none_or(|o| (o as usize) < states) && s.detached.iter().all(|d| cell(d.cell)))),
-        ("borders", borders(&l.culture_borders, cultures) && borders(&l.state_borders, states)),
+        ("provinces", l.provinces.iter().all(|p| cell(p.id.0) && (p.state as usize) < states) && l.provinces.is_sorted_by_key(|p| p.state)),
+        ("borders", borders(&l.culture_borders, cultures) && borders(&l.state_borders, states) && borders(&l.province_borders, l.provinces.len())),
         ("languages", l.tongues.len() == cultures && l.tongues.iter().all(|t| match t {
             Tongue::Own { preset } => Preset::ALL.iter().any(|p| p.name() == preset),
             Tongue::Daughter { parent, distance } => known(parent) && ["Dialect", "Sister", "Cousin"].contains(&distance.as_str()),
@@ -612,7 +665,7 @@ pub fn from_chunks(f: &WorldFile) -> Result<Option<Alive>, String> {
         Ok(Named { kind, id: n.id, culture: n.culture, setting: place_from(&n.place), name: Name { text: n.text, ascii: n.ascii, say: n.say, gloss: n.gloss } })
     };
     let routes = if l.version < 4 { Routes::default() } else { ways::from_chunks(&chunk("alive.routes")?.bytes, &chunk("alive.route_points")?.as_f32s().ok_or("alive.route_points: wrong type")?)? };
-    let water = if l.version < 2 { no_water() } else { owners("alive.water", l.nature.len())? };
+    let water = if l.version < 2 { nothing() } else { owners("alive.water", l.nature.len())? };
     let society = Society {
         habitability: field("alive.habitability")?,
         capacity_per_km2: field("alive.capacity_per_km2")?,
@@ -624,10 +677,13 @@ pub fn from_chunks(f: &WorldFile) -> Result<Option<Alive>, String> {
     let realms = Realms {
         culture: owners("alive.culture", l.cultures.len())?,
         state: owners("alive.state", l.states.len())?,
+        province: if l.version < 5 { nothing() } else { owners("alive.province", l.provinces.len())? },
         cultures: l.cultures,
         states: l.states,
+        provinces: l.provinces,
         culture_borders: l.culture_borders,
         state_borders: l.state_borders,
+        province_borders: l.province_borders,
         natural_ground: l.natural_ground,
     };
     let mut names = l.names.into_iter().map(named).collect::<Result<Vec<_>, _>>()?;
@@ -658,6 +714,10 @@ mod tests {
         }
         for t in &a.realms.states {
             assert!(a.name(Kind::State, t.id.0).is_some());
+        }
+        assert!(a.realms.provinces.len() >= a.realms.states.len() && !a.is_incomplete());
+        for (k, s) in a.realms.states.iter().enumerate() {
+            assert!(a.provinces_of(k)[0].id.0 == s.id.0 && a.provinces_of(k).iter().all(|p| p.state == k as u16));
         }
         let mut first = Vec::new();
         crate::file::to_file(&w).write_to(&mut first).unwrap();
@@ -726,7 +786,7 @@ mod tests {
 
     /// One of everything that is stored as a word, so that renaming it in the code shows.
     fn one_of_each() -> serde_json::Value {
-        use rg_realms::{Border, BorderKind, CultureId, Detached, Parent, Shape, StateId, To, WayOfLife};
+        use rg_realms::{Border, BorderKind, CultureId, Detached, Parent, ProvinceId, Shape, StateId, To, WayOfLife};
         use rg_settle::{HandTown, SettlementClass, Site, TechLevel};
         let at = DVec3::new(0.0, 0.6, 0.8);
         let sites = [Site::Inland, Site::Riverside, Site::Confluence, Site::LakeShore, Site::LakeOutlet, Site::Coast, Site::Harbour, Site::RiverMouth];
@@ -773,8 +833,10 @@ mod tests {
             settlements: sites.iter().enumerate().map(town).collect(),
             cultures,
             states: vec![state],
+            provinces: [ProvinceKind::Crownland, ProvinceKind::Plain, ProvinceKind::March, ProvinceKind::Island].map(|kind| Province { id: ProvinceId(4), seat: at, state: 0, kind, land_km2: 7.0, people: 8.0, parts: 2 }).into(),
             culture_borders: borders.clone(),
-            state_borders: borders,
+            state_borders: borders.clone(),
+            province_borders: borders,
             natural_ground: 0.5,
             tongues,
             names: Kind::ALL.iter().map(name).collect(),
@@ -785,7 +847,7 @@ mod tests {
             sounds: vec![HandSound { seed: 1, culture: 0, preset: "Loom".into() }],
             borders: {
                 let (brush, ring) = (Shape::Brush { path: vec![at], radius_rad: 0.5 }, Shape::Polygon(vec![at, DVec3::Z, DVec3::X]));
-                let whats = [BorderEdit::State(To::Owner(StateId(3))), BorderEdit::State(To::Nobody), BorderEdit::Culture(To::Generated), BorderEdit::Culture(To::Owner(CultureId(4))), BorderEdit::Claim(StateId(5))];
+                let whats = [BorderEdit::State(To::Owner(StateId(3))), BorderEdit::State(To::Nobody), BorderEdit::Culture(To::Generated), BorderEdit::Culture(To::Owner(CultureId(4))), BorderEdit::Claim(StateId(5)), BorderEdit::Province(To::Owner(ProvinceId(9)))];
                 whats.into_iter().map(|what| HandBorder { seed: 1, area: if what == BorderEdit::Claim(StateId(5)) { ring.clone() } else { brush.clone() }, what }).collect()
             },
             states: vec![HandState { seed: 1, id: StateId(6), exists: false }],
@@ -806,7 +868,7 @@ mod tests {
     /// `BLESS=1` writes the sample again: only before real files of that version exist.
     #[test]
     fn the_words_in_the_file_stay() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/alive-4.json");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/alive-5.json");
         let now = serde_json::to_string_pretty(&one_of_each()).unwrap() + "\n";
         if std::env::var_os("BLESS").is_some() {
             std::fs::create_dir_all(std::path::Path::new(path).parent().unwrap()).unwrap();
@@ -820,7 +882,7 @@ mod tests {
         ways::from_chunks(kept["routes"].to_string().as_bytes(), &[0.6, 0.8, 0.0].repeat(8)).unwrap();
 
         // Older files. Version 1 has no rivers and seas: the app offers to make the people again.
-        for (version, text) in [(1, include_str!("../tests/data/alive-1.json")), (2, include_str!("../tests/data/alive-2.json")), (3, include_str!("../tests/data/alive-3.json"))] {
+        for (version, text) in [(1, include_str!("../tests/data/alive-1.json")), (2, include_str!("../tests/data/alive-2.json")), (3, include_str!("../tests/data/alive-3.json")), (4, include_str!("../tests/data/alive-4.json"))] {
             let old: serde_json::Value = serde_json::from_str(text).unwrap();
             check_version(&old["lists"]).unwrap();
             let lists: Lists = serde_json::from_value(old["lists"].clone()).unwrap();
@@ -844,6 +906,7 @@ mod tests {
         refuse(&|l| l["state_borders"]["lines"][0]["line"] = serde_json::json!([]), "borders");
         refuse(&|l| l["cultures"][1]["parent"]["culture"] = 4.into(), "cultures");
         refuse(&|l| l["states"][0]["overlord"] = 9.into(), "states");
+        refuse(&|l| l["provinces"][0]["state"] = 1.into(), "provinces");
         refuse(&|l| l["tongues"][1]["Daughter"]["parent"] = 99.into(), "languages");
         refuse(&|l| l["settlements"][0]["id"] = 4_000_000.into(), "towns");
         refuse(&|_| (), "missing chunk"); // the lists are fine, the fields aren't there

@@ -8,12 +8,12 @@ use crate::people_edits::{PeopleEdit, Thing};
 use egui::{Color32, Rect};
 use glam::DVec3;
 use rg_pipeline::alive::rg_names::Kind;
-use rg_pipeline::alive::rg_realms::{CultureId, Shape, StateId, To};
+use rg_pipeline::alive::rg_realms::{CultureId, ProvinceId, Shape, StateId, To};
 use rg_pipeline::alive::{BorderEdit, colour_of};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tool {
-    /// Give land to a state or a culture (`thing`), or take it away.
+    /// Give land to a state, province or culture (`thing`), or take it away.
     Paint { thing: Thing, to: PaintTo },
     /// Clicks go around an area that this state claims.
     Claim { state: u32 },
@@ -79,6 +79,8 @@ fn what(tool: Tool) -> BorderEdit {
             PaintTo::Nobody => To::Nobody,
             PaintTo::Generated => To::Generated,
         }),
+        // Land inside a state always belongs to one of its provinces: there is no `Nobody`.
+        Tool::Paint { thing, to } if thing.kind == Kind::Region => BorderEdit::Province(if to == PaintTo::Thing { To::Owner(ProvinceId(thing.id)) } else { To::Generated }),
         Tool::Paint { thing, to } => BorderEdit::State(match to {
             PaintTo::Thing => To::Owner(StateId(thing.id)),
             PaintTo::Nobody => To::Nobody,
@@ -160,6 +162,7 @@ fn colour(app: &RealmApp, edit: BorderEdit) -> [u8; 3] {
         BorderEdit::State(to) => to.owner().map(|s| (Kind::State, s.0)),
         BorderEdit::Claim(s) => Some((Kind::State, s.0)),
         BorderEdit::Culture(to) => to.owner().map(|c| (Kind::People, c.0)),
+        BorderEdit::Province(_) => None,
     };
     thing.and_then(|(kind, id)| colour_of(a, kind, id)).unwrap_or(FREE)
 }
@@ -250,7 +253,9 @@ pub fn bar(app: &mut RealmApp, ui: &egui::Ui, view: Rect) {
                         let who = name(app, *thing).unwrap_or_default();
                         let none = if thing.kind == Kind::People { "Wilderness" } else { "Nobody" };
                         ui.selectable_value(to, PaintTo::Thing, who);
-                        ui.selectable_value(to, PaintTo::Nobody, none);
+                        if thing.kind != Kind::Region {
+                            ui.selectable_value(to, PaintTo::Nobody, none);
+                        }
                         ui.selectable_value(to, PaintTo::Generated, "Rub out").on_hover_text("Take your paint away: the land goes to whoever would have it without.");
                         ui.add(egui::Slider::new(&mut app.people.hand.brush_km, 80.0..=3000.0).logarithmic(true).suffix(" km")).on_hover_text("Width of the brush. The map of states is made of squares of 39 km.");
                     }

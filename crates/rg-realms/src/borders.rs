@@ -97,16 +97,24 @@ struct Crossing {
     triangles: [usize; 2],
 }
 
-/// Find all borders of `owner` (one value per grid node, water included).
-pub fn trace(grid: &Grid, land: &[bool], owner: &[u16], ground: &Ground) -> Borders {
-    let (centres, crossings) = crossings(grid, owner);
+/// Borders, and where each triangle's point ended up.
+pub struct Traced {
+    pub borders: Borders,
+    points: BTreeMap<u32, DVec3>,
+}
+
+/// Find all borders of `owner` (one value per grid node, water included). `outer`: borders that
+/// are there already; where these run through the same triangles they use the same points.
+pub fn trace(grid: &Grid, land: &[bool], owner: &[u16], ground: &Ground, outer: Option<&Traced>) -> Traced {
+    let (centres, numbers, crossings) = crossings(grid, owner);
     // The crossings at each triangle: two where a border passes, three at a junction.
     let mut at: Vec<Vec<usize>> = vec![Vec::new(); centres.len()];
     for (k, c) in crossings.iter().enumerate() {
         at[c.triangles[0]].push(k);
         at[c.triangles[1]].push(k);
     }
-    let points = smooth(grid, &centres, &crossings, &at, ground);
+    let pinned: Vec<Option<DVec3>> = numbers.iter().map(|n| outer?.points.get(n).copied()).collect();
+    let points = smooth(grid, &centres, &crossings, &at, ground, &pinned);
 
     let kind = |c: &Crossing| {
         let [a, b] = c.cells;
@@ -159,7 +167,7 @@ pub fn trace(grid: &Grid, land: &[bool], owner: &[u16], ground: &Ground) -> Bord
             follow(crossings[k].triangles[0], k, &mut used);
         }
     }
-    Borders { lines }
+    Traced { borders: Borders { lines }, points: numbers.into_iter().zip(points).collect() }
 }
 
 /// Drop points where the line turns back on itself (by more than a right angle), and short spurs:
@@ -184,10 +192,10 @@ fn unfold(line: &mut Vec<DVec3>) {
     }
 }
 
-/// The centres of all triangles that a border passes through, and the steps between them.
-fn crossings(grid: &Grid, owner: &[u16]) -> (Vec<DVec3>, Vec<Crossing>) {
+/// The centres and numbers of all triangles that a border passes through, and the steps between them.
+fn crossings(grid: &Grid, owner: &[u16]) -> (Vec<DVec3>, Vec<u32>, Vec<Crossing>) {
     let index = CubeField::<u8> { res: grid.res, data: Vec::new() };
-    let mut centres = Vec::new();
+    let (mut centres, mut numbers, mut number) = (Vec::new(), Vec::new(), 0u32);
     // (cell, cell, triangle), for every triangle side with a different owner at each end.
     let mut sides: Vec<(usize, usize, usize)> = Vec::new();
     for face in CubeFace::ALL {
@@ -196,6 +204,7 @@ fn crossings(grid: &Grid, owner: &[u16]) -> (Vec<DVec3>, Vec<Crossing>) {
                 let node = |i: u32, j: u32| grid.sample_node[index.index(face, i, j)] as usize;
                 let (p, q, r, s) = (node(i, j), node(i + 1, j), node(i + 1, j + 1), node(i, j + 1));
                 for [a, b, c] in [[p, q, r], [p, r, s]] {
+                    number += 1;
                     if owner[a] == owner[b] && owner[b] == owner[c] {
                         continue;
                     }
@@ -204,6 +213,7 @@ fn crossings(grid: &Grid, owner: &[u16]) -> (Vec<DVec3>, Vec<Crossing>) {
                             sides.push((x.min(y), x.max(y), centres.len()));
                         }
                     }
+                    numbers.push(number);
                     centres.push((grid.dir[a] + grid.dir[b] + grid.dir[c]).normalize());
                 }
             }
@@ -212,22 +222,22 @@ fn crossings(grid: &Grid, owner: &[u16]) -> (Vec<DVec3>, Vec<Crossing>) {
     // Every side belongs to two triangles, which end up next to each other.
     sides.sort_unstable();
     let crossings = sides.chunks_exact(2).map(|s| Crossing { cells: [s[0].0, s[0].1], triangles: [s[0].2, s[1].2] }).collect();
-    (centres, crossings)
+    (centres, numbers, crossings)
 }
 
 /// Take the zigzag out of the lines and lay those that follow a river onto it, without moving
-/// any point far enough to cross another line.
-fn smooth(grid: &Grid, centres: &[DVec3], crossings: &[Crossing], at: &[Vec<usize>], ground: &Ground) -> Vec<DVec3> {
+/// any point far enough to cross another line. Points in `pinned` stay there.
+fn smooth(grid: &Grid, centres: &[DVec3], crossings: &[Crossing], at: &[Vec<usize>], ground: &Ground, pinned: &[Option<DVec3>]) -> Vec<DVec3> {
     let farthest = 0.5 * grid.spacing_rad();
     let river = |t: usize| {
         let along = at[t].iter().map(|&k| crossings[k].cells).find(|c| ground.step(c[0], c[1]).river_h >= 10.0)?;
         ground.river_near(along, centres[t]).filter(|p| p.distance(centres[t]) < 1.8 * farthest)
     };
     let rivers: Vec<Option<DVec3>> = (0..centres.len()).map(river).collect();
-    let mut points = centres.to_vec();
+    let mut points: Vec<DVec3> = pinned.iter().zip(centres).map(|(p, c)| p.unwrap_or(*c)).collect();
     for _ in 0..12 {
         let before = points.clone();
-        for (t, here) in at.iter().enumerate() {
+        for (t, here) in at.iter().enumerate().filter(|t| pinned[t.0].is_none()) {
             let next = here.iter().map(|&k| {
                 let [p, q] = crossings[k].triangles;
                 before[if p == t { q } else { p }]

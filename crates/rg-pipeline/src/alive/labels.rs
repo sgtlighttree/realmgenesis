@@ -48,7 +48,7 @@ pub fn towns(a: &Alive) -> Vec<(&Settlement, Look)> {
 
 /// Where the name of a state or culture goes.
 pub struct Area {
-    /// `StateId` or `CultureId`.
+    /// `StateId`, `CultureId` or `ProvinceId`.
     pub id: u32,
     /// The place on its land farthest from any border or coast. The seat, when it is too small
     /// to have an inside.
@@ -57,13 +57,13 @@ pub struct Area {
     pub room_km: f64,
 }
 
-/// All states, or all cultures (`Kind::People`), most people first.
+/// All states, all cultures (`Kind::People`) or all provinces (`Kind::Region`), most people first.
 pub fn areas(a: &Alive, kind: Kind, radius_km: f64) -> Vec<Area> {
     let r = &a.realms;
-    let (field, all): (_, Vec<(u32, DVec3, f64)>) = if kind == Kind::People {
-        (&r.culture, r.cultures.iter().map(|c| (c.id.0, c.hearth, c.people)).collect())
-    } else {
-        (&r.state, r.states.iter().map(|s| (s.id.0, s.seat, s.people)).collect())
+    let (field, all): (_, Vec<(u32, DVec3, f64)>) = match kind {
+        Kind::People => (&r.culture, r.cultures.iter().map(|c| (c.id.0, c.hearth, c.people)).collect()),
+        Kind::Region => (&r.province, r.provinces.iter().map(|p| (p.id.0, p.seat, p.people)).collect()),
+        _ => (&r.state, r.states.iter().map(|s| (s.id.0, s.seat, s.people)).collect()),
     };
     let grid = society_grid();
     let owner = |n: usize| {
@@ -88,6 +88,13 @@ pub fn areas(a: &Alive, kind: Kind, radius_km: f64) -> Vec<Area> {
 /// Text sizes for the room there is. `None`: too small for a name.
 pub fn area_size(room: f64) -> Option<f64> {
     (room >= 10.0).then(|| (room * 0.3).clamp(12.0, 26.0))
+}
+
+/// Provinces and their names appear from this many km per point.
+pub const PROVINCE_KM: f64 = 6.0;
+
+pub fn province_size(room: f64) -> Option<f64> {
+    (room >= 10.0).then(|| (room * 0.18).clamp(10.0, 14.0))
 }
 
 pub fn sea_size(room: f64) -> Option<f64> {
