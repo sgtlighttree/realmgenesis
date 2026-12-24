@@ -152,7 +152,7 @@ fn roads_by_hand() {
     let road = before.roads.iter().find(|r| r.ends.iter().all(|&e| before.knots[e as usize].town.is_some()) && r.class == RoadClass::Side).unwrap();
     let [a, b] = road.ends.map(|e| before.knots[e as usize].town.unwrap());
     let middle = road.line[road.line.len() / 2];
-    m.edits = vec![RoadEdit::Remove { at: middle, towns: vec![b, a] }];
+    m.edits = vec![RoadEdit::Remove { at: middle, ends: [RoadEnd::Town(b), RoadEnd::Town(a)] }];
     let without = m.routes();
     assert!(!between(&before, a, b).is_empty() && between(&without, a, b).is_empty());
     assert_eq!(lost(&before, &without, middle), (1, 0.0));
@@ -171,9 +171,33 @@ fn roads_by_hand() {
     // A stretch from a town to a fork, or between forks.
     let fork = before.roads.iter().find(|r| r.ends.iter().any(|&e| before.knots[e as usize].town.is_none())).unwrap();
     let middle = fork.line[fork.line.len() / 2];
-    m.edits = vec![RoadEdit::Remove { at: middle, towns: fork.ends.iter().filter_map(|&e| before.knots[e as usize].town).collect() }];
+    let gone = |r: &Road| {
+        let end = |e: u32| before.knots[e as usize].town.map_or(RoadEnd::Fork(before.knots[e as usize].at), RoadEnd::Town);
+        RoadEdit::Remove { at: r.line[r.line.len() / 2], ends: r.ends.map(end) }
+    };
+    m.edits = vec![gone(fork)];
     let (_, far) = lost(&before, &m.routes(), middle);
     assert!(m.routes().roads.iter().all(|r| r.line != fork.line) && far < 300.0, "{far}");
+
+    // Two of the three at one fork: the third stays, though it has become one with them in between.
+    let at_fork = |e: u32| before.roads.iter().filter(move |r| r.ends.contains(&e)).collect::<Vec<_>>();
+    let mut three = (0..before.knots.len() as u32).filter(|&e| before.knots[e as usize].town.is_none()).map(at_fork).find(|r| r.len() == 3 && r.iter().all(|o| o.class == r[0].class && o.km > 10.0)).unwrap();
+    three.sort_by(|p, q| q.km.total_cmp(&p.km));
+    m.edits = vec![gone(three[0]), gone(three[1])];
+    let after = m.routes();
+    let nearest = |r: &Road| after.roads.iter().flat_map(|o| &o.line).map(|p| p.distance(r.line[r.line.len() / 2]) * 6371.0).fold(f64::INFINITY, f64::min);
+    let km = [0, 1, 2].map(|k| nearest(three[k]));
+    assert!(km[0] > 20.0 && km[1] > 20.0 && km[2] < 10.0, "{km:?}");
+
+    // A town that is founded on the way later: its own roads were never pointed at.
+    m.edits = Vec::new();
+    let middle = road.line[road.line.len() / 2];
+    let new = m.town(middle.z.asin_det().to_degrees(), middle.y.atan2_det(middle.x).to_degrees(), 9_000, false);
+    let with_town = m.routes();
+    m.edits = vec![gone(road)];
+    assert!(between(&with_town, a, b).is_empty());
+    assert_eq!(with_town, m.routes());
+    m.towns.retain(|t| t.id != new);
 
     // A new one between two towns far apart is about straight, though roads lead round about.
     let (p, q) = (m.towns[3], *m.towns.iter().find(|t| (600.0..900.0).contains(&(t.dir.angle_between(m.towns[3].dir) * 6371.0))).unwrap());
@@ -185,7 +209,7 @@ fn roads_by_hand() {
     assert!(km(&with) < 1.15 * straight);
 
     // No way over the sea, and a town that is no more: nothing happens.
-    m.edits = vec![RoadEdit::Build { from: 1, to: island, class: RoadClass::Side }, RoadEdit::Build { from: 1, to: 999, class: RoadClass::Side }, RoadEdit::Remove { at: dir(0.0, -90.0), towns: vec![999] }];
+    m.edits = vec![RoadEdit::Build { from: 1, to: island, class: RoadClass::Side }, RoadEdit::Build { from: 1, to: 999, class: RoadClass::Side }, RoadEdit::Remove { at: dir(0.0, -90.0), ends: [RoadEnd::Town(999), RoadEnd::Fork(dir(1.0, -90.0))] }];
     assert_eq!(before, m.routes());
 }
 

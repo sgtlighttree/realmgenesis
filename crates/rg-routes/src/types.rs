@@ -48,9 +48,15 @@ pub enum RoadEdit {
     /// The easiest way between two towns becomes a road of this class. Where one is that is
     /// better, it stays.
     Build { from: u32, to: u32, class: RoadClass },
-    /// A stretch is gone: the one that ran through `at` and ended at these towns. Where it ended
-    /// at a fork, there are fewer than two.
-    Remove { at: DVec3, towns: Vec<u32> },
+    /// The stretch between these two ends that runs through `at` is gone.
+    Remove { at: DVec3, ends: [RoadEnd; 2] },
+}
+
+/// A town, or a fork at this place.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum RoadEnd {
+    Town(u32),
+    Fork(DVec3),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

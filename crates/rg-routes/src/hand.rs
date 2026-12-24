@@ -4,12 +4,12 @@
 use crate::land::{Land, NO_WAY};
 use crate::network::{drawn, stretches};
 use crate::roads::{Laid, Search, edges, rough, without_triangles};
-use crate::{RoadEdit, TownAt};
+use crate::{RoadEdit, RoadEnd, TownAt};
 use glam::DVec3;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A stretch that was taken away is looked for this far from where it was, km. The terrain may
-/// have changed a little since.
+/// A stretch that was taken away runs this near to where it was, km. The terrain may have changed
+/// a little since.
 const REACH_KM: f64 = 30.0;
 
 pub fn apply(land: &Land, edits: &[RoadEdit], towns: &[TownAt], laid: &mut Laid) {
@@ -32,8 +32,8 @@ pub fn apply(land: &Land, edits: &[RoadEdit], towns: &[TownAt], laid: &mut Laid)
                 let around: BTreeSet<usize> = path.iter().flat_map(|&a| land.grid.neighbors(a).iter().map(|&b| b as usize).chain([a])).collect();
                 without_triangles(land, &mut laid.class, around.into_iter());
             }
-            RoadEdit::Remove { at, towns: ends } => {
-                if let Some(chain) = meant(land, laid, towns, *at, ends) {
+            RoadEdit::Remove { at, ends } => {
+                if let Some(chain) = meant(land, laid, towns, &cell_of, &mut search, *at, ends) {
                     for w in chain.windows(2) {
                         for (a, b) in [(w[0], w[1]), (w[1], w[0])] {
                             let e = edges(land, a).find(|&e| land.grid.adj[e] as usize == b).expect("neighbours");
@@ -46,34 +46,39 @@ pub fn apply(land: &Land, edits: &[RoadEdit], towns: &[TownAt], laid: &mut Laid)
     }
 }
 
-/// The stretch between the same towns as then, nearest to `at`; else any that runs close by.
-fn meant(land: &Land, laid: &Laid, towns: &[TownAt], at: DVec3, ends: &[u32]) -> Option<Vec<usize>> {
-    let (knots, chains) = stretches(land, laid, towns);
-    let ends: BTreeSet<u32> = ends.iter().copied().collect();
+/// The way along roads from one end to the other that was taken away. Where the roads are others
+/// now, so that there is none, nothing is: a road that nobody pointed at must never go.
+fn meant(land: &Land, laid: &Laid, towns: &[TownAt], cell_of: &BTreeMap<u32, usize>, search: &mut Search, at: DVec3, ends: &[RoadEnd; 2]) -> Option<Vec<usize>> {
     let far = |chain: &[usize]| {
         let line = drawn(land, chain);
         line.windows(2).map(|w| to_piece(at, w[0], w[1])).fold(f64::INFINITY, f64::min) * land.radius_km
     };
-    // Cells are 20 km wide, and a drawn line cuts corners.
-    let is_near = |chain: &[usize], km: f64| chain.iter().any(|&a| land.grid.dir[a].distance(at) * land.radius_km < km);
-    let mut best: Option<(bool, f64, usize)> = None;
-    for (k, (chain, _)) in chains.iter().enumerate() {
-        let here: BTreeSet<u32> = [chain[0], chain[chain.len() - 1]].iter().filter_map(|a| knots[a]).collect();
-        let same = here == ends;
-        // Two towns say which road it is, wherever they have moved.
-        if !(same && ends.len() == 2 || is_near(chain, 4.0 * REACH_KM)) {
-            continue;
+    let has_road = |a: usize| edges(land, a).any(|e| laid.class[e].is_some());
+    let cell = |e: &RoadEnd| match e {
+        RoadEnd::Town(id) => cell_of.get(id).copied(),
+        RoadEnd::Fork(d) => {
+            let a = land.grid.nearest_node(*d);
+            let away = |a: usize| land.at[a].map_or(f64::INFINITY, |p| p.distance(*d));
+            land.grid.neighbors(a).iter().map(|&b| b as usize).chain([a]).filter(|&a| has_road(a)).min_by(|&p, &q| away(p).total_cmp(&away(q)).then(p.cmp(&q)))
         }
-        let km = far(chain);
-        if km > REACH_KM && !(same && ends.len() == 2) {
-            continue;
-        }
-        let rank = (!same, km, k);
-        if best.is_none_or(|b| rank < b) {
-            best = Some(rank);
+    };
+    let (p, q) = (cell(&ends[0])?, cell(&ends[1])?);
+    // A road straight from town to town is the one, wherever the two have moved.
+    if ends.iter().all(|e| matches!(e, RoadEnd::Town(_))) {
+        let chains = stretches(land, laid, towns).1.into_iter().map(|c| c.0);
+        let same = chains.filter(|c| [(p, q), (q, p)].contains(&(c[0], c[c.len() - 1])));
+        if let Some(chain) = same.min_by(|c, d| far(c).total_cmp(&far(d))) {
+            return Some(chain);
         }
     }
-    best.map(|b| chains[b.2].0.clone())
+    // Forks may have come or gone on the way since, but it leads through no other town.
+    let town_cells: BTreeSet<usize> = cell_of.values().copied().collect();
+    let along = |e: usize, b: u32| {
+        let open = laid.class[e].is_some() && (b as usize == q || !town_cells.contains(&(b as usize)));
+        if open { land.road_s[e] } else { NO_WAY }
+    };
+    let (_, path) = search.run(land, p, NO_WAY - 1, along, |a, _| a == q)?;
+    (path.len() > 1 && far(&path) <= REACH_KM).then_some(path)
 }
 
 /// Distance from `d` to the straight piece `p`-`q`, in radii.
