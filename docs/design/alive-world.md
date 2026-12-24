@@ -302,29 +302,17 @@ Rules for `draw`:
 - A name is laid out with `Painter::layout_no_wrap` (egui caches it), drawn four times in dark one point away, then once in ivory. At most 150 names.
 - The status bar names a town within 10 points of the cursor and rounds its population to two figures.
 
-### 3.6 What a prototype showed
+### 3.6 Built (2026-12-24, s11)
 
-I built this stage in a scratch copy to test the spec (2026-12-24). **It isn't in the repository**: this task was for specs only. Whoever starts stage 1 can ask the lead for the patch (`stage-one.patch`).
+All of 3.1-3.5 is in the app, from the prototype patch. What changed on the way:
 
-It compiles, and seed 1 at Normal was looked at in the app under Xvfb: whole map, whole globe, and both zoomed in.
-
-| Proved | How |
-|---|---|
-| Save → load → save gives the same bytes, and the same people | test on a small world |
-| Stopping before each of the three steps | test |
-| The existing file tests still pass at schema 7 | tests |
-| Borders, seats, towns and names land in the right place on globe and map, relief included | screenshots |
-| All 53 letters and marks I looked up (ā é ê ï û ö ü ʼ …) are in egui's built-in font | read from the font file; Ê, ê, ö, ü, ï, â seen on screen |
-| People take 4.2-4.8 s in the app on the shared cloud machine | console, four runs of seed 1 (the crates alone: 3.3 s) |
-
-Still to do in this stage, all seen in the screenshots:
-
-1. **Names at the globe's edge** hang over into space. Skip a name when the angle between the point's up direction and the direction to the eye is more than 75°; fade from 65°.
-2. **The legend covers names, and latitude labels cross them.** Reserve the legend's rectangle and the label positions in `taken` before placing names.
-3. **Town names appear late.** At 2.4 km per point there is room for many more: set `name_km` of `Town` to 3, and let placement sort it out.
-4. **A border can fold back on itself** where it crosses a river (seed 1, 18° S 18° E: a flat "Z"). It comes from `rg-realms` (`borders.rs`, `smooth`), which pulls neighbouring points to the river. Fix it there: drop a point when the line turns by more than 120° at it.
-5. **F12 saves the planet without borders**, because they are drawn by egui. Let F12 take the window's picture cropped to the view, as `RG_SHOT_UI=1` already does for the whole window.
-6. Not tried: frame time on the M1, Ultra, other seeds, the web build, imported coasts.
+- **The same people at every preset.** The prototype settled each preset's own terrain, so seed 1 had other states and names at Ultra than at Normal. Now a finer world keeps Normal's land, rivers and climate (`World::normal`, `rg_pipeline::Ground`, `normal.*` in the file) and people settle on that. Afterwards `alive::move_towns` puts each town on the nearest finer spot, within 45 km, that keeps its river, lake or coast. Borders stay on Normal's rivers. Costs one more climate run (~4 s in the cloud).
+- Names fade between 65° and 75° at the globe's edge, towns too; names keep clear of the legend, the degree labels and the two buttons.
+- `borders.rs` `unfold` drops points where a border turns by more than a right angle, and short spurs out along a river and back.
+- F12 takes the window's picture cropped to the planet, without buttons and legend, whenever people are shown.
+- Saving writes `*.rgworld-unfinished`, then renames it over the old file.
+- `RG_SAVE=1` and `RG_LOAD=1` for scripted checks: an Ultra world saved and loaded gives the same picture. The file is 287 MB.
+- Drawing takes 0.5-1.4 ms a frame here (5 ms the first time). **Not measured on the M1; imported coasts not looked at.**
 
 ### 3.7 Done when
 
@@ -687,6 +675,6 @@ What I changed because of it:
 
 What I couldn't remove:
 
-- Between terrain presets half the towns change place. Matt should pick the preset **before** he starts naming things. The app should say so once, when the preset is changed in a world with edits: `Names and borders you made will look for their nearest place on the new terrain.`
+- Between terrain presets towns move by up to 45 km onto the finer ground. Names, ids and borders stay (3.6), except between Draft, which has no people, and the rest.
 - Greedy placement leaves some names out that a cartographer would fit in.
 - The prototype was seen on one seed, by me, not by Matt.
