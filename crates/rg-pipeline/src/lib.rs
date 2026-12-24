@@ -64,6 +64,15 @@ pub struct Hydrology {
     pub stats: ErosionStats,
 }
 
+/// Land, rivers and climate at one resolution: what `alive::populate` settles.
+#[derive(Clone)]
+pub struct Ground {
+    pub height_m: CubeField<f32>,
+    pub hydrology: Hydrology,
+    pub climate_heights: LatLonGrid<f32>,
+    pub climate: ClimateFields,
+}
+
 #[derive(Clone)]
 pub struct World {
     pub params: WorldParams,
@@ -75,6 +84,9 @@ pub struct World {
     /// compare fine heights with what the climate model saw.
     pub climate_heights: LatLonGrid<f32>,
     pub climate: ClimateFields,
+    /// Only on worlds finer than Normal: the same world as Normal shows it. People settle on this,
+    /// so a seed has the same towns, states and names at every preset.
+    pub normal: Option<Box<Ground>>,
     /// Towns, cultures, states and names. `generate` leaves this empty; see `alive::populate`.
     pub alive: Option<alive::Alive>,
     pub timings: Timings,
@@ -199,13 +211,14 @@ pub fn generate_with_progress(params: &WorldParams, on: &dyn Fn(Progress) -> boo
     if !stage(Stage::Climate) {
         return None;
     }
-    let (climate_heights, climate, climate_ms) = run_climate(&params.planet, &tectonics);
+    let (climate_heights, climate, climate_ms) = run_climate(&params.planet, &tectonics.height_m);
     Some(World {
         params,
         tectonics,
         hydrology,
         climate_heights,
         climate,
+        normal: None,
         alive: None,
         timings: Timings { tectonics_ms, erosion_ms, climate_ms },
     })
@@ -227,7 +240,7 @@ fn erode_canonical(params: &WorldParams, tectonics: &TectonicSnapshot, plates: &
     if !stage(Stage::ClimatePre) {
         return None;
     }
-    let (_, climate0, _) = run_climate(&params.planet, tectonics);
+    let (_, climate0, _) = run_climate(&params.planet, &tectonics.height_m);
     let wb = water_balance(&params.planet, &climate0, &tectonics.height_m);
     let mean = wb.mean_land_runoff_mm.max(1.0) as f32;
     let runoff = CubeField { res: wb.runoff_mm.res, data: wb.runoff_mm.data.iter().map(|v| v / mean).collect() };
@@ -307,15 +320,30 @@ fn generate_refined(params: WorldParams, canon: u32, on: &dyn Fn(Progress) -> bo
         uplift_mm_yr: Some(uplift),
         height_scale: r.height_scale,
         rivers: refined.rivers,
-        stats: r.stats,
+        stats: r.stats.clone(),
     });
     let erosion_ms = t1.elapsed().as_secs_f64() * 1000.0;
 
     if !stage(Stage::Climate) {
         return None;
     }
-    let (climate_heights, climate, climate_ms) = run_climate(&params.planet, &fine);
-    Some(World { params, tectonics: fine, hydrology, climate_heights, climate, alive: None, timings: Timings { tectonics_ms, erosion_ms, climate_ms } })
+    let (climate_heights, climate, climate_ms) = run_climate(&params.planet, &fine.height_m);
+    let (normal_heights, normal_climate, _) = run_climate(&params.planet, &r.height_m);
+    let normal = Ground {
+        height_m: r.height_m,
+        hydrology: Hydrology {
+            drainage_km2: r.drainage_km2,
+            flow_dir: r.flow_dir,
+            lake_depth_m: r.lake_depth_m,
+            uplift_mm_yr: None, // people don't need it
+            height_scale: None,
+            rivers: r.rivers,
+            stats: r.stats,
+        },
+        climate_heights: normal_heights,
+        climate: normal_climate,
+    };
+    Some(World { params, tectonics: fine, hydrology, climate_heights, climate, normal: Some(Box::new(normal)), alive: None, timings: Timings { tectonics_ms, erosion_ms, climate_ms } })
 }
 
 /// The displayed terrain surface of a world (the committed macro heights, smoothly
@@ -373,7 +401,7 @@ pub fn water_balance(planet: &PlanetParams, climate: &ClimateFields, height: &Cu
 /// solve's discharge proxy. Runoff (Budyko), not precipitation: deserts shed far less water
 /// than their rainfall suggests.
 fn relative_runoff(planet: &PlanetParams, t: &TectonicSnapshot) -> CubeField<f32> {
-    let (_, climate, _) = run_climate(planet, t);
+    let (_, climate, _) = run_climate(planet, &t.height_m);
     let wb = water_balance(planet, &climate, &t.height_m);
     let mean = wb.mean_land_runoff_mm.max(1.0) as f32;
     CubeField { res: wb.runoff_mm.res, data: wb.runoff_mm.data.iter().map(|v| v / mean).collect() }
@@ -389,16 +417,19 @@ pub fn rerun_climate(world: &mut World, planet: &PlanetParams) {
     let mut planet = *planet;
     planet.radius_m = world.params.tectonics.radius_m;
     world.params.planet = planet;
-    let (h, c, ms) = run_climate(&planet, &world.tectonics);
+    let (h, c, ms) = run_climate(&planet, &world.tectonics.height_m);
     world.climate_heights = h;
     world.climate = c;
     world.timings.climate_ms = ms;
+    if let Some(n) = &mut world.normal {
+        (n.climate_heights, n.climate, _) = run_climate(&planet, &n.height_m);
+    }
 }
 
-fn run_climate(planet: &PlanetParams, t: &TectonicSnapshot) -> (LatLonGrid<f32>, ClimateFields, f64) {
+fn run_climate(planet: &PlanetParams, height_m: &CubeField<f32>) -> (LatLonGrid<f32>, ClimateFields, f64) {
     let t0 = web_time::Instant::now();
     // Six samples per cell each way, as for Earth when the model was fitted.
-    let fine = LatLonGrid::from_cube_field(&t.height_m, 6 * CLIMATE_W, 6 * CLIMATE_H);
+    let fine = LatLonGrid::from_cube_field(height_m, 6 * CLIMATE_W, 6 * CLIMATE_H);
     let input = ClimateInput::from_fine(&fine, 6);
     let heights = input.height_m.clone();
     let climate = rg_climate::climate(planet, &input);

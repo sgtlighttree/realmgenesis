@@ -3,7 +3,7 @@
 //! It runs after the terrain is finished and never changes it. Everything in [`Alive`] is
 //! committed: the world file stores it, nothing is worked out again on load.
 
-use crate::{Progress, Stage, World};
+use crate::{Hydrology, Progress, Stage, World};
 use glam::DVec3;
 use rg_geo::CubeField;
 use rg_names::{Distance, Key, Kind, Name, NameBook, Preset, Request, Setting};
@@ -13,6 +13,9 @@ use rg_world::{Chunk, ChunkKind, WorldFile};
 use serde::{Deserialize, Serialize};
 
 pub use {rg_names, rg_realms, rg_settle};
+
+/// How far a town may move onto finer ground: about one of Normal's cells (radians, 45 km on Earth).
+const REACH_RAD: f64 = 0.007;
 
 /// Settings. The `seed` fields inside are ignored: [`populate`] puts the world's seed there.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -79,24 +82,28 @@ pub fn populate(w: &World, on: &dyn Fn(Progress) -> bool) -> Option<Alive> {
     let begin = |stage| on(Progress { stage, step: 0, steps: 0 });
     let seed = w.params.tectonics.seed;
     let radius_m = w.params.tectonics.radius_m;
-    let hy = w.hydrology.as_ref();
+    // Always on Normal's ground: at every preset the same people.
+    let (height_m, hy, climate_heights, climate) = match &w.normal {
+        Some(n) => (&n.height_m, Some(&n.hydrology), &n.climate_heights, &n.climate),
+        None => (&w.tectonics.height_m, w.hydrology.as_ref(), &w.climate_heights, &w.climate),
+    };
 
     if !begin(Stage::Towns) {
         return None;
     }
-    let mean_runoff_mm = crate::water_balance(&w.params.planet, &w.climate, &w.tectonics.height_m).mean_land_runoff_mm;
+    let mean_runoff_mm = crate::water_balance(&w.params.planet, climate, height_m).mean_land_runoff_mm;
     let input = SettleInput {
         radius_m,
-        height_m: &w.tectonics.height_m,
+        height_m,
         lake_depth_m: hy.map(|h| &h.lake_depth_m),
         drainage_km2: hy.map(|h| &h.drainage_km2),
         flow_dir: hy.map(|h| &h.flow_dir),
         mean_runoff_mm,
-        climate: &w.climate,
-        climate_heights: Some(&w.climate_heights),
+        climate,
+        climate_heights: Some(climate_heights),
         axial_tilt_deg: w.params.planet.axial_tilt_deg,
     };
-    let society = rg_settle::settle(&input, &SettleParams { seed, ..w.params.alive.settle });
+    let mut society = rg_settle::settle(&input, &SettleParams { seed, ..w.params.alive.settle });
 
     if !begin(Stage::Realms) {
         return None;
@@ -112,22 +119,83 @@ pub fn populate(w: &World, on: &dyn Fn(Progress) -> bool) -> Option<Alive> {
         .collect();
     let input = RealmsInput {
         radius_m,
-        height_m: &w.tectonics.height_m,
+        height_m,
         lake_depth_m: hy.map(|h| &h.lake_depth_m),
         rivers: &rivers,
-        koppen: &w.climate.koppen,
+        koppen: &climate.koppen,
         people: &society.people_per_cell(),
         habitability: &society.habitability,
         towns: &towns,
     };
-    let realms = rg_realms::realms(&input, &RealmParams { seed, ..w.params.alive.realms }, &Edits::default());
+    let mut realms = rg_realms::realms(&input, &RealmParams { seed, ..w.params.alive.realms }, &Edits::default());
 
     if !begin(Stage::Names) {
         return None;
     }
     let (mut book, tongues) = languages(seed, &realms.cultures);
     let names = name_everything(&mut book, &society, &realms);
+    if let (Some(_), Some(fine)) = (&w.normal, &w.hydrology) {
+        move_towns(&mut society, &w.tectonics.height_m, fine, to_m3s);
+        for s in &mut realms.states {
+            if let Some(t) = society.settlements.iter().find(|t| t.id.0 == s.id.0) {
+                s.seat = t.dir;
+            }
+        }
+    }
     Some(Alive { society, realms, tongues, names })
+}
+
+/// Normal's towns onto the coasts, lakes and rivers of a finer world: each to the nearest spot
+/// that offers what the town had, within about one of Normal's cells.
+fn move_towns(society: &mut Society, height_m: &CubeField<f32>, hy: &Hydrology, to_m3s: f64) {
+    let (lake, flow) = (&hy.lake_depth_m, &hy.drainage_km2);
+    let step = flow.spacing_rad();
+    let rings = (REACH_RAD / step).ceil() as usize;
+    let is_sea = |d: DVec3| height_m.sample(d) <= 0.0;
+    let is_lake = |d: DVec3| !is_sea(d) && lake.nearest(d) > 0.0;
+    // `n` directions on a circle around `d`.
+    let ring = |d: DVec3, radius: f64, n: usize| {
+        let (x, y) = d.any_orthonormal_pair();
+        (0..n).map(move |i| {
+            let (s, c) = (i as f64 / n as f64 * std::f64::consts::TAU).sin_cos();
+            (d + (x * c + y * s) * radius).normalize()
+        })
+    };
+    let mut taken: Vec<DVec3> = Vec::new();
+    for t in &mut society.settlements {
+        let beside = |d: DVec3, water: &dyn Fn(DVec3) -> bool| ring(d, 1.2 * step, 8).find(|&p| water(p));
+        let shore = |d: DVec3| match t.port.map(|p| p.kind) {
+            Some(PortKind::Sea) => beside(d, &is_sea),
+            Some(PortKind::Lake) => beside(d, &is_lake),
+            _ => None,
+        };
+        let wants_shore = t.port.is_some_and(|p| p.kind != PortKind::River);
+        // How many of its reasons to be here the town would keep; `None` where it can't stand.
+        let keeps = |d: DVec3| {
+            if is_sea(d) || is_lake(d) || taken.iter().any(|&o| o.dot(d) > (0.5 * step).cos()) {
+                return None;
+            }
+            let river = t.discharge_m3s > 0.0 && flow.nearest(d) as f64 * to_m3s >= 0.5 * t.discharge_m3s as f64;
+            Some(u8::from(river) + u8::from(wants_shore && shore(d).is_some()))
+        };
+        // The nearest of the best.
+        let mut best: Option<(u8, DVec3)> = None;
+        for d in std::iter::once(t.dir).chain((1..=rings).flat_map(|r| ring(t.dir, r as f64 * step, 6 * r))) {
+            let d = flow.nearest_dir(d); // rivers run through the samples
+            if let Some(k) = keeps(d).filter(|&k| best.is_none_or(|b| k > b.0)) {
+                best = Some((k, d));
+            }
+        }
+        // No dry spot at all: an island that the finer coast has drowned. It stays where it was.
+        let Some((_, d)) = best else { continue };
+        let water = shore(d).unwrap_or(d);
+        if let Some(p) = &mut t.port {
+            p.water = water;
+        }
+        t.dir = d;
+        t.elevation_m = height_m.sample(d);
+        taken.push(d);
+    }
 }
 
 /// A language per culture: each family starts from a sound of its own, every other culture
@@ -372,6 +440,39 @@ mod tests {
         for (b, a) in before.iter().zip(&after) {
             assert!(b.name == a.name && b.bytes == a.bytes, "{} changed", b.name);
         }
+    }
+
+    #[test]
+    fn a_finer_world_has_the_same_people() {
+        let coarse = small_world();
+        let mut p = coarse.params.clone();
+        let runoff = crate::water_balance(&p.planet, &coarse.climate, &coarse.tectonics.height_m).mean_land_runoff_mm;
+        p.tectonics.res = 96;
+        let mut fine = crate::generate(&p);
+        let a = populate(&coarse, &|_| true).unwrap();
+        fine.alive = populate(&fine, &|_| true);
+        let b = fine.alive.as_ref().unwrap();
+        assert!(a.names == b.names && a.tongues == b.tongues);
+        assert!(a.realms.state == b.realms.state && a.realms.state_borders == b.realms.state_borders);
+        // Towns may move, but only onto dry land close by.
+        let (mut dry, mut river, mut on_river) = (0, 0, 0);
+        let hy = fine.hydrology.as_ref().unwrap();
+        for (s, t) in a.society.settlements.iter().zip(&b.society.settlements) {
+            assert!(s.id == t.id && s.population == t.population);
+            assert!(s.dir.angle_between(t.dir) < 2.0 * REACH_RAD.max(hy.drainage_km2.spacing_rad()));
+            dry += usize::from(fine.tectonics.height_m.sample(t.dir) > 0.0 && hy.lake_depth_m.nearest(t.dir) == 0.0);
+            if t.discharge_m3s > 0.0 {
+                river += 1;
+                on_river += usize::from(hy.drainage_km2.nearest(t.dir) as f64 * runoff * 1e3 / 3.156e7 >= 0.5 * t.discharge_m3s as f64);
+            }
+        }
+        let n = a.society.settlements.len();
+        assert!(dry * 100 >= n * 95, "{dry} of {n} towns dry");
+        assert!(river > 0 && on_river * 100 >= river * 60, "{on_river} of {river} river towns on a river");
+        // And the ground they stand on is in the file.
+        let file = crate::file::to_file(&fine);
+        let back = crate::file::from_file(&file).unwrap();
+        assert!(populate(&back, &|_| true).unwrap().names == a.names);
     }
 
     #[test]

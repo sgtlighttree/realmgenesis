@@ -205,6 +205,9 @@ pub struct RealmApp {
     /// A screenshot of the window to request this frame (the part to keep: all or just the
     /// planet view), and the flag its callback sets.
     ui_shot_due: Option<(std::path::PathBuf, ShotPart)>,
+    /// F12 is taking the planet view: no buttons and legend until the picture is in (egui takes
+    /// it a frame or two after the request).
+    pub bare_view: bool,
     /// The planet view on screen, points.
     pub view_rect: egui::Rect,
     ui_shot_done: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -259,6 +262,7 @@ impl RealmApp {
             close_requested: false,
             shot_ui: false,
             ui_shot_due: None,
+            bare_view: false,
             view_rect: egui::Rect::ZERO,
             ui_shot_done: Default::default(),
             gen_job: None,
@@ -296,11 +300,15 @@ impl RealmApp {
     /// `RG_MAP_WIDTH=<degrees of longitude>` (2D map zoom, centred on `RG_LAT`/`RG_LON`);
     /// `RG_RIVER_LINES=0` (rivers from the distance field at every zoom, for comparisons);
     /// `RG_EXAG=<×>` and `RG_KEEP_RELIEF=1` (relief); `RG_CONV_SMOOTH=<km>` (uplift blend); `RG_SHOT=<png>` saves the planet view once the
-    /// world, normals and tiles have settled (`RG_SHOT_UI=1`: the whole window), and `RG_SHOT_EXIT=1` then quits.
+    /// world, normals and tiles have settled (`RG_SHOT_UI=1`: the whole window), and `RG_SHOT_EXIT=1` then quits;
+    /// `RG_SAVE=1` saves the first world, `RG_LOAD=1` starts from the latest saved one.
     fn apply_env_overrides(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let var = |k: &str| std::env::var(k).ok();
+            if var("RG_LOAD").is_some() {
+                self.pending = vec![Command::LoadWorld];
+            }
             if let Some(s) = var("RG_SEED").and_then(|v| v.parse().ok()) {
                 self.params.tectonics.seed = s;
             }
@@ -587,6 +595,10 @@ impl RealmApp {
             Poll::Working => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
             Poll::Done(world) => {
                 self.gen_job = None;
+                #[cfg(not(target_arch = "wasm32"))]
+                if std::env::var_os("RG_SAVE").is_some() {
+                    self.push(Command::SaveWorld);
+                }
                 let t = world.timings.clone();
                 self.world = Some(*world);
                 self.after_world_changed(rs, true);
@@ -637,11 +649,6 @@ impl RealmApp {
             }
             _ => {}
         }
-    }
-
-    /// This frame is being saved as a picture of the planet view.
-    pub fn taking_view_shot(&self) -> bool {
-        self.ui_shot_due.as_ref().is_some_and(|s| s.1 == ShotPart::View)
     }
 
     fn regenerate(&mut self, rs: &egui_wgpu::RenderState) {
@@ -895,6 +902,7 @@ impl RealmApp {
             let people = self.people.shown && self.world.as_ref().is_some_and(|w| w.alive.is_some());
             if (!wait || settled) && (self.shot_ui || people) {
                 self.pending_shot = None;
+                self.bare_view = !self.shot_ui;
                 self.ui_shot_due = Some((path, if self.shot_ui { ShotPart::Window } else { ShotPart::View }));
             } else if !wait || settled {
                 self.pending_shot = None;
@@ -1014,6 +1022,8 @@ impl eframe::App for RealmApp {
             ui.ctx().request_repaint();
         }
         if self.ui_shot_done.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            self.bare_view = false;
+            ui.ctx().request_repaint();
             self.close_requested = self.exit_after_shot;
         }
         if self.close_requested {

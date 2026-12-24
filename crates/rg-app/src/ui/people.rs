@@ -176,7 +176,7 @@ impl Screen<'_> {
         Some(self.rect.min + Vec2::new(fx as f32 * self.rect.width(), fy as f32 * self.rect.height()))
     }
 
-    /// How strongly to draw a name there: names fade out where the ground turns away from us,
+    /// How strongly to draw a town or a name there: they fade out where the ground turns away from us,
     /// or they would hang over the globe's edge into space.
     fn strength(&self, s: Spot) -> f32 {
         if self.app.view == ViewMode::Map {
@@ -217,7 +217,11 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     if v.towns {
         for t in v.marks.towns.iter().filter(|t| v.km_per_pt <= t.look.symbol_km) {
             let Some(p) = screen.at(t.at).filter(|p| rect.contains(*p)) else { continue };
-            draw_town(&painter, t.look, p);
+            let strength = screen.strength(t.at);
+            if strength <= 0.0 {
+                continue;
+            }
+            draw_town(&painter, t.look, strength, p);
             taken.push(Rect::from_center_size(p, Vec2::splat(t.look.size + 3.0)));
             towns.push((t, p));
         }
@@ -275,14 +279,15 @@ fn draw_border(painter: &Painter, screen: &Screen, b: &BorderMark, half_world: f
     flush(&mut run);
 }
 
-fn draw_town(painter: &Painter, look: Look, p: Pos2) {
+fn draw_town(painter: &Painter, look: Look, strength: f32, p: Pos2) {
+    let (ink, halo) = (INK.gamma_multiply(strength), HALO.gamma_multiply(strength));
     if look.square {
         let r = Rect::from_center_size(p, Vec2::splat(look.size));
-        painter.rect_filled(r.expand(1.5), 0.0, HALO);
-        painter.rect_filled(r, 0.0, INK);
+        painter.rect_filled(r.expand(1.5), 0.0, halo);
+        painter.rect_filled(r, 0.0, ink);
     } else {
-        painter.circle_filled(p, look.size * 0.5 + 1.2, HALO);
-        painter.circle_filled(p, look.size * 0.5, INK);
+        painter.circle_filled(p, look.size * 0.5 + 1.2, halo);
+        painter.circle_filled(p, look.size * 0.5, ink);
     }
 }
 

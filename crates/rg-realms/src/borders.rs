@@ -162,14 +162,21 @@ pub fn trace(grid: &Grid, land: &[bool], owner: &[u16], ground: &Ground) -> Bord
     Borders { lines }
 }
 
-/// Drop points where the line turns back on itself. Two neighbours pulled to the same river from
-/// either side can end up in the wrong order. The ends stay: other lines begin there.
+/// Drop points where the line turns back on itself (by more than a right angle), and short spurs:
+/// out along a river and back. Two neighbours pulled to the same river from either side can end
+/// up in the wrong order. The ends stay: other lines begin there.
 fn unfold(line: &mut Vec<DVec3>) {
     let mut i = 1;
     while line.len() > 4 && i + 1 < line.len() {
         let (before, after) = (line[i] - line[i - 1], line[i + 1] - line[i]);
-        if before.dot(after) < -0.5 * before.length() * after.length() {
-            line.remove(i);
+        // Points i.. to skip over, when what follows is much closer than the way along the line.
+        let spur = (2..=4).find(|&n| {
+            let way = line.get(i - 1..=i + n).map(|w| w.windows(2).map(|s| s[0].distance(s[1])).sum::<f64>());
+            way.is_some_and(|way| line[i - 1].distance(line[i + n]) < 0.4 * way)
+        });
+        let drop = if before.dot(after) < 0.0 { 1 } else { spur.unwrap_or(0) };
+        if drop > 0 && line.len() - drop >= 4 {
+            line.drain(i..i + drop);
             i = i.saturating_sub(1).max(1); // the turn before it may be sharp now
         } else {
             i += 1;
@@ -247,6 +254,10 @@ mod tests {
         unfold(&mut line);
         assert!(line.windows(3).all(|w| (w[1] - w[0]).dot(w[2] - w[1]) > 0.0), "{line:?}");
         assert_eq!((line[0], line[line.len() - 1]), (p(0.0, 0.0), p(5.0, 0.0)));
+        // Out and back in small turns.
+        let mut spur = vec![p(0.0, 0.0), p(1.0, 0.0), p(1.2, 1.0), p(1.6, 1.0), p(1.8, 0.0), p(3.0, 0.0)];
+        unfold(&mut spur);
+        assert_eq!(spur, [p(0.0, 0.0), p(1.0, 0.0), p(1.8, 0.0), p(3.0, 0.0)]);
         // A right angle is a real corner.
         let mut corner = vec![p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0), p(1.0, 2.0), p(2.0, 2.0)];
         unfold(&mut corner);

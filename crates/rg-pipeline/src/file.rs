@@ -21,7 +21,8 @@ use serde_json::json;
 /// erosion's uplift). Older files load without them (no Margins layer; uplift falls back to
 /// the plates' rotations).
 /// 6 (s10): `erosion.params` holds every erosion setting, `land` and `ages` included.
-/// 7: `alive.*` chunks (towns, cultures, states, names; alive-world.md §2.5). Optional.
+/// 7: `alive.*` chunks (towns, cultures, states, names; alive-world.md §2.5), and `normal.*`
+/// (`World::normal`). Both optional.
 pub const WORLD_SCHEMA: u32 = 7;
 
 pub fn to_file(w: &World) -> WorldFile {
@@ -67,24 +68,9 @@ pub fn to_file(w: &World) -> WorldFile {
     // R3: how the coasts were made (R3.2 adds imports; absent in older files = procedural).
     header["conditioning"] = crate::import::conditioning_header(&t.conditioning);
     header["alive"] = serde_json::to_value(&w.params.alive).expect("plain numbers");
-    let c = &w.climate;
-    let mut hydro_chunks = Vec::new();
-    if let Some(h) = &w.hydrology {
-        hydro_chunks.push(Chunk::f32s("hydrology.drainage_km2", &h.drainage_km2.data));
-        let fd: Vec<f32> = h.flow_dir.data.iter().flat_map(|v| v.iter().copied()).collect();
-        hydro_chunks.push(Chunk::f32s("hydrology.flow_dir", &fd));
-        hydro_chunks.push(Chunk::f32s("hydrology.lake_depth_m", &h.lake_depth_m.data));
-        if let Some(u) = &h.uplift_mm_yr {
-            hydro_chunks.push(Chunk::f32s("hydrology.uplift_mm_yr", &u.data));
-        }
-        let rv: Vec<f32> = h
-            .rivers
-            .iter()
-            .flat_map(|r| [r.from.x as f32, r.from.y as f32, r.from.z as f32, r.to.x as f32, r.to.y as f32, r.to.z as f32, r.area_km2])
-            .collect();
-        hydro_chunks.push(Chunk::f32s("hydrology.rivers", &rv));
+    if let Some(n) = &w.normal {
+        header["normal"] = json!({"height_res": n.height_m.res, "hydrology_res": n.hydrology.drainage_km2.res});
     }
-    let flat = |v: &Vec<[f32; 12]>| v.iter().flat_map(|m| m.iter().copied()).collect::<Vec<f32>>();
     WorldFile {
         header,
         chunks: vec![
@@ -97,18 +83,44 @@ pub fn to_file(w: &World) -> WorldFile {
         .chain(w.tectonics.margin.as_ref().map(|m| Chunk::u8s("tectonics.margin", &m.data)))
         .chain(crate::import::source_chunks(&t.conditioning))
         .chain(w.tectonics.convergence_mm_yr.as_ref().map(|c| Chunk::f32s("tectonics.convergence_mm_yr", &c.data)))
-        .chain([
-            Chunk::f32s("climate.heights", &w.climate_heights.data),
-            Chunk::f32s("climate.temp_c", &flat(&c.temp_c)),
-            Chunk::f32s("climate.precip_mm", &flat(&c.precip_mm)),
-            Chunk::f32s("climate.wind_u", &flat(&c.wind_u)),
-            Chunk::f32s("climate.wind_v", &flat(&c.wind_v)),
-            Chunk::u8s("climate.koppen", &c.koppen.data),
-        ])
-        .chain(hydro_chunks)
+        .chain(climate_chunks("", &w.climate_heights, &w.climate))
+        .chain(w.hydrology.iter().flat_map(|h| hydrology_chunks("", h)))
+        .chain(w.normal.iter().flat_map(|n| {
+            let mut chunks = vec![Chunk::f32s("normal.height_m", &n.height_m.data)];
+            chunks.extend(climate_chunks("normal.", &n.climate_heights, &n.climate));
+            chunks.extend(hydrology_chunks("normal.", &n.hydrology));
+            chunks
+        }))
         .chain(crate::alive::to_chunks(w))
         .collect(),
     }
+}
+
+/// `prefix` tells the climate and rivers of `World::normal` from the world's own.
+fn climate_chunks(prefix: &str, heights: &LatLonGrid<f32>, c: &ClimateFields) -> Vec<Chunk> {
+    let months = |name: &str, v: &[[f32; 12]]| Chunk::f32s(&format!("{prefix}climate.{name}"), v.as_flattened());
+    vec![
+        Chunk::f32s(&format!("{prefix}climate.heights"), &heights.data),
+        months("temp_c", &c.temp_c),
+        months("precip_mm", &c.precip_mm),
+        months("wind_u", &c.wind_u),
+        months("wind_v", &c.wind_v),
+        Chunk::u8s(&format!("{prefix}climate.koppen"), &c.koppen.data),
+    ]
+}
+
+fn hydrology_chunks(prefix: &str, h: &crate::Hydrology) -> Vec<Chunk> {
+    let floats = |name: &str, v: &[f32]| Chunk::f32s(&format!("{prefix}hydrology.{name}"), v);
+    let mut out = vec![
+        floats("drainage_km2", &h.drainage_km2.data),
+        floats("flow_dir", h.flow_dir.data.as_flattened()),
+        floats("lake_depth_m", &h.lake_depth_m.data),
+    ];
+    out.extend(h.uplift_mm_yr.as_ref().map(|u| floats("uplift_mm_yr", &u.data)));
+    let rivers = h.rivers.iter();
+    let rivers = rivers.flat_map(|r| [r.from.x as f32, r.from.y as f32, r.from.z as f32, r.to.x as f32, r.to.y as f32, r.to.z as f32, r.area_km2]);
+    out.push(floats("rivers", &rivers.collect::<Vec<f32>>()));
+    out
 }
 
 pub fn from_file(f: &WorldFile) -> Result<World, String> {
@@ -197,71 +209,82 @@ pub fn from_file(f: &WorldFile) -> Result<World, String> {
     };
     let ch = &h["climate"];
     let (cw, chh) = (num(ch, "width")? as u32, num(ch, "height")? as u32);
-    let n = (cw * chh) as usize;
-    let monthly = |name: &str| -> Result<Vec<[f32; 12]>, String> {
-        let flat = get(name)?.as_f32s().ok_or(format!("{name}: wrong type"))?;
-        check_len(name, flat.len(), n * 12)?;
-        Ok(flat.as_chunks::<12>().0.to_vec())
-    };
-    let heights = get("climate.heights")?.as_f32s().ok_or("climate.heights: wrong type")?;
-    check_len("climate.heights", heights.len(), n)?;
-    let koppen = get("climate.koppen")?.bytes.clone();
-    check_len("climate.koppen", koppen.len(), n)?;
-    let climate = ClimateFields {
-        width: cw,
-        height: chh,
-        temp_c: monthly("climate.temp_c")?,
-        precip_mm: monthly("climate.precip_mm")?,
-        koppen: LatLonGrid::from_vec(cw, chh, koppen),
-        wind_u: monthly("climate.wind_u")?,
-        wind_v: monthly("climate.wind_v")?,
-    };
+    let (climate_heights, climate) = read_climate(f, "", cw, chh)?;
     let eh = &h["erosion"];
     // Files before schema 6 listed these settings one by one; they load with today's defaults
     // (their heights are stored, so only generating them again differs).
     let erosion = if schema >= 6 { serde_json::from_value(eh["params"].clone()).map_err(|e| format!("erosion settings: {e}"))? } else { rg_erosion::ErosionParams::default() };
     let hydrology = match eh["hydrology_res"].as_u64() {
-        Some(hres) if schema >= 2 => {
-            let hres = hres as u32;
-            let samples = 6 * (hres as usize + 1).pow(2);
-            let f32_field = |name: &str| -> Result<CubeField<f32>, String> {
-                let data = get(name)?.as_f32s().ok_or(format!("{name}: wrong type"))?;
-                check_len(name, data.len(), samples)?;
-                Ok(CubeField { res: hres, data })
-            };
-            let fd = get("hydrology.flow_dir")?.as_f32s().ok_or("flow_dir: wrong type")?;
-            check_len("hydrology.flow_dir", fd.len(), samples * 3)?;
-            let rv = get("hydrology.rivers")?.as_f32s().ok_or("rivers: wrong type")?;
-            let v3 = |a: &[f32]| glam::DVec3::new(a[0] as f64, a[1] as f64, a[2] as f64);
-            Some(crate::Hydrology {
-                drainage_km2: f32_field("hydrology.drainage_km2")?,
-                flow_dir: CubeField { res: hres, data: fd.as_chunks::<3>().0.to_vec() },
-                lake_depth_m: f32_field("hydrology.lake_depth_m")?,
-                uplift_mm_yr: if f.chunk("hydrology.uplift_mm_yr").is_some() { Some(f32_field("hydrology.uplift_mm_yr")?) } else { None },
-                height_scale: eh["height_scale"].as_f64(),
-                rivers: rv
-                    .as_chunks::<7>()
-                    .0
-                    .iter()
-                    .map(|r| rg_erosion::RiverSegment { from: v3(&r[0..3]), to: v3(&r[3..6]), area_km2: r[6] })
-                    .collect(),
-                stats: Default::default(),
-            })
-        }
+        Some(res) if schema >= 2 => Some(crate::Hydrology { height_scale: eh["height_scale"].as_f64(), ..read_hydrology(f, "", res as u32)? }),
         _ => None,
     };
     let alive_params = match h.get("alive") {
         Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("people settings: {e}"))?,
         None => Default::default(), // schema < 7
     };
+    let normal = match h.get("normal") {
+        Some(n) => {
+            let res = num(n, "height_res")? as u32;
+            let height = floats(f, "normal.height_m", 6 * (res as usize + 1).pow(2))?;
+            let (climate_heights, climate) = read_climate(f, "normal.", cw, chh)?;
+            let hydrology = read_hydrology(f, "normal.", num(n, "hydrology_res")? as u32)?;
+            Some(Box::new(crate::Ground { height_m: CubeField { res, data: height }, hydrology, climate_heights, climate }))
+        }
+        None => None,
+    };
     Ok(World {
         hydrology,
+        normal,
         alive: crate::alive::from_chunks(f)?,
         params: WorldParams { tectonics, erosion, planet, alive: alive_params },
         tectonics: snapshot,
-        climate_heights: LatLonGrid::from_vec(cw, chh, heights),
+        climate_heights,
         climate,
         timings: Timings::default(),
+    })
+}
+
+/// `n` floats from the chunk `name`.
+fn floats(f: &WorldFile, name: &str, n: usize) -> Result<Vec<f32>, String> {
+    let c = f.chunk(name).ok_or(format!("missing chunk {name}"))?;
+    let v = c.as_f32s().ok_or(format!("{name}: wrong type"))?;
+    check_len(name, v.len(), n)?;
+    Ok(v)
+}
+
+fn read_climate(f: &WorldFile, prefix: &str, width: u32, height: u32) -> Result<(LatLonGrid<f32>, ClimateFields), String> {
+    let n = (width * height) as usize;
+    let months = |name: &str| -> Result<Vec<[f32; 12]>, String> { Ok(floats(f, &format!("{prefix}climate.{name}"), n * 12)?.as_chunks::<12>().0.to_vec()) };
+    let koppen = f.chunk(&format!("{prefix}climate.koppen")).ok_or(format!("missing chunk {prefix}climate.koppen"))?.bytes.clone();
+    check_len("climate.koppen", koppen.len(), n)?;
+    let climate = ClimateFields {
+        width,
+        height,
+        temp_c: months("temp_c")?,
+        precip_mm: months("precip_mm")?,
+        koppen: LatLonGrid::from_vec(width, height, koppen),
+        wind_u: months("wind_u")?,
+        wind_v: months("wind_v")?,
+    };
+    Ok((LatLonGrid::from_vec(width, height, floats(f, &format!("{prefix}climate.heights"), n)?), climate))
+}
+
+/// Without `height_scale`, which is in the header.
+fn read_hydrology(f: &WorldFile, prefix: &str, res: u32) -> Result<crate::Hydrology, String> {
+    let samples = 6 * (res as usize + 1).pow(2);
+    let name = |n: &str| format!("{prefix}hydrology.{n}");
+    let field = |n: &str| -> Result<CubeField<f32>, String> { Ok(CubeField { res, data: floats(f, &name(n), samples)? }) };
+    let rivers = f.chunk(&name("rivers")).ok_or(format!("missing chunk {prefix}hydrology.rivers"))?.as_f32s().ok_or("rivers: wrong type")?;
+    let v3 = |a: &[f32]| glam::DVec3::new(a[0] as f64, a[1] as f64, a[2] as f64);
+    let river = |r: &[f32; 7]| rg_erosion::RiverSegment { from: v3(&r[0..3]), to: v3(&r[3..6]), area_km2: r[6] };
+    Ok(crate::Hydrology {
+        drainage_km2: field("drainage_km2")?,
+        flow_dir: CubeField { res, data: floats(f, &name("flow_dir"), samples * 3)?.as_chunks::<3>().0.to_vec() },
+        lake_depth_m: field("lake_depth_m")?,
+        uplift_mm_yr: if f.chunk(&name("uplift_mm_yr")).is_some() { Some(field("uplift_mm_yr")?) } else { None },
+        height_scale: None,
+        rivers: rivers.as_chunks::<7>().0.iter().map(river).collect(),
+        stats: Default::default(),
     })
 }
 
