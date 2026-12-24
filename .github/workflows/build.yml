@@ -64,18 +64,20 @@ jobs:
 
   same-worlds:
     needs: native
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           pattern: same-*
           merge-multiple: true
-      - name: Compare macOS and Windows with Linux
+      - name: Compare the systems
+        # GitHub sometimes has no Mac free. Then that job is red, and the others are still compared.
         run: |
           wc -l *.txt
-          diff --strip-trailing-cr realmgenesis-linux-x64.txt realmgenesis-macos-arm64.txt && mac=same
-          diff --strip-trailing-cr realmgenesis-linux-x64.txt realmgenesis-windows-x64.txt && win=same
-          test "$mac$win" = samesame
+          test "$(ls *.txt | wc -l)" -ge 2
+          for f in *.txt; do diff --strip-trailing-cr realmgenesis-linux-x64.txt "$f" && echo "$f: the same worlds" || bad=1; done
+          test -z "$bad"
 
   web:
     runs-on: ubuntu-latest
