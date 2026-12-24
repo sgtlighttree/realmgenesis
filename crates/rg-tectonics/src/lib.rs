@@ -58,7 +58,7 @@ pub struct TectonicsParams {
     /// Earth: ~0.23 (Bradley 2008; design doc). 0 = every seaway opening ("all passive").
     pub active_share: f32,
     /// Share of the seas cut off from the ocean that stay, 0..1. The rest fill with sediment and
-    /// become low plains (see `relief::fill_inland_seas`). Drawn coasts ignore it.
+    /// become low plains (see `relief::InlandSeas`). Drawn coasts ignore it.
     pub inland_seas: f32,
     /// Where the coasts come from (R3): procedural and emergent (default), procedural strict,
     /// or an imported mask; plus brush strokes.
@@ -224,9 +224,9 @@ fn build(p: &TectonicsParams, normal: Option<Normal>) -> (TectonicSnapshot, plat
         let target = p.land_fraction.clamp(0.0, 1.0) as f64;
         let mut offset = util::solve_threshold(&composed.raw(), &grid.weight, target);
         // More land raises the sea a little, which can cut off new bays.
-        let mut stays = vec![false; grid.n];
+        let mut seas = relief::InlandSeas::new(&composed);
         for _ in 0..12 {
-            if !relief::fill_inland_seas(&grid, p, &mut composed, offset, &mut stays, normal.map(|n| n.height_m)) {
+            if !seas.fill(&grid, p, &mut composed, offset, normal.map(|n| n.height_m)) {
                 break;
             }
             offset = util::solve_threshold(&composed.raw(), &grid.weight, target);

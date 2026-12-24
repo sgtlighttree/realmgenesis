@@ -214,7 +214,21 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         let (at, w) = around(i);
         (0..4).filter(|&k| w[k] > 0.0).map(|k| c.inland_sea_m[at[k]]).fold(f32::NAN, f32::max)
     });
-    let depth: Vec<f32> = par_map(n, |i| if sea_m[i].is_finite() { (sea_m[i] as f64 - read(i, &|a| c.bare_m[a] as f64) - uneven[i] as f64).max(1.0) as f32 } else { 0.0 });
+    // Depths from Normal's sea nodes only: outside, `bare_m` is the rock under the sediment, and a
+    // rim read from it was dug deep around a dry middle. The roughness is a share of the depth in
+    // shallow lakes (in full it dried them out).
+    let depth: Vec<f32> = par_map(n, |i| {
+        if sea_m[i].is_nan() {
+            return 0.0;
+        }
+        let (at, w) = around(i);
+        let in_sea = |k: &usize| c.inland_sea_m[at[*k]].is_finite();
+        let share: f64 = (0..4).filter(in_sea).map(|k| w[k]).sum();
+        let bed: f64 = (0..4).filter(in_sea).map(|k| w[k] * c.bare_m[at[k]] as f64).sum();
+        let at_normal = sea_m[i] as f64 - bed / share;
+        let at_normal = at_normal.max(1.0);
+        (at_normal * (1.0 - (uneven[i] as f64 / (at_normal + 40.0)).min(0.8))) as f32
+    });
     // Ground in a province: Normal's, plus the ranges its cells are too coarse for.
     // Sediment lies level between them, so they rise out of flats.
     let octaves = (RANGES_APART_M / (2.0 * cell_m)).log2().floor().clamp(1.0, 6.0) as u32 + 1;

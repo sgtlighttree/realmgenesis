@@ -394,75 +394,98 @@ fn raise_sea_floor(depth: f64, rise: f64) -> f64 {
     rise - depth
 }
 
-/// Lift most seas that are cut off from the ocean above the sea `level`; true if any were. Rivers
-/// fill such basins (the Tarim, Kazakhstan's lowlands). Left alone, our worlds had 9-26 cut-off
-/// seas of over 50,000 km² each, 2-7% of the land's area (Earth: 2 and 1%). `stays` marks the seas
-/// that an earlier call left in place. `normal` holds this world's finished heights on a coarser grid:
-/// then the seas that are there stay, whatever the noise says.
-pub fn fill_inland_seas(grid: &Grid, p: &Params, c: &mut Composed, level: f32, stays: &mut [bool], normal: Option<&rg_geo::CubeField<f32>>) -> bool {
-    // Connected parts of the sea, largest first: the first is the world ocean.
-    let mut seen: Vec<bool> = c.parts.iter().map(|h| h[3] > level).collect();
-    let mut seas: Vec<Vec<u32>> = Vec::new();
-    for s in 0..grid.n {
-        if std::mem::replace(&mut seen[s], true) {
-            continue;
-        }
-        let mut found = vec![s as u32];
-        let mut at = 0;
-        while at < found.len() {
-            for &b in grid.neighbors(found[at] as usize) {
-                if !std::mem::replace(&mut seen[b as usize], true) {
-                    found.push(b);
+/// The seas that are cut off from the ocean. Rivers fill such basins (the Tarim, Kazakhstan's
+/// lowlands). Left alone, our worlds had 9-26 of them over 50,000 km² each, 2-7% of the land's
+/// area (Earth: 2 and 1%).
+pub struct InlandSeas {
+    /// Seas left in place.
+    stays: Vec<bool>,
+    /// Seas turned into land.
+    filled: Vec<bool>,
+    /// The heights before any filling.
+    before: Vec<f32>,
+}
+
+impl InlandSeas {
+    pub fn new(c: &Composed) -> Self {
+        Self { stays: vec![false; c.parts.len()], filled: vec![false; c.parts.len()], before: c.raw() }
+    }
+
+    /// Lift most cut-off seas above the sea `level`; true if there were any. `normal` holds this
+    /// world's finished heights on a coarser grid: then the seas that are there stay, whatever
+    /// the noise says.
+    pub fn fill(&mut self, grid: &Grid, p: &Params, c: &mut Composed, level: f32, normal: Option<&rg_geo::CubeField<f32>>) -> bool {
+        // Connected parts of the sea, largest first: the first is the world ocean.
+        let mut seen: Vec<bool> = c.parts.iter().map(|h| h[3] > level).collect();
+        let mut seas: Vec<Vec<u32>> = Vec::new();
+        for s in 0..grid.n {
+            if std::mem::replace(&mut seen[s], true) {
+                continue;
+            }
+            let mut found = vec![s as u32];
+            let mut at = 0;
+            while at < found.len() {
+                for &b in grid.neighbors(found[at] as usize) {
+                    if !std::mem::replace(&mut seen[b as usize], true) {
+                        found.push(b);
+                    }
                 }
+                at += 1;
             }
-            at += 1;
+            seas.push(found);
         }
-        seas.push(found);
-    }
-    seas.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    // Which seas stay comes from a smooth noise, so a sea whose middle lies a little elsewhere on
-    // another grid mostly draws the same. The share asked for is the
-    // share of the globe where the noise is below `keep`.
-    let draw = |d: DVec3| fbm(d, salt(p.seed, STREAM_RELIEF + 5), 10.0, 1, 0.5);
-    let keep = match p.inland_seas as f64 {
-        share if share <= 0.0 => f64::NEG_INFINITY,
-        share if share >= 1.0 => f64::INFINITY,
-        share => {
-            const POINTS: usize = 4000;
-            let mut all: Vec<f64> = (0..POINTS).map(|k| draw(spiral_point(k, POINTS))).collect();
-            all.sort_unstable_by(f64::total_cmp);
-            all[(share * POINTS as f64) as usize]
-        }
-    };
-    let mut filled = false;
-    for sea in seas.iter().skip(1) {
-        let middle = sea.iter().map(|&a| grid.dir[a as usize]).sum::<DVec3>().normalize_or(grid.dir[sea[0] as usize]);
-        let wanted = match normal {
-            Some(h) => 2 * sea.iter().filter(|&&a| h.sample(grid.dir[a as usize]) <= 0.0).count() > sea.len(),
-            None => draw(middle) < keep,
+        seas.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        // Which seas stay comes from a smooth noise, so a sea whose middle lies a little elsewhere on
+        // another grid mostly draws the same. The share asked for is the
+        // share of the globe where the noise is below `keep`.
+        let draw = |d: DVec3| fbm(d, salt(p.seed, STREAM_RELIEF + 5), 10.0, 1, 0.5);
+        let keep = match p.inland_seas as f64 {
+            share if share <= 0.0 => f64::NEG_INFINITY,
+            share if share >= 1.0 => f64::INFINITY,
+            share => {
+                const POINTS: usize = 4000;
+                let mut all: Vec<f64> = (0..POINTS).map(|k| draw(spiral_point(k, POINTS))).collect();
+                all.sort_unstable_by(f64::total_cmp);
+                all[(share * POINTS as f64) as usize]
+            }
         };
-        if wanted || sea.iter().any(|&a| stays[a as usize]) {
-            sea.iter().for_each(|&a| stays[a as usize] = true);
-            continue;
+        let mut ocean = vec![false; grid.n];
+        seas.first().into_iter().flatten().for_each(|&a| ocean[a as usize] = true);
+        let mut found = false;
+        for sea in seas.iter().skip(1) {
+            let middle = sea.iter().map(|&a| grid.dir[a as usize]).sum::<DVec3>().normalize_or(grid.dir[sea[0] as usize]);
+            let wanted = match normal {
+                Some(h) => 2 * sea.iter().filter(|&&a| h.sample(grid.dir[a as usize]) <= 0.0).count() > sea.len(),
+                None => draw(middle) < keep,
+            };
+            let any = |of: &[bool]| sea.iter().any(|&a| of[a as usize]);
+            let stay = any(&self.stays) || (wanted && !any(&self.filled));
+            found = found || !stay;
+            let set = if stay { &mut self.stays } else { &mut self.filled };
+            sea.iter().for_each(|&a| set[a as usize] = true);
         }
-        filled = true;
-        // Its shores rise with it, less and less over four nodes. Otherwise the sea level, which
+        if !found {
+            return false;
+        }
+        // The shores rise with them, less and less over `SHORE_KM`. Otherwise the sea level, which
         // ends up a little higher, floods them and leaves a ring-shaped lake.
-        let mut ring = sea.clone();
-        let mut lift = FILLED_M;
-        while lift > 0.0 {
-            for &a in &ring {
-                // Keeps some of its shape: on dead flat ground rivers have no way to go.
-                let h = c.parts[a as usize][3] - level;
-                let shape = if h < 0.0 { 0.4 * lift * h / (300.0 - h) } else { 0.2 * h };
-                c.parts[a as usize][3] = (level + lift + shape).max(level + h);
+        let far = SHORE_KM * 1000.0 / p.radius_m as f32;
+        let filled: Vec<u32> = (0..grid.n as u32).filter(|&a| self.filled[a as usize]).collect();
+        let near = grid.nearest_source(&filled, far);
+        for a in 0..grid.n {
+            // From the first heights each time: filling a filled sea again would leave steps.
+            c.parts[a][3] = self.before[a];
+            let lift = FILLED_M * (1.0 - near.dist_rad[a] / far);
+            if near.src[a] == u32::MAX || lift <= 0.0 || !self.filled[a] && (self.stays[a] || ocean[a]) {
+                continue;
             }
-            lift -= 40.0;
-            let next = |&a: &u32| grid.neighbors(a as usize).iter().copied().filter(|&b| c.parts[b as usize][3] > level && c.parts[b as usize][3] < level + lift).collect::<Vec<_>>();
-            ring = ring.iter().flat_map(next).collect();
+            let h = self.before[a] - level;
+            // Keeps some of its shape: on dead flat ground rivers have no way to go.
+            let shape = if h < 0.0 { 0.4 * lift * h / (300.0 - h) } else { 0.2 * h };
+            c.parts[a][3] = (level + lift + shape).max(level + h);
         }
+        true
     }
-    filled
 }
 
 /// Point `k` of `n` spread evenly over the sphere (golden-angle spiral).
@@ -476,6 +499,9 @@ fn spiral_point(k: usize, n: usize) -> DVec3 {
 /// Height of a filled inland sea, m: enough to stay dry when the sea level is found again. (The
 /// erosion works out its own heights on land.)
 const FILLED_M: f32 = 150.0;
+/// How far inland its shores rise with it, km. A distance, not a number of nodes: finer presets
+/// would leave a moat around the filled sea.
+const SHORE_KM: f32 = 125.0;
 
 /// Shift by the sea level and rebuild the sea floor near coasts.
 ///
