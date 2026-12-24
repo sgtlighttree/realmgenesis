@@ -239,3 +239,5 @@ Not covered by the fingerprints: the real sizes, imported heights, regional bake
 **Clicked in the app (seed 1), all fine:** an army moved, raised (also at sea), taken away, reset, undo; march text; the switch "Armies"; the town's garrison line; a colour of the arms changed by menu; notes with undo and redo; exported SVG and PNG of arms looked at. Garrisons were white squares, just like seats of states; now crossed swords, only beside towns that are shown.
 
 **Open after stage 8:** arms for provinces; animals in the arms (a lion drawn by Matt in Illustrator could be pasted in as path data); notes on armies. Waiting for Matt's look.
+
+Suite on `13e6403` (stage 8): **green, 349 passed**, clippy clean, gates unchanged. CI on `b512632`: tests, native builds, web and the seed comparison on all three systems are green.
