@@ -805,7 +805,7 @@ pub fn build(grid: &Grid, p: &Params, crust: &Crust, cls: &Classification) -> (P
     let margin: Vec<u8> =
         (0..n).map(|a| if (geo.coast_dist_m[a] as f64) < MARGIN_BAND_M { geo.margin[a] } else { margin::NONE }).collect();
     stats.plates = plates.len() as u32;
-    (PlateModel { plate_of, plates, boundary, bnodes, convergence, margin, arcs: fine_lay.arcs, ridges: Default::default() }, stats)
+    (PlateModel { plate_of, plates, boundary, bnodes, convergence, margin, arcs: fine_lay.arcs, ridges: Default::default(), filled_seas: rg_geo::CubeField::new(p.res) }, stats)
 }
 
 #[cfg(test)]

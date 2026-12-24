@@ -401,7 +401,7 @@ pub struct InlandSeas {
     /// Seas left in place.
     stays: Vec<bool>,
     /// Seas turned into land.
-    filled: Vec<bool>,
+    pub filled: Vec<bool>,
     /// The heights before any filling.
     before: Vec<f32>,
 }
@@ -411,12 +411,19 @@ impl InlandSeas {
         Self { stays: vec![false; c.parts.len()], filled: vec![false; c.parts.len()], before: c.raw() }
     }
 
-    /// Lift most cut-off seas above the sea `level`; true if there were any. `normal` holds this
-    /// world's finished heights on a coarser grid: then the seas that are there stay, whatever
-    /// the noise says.
-    pub fn fill(&mut self, grid: &Grid, p: &Params, c: &mut Composed, level: f32, normal: Option<&rg_geo::CubeField<f32>>) -> bool {
+    /// Lift most cut-off seas above the sea `level`; true if there were any. `normal` is this
+    /// world on a coarser grid: then its seas stay and its filled seas are filled, whatever the
+    /// noise says.
+    pub fn fill(&mut self, grid: &Grid, p: &Params, c: &mut Composed, level: f32, normal: Option<crate::Normal>) -> bool {
+        let mut found = false;
+        for a in (0..grid.n).filter(|&a| c.parts[a][3] <= level) {
+            // On a finer grid a strait may join such a sea to the ocean. It is filled all the same.
+            let fill = self.filled[a] || normal.is_some_and(|n| n.filled_seas.sample(grid.dir[a]) > 0.5);
+            self.filled[a] = fill;
+            found = found || fill;
+        }
         // Connected parts of the sea, largest first: the first is the world ocean.
-        let mut seen: Vec<bool> = c.parts.iter().map(|h| h[3] > level).collect();
+        let mut seen: Vec<bool> = (0..grid.n).map(|a| c.parts[a][3] > level || self.filled[a]).collect();
         let mut seas: Vec<Vec<u32>> = Vec::new();
         for s in 0..grid.n {
             if std::mem::replace(&mut seen[s], true) {
@@ -451,11 +458,10 @@ impl InlandSeas {
         };
         let mut ocean = vec![false; grid.n];
         seas.first().into_iter().flatten().for_each(|&a| ocean[a as usize] = true);
-        let mut found = false;
         for sea in seas.iter().skip(1) {
             let middle = sea.iter().map(|&a| grid.dir[a as usize]).sum::<DVec3>().normalize_or(grid.dir[sea[0] as usize]);
             let wanted = match normal {
-                Some(h) => 2 * sea.iter().filter(|&&a| h.sample(grid.dir[a as usize]) <= 0.0).count() > sea.len(),
+                Some(n) => 2 * sea.iter().filter(|&&a| n.height_m.sample(grid.dir[a as usize]) <= 0.0).count() > sea.len(),
                 None => draw(middle) < keep,
             };
             let any = |of: &[bool]| sea.iter().any(|&a| of[a as usize]);

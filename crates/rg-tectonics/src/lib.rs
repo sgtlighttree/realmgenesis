@@ -177,7 +177,15 @@ pub fn generate_with_model(p: &TectonicsParams) -> (TectonicSnapshot, plates::Pl
 pub struct Normal<'a> {
     /// Its inland seas stay seas.
     pub height_m: &'a CubeField<f32>,
+    /// 1 in the seas it filled in.
+    pub filled_seas: &'a CubeField<f32>,
     pub ridges: &'a seafloor::Ridges,
+}
+
+impl<'a> Normal<'a> {
+    pub fn of(snap: &'a TectonicSnapshot, plates: &'a plates::PlateModel) -> Self {
+        Self { height_m: &snap.height_m, filled_seas: &plates.filled_seas, ridges: &plates.ridges }
+    }
 }
 
 /// [`generate`] for a finer preset of a world that exists at Normal.
@@ -226,10 +234,13 @@ fn build(p: &TectonicsParams, normal: Option<Normal>) -> (TectonicSnapshot, plat
         // More land raises the sea a little, which can cut off new bays.
         let mut seas = relief::InlandSeas::new(&composed);
         for _ in 0..12 {
-            if !seas.fill(&grid, p, &mut composed, offset, normal.map(|n| n.height_m)) {
+            if !seas.fill(&grid, p, &mut composed, offset, normal) {
                 break;
             }
             offset = util::solve_threshold(&composed.raw(), &grid.weight, target);
+        }
+        for (s, &node) in grid.sample_node.iter().enumerate() {
+            pm.filled_seas.data[s] = seas.filled[node as usize] as u8 as f32;
         }
         offset
     };
@@ -398,7 +409,7 @@ mod tests {
     fn a_finer_preset_keeps_the_same_ridges() {
         let world = |res: u32| TectonicsParams { res, seed: 3, ..Default::default() };
         let (coarse, plates, _) = generate_with_model(&world(128));
-        let fine = generate_finer(&world(256), Normal { height_m: &coarse.height_m, ridges: &plates.ridges });
+        let fine = generate_finer(&world(256), Normal::of(&coarse, &plates));
         let g = grid::Grid::new(256);
         let mut off: Vec<f32> = (0..g.n)
             .map(|a| (coarse.height_m.sample(g.dir[a]), fine.height_m.data[g.node_sample[a] as usize]))
@@ -428,7 +439,7 @@ mod tests {
         for seed in 1..=3 {
             let world = |res: u32| TectonicsParams { res, seed, inland_seas: 0.5, ..Default::default() };
             let (coarse, plates, _) = generate_with_model(&world(192));
-            let fine = generate_finer(&world(320), Normal { height_m: &coarse.height_m, ridges: &plates.ridges });
+            let fine = generate_finer(&world(320), Normal::of(&coarse, &plates));
             let grid = grid::Grid::new(192);
             for (a, _) in cut_off(&coarse).into_iter().enumerate().filter(|(_, cut)| *cut) {
                 wet += grid.weight[a] as f64;
@@ -437,6 +448,29 @@ mod tests {
             }
         }
         assert!(wet > 0.002 && lost < 0.1 * wet, "{lost} of {wet} is dry on the finer grid");
+    }
+
+    /// s10: finer presets had open sea where Normal fills a sea in (a strait joined it to the
+    /// ocean), or a ring of sea round it (its shores rose over four nodes, whatever their size).
+    #[test]
+    fn finer_presets_fill_the_same_seas() {
+        let (mut filled, mut wet, mut ring) = (0.0, 0.0, 0.0);
+        for seed in [1, 3, 50] {
+            let world = |res: u32| TectonicsParams { res, seed, inland_seas: 0.0, ..Default::default() };
+            let (coarse, plates, _) = generate_with_model(&world(160));
+            let fine = generate_finer(&world(480), Normal::of(&coarse, &plates));
+            let grid = grid::Grid::new(480);
+            for (a, cut) in cut_off(&fine).into_iter().enumerate() {
+                let (w, h) = (grid.weight[a] as f64, fine.height_m.data[grid.node_sample[a] as usize]);
+                if plates.filled_seas.sample(grid.dir[a]) > 0.6 {
+                    filled += w;
+                    wet += if h <= 0.0 { w } else { 0.0 };
+                }
+                ring += if cut { w } else { 0.0 };
+            }
+        }
+        println!("SEAS filled {filled:.5} wet {wet:.5} ring {ring:.5}");
+        assert!(filled > 0.002 && wet < 0.02 * filled && ring < 0.02 * filled, "of {filled}, {wet} is sea and {ring} cut off");
     }
 
     #[test]

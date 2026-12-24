@@ -61,6 +61,8 @@ pub struct PlateModel {
     pub arcs: Vec<(u16, crate::arcs::Arc)>,
     /// Spreading axes and the sea floor they made; filled in after the fit.
     pub ridges: crate::seafloor::Ridges,
+    /// 1 where a sea cut off from the ocean was filled in, else 0; finer presets fill the same.
+    pub filled_seas: rg_geo::CubeField<f32>,
 }
 
 pub fn velocity(plate: &Plate, p: DVec3) -> DVec3 {
