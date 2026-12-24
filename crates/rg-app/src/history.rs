@@ -104,6 +104,11 @@ impl EditHistory {
         self.redo.last().map(|e| e.0)
     }
 
+    /// Something else was edited: what was undone here can't come back.
+    pub fn end_redo(&mut self) {
+        self.redo.clear();
+    }
+
     pub fn undo(&mut self, cur: &mut Snapshot) -> bool {
         let Some((at, prev)) = self.undo.pop() else { return false };
         self.redo.push((at, std::mem::replace(cur, prev)));

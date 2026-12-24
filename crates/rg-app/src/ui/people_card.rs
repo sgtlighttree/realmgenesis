@@ -9,7 +9,7 @@ use rg_pipeline::World;
 use rg_pipeline::alive::rg_names::{Kind, Preset};
 use rg_pipeline::alive::rg_realms::{BorderKind, Kinship, NOBODY, WayOfLife};
 use rg_pipeline::alive::rg_settle::{PortKind, SettlementClass, Site, TechLevel};
-use rg_pipeline::alive::{Alive, Tongue, by_hand};
+use rg_pipeline::alive::{Alive, Tongue, by_hand, sound_by_hand};
 
 /// What the card says. Made once when something is selected or changed.
 #[derive(Default)]
@@ -153,8 +153,7 @@ fn culture(w: &World, a: &Alive, id: u32, card: &mut Card) -> Option<()> {
         Tongue::Own { preset } => preset.clone(),
         Tongue::Daughter { .. } => "Like its kin".into(),
     };
-    let seed = w.params.tectonics.seed;
-    card.sound = Some((word, w.params.alive.edits.sounds.iter().any(|s| s.seed == seed && s.culture == id)));
+    card.sound = Some((word, sound_by_hand(w, id)));
     Some(())
 }
 
@@ -312,7 +311,8 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
             ui.label("technology").on_hover_text("How many people the land can feed, and how many of them live in towns.");
         });
         let mut slider = |ui: &mut egui::Ui, s: egui::Slider, tip: &str| {
-            let r = ui.add(s).on_hover_text(tip);
+            // A number being typed counts once it is finished.
+            let r = ui.add(s.update_while_editing(false)).on_hover_text(tip);
             changed |= r.drag_stopped() || (r.changed() && !r.dragged());
         };
         slider(ui, egui::Slider::new(&mut p.settle.settlement_density, 0.0..=3.0).text("towns ×"), "0 leaves only the capitals.");
@@ -329,7 +329,7 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
         ui.label(egui::RichText::new(text).small().color(theme::MUTED));
         return;
     }
-    let stale = app.people_behind || app.world.as_ref().is_some_and(|w| w.params.alive != app.params.alive);
+    let stale = app.world.as_ref().is_some_and(|w| w.params.alive != app.params.alive || w.alive.as_ref().is_some_and(|a| a.behind));
     if has_people && changed && stale {
         app.push(Command::UpdatePeople);
     } else if has_people && stale && !working && !app.generating() && !ui.input(|i| i.pointer.any_down()) {
@@ -340,7 +340,7 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
             }
         });
     }
-    let waiting: Vec<String> = app.world.as_ref().map_or(Vec::new(), |w| w.params.alive.edits.waiting(w).iter().map(|n| n.text.clone()).collect());
+    let waiting = &app.people.waiting;
     if !waiting.is_empty() {
         let text = format!("Without a place now: {}. They come back with it.", waiting.join(", "));
         ui.label(egui::RichText::new(text).small().color(theme::MUTED)).on_hover_text("Names you gave to towns or states that aren't in this version of the world.");

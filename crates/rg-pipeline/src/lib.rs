@@ -429,6 +429,9 @@ pub fn rerun_climate(world: &mut World, planet: &PlanetParams) {
     if let Some(n) = &mut world.normal {
         (n.climate_heights, n.climate, _) = run_climate(&planet, &n.height_m);
     }
+    if let Some(a) = &mut world.alive {
+        a.behind = true;
+    }
 }
 
 fn run_climate(planet: &PlanetParams, height_m: &CubeField<f32>) -> (LatLonGrid<f32>, ClimateFields, f64) {

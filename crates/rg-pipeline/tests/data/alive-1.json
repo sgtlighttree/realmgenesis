@@ -1,5 +1,6 @@
 {
   "lists": {
+    "behind": true,
     "culture_borders": {
       "lines": [
         {
@@ -166,6 +167,7 @@
         "gloss": "water",
         "id": 1,
         "kind": "Settlement",
+        "place": "coast river hills forest cold dry",
         "say": "THEE",
         "text": "Thî"
       },
@@ -175,6 +177,7 @@
         "gloss": "water",
         "id": 1,
         "kind": "River",
+        "place": "coast river hills forest cold dry",
         "say": "THEE",
         "text": "Thî"
       },
@@ -184,6 +187,7 @@
         "gloss": "water",
         "id": 1,
         "kind": "Mountain",
+        "place": "coast river hills forest cold dry",
         "say": "THEE",
         "text": "Thî"
       },
@@ -193,6 +197,7 @@
         "gloss": "water",
         "id": 1,
         "kind": "Sea",
+        "place": "coast river hills forest cold dry",
         "say": "THEE",
         "text": "Thî"
       },
@@ -202,6 +207,7 @@
         "gloss": "water",
         "id": 1,
         "kind": "Region",
+        "place": "coast river hills forest cold dry",
         "say": "THEE",
         "text": "Thî"
       },
@@ -211,6 +217,7 @@
         "gloss": "water",
         "id": 1,
         "kind": "State",
+        "place": "coast river hills forest cold dry",
         "say": "THEE",
         "text": "Thî"
       },
@@ -220,6 +227,7 @@
         "gloss": "water",
         "id": 1,
         "kind": "People",
+        "place": "coast river hills forest cold dry",
         "say": "THEE",
         "text": "Thî"
       },
@@ -229,6 +237,7 @@
         "gloss": "water",
         "id": 1,
         "kind": "Person",
+        "place": "coast river hills forest cold dry",
         "say": "THEE",
         "text": "Thî"
       }

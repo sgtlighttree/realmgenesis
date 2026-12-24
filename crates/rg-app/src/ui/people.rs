@@ -33,6 +33,8 @@ pub struct PeopleView {
     /// The thing whose card is open.
     pub selected: Option<Thing>,
     pub card: Option<Card>,
+    /// Names given by hand that have no place in this world now.
+    pub waiting: Vec<String>,
     /// `RG_SELECT=lat,lon`: select what is there once a world is shown.
     pub select_at: Option<(f64, f64)>,
     marks: Marks,
@@ -42,7 +44,7 @@ pub struct PeopleView {
 
 impl Default for PeopleView {
     fn default() -> Self {
-        Self { shown: true, borders: true, towns: true, names: true, selected: None, card: None, select_at: None, marks: Marks::default(), km_per_pt: 0.0 }
+        Self { shown: true, borders: true, towns: true, names: true, selected: None, card: None, waiting: Vec::new(), select_at: None, marks: Marks::default(), km_per_pt: 0.0 }
     }
 }
 
@@ -171,13 +173,12 @@ pub fn rebuild(app: &mut RealmApp) {
         let found = thing_at(app, DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()), f64::INFINITY);
         app.people.selected = found;
     }
-    let selected = app.people.selected;
-    select(app, selected);
+    refresh_card(app);
 }
 
 /// Names changed; everything else is as it was.
 pub fn relabel(app: &mut RealmApp) {
-    let Some(a) = app.world.as_ref().and_then(|w| w.alive.as_ref()) else { return };
+    let Some(a) = app.world.as_ref().and_then(|w| w.alive.as_ref()) else { return refresh_card(app) };
     let name = |kind, id| a.name(kind, id).map_or(String::new(), |n| n.text.clone());
     for s in &mut app.people.marks.states {
         s.name = name(Kind::State, s.id).to_uppercase();
@@ -185,6 +186,13 @@ pub fn relabel(app: &mut RealmApp) {
     for t in &mut app.people.marks.towns {
         t.name = name(Kind::Settlement, t.id);
     }
+    refresh_card(app);
+}
+
+/// The people or their names changed.
+fn refresh_card(app: &mut RealmApp) {
+    let waiting = |w: &World| w.params.alive.edits.waiting(w).iter().map(|n| n.text.clone()).collect();
+    app.people.waiting = app.world.as_ref().map_or(Vec::new(), |w| waiting(w));
     let selected = app.people.selected;
     select(app, selected);
 }

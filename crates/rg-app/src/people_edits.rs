@@ -17,24 +17,32 @@ pub struct Thing {
     pub id: u32,
 }
 
-/// Everything an edit here can change.
+/// The edits, and what the world was called with them.
 #[derive(Clone)]
 struct State {
-    /// Which run of the generator the names are from (`PeopleHistory::made`).
-    made: u64,
     edits: AliveEdits,
+    /// `None` when the world had no people.
+    names: Option<Names>,
+}
+
+#[derive(Clone)]
+struct Names {
+    /// Which run of the generator they are from (`PeopleHistory::made`).
+    made: u64,
     names: Vec<Named>,
     tongues: Vec<Tongue>,
 }
 
 /// Undo of people edits. The coast edits have their own (`history.rs`); every entry carries the
-/// time of its edit (`history::next_edit`), so ⌘Z can take back the latest one of both.
+/// number of its edit (`history::next_edit`), so ⌘Z can take back the latest one of both.
 #[derive(Default)]
 pub struct PeopleHistory {
     undo: Vec<(u64, State)>,
     redo: Vec<(u64, State)>,
     /// Counts the times the people were made anew.
     made: u64,
+    /// The newest edit of both histories.
+    newest: u64,
 }
 
 impl PeopleHistory {
@@ -53,39 +61,45 @@ impl PeopleHistory {
 
     /// Another file was opened.
     pub fn clear(&mut self) {
-        *self = Self { made: self.made + 1, ..Self::default() };
+        *self = Self { made: self.made + 1, newest: self.newest, ..Self::default() };
     }
 
-    fn state(&self, w: &World) -> Option<State> {
-        let a = w.alive.as_ref()?;
-        Some(State { made: self.made, edits: w.params.alive.edits.clone(), names: a.names.clone(), tongues: a.tongues.clone() })
-    }
-
-    fn put_back(&self, w: &mut World, s: State) {
-        w.params.alive.edits = s.edits;
-        if s.made != self.made {
-            alive::names_again(w);
-        } else if let Some(a) = &mut w.alive {
-            (a.names, a.tongues) = (s.names, s.tongues);
+    /// Call after every frame with the number of the latest coast edit: a new one ends the redo here.
+    pub fn see_coast_edit(&mut self, at: Option<u64>) {
+        if at.is_some_and(|at| at > self.newest) {
+            self.newest = at.unwrap_or(0);
+            self.redo.clear();
         }
     }
 
-    fn step(&mut self, w: &mut World, redo: bool) -> bool {
-        let Some(now) = self.state(w) else { return false };
-        let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
-        let Some((at, s)) = from.pop() else { return false };
-        to.push((at, now));
-        self.put_back(w, s);
-        true
+    fn state(&self, w: &World) -> State {
+        let names = w.alive.as_ref().map(|a| Names { made: self.made, names: a.names.clone(), tongues: a.tongues.clone() });
+        State { edits: w.params.alive.edits.clone(), names }
     }
 
+    fn step(&mut self, w: &mut World, redo: bool) {
+        let now = self.state(w);
+        let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
+        let Some((at, s)) = from.pop() else { return };
+        to.push((at, now));
+        match (s.names, &mut w.alive) {
+            (Some(n), Some(a)) if n.made == self.made => {
+                w.params.alive.edits = s.edits;
+                (a.names, a.tongues) = (n.names, n.tongues);
+            }
+            _ => alive::set_edits(w, s.edits),
+        }
+    }
+
+    /// Returns whether anything changed.
     fn edit(&mut self, w: &mut World, change: impl FnOnce(&mut World)) -> bool {
-        let Some(before) = self.state(w) else { return false };
+        let before = self.state(w);
         change(w);
         if w.params.alive.edits == before.edits {
             return false;
         }
-        self.undo.push((crate::history::next_edit(), before));
+        self.newest = crate::history::next_edit();
+        self.undo.push((self.newest, before));
         self.redo.clear();
         if self.undo.len() > MAX_ENTRIES {
             self.undo.remove(0);
@@ -95,24 +109,21 @@ impl PeopleHistory {
 }
 
 /// What the next undo (or redo) would take: `Some(true)` = a people edit, `Some(false)` = a
-/// coast edit. The latest edit is undone first and the earliest undone one is redone first. A
-/// redo older than the latest edit is dead: something new was done since.
+/// coast edit.
 pub fn next_step(app: &RealmApp, redo: bool) -> Option<bool> {
-    next_of(
-        redo,
-        (app.people_history.undo_at(), app.people_history.redo_at()),
-        (app.coasts.history.undo_at(), app.coasts.history.redo_at()),
-    )
+    let (people, coasts) = (&app.people_history, &app.coasts.history);
+    if redo { next_redo(people.redo_at(), coasts.redo_at()) } else { next_undo(people.undo_at(), coasts.undo_at()) }
 }
 
-/// `(latest undo, next redo)` of the people and of the coasts.
-fn next_of(redo: bool, people: (Option<u64>, Option<u64>), coasts: (Option<u64>, Option<u64>)) -> Option<bool> {
-    let latest = people.0.max(coasts.0);
-    if !redo {
-        return latest.map(|_| people.0 == latest);
-    }
-    let alive = |at: Option<u64>| at.filter(|&at| latest.is_none_or(|l| at > l));
-    match (alive(people.1), alive(coasts.1)) {
+/// The latest edit is undone first.
+fn next_undo(people: Option<u64>, coasts: Option<u64>) -> Option<bool> {
+    people.max(coasts).map(|at| people == Some(at))
+}
+
+/// The earliest of the undone edits comes back first. All of them are alive: a new edit of
+/// either kind clears both lists.
+fn next_redo(people: Option<u64>, coasts: Option<u64>) -> Option<bool> {
+    match (people, coasts) {
         (Some(p), Some(c)) => Some(p < c),
         (p, c) => p.or(c).map(|_| p.is_some()),
     }
@@ -173,8 +184,9 @@ pub fn apply(app: &mut RealmApp, c: Command) {
         _ => false,
     };
     if done {
-        changed(app);
+        app.coasts.history.end_redo();
     }
+    changed(app); // also when nothing did: the card's text field shows the name again
 }
 
 #[cfg(test)]
@@ -184,14 +196,37 @@ mod tests {
     #[test]
     fn one_undo_for_two_kinds_of_edits() {
         // Edits: coast 1, name 2, coast 3.
-        assert_eq!(next_of(false, (Some(2), None), (Some(3), None)), Some(false));
-        // After undoing 3: name 2 is next to undo, coast 3 to redo.
-        assert_eq!(next_of(false, (Some(2), None), (Some(1), Some(3))), Some(true));
-        assert_eq!(next_of(true, (Some(2), None), (Some(1), Some(3))), Some(false));
-        // After undoing 2 as well: 2 comes back before 3.
-        assert_eq!(next_of(true, (None, Some(2)), (Some(1), Some(3))), Some(true));
-        // A new coast edit 4 ends the redo of the name.
-        assert_eq!(next_of(true, (None, Some(2)), (Some(4), None)), None);
-        assert_eq!(next_of(false, (None, None), (None, None)), None);
+        assert_eq!(next_undo(Some(2), Some(3)), Some(false));
+        assert_eq!(next_undo(Some(2), Some(1)), Some(true));
+        // All undone: they come back in the order they were made.
+        assert_eq!(next_redo(Some(2), Some(1)), Some(false));
+        assert_eq!(next_redo(Some(2), Some(3)), Some(true));
+        assert_eq!(next_redo(None, Some(3)), Some(false));
+        assert_eq!((next_undo(None, None), next_redo(None, None)), (None, None));
+    }
+
+    fn hand(id: u64) -> alive::HandName {
+        alive::HandName { seed: 1, kind: "Settlement".into(), id, text: "X".into(), ascii: "X".into(), say: String::new(), gloss: None }
+    }
+
+    #[test]
+    fn undo_works_without_people_and_new_coast_edits_end_the_redo() {
+        let mut p = rg_pipeline::WorldParams::default();
+        p.tectonics.res = 16;
+        p.erosion.enabled = false; // nobody can live here
+        let mut w = rg_pipeline::generate(&p);
+        let mut h = PeopleHistory::default();
+        assert!(!h.edit(&mut w, |_| ()));
+        assert!(h.edit(&mut w, |w| w.params.alive.edits.names.push(hand(1))));
+        assert!(h.edit(&mut w, |w| w.params.alive.edits.names.push(hand(2))));
+        h.step(&mut w, false);
+        assert_eq!(w.params.alive.edits.names.len(), 1);
+        h.step(&mut w, false);
+        assert!(w.params.alive.edits.names.is_empty() && h.undo_at().is_none());
+        // An old coast edit changes nothing, a new one ends the redo.
+        h.see_coast_edit(Some(h.newest - 1));
+        assert!(h.redo_at().is_some());
+        h.see_coast_edit(Some(crate::history::next_edit()));
+        assert!(h.redo_at().is_none());
     }
 }

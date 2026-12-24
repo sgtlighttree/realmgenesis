@@ -68,6 +68,8 @@ pub fn to_file(w: &World) -> WorldFile {
     // R3: how the coasts were made (R3.2 adds imports; absent in older files = procedural).
     header["conditioning"] = crate::import::conditioning_header(&t.conditioning);
     header["alive"] = serde_json::to_value(&w.params.alive).expect("plain numbers");
+    // A file without people has settings and edits too, so they carry the version themselves.
+    header["alive"]["version"] = crate::alive::VERSION.into();
     if let Some(n) = &w.normal {
         header["normal"] = json!({"height_res": n.height_m.res, "hydrology_res": n.hydrology.drainage_km2.res});
     }
@@ -219,7 +221,7 @@ pub fn from_file(f: &WorldFile) -> Result<World, String> {
         _ => None,
     };
     let alive_params = match h.get("alive") {
-        Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("people settings: {e}"))?,
+        Some(v) => crate::alive::check_version(v).and_then(|()| serde_json::from_value(v.clone()).map_err(|e| format!("people settings: {e}")))?,
         None => Default::default(), // schema < 7
     };
     let normal = match h.get("normal") {

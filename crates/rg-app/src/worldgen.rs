@@ -2,7 +2,7 @@
 //! and shows live progress (s02). Native only: the web build has no threads and keeps the synchronous path in
 //! `app.rs`. (This module compiles everywhere; only the native code calls `spawn`.)
 
-use rg_pipeline::alive::{Alive, AliveParams, can_populate, populate, populate_as};
+use rg_pipeline::alive::{Alive, AliveParams, can_populate, populate, settle_again};
 use rg_pipeline::{Progress, World, WorldParams};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -53,7 +53,7 @@ impl GenJob {
 
 impl PeopleJob {
     pub fn settle(world: Arc<World>, params: AliveParams, now_s: f64) -> Result<Self, String> {
-        Self::spawn("people", now_s, move |report| populate_as(&world, &params, report))
+        Self::spawn("people", now_s, move |report| settle_again(&world, &params, report))
     }
 }
 

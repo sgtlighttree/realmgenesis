@@ -218,8 +218,6 @@ pub struct RealmApp {
     gen_job: Option<GenJob>,
     /// The people being settled again after a change of their settings.
     pub people_job: Option<PeopleJob>,
-    /// The climate changed and the people haven't followed yet.
-    pub people_behind: bool,
     /// The settings that job works with.
     people_params: rg_pipeline::alive::AliveParams,
     pub people_history: crate::people_edits::PeopleHistory,
@@ -276,7 +274,6 @@ impl RealmApp {
             ui_shot_done: Default::default(),
             gen_job: None,
             people_job: None,
-            people_behind: false,
             people_params: Default::default(),
             people_history: Default::default(),
             export_job: None,
@@ -632,11 +629,9 @@ impl RealmApp {
                 let mut world = *world;
                 if world.params.alive.edits != self.params.alive.edits {
                     // Something was renamed while this world was being made.
-                    world.params.alive.edits = self.params.alive.edits.clone();
-                    rg_pipeline::alive::names_again(&mut world);
+                    rg_pipeline::alive::set_edits(&mut world, self.params.alive.edits.clone());
                 }
                 self.world = Some(Arc::new(world));
-                self.people_behind = false;
                 self.after_world_changed(rs, true);
                 self.log(format!(
                     "World ready in {:.1} s (tectonics {:.0} ms, erosion {:.0} ms, climate {:.0} ms)",
@@ -668,7 +663,7 @@ impl RealmApp {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let made = rg_pipeline::alive::populate_as(world, &self.people_params, &|_| true);
+            let made = rg_pipeline::alive::settle_again(world, &self.people_params, &|_| true);
             self.take_people(made);
         }
     }
@@ -678,7 +673,6 @@ impl RealmApp {
         let w = Arc::make_mut(world);
         w.alive = Some(alive);
         w.params.alive = self.people_params.clone();
-        self.people_behind = false;
         crate::ui::people::rebuild(self);
     }
 
@@ -725,7 +719,6 @@ impl RealmApp {
                 self.after_world_changed(rs, false);
                 // People follow the climate, a few seconds later.
                 if self.world.as_ref().is_some_and(|w| rg_pipeline::alive::can_populate(w)) {
-                    self.people_behind = true;
                     self.update_people();
                 }
             }
@@ -1084,6 +1077,7 @@ impl eframe::App for RealmApp {
         ui::draw(self, ui, &rs);
         let pointer_down = ui.input(|i| i.pointer.any_down());
         self.coasts.history.track(&before, &self.params.tectonics.conditioning, pointer_down);
+        self.people_history.see_coast_edit(self.coasts.history.undo_at());
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((path, part)) = self.ui_shot_due.take() {
             let (done, ctx) = (self.ui_shot_done.clone(), ui.ctx().clone());

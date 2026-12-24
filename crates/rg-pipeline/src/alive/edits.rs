@@ -4,9 +4,9 @@
 //! terrain or the settings change, it goes to the nearest thing of its kind; with none close by
 //! it waits, and takes effect again when its place comes back. Edits are never thrown away.
 
-use super::{Alive, Named, Tongue, book_of, name_everything, setting, tongues_of};
+use super::{Before, Named, Tongue, book_of, give_names, is_cell, tongues_of};
 use crate::World;
-use rg_names::{Key, Kind, Name, NameBook, Preset, Request, Setting};
+use rg_names::{Kind, Name, Preset};
 use rg_settle::SettlementId;
 use serde::{Deserialize, Serialize};
 
@@ -52,7 +52,8 @@ fn places(edits: &[u64], things: &[u64], reach_rad: f64) -> Vec<Option<u64>> {
     let mut out: Vec<Option<u64>> = edits.iter().map(|e| things.contains(e).then_some(*e)).collect();
     let at = |id: u64| SettlementId(id as u32).cell_centre();
     let mut pairs: Vec<(f64, usize, u64)> = Vec::new();
-    for (i, &e) in edits.iter().enumerate().filter(|(i, _)| out[*i].is_none()) {
+    // An id that isn't a cell can only come from a damaged file. It waits like the others.
+    for (i, &e) in edits.iter().enumerate().filter(|(i, e)| out[*i].is_none() && is_cell(**e)) {
         let near = things.iter().map(|&t| (at(e).angle_between(at(t)), i, t));
         pairs.extend(near.filter(|p| p.0 <= reach_rad));
     }
@@ -88,23 +89,24 @@ impl AliveEdits {
         mine.into_iter().zip(placed).filter_map(|(i, p)| Some((i, p? as u32))).collect()
     }
 
-    /// Put the names given by hand over the generated ones.
-    pub(super) fn apply(&self, seed: u64, names: &mut [Named], radius_m: f64) {
-        for kind in Kind::ALL {
-            for (i, id) in self.names_of(seed, kind, names, radius_m) {
-                let Some(n) = names.iter_mut().find(|n| n.kind == kind && Some(n.id) == id) else { continue };
-                let e = &self.names[i];
-                n.name = Name { text: e.text.clone(), ascii: e.ascii.clone(), say: e.say.clone(), gloss: e.gloss.clone() };
-            }
-        }
+    /// Names of this world that have a place now: (index of the edit, the thing).
+    pub(super) fn placed(&self, seed: u64, names: &[Named], radius_m: f64) -> Vec<(usize, (Kind, u64))> {
+        let of = |kind| self.names_of(seed, kind, names, radius_m).into_iter().filter_map(move |(i, id)| Some((i, (kind, id?))));
+        Kind::ALL.into_iter().flat_map(of).collect()
+    }
+
+    /// Sounds set by hand: (culture, preset).
+    pub(super) fn presets(&self, seed: u64, cultures: &[rg_realms::Culture], radius_m: f64) -> Vec<(u32, Preset)> {
+        let sounds = self.sounds_of(seed, cultures, radius_m).into_iter();
+        sounds.filter_map(|(i, c)| Some((c, preset(&self.sounds[i].preset)?))).collect()
     }
 
     /// The names of this world whose place is gone.
     pub fn waiting<'a>(&'a self, w: &'a World) -> Vec<&'a HandName> {
         let Some(a) = &w.alive else { return Vec::new() };
         let (seed, radius_m) = (w.params.tectonics.seed, w.params.tectonics.radius_m);
-        let placed = Kind::ALL.into_iter().flat_map(|k| self.names_of(seed, k, &a.names, radius_m));
-        placed.filter(|(_, id)| id.is_none()).map(|(i, _)| &self.names[i]).collect()
+        let all = Kind::ALL.into_iter().flat_map(|k| self.names_of(seed, k, &a.names, radius_m));
+        all.filter(|(_, id)| id.is_none()).map(|(i, _)| &self.names[i]).collect()
     }
 }
 
@@ -158,131 +160,95 @@ pub fn by_hand(w: &World, kind: Kind, id: u32) -> bool {
     index_of(w, kind, id).is_some()
 }
 
+/// Did the user choose how this culture sounds?
+pub fn sound_by_hand(w: &World, culture: u32) -> bool {
+    sound_index_of(w, culture).is_some()
+}
+
 /// The edit that names this thing now.
 fn index_of(w: &World, kind: Kind, id: u32) -> Option<usize> {
     let p = &w.params;
-    let placed = p.alive.edits.names_of(p.tectonics.seed, kind, &w.alive.as_ref()?.names, p.tectonics.radius_m);
-    placed.into_iter().find(|(_, t)| *t == Some(id as u64)).map(|(i, _)| i)
+    let placed = p.alive.edits.placed(p.tectonics.seed, &w.alive.as_ref()?.names, p.tectonics.radius_m);
+    placed.into_iter().find(|(_, t)| *t == (kind, id as u64)).map(|(i, _)| i)
+}
+
+fn sound_index_of(w: &World, culture: u32) -> Option<usize> {
+    let p = &w.params;
+    let placed = p.alive.edits.sounds_of(p.tectonics.seed, &w.alive.as_ref()?.realms.cultures, p.tectonics.radius_m);
+    placed.into_iter().find(|s| s.1 == culture).map(|(i, _)| i)
+}
+
+/// Replace the world's edits. Only what they change gets another name. Works without people too.
+pub fn set_edits(w: &mut World, edits: AliveEdits) {
+    let (seed, radius_m) = (w.params.tectonics.seed, w.params.tectonics.radius_m);
+    let before = std::mem::replace(&mut w.params.alive.edits, edits);
+    let edits = &w.params.alive.edits;
+    let Some(a) = w.alive.as_mut().filter(|_| before != *edits) else { return };
+    let cultures = &a.realms.cultures;
+    let (was, now) = (before.presets(seed, cultures, radius_m), edits.presets(seed, cultures, radius_m));
+    // Languages nobody touched stay as the file has them.
+    let touched = |c: u32| was.iter().chain(&now).any(|s| s.0 == c);
+    let made = tongues_of(cultures, &now).into_iter().zip(cultures).zip(&a.tongues);
+    let tongues: Vec<Tongue> = made.map(|((new, c), old)| if touched(c.id.0) { new } else { old.clone() }).collect();
+    let old = Before { names: &a.names, cultures, tongues: &a.tongues, edits: &before };
+    a.names = give_names(seed, radius_m, edits, cultures, &tongues, a.names.clone(), Some(old));
+    a.tongues = tongues;
 }
 
 /// Give a thing this name. Does nothing when the thing doesn't exist.
 pub fn rename(w: &mut World, kind: Kind, id: u32, name: Name) {
-    let old = index_of(w, kind, id);
-    let seed = w.params.tectonics.seed;
-    let Some(n) = w.alive.as_mut().and_then(|a| a.name_mut(kind, id)) else { return };
-    n.name = name.clone();
-    let edits = &mut w.params.alive.edits.names;
-    if let Some(i) = old {
-        edits.remove(i);
+    if w.alive.as_ref().is_none_or(|a| a.name(kind, id).is_none()) {
+        return;
     }
-    edits.push(HandName { seed, kind: format!("{kind:?}"), id: id as u64, text: name.text, ascii: name.ascii, say: name.say, gloss: name.gloss });
+    let mut edits = w.params.alive.edits.clone();
+    if let Some(i) = index_of(w, kind, id) {
+        edits.names.remove(i);
+    }
+    let seed = w.params.tectonics.seed;
+    edits.names.push(HandName { seed, kind: format!("{kind:?}"), id: id as u64, text: name.text, ascii: name.ascii, say: name.say, gloss: name.gloss });
+    set_edits(w, edits);
 }
 
-/// Back to a name from the generator.
+/// Back to a name from the generator. (If another name by hand waited for this place, it gets it.)
 pub fn unname(w: &mut World, kind: Kind, id: u32) {
-    if let Some(i) = index_of(w, kind, id) {
-        w.params.alive.edits.names.remove(i);
-    }
-    let Some(a) = &w.alive else { return };
-    let Some(n) = a.named(kind, id) else { return };
-    let mut book = filled_book(w.params.tectonics.seed, a, |m| !std::ptr::eq(m, n));
-    let r = request(a, n);
-    let name = book.name(r.key, r.setting);
-    if let Some(n) = w.alive.as_mut().and_then(|a| a.name_mut(kind, id)) {
-        n.name = name;
-    }
+    let Some(i) = index_of(w, kind, id) else { return };
+    let mut edits = w.params.alive.edits.clone();
+    edits.names.remove(i);
+    set_edits(w, edits);
 }
 
 /// The generator's next idea for this thing.
 pub fn another_name(w: &World, kind: Kind, id: u32) -> Option<Name> {
     let a = w.alive.as_ref()?;
     let n = a.named(kind, id)?;
-    filled_book(w.params.tectonics.seed, a, |m| !std::ptr::eq(m, n)).next_choice(&request(a, n), &n.name.text)
+    let mut book = book_of(w.params.tectonics.seed, &a.realms.cultures, &a.tongues);
+    for other in a.names.iter().filter(|m| !std::ptr::eq(*m, n)) {
+        book.restore(other.key(), other.name.clone());
+    }
+    book.next_choice(&n.request(), &n.name.text)
 }
 
 /// Let a culture's language sound like this (`None` = as generated). Languages that descend
 /// from it change along. Everything named in them gets a new name, except by hand.
 pub fn set_sound(w: &mut World, culture: u32, preset: Option<Preset>) {
-    let (seed, radius_m) = (w.params.tectonics.seed, w.params.tectonics.radius_m);
-    let edits = &mut w.params.alive.edits;
-    let Some(a) = &mut w.alive else { return };
-    let Some(at) = a.realms.cultures.iter().position(|c| c.id.0 == culture) else { return };
-    if let Some((i, _)) = edits.sounds_of(seed, &a.realms.cultures, radius_m).into_iter().find(|s| s.1 == culture) {
+    let mut edits = w.params.alive.edits.clone();
+    if let Some(i) = sound_index_of(w, culture) {
         edits.sounds.remove(i);
     }
-    a.tongues[at] = match preset {
-        Some(p) => {
-            edits.sounds.push(HandSound { seed, culture, preset: p.name().into() });
-            Tongue::Own { preset: p.name().into() }
-        }
-        None => tongues_of(&a.realms.cultures, &[]).swap_remove(at),
-    };
-    // Parents come before their children, so one pass finds all descendants.
-    let mut changed = vec![culture];
-    for (c, t) in a.realms.cultures.iter().zip(&a.tongues) {
-        if matches!(t, Tongue::Daughter { parent, .. } if changed.contains(parent)) {
-            changed.push(c.id.0);
-        }
+    if let Some(p) = preset {
+        edits.sounds.push(HandSound { seed: w.params.tectonics.seed, culture, preset: p.name().into() });
     }
-    let mut kept: Vec<(Kind, u64)> = Vec::new();
-    for kind in Kind::ALL {
-        kept.extend(edits.names_of(seed, kind, &a.names, radius_m).into_iter().filter_map(|(_, id)| Some((kind, id?))));
-    }
-    let stays = |n: &Named| !changed.contains(&n.culture) || kept.contains(&(n.kind, n.id));
-    let mut book = filled_book(seed, a, stays);
-    let which: Vec<usize> = (0..a.names.len()).filter(|&i| !stays(&a.names[i])).collect();
-    let requests: Vec<Request> = which.iter().map(|&i| request(a, &a.names[i])).collect();
-    for (i, name) in which.into_iter().zip(book.name_all(&requests)) {
-        a.names[i].name = name;
-    }
-}
-
-/// Make all names of a world again from its edits. Only for a world this build has made: a
-/// loaded one may have names from another version of the generator.
-pub fn names_again(w: &mut World) {
-    let (seed, radius_m) = (w.params.tectonics.seed, w.params.tectonics.radius_m);
-    let edits = &w.params.alive.edits;
-    let Some(a) = &mut w.alive else { return };
-    a.tongues = tongues_of(&a.realms.cultures, &edits.presets(seed, &a.realms.cultures, radius_m));
-    a.names = name_everything(&mut book_of(seed, &a.realms.cultures, &a.tongues), &a.society, &a.realms);
-    edits.apply(seed, &mut a.names, radius_m);
-}
-
-impl AliveEdits {
-    /// Sounds set by hand: (culture, preset).
-    pub(super) fn presets(&self, seed: u64, cultures: &[rg_realms::Culture], radius_m: f64) -> Vec<(u32, Preset)> {
-        let sounds = self.sounds_of(seed, cultures, radius_m).into_iter();
-        sounds.filter_map(|(i, c)| Some((c, preset(&self.sounds[i].preset)?))).collect()
-    }
+    set_edits(w, edits);
 }
 
 pub(super) fn preset(name: &str) -> Option<Preset> {
     Preset::ALL.into_iter().find(|p| p.name() == name)
 }
 
-/// The world's languages, and the names that `stays` keeps.
-fn filled_book(seed: u64, a: &Alive, stays: impl Fn(&Named) -> bool) -> NameBook {
-    let mut book = book_of(seed, &a.realms.cultures, &a.tongues);
-    for n in a.names.iter().filter(|n| stays(n)) {
-        book.restore(key(n), n.name.clone());
-    }
-    book
-}
-
-fn key(n: &Named) -> Key {
-    // In a name book, `People` 0 is the culture itself.
-    Key { culture: n.culture, kind: n.kind, id: if n.kind == Kind::People { 0 } else { n.id } }
-}
-
-fn request(a: &Alive, n: &Named) -> Request {
-    let town = a.society.settlements.iter().find(|t| n.kind == Kind::Settlement && t.id.0 as u64 == n.id);
-    Request { key: key(n), setting: town.map_or(Setting::default(), setting) }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::alive::{populate, tests::small_world};
+    use crate::alive::{populate, settle_again, tests::small_world};
 
     #[test]
     fn typed_names_are_cleaned() {
@@ -299,6 +265,8 @@ mod tests {
         assert_eq!(places(&[90_000, 104, 100], &things, 0.01), [None, Some(103), Some(100)]);
         // Two for one place: the closer one gets it, the other waits.
         assert_eq!(places(&[105, 104], &[103], 0.02), [None, Some(103)]);
+        // A damaged id waits.
+        assert_eq!(places(&[u64::MAX, 396_294], &things, 9.0), [None, None]);
     }
 
     #[test]
@@ -328,7 +296,9 @@ mod tests {
             assert!(a.kind == b.kind && a.id == b.id && a.culture == b.culture);
         }
 
-        // All of it comes back when the people are made again, and from the file.
+        // Settling again with the same settings changes nothing.
+        assert!(settle_again(&w, &w.params.alive, &|_| true).unwrap() == now);
+        // All of it comes back when the world is generated again, and from the file.
         let again = populate(&w, &|_| true).unwrap();
         assert!(again.tongues == now.tongues);
         assert_eq!(again.name(Kind::Settlement, town).unwrap().text, "Nieuw Thisîn");
@@ -338,19 +308,34 @@ mod tests {
         assert!(same * 100 >= now.names.len() * 97, "{same} of {} names the same", now.names.len());
         let back = crate::file::from_file(&crate::file::to_file(&w)).unwrap();
         assert!(back.params.alive == w.params.alive && back.alive == w.alive);
-        // In another world they wait.
-        let mut other = w.clone();
-        other.params.tectonics.seed += 1;
-        names_again(&mut other);
-        assert_ne!(text(&other, Kind::Settlement, town), "Nieuw Thisîn");
+
+        // Edits of another seed change nothing here, and what isn't by hand can't be undone.
+        let mut elsewhere = w.params.alive.edits.clone();
+        elsewhere.names.push(HandName { seed: 99, ..elsewhere.names[0].clone() });
+        set_edits(&mut w, elsewhere);
+        assert!(w.alive.as_ref().unwrap().names == now.names);
+        w.params.alive.edits.names.pop();
+        unname(&mut w, Kind::Settlement, first.society.settlements[1].id.0);
+        assert!(w.alive.as_ref().unwrap().names == now.names);
+
+        // More towns: those that were there keep their names, unless their culture changed.
+        let mut denser = w.params.alive.clone();
+        denser.settle.settlement_density = 1.5;
+        let more = settle_again(&w, &denser, &|_| true).unwrap();
+        assert!(more.names.len() > now.names.len());
+        for n in &now.names {
+            let Some(m) = more.named(n.kind, n.id as u32).filter(|m| m.culture == n.culture) else { continue };
+            assert_eq!(m.name.text, n.name.text);
+        }
 
         // And back to what it was.
         set_sound(&mut w, culture, None);
         unname(&mut w, Kind::Settlement, town);
         unname(&mut w, Kind::State, state);
         assert!(w.params.alive.edits == AliveEdits::default());
-        assert!(w.alive.as_ref().unwrap().tongues == first.tongues);
-        names_again(&mut w);
-        assert!(w.alive.as_ref().unwrap().names == first.names);
+        let last = w.alive.as_ref().unwrap();
+        assert!(last.tongues == first.tongues);
+        let same = last.names.iter().zip(&first.names).filter(|(a, b)| a == b).count();
+        assert!(same * 100 >= first.names.len() * 97, "{same} of {} names the same", first.names.len());
     }
 }
