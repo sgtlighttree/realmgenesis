@@ -93,6 +93,9 @@ struct Place {
     /// What most people here believe.
     religion: Option<String>,
     trade: Option<Market>,
+    /// Soldiers who lie here, and what for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    garrison: Option<Garrison>,
     terrain: Terrain,
     climate: Climate,
     neighbours: Vec<Neighbour>,
@@ -108,6 +111,25 @@ struct Market {
     rank: u32,
     sells: Vec<Sells>,
     buys: Vec<Buys>,
+}
+
+#[derive(Clone, Serialize)]
+struct Garrison {
+    men: u32,
+    task: String,
+}
+
+#[derive(Clone, Serialize)]
+struct Army {
+    men: u32,
+    /// The state it faces.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    against: Option<String>,
+    /// The town where it stands, unless it is in the open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    town: Option<String>,
+    lat: f64,
+    lon: f64,
 }
 
 /// `to` and `from`: the town most of it goes to or comes from.
@@ -203,6 +225,12 @@ struct State {
     /// Its coat of arms in the words of heraldry.
     #[serde(skip_serializing_if = "Option::is_none")]
     arms: Option<String>,
+    /// All of them, in garrisons and in the field, all year round.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    soldiers: Option<u32>,
+    /// Those in the field.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    armies: Vec<Army>,
     /// "Ship for its harbour": what the symbol on it stands for.
     #[serde(skip_serializing_if = "Option::is_none")]
     arms_meaning: Option<String>,
@@ -541,6 +569,7 @@ impl Writer<'_> {
                 sells: m.sells.iter().map(|d| Sells { good: d.good.word(), to: town_id(d.with) }).collect(),
                 buys: m.buys.iter().map(|d| Buys { good: d.good.word(), from: town_id(d.with) }).collect(),
             }),
+            garrison: a.garrison(id).map(|(_, g)| Garrison { men: g.men, task: a.garrison_words(g.reason) }),
             terrain: Terrain { elevation_m: round(t.elevation_m.max(0.0) as f64, 0), land: self.land(t.dir), water, river: river.map(|r| self.feature_id(r)) },
             climate: self.climate(t),
             neighbours,
@@ -736,6 +765,13 @@ impl Writer<'_> {
         s
     }
 
+    fn army(&self, f: &super::Army) -> Option<Army> {
+        let (lat, lon) = degrees(self.a.army_at(f)?);
+        let against = if let super::ArmyOf::Against(s) = f.of { Some(state_id(s.0)) } else { None };
+        let town = if let super::armies::Place::Town(id) = f.place { Some(town_id(id.0)) } else { None };
+        Some(Army { men: f.men, against, town, lat: round(lat, 3), lon: round(lon, 3) })
+    }
+
     fn state(&self, k: usize, s: &rg_realms::State) -> State {
         let r = &self.a.realms;
         let mut beside: BTreeSet<u32> = BTreeSet::new();
@@ -753,6 +789,8 @@ impl Writer<'_> {
             overlord: s.overlord.and_then(|o| r.states.get(o as usize)).map(|o| state_id(o.id.0)),
             neighbours: beside.into_iter().map(state_id).collect(),
             relations: self.a.relations_of(s.id).into_iter().map(|(other, r)| StateRelation { state: state_id(other.0), stance: r.stance.word(), reasons: r.reasons.iter().map(|x| self.a.reason_words(x)).collect(), by_hand: r.by_hand }).collect(),
+            soldiers: self.a.army(s.id).map(|x| x.soldiers()),
+            armies: self.a.army(s.id).map_or(Vec::new(), |x| x.field.iter().filter_map(|f| self.army(f)).collect()),
             arms: self.a.arms(s.id).map(|a| rg_arms::blazon(&a.shown)),
             arms_meaning: self.a.arms(s.id).and_then(|a| a.meaning()),
             note: self.note(Kind::State, s.id.0),

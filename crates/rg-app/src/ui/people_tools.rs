@@ -4,14 +4,14 @@
 use super::brush::{self, Canvas};
 use crate::app::RealmApp;
 use crate::commands::Command;
-use crate::people_edits::{LandmarkEdit, PeopleEdit, Thing};
+use crate::people_edits::{ArmyEdit, LandmarkEdit, PeopleEdit, Thing};
 use egui::{Color32, Rect};
 use glam::DVec3;
 use rg_pipeline::alive::rg_names::Kind;
 use rg_pipeline::alive::rg_realms::{CultureId, ProvinceId, Shape, StateId, To};
 use rg_pipeline::World;
 use rg_pipeline::alive::rg_routes::{RoadClass, RoadEdit};
-use rg_pipeline::alive::{BorderEdit, HandRoad, LandmarkKind, ReligionId, colour_of};
+use rg_pipeline::alive::{ArmyOf, BorderEdit, HandRoad, LandmarkKind, ReligionId, colour_of};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tool {
@@ -23,6 +23,8 @@ pub enum Tool {
     Town { moving: Option<u32> },
     /// The next click puts a landmark there: a new one, or this one.
     Landmark { kind: LandmarkKind, moving: Option<u32> },
+    /// The next click puts an army of this state there: a new one, or this one.
+    Army { state: u32, moving: Option<ArmyOf> },
     /// Click two towns to build a road between them; `from` is the first.
     Road { class: RoadClass, from: Option<u32> },
     /// Click a road to take it away.
@@ -51,6 +53,8 @@ impl Default for Hand {
     }
 }
 
+/// What an army with its carts covers in a day, in a straight line on the map: 20 km of road.
+const MARCH_KM: f64 = 16.0;
 const FREE: [u8; 3] = [200, 200, 190];
 const ROAD: [u8; 3] = [255, 206, 92];
 /// A road that is being taken away.
@@ -69,6 +73,7 @@ pub fn take(app: &mut RealmApp, tool: Option<Tool>) {
         match tool {
             Some(Tool::Town { .. }) => app.people.towns = true,
             Some(Tool::Landmark { .. }) => app.people.landmarks = true,
+            Some(Tool::Army { .. }) => {} // those of the selected state are always shown
             Some(Tool::Road { .. } | Tool::NoRoad { .. }) => (app.people.towns, app.people.roads) = (true, true),
             _ => app.people.borders = true,
         }
@@ -107,7 +112,7 @@ fn what(tool: Tool) -> BorderEdit {
             PaintTo::Generated => To::Generated,
         }),
         Tool::Claim { state } => BorderEdit::Claim(StateId(state)),
-        Tool::Town { .. } | Tool::Landmark { .. } | Tool::Road { .. } | Tool::NoRoad { .. } => unreachable!("towns aren't drawn"),
+        Tool::Town { .. } | Tool::Landmark { .. } | Tool::Army { .. } | Tool::Road { .. } | Tool::NoRoad { .. } => unreachable!("towns aren't drawn"),
     }
 }
 
@@ -152,6 +157,10 @@ pub fn click(app: &mut RealmApp, lat: f64, lon: f64, twice: bool) {
         Some(Tool::Landmark { kind, moving }) => app.push(Command::EditLandmark(match moving {
             Some(key) => LandmarkEdit::Move { key, to: d },
             None => LandmarkEdit::Add { kind, at: d },
+        })),
+        Some(Tool::Army { state, moving }) => app.push(Command::EditArmy(match moving {
+            Some(of) => ArmyEdit::Change { state, of, at: Some(d), men: None },
+            None => ArmyEdit::Add { state, at: d },
         })),
         Some(Tool::Road { class, from }) => match (from, super::people::town_at(app, d)) {
             (_, None) => app.people.hand.refused = Some("No town there. Zoom in to see more of them.".into()),
@@ -273,6 +282,20 @@ pub fn overlay(app: &RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, hover: Op
                 canvas.dot(hand.drawing[0], 7.0, Color32::WHITE);
             }
         }
+        Tool::Army { state, moving } => {
+            let Some(d) = hover else { return };
+            let from = moving.and_then(|of| {
+                let a = app.world.as_ref()?.alive.as_ref()?;
+                a.army_at(a.army(StateId(state))?.field.iter().find(|f| f.of == of)?)
+            });
+            if let Some(from) = from {
+                claim_line(&canvas, &[from, d], false, ROAD);
+                let km = from.angle_between(d) * app.style.radius_m / 1000.0;
+                canvas.text(d, &format!("{km:.0} km, about {:.0} days' march", (km / MARCH_KM).max(1.0)));
+            }
+            canvas.dot(d, 5.0, Color32::BLACK);
+            canvas.dot(d, 3.5, Color32::WHITE);
+        }
         Tool::Town { .. } | Tool::Landmark { .. } => {
             if let Some(d) = hover {
                 canvas.dot(d, 5.0, Color32::BLACK);
@@ -322,7 +345,7 @@ pub fn bar(app: &mut RealmApp, ui: &egui::Ui, view: Rect) {
     let name = |app: &RealmApp, t: Thing| app.world.as_ref().and_then(|w| Some(w.alive.as_ref()?.name(t.kind, t.id)?.text.clone()));
     let gone = match tool {
         Tool::Paint { thing, .. } => name(app, thing).is_none(),
-        Tool::Claim { state } => name(app, Thing { kind: Kind::State, id: state }).is_none(),
+        Tool::Claim { state } | Tool::Army { state, .. } => name(app, Thing { kind: Kind::State, id: state }).is_none(),
         Tool::Town { moving } => moving.is_some_and(|id| name(app, Thing { kind: Kind::Settlement, id }).is_none()),
         Tool::Road { from, .. } => from.is_some_and(|id| name(app, Thing { kind: Kind::Settlement, id }).is_none()),
         Tool::NoRoad { .. } => false,
@@ -356,6 +379,11 @@ pub fn bar(app: &mut RealmApp, ui: &egui::Ui, view: Rect) {
                     Tool::Claim { state } => {
                         let who = name(app, Thing { kind: Kind::State, id: *state }).unwrap_or_default();
                         ui.label(format!("Claim land for {who}: click around it, back to the first corner"));
+                    }
+                    Tool::Army { state, moving } => {
+                        let who = name(app, Thing { kind: Kind::State, id: *state }).unwrap_or_default();
+                        let which = if moving.is_some() { "the" } else { "a new" };
+                        ui.label(format!("Click where {which} army of {who} should stand"));
                     }
                     Tool::Town { moving: None } => {
                         ui.label("Click where the new town should stand");

@@ -107,13 +107,19 @@ impl Alive {
     }
 
     /// Other arms for this state, from the same facts: the `n`th draw. For "New arms".
+    /// A vassal keeps its overlord's sign on them.
     pub fn other_arms(&self, seed: u64, radius_km: f64, state: StateId, n: u64) -> Option<Arms> {
         let k = self.realms.states.iter().position(|s| s.id == state)?;
         let i = Input { seed, radius_km, society: &self.society, realms: &self.realms, trade: &self.trade, religions: &self.religions, landmarks: &self.landmarks };
         let start = luck(seed, state).wrapping_add(1000 * (n + 1));
         let is_free = |a: &Arms| !self.arms.iter().any(|b| look(&b.shown) == look(a));
         let facts = facts(&i, k).0;
-        (0..TRIES).map(|t| design(&facts, start.wrapping_add(t))).find(is_free)
+        let lord = self.realms.states[k].overlord.and_then(|o| self.arms(self.realms.states[o as usize].id));
+        let draw = |t| {
+            let own = design(&facts, start.wrapping_add(t));
+            lord.map_or(own, |l| own.under(&l.shown))
+        };
+        (0..TRIES).map(draw).find(is_free)
     }
 }
 

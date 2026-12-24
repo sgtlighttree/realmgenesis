@@ -1,6 +1,7 @@
 //! The egui front end. It reads `RealmApp` state and pushes `Command`s; it never runs
 //! generation itself.
 
+pub mod armies;
 pub mod arms;
 pub mod brush;
 pub mod coasts;

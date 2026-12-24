@@ -36,6 +36,7 @@ pub struct Card {
     /// For a state: how it stands with those it knows.
     relations: Vec<RelationRow>,
     arms: Option<super::arms::ArmsCard>,
+    army: Option<super::armies::ArmyCard>,
     /// What the user wrote about it: in the text field, and stored.
     note: String,
     stored_note: String,
@@ -178,6 +179,9 @@ fn town(w: &World, a: &Alive, id: u32, card: &mut Card) -> Option<()> {
     };
     card.lines.push(format!("{site}{port}"));
     card.lines.push(format!("{:.0} m · {}", t.elevation_m.max(0.0), climate_words(t.koppen)));
+    if let Some((_, g)) = a.garrison(id) {
+        card.lines.push(format!("Garrison of {} men: {}", thousands(g.men as f64), a.garrison_words(g.reason)));
+    }
     if a.realms.states.iter().any(|s| s.id.0 == id) {
         let crownland = province.filter(|p| p.id.0 == id).map(|p| link(a, Kind::Region, p.id.0));
         card.links.push(("Seat of", [Some(link(a, Kind::State, id)), crownland].into_iter().flatten().collect()));
@@ -232,6 +236,7 @@ fn state(a: &Alive, id: u32, card: &mut Card) -> Option<()> {
         RelationRow { stance: r.stance, by_hand: r.by_hand, why, with: link(a, Kind::State, other.0) }
     };
     card.arms = super::arms::card(a, StateId(id));
+    card.army = super::armies::card(a, StateId(id));
     card.relations = a.relations_of(StateId(id)).into_iter().map(row).collect();
     let mut beside: Vec<u16> = Vec::new();
     for b in r.state_borders.lines.iter().filter(|b| b.kind == BorderKind::Land) {
@@ -480,6 +485,9 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
         if !card.relations.is_empty() {
             ui.add_space(4.0);
             to = relations(app, ui, thing.id, &card.relations).or(to);
+        }
+        if let Some(army) = &mut card.army {
+            super::armies::show(app, ui, thing.id, army);
         }
         if let Some((word, chosen)) = &card.sound {
             ui.horizontal(|ui| {

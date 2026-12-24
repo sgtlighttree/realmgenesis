@@ -1,7 +1,7 @@
 //! Changing the people of the shown world: names, notes, sounds, borders, states, towns, roads, and their undo
 //! (alive-world.md §6). The world itself is changed by `rg_pipeline::alive`.
 //!
-//! Names, notes, relations and arms change the world at once. Borders, states, towns and roads only change the settings
+//! Names, notes, relations, arms and armies change the world at once. Borders, states, towns and roads only change the settings
 //! (`app.params.alive.edits`); then the people are settled again in the background and the world
 //! catches up.
 
@@ -11,7 +11,7 @@ use rg_pipeline::World;
 use glam::DVec3;
 use rg_pipeline::alive::rg_realms::{Shape, StateId};
 use rg_pipeline::alive::rg_settle::Settlement;
-use rg_pipeline::alive::{self, AliveEdits, BorderEdit, HandBorder, Landmark, LandmarkKind, Named, Relation, StateArms, Tongue};
+use rg_pipeline::alive::{self, AliveEdits, ArmyOf, BorderEdit, HandBorder, Landmark, LandmarkKind, Named, Relation, StateArms, StateArmy, Tongue};
 use rg_pipeline::alive::rg_arms::Arms;
 use rg_pipeline::alive::rg_names::{Kind, Preset};
 use rg_pipeline::alive::rg_routes::RoadClass;
@@ -33,6 +33,16 @@ pub enum LandmarkEdit {
     Add { kind: LandmarkKind, at: DVec3 },
     Move { key: u32, to: DVec3 },
     Remove(u32),
+}
+
+/// `state`: `StateId`. These change the world at once.
+#[derive(Clone, Debug)]
+pub enum ArmyEdit {
+    Add { state: u32, at: DVec3 },
+    /// What is `None` stays. No men: it is gone.
+    Change { state: u32, of: ArmyOf, at: Option<DVec3>, men: Option<u32> },
+    /// All armies of the state as they would be without the user.
+    Reset(u32),
 }
 
 /// An edit after which the people are settled again.
@@ -78,6 +88,7 @@ struct Names {
     landmarks: Vec<Landmark>,
     relations: Vec<Relation>,
     arms: Vec<StateArms>,
+    armies: Vec<StateArmy>,
 }
 
 /// Undo of people edits. The coast edits have their own (`history.rs`); every entry carries the
@@ -121,7 +132,7 @@ impl PeopleHistory {
 
     /// `edits`: the current ones. The world may not have caught up with all of them.
     fn state(&self, w: &World, edits: &AliveEdits) -> State {
-        let names = w.alive.as_ref().map(|a| Names { made: self.made, names: a.names.clone(), tongues: a.tongues.clone(), landmarks: a.landmarks.clone(), relations: a.relations.clone(), arms: a.arms.clone() });
+        let names = w.alive.as_ref().map(|a| Names { made: self.made, names: a.names.clone(), tongues: a.tongues.clone(), landmarks: a.landmarks.clone(), relations: a.relations.clone(), arms: a.arms.clone(), armies: a.armies.clone() });
         State { edits: edits.clone(), names }
     }
 
@@ -136,23 +147,24 @@ impl PeopleHistory {
         match (s.names, &mut w.alive) {
             (Some(n), Some(a)) if n.made == self.made && w.params.alive.edits.same_places(edits) => {
                 w.params.alive.edits = edits.clone();
-                (a.names, a.tongues, a.landmarks, a.relations, a.arms) = (n.names, n.tongues, n.landmarks, n.relations, n.arms);
+                (a.names, a.tongues, a.landmarks, a.relations, a.arms, a.armies) = (n.names, n.tongues, n.landmarks, n.relations, n.arms, n.armies);
             }
             _ => alive::set_names(w, edits),
         }
     }
 
-    /// Change names, notes, sounds, landmarks, relations or arms. Returns whether anything changed.
+    /// Change names, notes, sounds, landmarks, relations, arms or armies. Returns whether anything changed.
     fn edit(&mut self, w: &mut World, edits: &mut AliveEdits, change: impl FnOnce(&mut World)) -> bool {
         alive::set_names(w, edits); // names that a waiting edit brought along
         let before = self.state(w, edits);
         change(w);
         let now = &w.params.alive.edits;
-        if now.names == edits.names && now.sounds == edits.sounds && now.landmarks == edits.landmarks && now.notes == edits.notes && now.relations == edits.relations && now.arms == edits.arms {
+        if now.names == edits.names && now.sounds == edits.sounds && now.landmarks == edits.landmarks && now.notes == edits.notes && now.relations == edits.relations && now.arms == edits.arms && now.armies == edits.armies {
             return false;
         }
         (edits.names, edits.sounds, edits.landmarks) = (now.names.clone(), now.sounds.clone(), now.landmarks.clone());
         (edits.notes, edits.relations, edits.arms) = (now.notes.clone(), now.relations.clone(), now.arms.clone());
+        edits.armies = now.armies.clone();
         self.remember(before);
         true
     }
@@ -278,6 +290,14 @@ pub fn apply(app: &mut RealmApp, c: Command) {
             }
         }),
         Command::SetArms { state, arms } => h.edit(w, edits, |w| refused = set_arms(w, StateId(state), arms).err()),
+        Command::EditArmy(e) => {
+            let moved = !matches!(e, ArmyEdit::Change { at: None, .. } | ArmyEdit::Reset(_));
+            let done = h.edit(w, edits, |w| refused = edit_army(w, e).err());
+            if done && moved {
+                crate::ui::people_tools::take(app, None);
+            }
+            done
+        }
         Command::NewArms(state) => {
             app.people.arms_tried += 1;
             let (seed, radius_km) = (w.params.tectonics.seed, w.params.tectonics.radius_m / 1000.0);
@@ -301,6 +321,23 @@ pub fn apply(app: &mut RealmApp, c: Command) {
 fn set_arms(w: &mut World, state: StateId, arms: Option<Arms>) -> Result<(), String> {
     let mut edits = w.params.alive.edits.clone();
     edits.set_arms(w, state, arms)?;
+    alive::set_names(w, &edits);
+    Ok(())
+}
+
+/// Men in an army just raised: a tenth of the state's soldiers, or this many.
+const NEW_ARMY: u32 = 1000;
+
+fn edit_army(w: &mut World, e: ArmyEdit) -> Result<(), String> {
+    let mut edits = w.params.alive.edits.clone();
+    match e {
+        ArmyEdit::Add { state, at } => {
+            let all = w.alive.as_ref().and_then(|a| a.army(StateId(state))).map_or(0, |x| x.soldiers());
+            edits.add_army(w, StateId(state), at, (all / 1000 * 100).max(NEW_ARMY))?;
+        }
+        ArmyEdit::Change { state, of, at, men } => edits.change_army(w, StateId(state), of, at, men)?,
+        ArmyEdit::Reset(state) => edits.reset_armies(w, StateId(state)),
+    }
     alive::set_names(w, &edits);
     Ok(())
 }

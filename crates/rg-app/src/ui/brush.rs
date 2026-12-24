@@ -65,6 +65,16 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// A few words beside a place.
+    pub fn text(&self, at: DVec3, text: &str) {
+        if let Some(p) = (self.project)(at) {
+            let galley = self.painter.layout_no_wrap(text.to_string(), egui::FontId::proportional(13.0), Color32::WHITE);
+            let p = p + egui::vec2(14.0, -8.0 - galley.size().y);
+            self.painter.rect_filled(Rect::from_min_size(p, galley.size()).expand(4.0), 3.0, Color32::from_black_alpha(190));
+            self.painter.galley(p, galley, Color32::WHITE);
+        }
+    }
+
     pub fn dot(&self, at: DVec3, radius: f32, colour: Color32) {
         if let Some(p) = (self.project)(at) {
             self.painter.circle_filled(p, radius, colour);

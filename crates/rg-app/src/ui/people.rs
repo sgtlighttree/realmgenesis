@@ -3,6 +3,7 @@
 //! `build` turns the world's people into marks once per world. `draw` projects them every
 //! frame, so nothing here touches the renderer or the world.
 
+use super::armies::{self, ArmyMark};
 use super::nature::{self, NatureMark};
 use super::people_card::Card;
 use super::people_tools::{Hand, Tool};
@@ -52,6 +53,8 @@ pub struct PeopleView {
     pub names: bool,
     /// Coats of arms beside the names of states.
     pub arms: bool,
+    /// Flags of armies and the garrisons of towns.
+    pub armies: bool,
     /// The parts of the arms on the card can be chosen.
     pub edit_arms: bool,
     /// Counts "New arms", so that each gives another idea.
@@ -82,7 +85,7 @@ pub struct PeopleView {
 
 impl Default for PeopleView {
     fn default() -> Self {
-        Self { shown: true, borders: true, provinces: true, roads: true, trade: false, journey: Vec::new(), towns: true, landmarks: true, names: true, arms: true, edit_arms: false, arms_tried: 0, shields: Default::default(), nature: true, selected: None, card: None, waiting: Vec::new(), select_next: None, north_deg: 0.0, tool: None, hand: Hand::default(), select_at: None, marks: Marks::default(), written: Vec::new(), km_per_pt: 0.0 }
+        Self { shown: true, borders: true, provinces: true, roads: true, trade: false, journey: Vec::new(), towns: true, landmarks: true, names: true, arms: true, armies: false, edit_arms: false, arms_tried: 0, shields: Default::default(), nature: true, selected: None, card: None, waiting: Vec::new(), select_next: None, north_deg: 0.0, tool: None, hand: Hand::default(), select_at: None, marks: Marks::default(), written: Vec::new(), km_per_pt: 0.0 }
     }
 }
 
@@ -97,6 +100,7 @@ struct Marks {
     towns: Vec<TownMark>,
     /// In the order in which they get a place.
     landmarks: Vec<LandmarkMark>,
+    armies: Vec<ArmyMark>,
     nature: Vec<NatureMark>,
     ways: Ways,
 }
@@ -205,7 +209,7 @@ fn marks(world: &World, terrain: &TerrainSampler) -> Marks {
         names: labels::areas(a, Kind::Region, terrain.radius_m / 1000.0).into_iter().filter(|p| a.shares_state(p.id)).map(area).collect(),
     };
     let town = |(t, look): (&Settlement, Look)| TownMark { id: t.id.0, name: name(Kind::Settlement, t.id.0), at: spot(t.dir), look };
-    Marks { states, cultures, religions, provinces, towns: labels::towns(a).into_iter().map(town).collect(), landmarks: landmark_marks(a, terrain), nature: nature::marks(a, terrain), ways: ways::ways(&a.routes, &a.trade, terrain) }
+    Marks { states, cultures, religions, provinces, towns: labels::towns(a).into_iter().map(town).collect(), landmarks: landmark_marks(a, terrain), armies: armies::marks(a, terrain), nature: nature::marks(a, terrain), ways: ways::ways(&a.routes, &a.trade, terrain) }
 }
 
 fn see_stances(a: &Alive, states: &mut Areas) {
@@ -266,6 +270,7 @@ pub fn relabel(app: &mut RealmApp) {
     // These can be new ones.
     if let Some(t) = &app.terrain {
         marks.landmarks = landmark_marks(a, t);
+        marks.armies = armies::marks(a, t);
     }
     // The same list in the same order.
     for (m, p) in marks.nature.iter_mut().zip(&a.nature) {
@@ -295,6 +300,8 @@ fn refresh_card(app: &mut RealmApp) {
             })
         }));
         out.extend(count(waits.relations, "a relation you set", "relations you set"));
+        out.extend(count(waits.arms, "a coat of arms you made", "coats of arms you made"));
+        out.extend(count(waits.armies, "an army you changed", "armies you changed"));
         out.extend(count(waits.landmarks, "a landmark you changed", "landmarks you changed"));
         out.extend(count(waits.borders, "a border you drew", "borders you drew"));
         out.extend(count(waits.founded, "a state or religion you founded", "states and religions you founded"));
@@ -629,7 +636,33 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         taken.push(own);
         standing.push((l, p));
     }
+    // Armies: those of the selected state always, the others when they are switched on.
+    let mut flags: Vec<(u32, Rect)> = Vec::new();
+    for m in v.marks.armies.iter().filter(|_| kind == Kind::State) {
+        let chosen = v.selected == Some(Thing { kind: Kind::State, id: m.state });
+        let from_km = if m.garrison { armies::GARRISON_KM } else { armies::ARMY_KM };
+        if !(v.armies && v.km_per_pt <= from_km || chosen && !m.garrison) {
+            continue;
+        }
+        let Some(p) = screen.at(m.at).filter(|p| rect.contains(*p)) else { continue };
+        let strength = screen.strength(m.at);
+        if strength <= 0.0 {
+            continue;
+        }
+        if m.garrison {
+            armies::draw_garrison(&painter, m, p, strength);
+            continue;
+        }
+        let places = armies::places(p);
+        let is_free = |c: &&Pos2| !taken.iter().any(|t| t.intersects(Rect::from_center_size(**c, armies::FLAG)));
+        let Some(&centre) = places.iter().find(is_free).or(chosen.then_some(&places[0])) else { continue };
+        armies::draw_flag(&painter, m, p, centre, strength, if chosen { GOLD } else { Color32::WHITE });
+        let flag = Rect::from_center_size(centre, armies::FLAG);
+        taken.push(flag);
+        flags.push((m.state, flag));
+    }
     let mut names = Names { painter: &painter, rect, boxes: Boxes { frame: box_of(rect), taken: taken.into_iter().map(box_of).collect() }, written: Vec::new(), count: 0, selected: v.selected };
+    names.written.extend(flags.into_iter().map(|(id, r)| (Thing { kind: Kind::State, id }, r))); // to click on
     if v.nature {
         nature::draw_seas(&mut names, &screen, &v.marks.nature);
     }
@@ -913,7 +946,10 @@ pub fn switches(app: &mut RealmApp, ui: &mut egui::Ui) {
                     .on_hover_text("Squares are seats of states, dots are other towns. Zoom in for smaller ones.");
                 ui.checkbox(&mut app.people.names, "Names").on_hover_text("Of towns and states. More of them appear as you zoom in.");
             });
-            ui.checkbox(&mut app.people.arms, "Coats of arms").on_hover_text("Of the states, beside their names.");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut app.people.arms, "Coats of arms").on_hover_text("Of the states, beside their names.");
+                ui.checkbox(&mut app.people.armies, "Armies").on_hover_text("Flags: armies in the field and how many men they have. Closer by, small squares at the towns with a garrison. Those of a selected state are always shown.");
+            });
             ui.checkbox(&mut app.people.landmarks, "Landmarks").on_hover_text("Volcanoes, waterfalls, gorges, passes, bridges, lighthouses, and what you add. They appear as you zoom in; each has a reason in the terrain, on its card.");
             ui.horizontal(|ui| {
                 ui.checkbox(&mut app.people.roads, "Roads and ships").on_hover_text("They appear as you zoom in: main roads and dashed sea routes first, then side roads, boats on rivers and dashed trails. A town's card tells how long journeys take.");

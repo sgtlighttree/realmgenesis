@@ -273,6 +273,7 @@ pub fn export_vectors(world: &World, options: &VectorOptions, extra: &[MapLayer]
             layers.push(atlas::areas(a, &notes(world), Kind::Religion, land_of(&ground)));
             layers.push(atlas::areas(a, &notes(world), Kind::Region, land_of(&ground)));
             layers.push(atlas::places(a, &notes(world)));
+            layers.push(atlas::armies(a));
             // On the sheet are only the more notable ones.
             layers.retain(|l| l.name != "Landmarks");
             layers.push(atlas::landmarks(a, WORLD_POINT, 0.0));

@@ -2,7 +2,7 @@
 //! pushes `Command`s, and `RealmApp::apply` executes them. This seam is what lets the UI be
 //! redesigned (or swapped for another toolkit) without touching the core.
 
-use crate::people_edits::{LandmarkEdit, PeopleEdit, Thing};
+use crate::people_edits::{ArmyEdit, LandmarkEdit, PeopleEdit, Thing};
 use crate::ui::people_tools::Tool;
 use rg_pipeline::Layer;
 use rg_render::ViewMode;
@@ -57,6 +57,8 @@ pub enum Command {
     NewArms(u32),
     /// Write it as SVG and PNG.
     ExportArms(u32),
+    /// Raise, move or change an army.
+    EditArmy(ArmyEdit),
     /// Put a landmark on the map, or change one.
     EditLandmark(LandmarkEdit),
     /// Change borders, states, towns or roads by hand, then settle the people again.

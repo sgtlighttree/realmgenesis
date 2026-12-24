@@ -3,7 +3,7 @@
 use rg_geo::DetMath;
 use super::labels::{self, Boxes, upright};
 use super::map::{culture_colours, religion_colours, state_colours};
-use super::{Alive, Landmark, Notes, Place, What, rg_names::Kind, symbols};
+use super::{Alive, Army, ArmyOf, Landmark, Notes, Place, StateArmy, What, rg_names::Kind, symbols};
 use crate::World;
 use crate::palette::Rgb;
 use crate::vector::extract::Region;
@@ -104,6 +104,7 @@ pub fn areas(a: &Alive, notes: &Notes, kind: Kind, land: Arc<Vec<Region>>) -> Ma
             if let Some(o) = s.overlord.and_then(|o| r.states.get(o as usize)) {
                 props.push(("overlord".into(), json!(text(a, Kind::State, o.id.0))));
             }
+            props.extend(a.army(s.id).map(|x| ("soldiers".to_string(), json!(x.soldiers()))));
             props.extend(a.arms(s.id).map(|x| ("arms".to_string(), json!(rg_arms::blazon(&x.shown)))));
             add(&r.state_borders, k, s.id.0, colour, props);
         }
@@ -215,6 +216,7 @@ pub fn towns(a: &Alive, notes: &Notes, unit: f64) -> MapLayer {
             ("known_for".into(), json!(known_for)),
             ("trade_rank".into(), json!(market.map(|m| m.rank))),
         ];
+        props.extend(a.garrison(t.id.0).map(|(_, g)| ("garrison".to_string(), json!(g.men))));
         props.extend(note_of(notes, Kind::Settlement, t.id.0));
         let group = match t.class {
             _ if look.square => "Seats",
@@ -244,6 +246,23 @@ pub fn landmarks(a: &Alive, unit: f64, km_per_pt: f64) -> MapLayer {
     let mut features: Vec<Feature> = a.sights().filter(near).map(feature).collect();
     features.sort_by(|p, q| p.group.cmp(&q.group)); // those by hand come last in the list
     MapLayer::new("Landmarks", Style { fill: Some(LANDMARK_INK), stroke: Some(LANDMARK_INK), stroke_width: 1.1 * unit, dash: None }, features)
+}
+
+/// The armies in the field, for tools that place their own symbols.
+pub fn armies(a: &Alive) -> MapLayer {
+    let of = |s: &StateArmy| {
+        let who = text(a, Kind::State, s.state.0);
+        let point = |f: &Army| {
+            let mut out = Feature::new(format!("Army of {who} {}", a.army_words(f)).trim_end().to_string(), Shape::Point { at: a.army_at(f)?, size: 1.0, square: false });
+            out.props = vec![("state".into(), json!(who)), ("men".into(), json!(f.men))];
+            if let ArmyOf::Against(e) = f.of {
+                out.props.push(("against".into(), json!(text(a, Kind::State, e.0))));
+            }
+            Some(out)
+        };
+        s.field.iter().filter_map(point).collect::<Vec<_>>()
+    };
+    MapLayer::new("Armies", Style::default(), a.armies.iter().flat_map(of).collect())
 }
 
 /// Seas, lakes, ranges and rivers as points, for tools that place their own labels.
