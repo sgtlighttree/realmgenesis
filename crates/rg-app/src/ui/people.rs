@@ -373,7 +373,7 @@ pub fn switches(app: &mut RealmApp, ui: &mut egui::Ui) {
         });
     });
     if has_world && !has_people {
-        let text = "Nobody lives here yet. Choose Normal or higher and generate: Draft has no rivers to settle on.";
+        let text = "Nobody lives here yet. Choose Normal or higher, with river erosion on, and generate: people settle along rivers, and Draft has none.";
         ui.label(egui::RichText::new(text).small().color(super::theme::MUTED));
     }
 }

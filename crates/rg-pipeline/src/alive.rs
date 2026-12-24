@@ -8,7 +8,7 @@ use glam::DVec3;
 use rg_geo::CubeField;
 use rg_names::{Distance, Key, Kind, Name, NameBook, Preset, Request, Setting};
 use rg_realms::{Borders, Culture, Edits, Kinship, RealmParams, Realms, RealmsInput, RiverStretch, State, Town, NOBODY};
-use rg_settle::{PortKind, SettleInput, SettleParams, Settlement, Society, SOCIETY_RES};
+use rg_settle::{Port, PortKind, SettleInput, SettleParams, Settlement, Society, SOCIETY_RES};
 use rg_world::{Chunk, ChunkKind, WorldFile};
 use serde::{Deserialize, Serialize};
 
@@ -170,28 +170,37 @@ fn move_towns(society: &mut Society, height_m: &CubeField<f32>, hy: &Hydrology, 
             _ => None,
         };
         let wants_shore = t.port.is_some_and(|p| p.kind != PortKind::River);
-        // How many of its reasons to be here the town would keep; `None` where it can't stand.
+        let on_river = |d: DVec3| t.discharge_m3s > 0.0 && flow.nearest(d) as f64 * to_m3s >= 0.5 * t.discharge_m3s as f64;
+        // How much of its reasons to be here the town would keep; `None` where it can't stand.
         let keeps = |d: DVec3| {
             if is_sea(d) || is_lake(d) || taken.iter().any(|&o| o.dot(d) > (0.5 * step).cos()) {
                 return None;
             }
-            let river = t.discharge_m3s > 0.0 && flow.nearest(d) as f64 * to_m3s >= 0.5 * t.discharge_m3s as f64;
-            Some(u8::from(river) + u8::from(wants_shore && shore(d).is_some()))
+            // A port's water counts for more than its river.
+            Some(u8::from(on_river(d)) + 2 * u8::from(wants_shore && shore(d).is_some()))
         };
         // The nearest of the best.
         let mut best: Option<(u8, DVec3)> = None;
-        for d in std::iter::once(t.dir).chain((1..=rings).flat_map(|r| ring(t.dir, r as f64 * step, 6 * r))) {
-            let d = flow.nearest_dir(d); // rivers run through the samples
-            if let Some(k) = keeps(d).filter(|&k| best.is_none_or(|b| k > b.0)) {
-                best = Some((k, d));
+        for r in 0..=4 * rings {
+            // Further than `rings` only to get out of the water.
+            if r > rings && best.is_some() {
+                break;
+            }
+            for d in ring(t.dir, r as f64 * step, (6 * r).max(1)) {
+                let d = flow.nearest_dir(d); // rivers run through the samples
+                if let Some(k) = keeps(d).filter(|&k| best.is_none_or(|b| k > b.0)) {
+                    best = Some((k, d));
+                }
             }
         }
         // No dry spot at all: an island that the finer coast has drowned. It stays where it was.
         let Some((_, d)) = best else { continue };
-        let water = shore(d).unwrap_or(d);
-        if let Some(p) = &mut t.port {
-            p.water = water;
-        }
+        t.port = match (t.port, shore(d)) {
+            (Some(p), Some(water)) => Some(Port { water, ..p }),
+            // It lost its shore, but may still have a river.
+            (Some(_), None) if on_river(d) => Some(Port { kind: PortKind::River, water: d, sea: None }),
+            _ => None,
+        };
         t.dir = d;
         t.elevation_m = height_m.sample(d);
         taken.push(d);
@@ -280,7 +289,8 @@ fn setting(t: &Settlement) -> Setting {
 
 // ------------------------------------------------------------------ world file
 
-/// Version of the `alive.*` chunks.
+/// Version of the `alive.*` chunks. Raise it for every new field, so that an older build refuses
+/// the file instead of dropping what it doesn't know when it saves.
 const VERSION: u32 = 1;
 
 /// The JSON in `alive.lists`. Keys and enum words are for ever (alive-world.md §2.6).
@@ -346,6 +356,30 @@ pub fn to_chunks(w: &World) -> Vec<Chunk> {
     ]
 }
 
+/// Do the lists refer only to things that are in the file?
+fn check(l: &Lists) -> Result<(), String> {
+    let (cultures, states) = (l.cultures.len(), l.states.len());
+    let cell = |id: u32| (id as usize) < 6 * (SOCIETY_RES as usize + 1).pow(2);
+    let owner = |o: u16, n: usize| o == NOBODY || (o as usize) < n;
+    let borders = |b: &Borders, n: usize| b.lines.iter().all(|b| b.line.len() >= 2 && owner(b.left, n) && owner(b.right, n));
+    let known = |id: &u32| l.cultures.iter().any(|c| c.id.0 == *id);
+    let ok = [
+        ("towns", l.settlements.iter().all(|t| cell(t.id.0))),
+        ("cultures", l.cultures.iter().enumerate().all(|(i, c)| cell(c.id.0) && (c.family as usize) < cultures && c.parent.is_none_or(|p| (p.culture as usize) < i))),
+        ("states", l.states.iter().all(|s| cell(s.id.0) && owner(s.culture, cultures) && s.overlord.is_none_or(|o| (o as usize) < states) && s.detached.iter().all(|d| cell(d.cell)))),
+        ("borders", borders(&l.culture_borders, cultures) && borders(&l.state_borders, states)),
+        ("languages", l.tongues.len() == cultures && l.tongues.iter().all(|t| match t {
+            Tongue::Own { preset } => Preset::ALL.iter().any(|p| p.name() == preset),
+            Tongue::Daughter { parent, distance } => known(parent) && ["Dialect", "Sister", "Cousin"].contains(&distance.as_str()),
+        })),
+        ("names", l.names.iter().all(|n| known(&n.culture))),
+    ];
+    match ok.iter().find(|(_, ok)| !ok) {
+        Some((what, _)) => Err(format!("people and states: the {what} in this file don't fit together")),
+        None => Ok(()),
+    }
+}
+
 /// The people in a world file; `Ok(None)` when it has none.
 pub fn from_chunks(f: &WorldFile) -> Result<Option<Alive>, String> {
     let Some(c) = f.chunk("alive.lists") else { return Ok(None) };
@@ -356,6 +390,7 @@ pub fn from_chunks(f: &WorldFile) -> Result<Option<Alive>, String> {
         return Err(format!("this file's people and states are version {version}, and this build reads version {VERSION}. Use a newer RealmGenesis."));
     }
     let l: Lists = serde_json::from_value(v).map_err(bad)?;
+    check(&l)?;
     let samples = 6 * (SOCIETY_RES as usize + 1).pow(2);
     let chunk = |name: &str| f.chunk(name).ok_or(format!("missing chunk {name}"));
     let sized = |name: &str, n: usize| if n == samples { Ok(()) } else { Err(format!("{name}: {n} values, expected {samples}")) };
@@ -393,7 +428,8 @@ pub fn from_chunks(f: &WorldFile) -> Result<Option<Alive>, String> {
         state_borders: l.state_borders,
         natural_ground: l.natural_ground,
     };
-    let names = l.names.into_iter().map(named).collect::<Result<_, _>>()?;
+    let mut names = l.names.into_iter().map(named).collect::<Result<Vec<_>, _>>()?;
+    names.sort_by_key(|n| (n.kind, n.id)); // the order of `Kind` may differ between builds
     Ok(Some(Alive { society, realms, tongues: l.tongues, names }))
 }
 
@@ -459,7 +495,8 @@ mod tests {
         let hy = fine.hydrology.as_ref().unwrap();
         for (s, t) in a.society.settlements.iter().zip(&b.society.settlements) {
             assert!(s.id == t.id && s.population == t.population);
-            assert!(s.dir.angle_between(t.dir) < 2.0 * REACH_RAD.max(hy.drainage_km2.spacing_rad()));
+            // Four rings of samples at most, and half a cell for the nearest sample.
+            assert!(s.dir.angle_between(t.dir) < 5.0 * REACH_RAD.max(hy.drainage_km2.spacing_rad()));
             dry += usize::from(fine.tectonics.height_m.sample(t.dir) > 0.0 && hy.lake_depth_m.nearest(t.dir) == 0.0);
             if t.discharge_m3s > 0.0 {
                 river += 1;
@@ -468,11 +505,114 @@ mod tests {
         }
         let n = a.society.settlements.len();
         assert!(dry * 100 >= n * 95, "{dry} of {n} towns dry");
+        for t in &b.society.settlements {
+            let Some(p) = t.port.filter(|p| p.kind == PortKind::Sea) else { continue };
+            assert!(fine.tectonics.height_m.sample(p.water) <= 0.0 || fine.tectonics.height_m.sample(t.dir) <= 0.0, "a harbour on dry land");
+        }
         assert!(river > 0 && on_river * 100 >= river * 60, "{on_river} of {river} river towns on a river");
         // And the ground they stand on is in the file.
         let file = crate::file::to_file(&fine);
         let back = crate::file::from_file(&file).unwrap();
         assert!(populate(&back, &|_| true).unwrap().names == a.names);
+    }
+
+    /// One of everything that is stored as a word, so that renaming it in the code shows.
+    fn one_of_each() -> serde_json::Value {
+        use rg_realms::{Border, BorderKind, CultureId, Detached, Parent, StateId, WayOfLife};
+        use rg_settle::{SettlementClass, SettlementId, Site, TechLevel};
+        let at = DVec3::new(0.0, 0.6, 0.8);
+        let sites = [Site::Inland, Site::Riverside, Site::Confluence, Site::LakeShore, Site::LakeOutlet, Site::Coast, Site::Harbour, Site::RiverMouth];
+        let classes = [SettlementClass::SmallTown, SettlementClass::Town, SettlementClass::City, SettlementClass::GreatCity];
+        let ports = [None, Some(PortKind::Sea), Some(PortKind::Lake), Some(PortKind::River)];
+        let town = |(i, &site): (usize, &Site)| Settlement {
+            id: SettlementId(i as u32),
+            dir: at,
+            population: 1000,
+            rank: i as u32 + 1,
+            class: classes[i % 4],
+            capital: i == 0,
+            site,
+            port: ports[i % 4].map(|kind| Port { kind, water: at, sea: (kind == PortKind::Sea).then_some(0) }),
+            harbour: 0.5,
+            discharge_m3s: 60.0,
+            elevation_m: 12.0,
+            koppen: 5,
+        };
+        let ways = [WayOfLife::Farmers, WayOfLife::RiverPeople, WayOfLife::Seafarers, WayOfLife::Highlanders, WayOfLife::Nomads, WayOfLife::Woodlanders];
+        let kin = [Kinship::Dialect, Kinship::Sister, Kinship::Cousin];
+        let culture = |(i, &way): (usize, &WayOfLife)| Culture {
+            id: CultureId(i as u32),
+            hearth: at,
+            way,
+            expansion: 1.0,
+            parent: (i > 0).then(|| Parent { culture: 0, kinship: kin[i % 3] }),
+            family: 0,
+            land_km2: 2.0,
+            people: 3.0,
+        };
+        let cultures: Vec<Culture> = ways.iter().enumerate().map(culture).collect();
+        let border = |kind| Border { line: vec![at, DVec3::Z], left: 0, right: NOBODY, kind, natural: 0.25 };
+        let borders = Borders { lines: vec![border(BorderKind::Land), border(BorderKind::Frontier), border(BorderKind::Water)] };
+        let detached = vec![Detached { cell: 7, dir: at, land_km2: 1.0, by_hand: true }];
+        let state = State { id: StateId(0), seat: at, culture: 0, great: true, strength: 1.0, land_km2: 5.0, people: 6.0, overlord: Some(0), detached };
+        let (_, tongues) = languages(1, &cultures);
+        let name = |k: &Kind| NameRow { kind: format!("{k:?}"), id: 1, culture: 0, text: "Thî".into(), ascii: "Thi".into(), say: "THEE".into(), gloss: Some("water".into()) };
+        let lists = Lists {
+            version: VERSION,
+            total_population: 9.0,
+            settlements: sites.iter().enumerate().map(town).collect(),
+            cultures,
+            states: vec![state],
+            culture_borders: borders.clone(),
+            state_borders: borders,
+            natural_ground: 0.5,
+            tongues,
+            names: Kind::ALL.iter().map(name).collect(),
+        };
+        check(&lists).unwrap();
+        let tech = [TechLevel::EarlyFarming, TechLevel::Classical, TechLevel::Medieval, TechLevel::EarlyModern, TechLevel::EarlyIndustrial];
+        serde_json::json!({
+            "lists": lists,
+            "settings": AliveParams::default(),
+            "technology": tech,
+            "presets": Preset::ALL.map(|p| p.name()),
+        })
+    }
+
+    /// If this fails, files that people have saved can't be read any more: keep the old words
+    /// (`#[serde(rename = "…")]`), or raise `VERSION` and keep a way to read the old one.
+    /// `BLESS=1` writes the sample again: only before real files of that version exist.
+    #[test]
+    fn the_words_in_the_file_stay() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/alive-1.json");
+        let now = serde_json::to_string_pretty(&one_of_each()).unwrap() + "\n";
+        if std::env::var_os("BLESS").is_some() {
+            std::fs::create_dir_all(std::path::Path::new(path).parent().unwrap()).unwrap();
+            std::fs::write(path, &now).unwrap();
+        }
+        let kept = std::fs::read_to_string(path).unwrap();
+        let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&now).unwrap(), kept);
+        let lists: Lists = serde_json::from_value(kept["lists"].clone()).unwrap();
+        assert_eq!(serde_json::to_value(&lists).unwrap(), kept["lists"]);
+    }
+
+    #[test]
+    fn damaged_and_newer_files_are_refused() {
+        let file = |v: &serde_json::Value| WorldFile { header: serde_json::json!({}), chunks: vec![Chunk { name: "alive.lists".into(), kind: ChunkKind::Bytes, bytes: serde_json::to_vec(&v["lists"]).unwrap() }] };
+        let refuse = |change: &dyn Fn(&mut serde_json::Value), says: &str| {
+            let mut v = one_of_each();
+            change(&mut v["lists"]);
+            let e = from_chunks(&file(&v)).unwrap_err();
+            assert!(e.contains(says), "{e}");
+        };
+        refuse(&|l| l["version"] = 2.into(), "newer RealmGenesis");
+        refuse(&|l| l["state_borders"]["lines"][0]["line"] = serde_json::json!([]), "borders");
+        refuse(&|l| l["cultures"][1]["parent"]["culture"] = 4.into(), "cultures");
+        refuse(&|l| l["states"][0]["overlord"] = 9.into(), "states");
+        refuse(&|l| l["tongues"][1]["Daughter"]["parent"] = 99.into(), "languages");
+        refuse(&|l| l["settlements"][0]["id"] = 4_000_000.into(), "towns");
+        refuse(&|_| (), "missing chunk"); // the lists are fine, the fields aren't there
     }
 
     #[test]

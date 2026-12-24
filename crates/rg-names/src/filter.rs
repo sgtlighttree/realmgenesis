@@ -5,7 +5,10 @@
 //! and crude words, stored so that nobody has to read them here. Add an entry with
 //! `cargo run -p rg-names --example block_hash -- whole|edge|anywhere word…`.
 
-/// Whole-word matches against the ASCII spelling, in lower case.
+use std::collections::BTreeSet;
+use std::sync::OnceLock;
+
+/// Whole words, in lower case. They count in every spelling that sounds alike ([`skeleton`]).
 #[rustfmt::skip]
 const AWKWARD: &[&str] = &[
     // Real countries, cities and peoples: a fantasy map should not claim them by accident.
@@ -22,6 +25,11 @@ const AWKWARD: &[&str] = &[
     "serbia", "sikh", "sinai", "slav", "somalia", "sudan", "syria", "taiwan", "tatar", "tehran",
     "texas", "tibet", "togo", "tokyo", "tonga", "tunis", "turin", "tutsi", "uganda", "ukraine",
     "vienna", "yemen", "yoruba", "zambia", "zulu",
+    "arabia", "auschwitz", "baka", "bantu", "bengal", "dachau", "jew", "jews", "jordan", "kia", "korean",
+    "lada", "nippon", "persia", "roman", "siam", "spain", "turk", "turkey", "uzbek",
+    // Religions and tyrants.
+    "adolf", "allah", "buddha", "islam", "jesus", "jihad", "judas", "koran", "krishna", "lenin", "mao",
+    "quran", "satan", "shiva", "stalin", "torah",
     // Fictional places other people own.
     "arrakis", "azeroth", "eldenring", "gondor", "hogwarts", "hyrule", "mordor", "moria", "narnia",
     "rohan", "skyrim", "tamriel", "wakanda", "westeros",
@@ -183,16 +191,18 @@ fn hits(text: &str, reaches: &[Reach]) -> bool {
     }
 }
 
+/// The skeletons of the plain list.
+fn awkward() -> &'static BTreeSet<String> {
+    static SET: OnceLock<BTreeSet<String>> = OnceLock::new();
+    SET.get_or_init(|| AWKWARD.iter().map(|w| skeleton(w)).collect())
+}
+
 /// May this name (ASCII spelling) appear on a map?
 pub fn is_acceptable(ascii: &str) -> bool {
     use Reach::*;
     for word in ascii.split(' ') {
-        let lower: String = word.to_lowercase().chars().filter(|c| c.is_ascii_alphabetic()).collect();
-        if AWKWARD.contains(&lower.as_str()) {
-            return false;
-        }
         let s = skeleton(word);
-        if hits(&s, &[Whole, Edge]) {
+        if awkward().contains(&s) || hits(&s, &[Whole, Edge]) {
             return false;
         }
         for cut in 0..=s.len() {
@@ -214,6 +224,7 @@ mod tests {
         assert!(!is_acceptable("Peru"));
         assert!(!is_acceptable("Tar Peru"));
         assert!(is_acceptable("Perulan"));
+        assert!(!is_acceptable("Kongo"));
     }
 
     #[test]

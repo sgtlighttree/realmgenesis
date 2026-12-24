@@ -308,3 +308,17 @@ fn every_seed_gives_a_family() {
         }
     }
 }
+
+/// Every daughter adds sound changes, and roots are made again until one survives them all.
+#[test]
+fn a_long_line_of_descent_still_has_words() {
+    for (i, &preset) in Preset::ALL.iter().enumerate() {
+        let mut book = NameBook::new(40 + i as u64);
+        book.add_culture(0, preset);
+        for child in 1..=8 {
+            book.add_related_culture(child, child - 1, Distance::Cousin);
+        }
+        let requests: Vec<Request> = (0..200).map(|id| Request { key: Key { culture: 8, kind: Kind::Settlement, id }, setting: Setting::default() }).collect();
+        assert!(book.name_all(&requests).iter().all(|n| n.text.chars().count() >= 3), "{}", preset.name());
+    }
+}
