@@ -1,6 +1,6 @@
 # Peaks, glaciers and fjords
 
-2026-12-24. Status: **design; the core is built and tested** (`rg-erosion/src/glacial.rs`), nothing calls it yet, so no world changes. Covers ROADMAP terrain items 1 (peaks) and 6 (glacial).
+2026-12-24. Status: **step 2, fjord lines, is built** (section 6a; `rg-erosion/src/fjords.rs`). The rest is design with a tested core (`rg-erosion/src/glacial.rs`). Covers ROADMAP terrain items 1 (peaks) and 6 (glacial).
 
 Source marks: **[R]** read at the source. **[A]** abstract only. **[M]** measured here (how: section 12). Anything unmarked is a design choice.
 
@@ -208,6 +208,31 @@ Steps 1-3 and 5 with the module, on Ultra's 11 km rivers, coldest state [M]. Not
 - **Sizes look right**: New Zealand's middle fjord is 16 km long, 1.2 km wide and 320 m deep, the Sognefjord 205 km, 4-5 km and 1,300 m.
 - **Far too few.** Norway alone lists about 1,190. An 11 km cell mean stands high above its valley floor, so most valleys fail step 3. The river bed (step 4) must fix that. It wasn't tried.
 - **Two mistakes to rule out.** The longest in seed 50 is 494 km: cap the length at 250 km. Seeds 1 and 3 have a fjord near the equator, under ranges far above the snow line. The buzzsaw should lower those, but also require that the snow line of the coldest state lies below 1,500 m at the mouth.
+
+## 6a. Fjord lines as built (s11, 2026-12-25)
+
+`rg_erosion::fjords::find` (core), `rg-pipeline/src/fjords.rs` (climate and rivers in, lines out), `Hydrology::fjords` (committed; chunk `hydrology.fjords`, optional, so older files still open). Settings: `ErosionParams::fjords` (on, 6 °C colder, not on drawn coasts); in the app under "River erosion".
+
+Steps 1-3 and 5 of the plan, with these differences:
+
+- **River bed:** the solver's bed at both grids (`bed_m` of `ErosionResult` and `Refined`), handed on, not stored in the file.
+- **Walls:** 400 m above the bed within **50 km**, not 30, and hilltops count (as far above the cell's average as the river lies below it). With 30 km, Ultra found a third as many as with 50.
+- **Smallest glacier 40 km²** instead of 100: Ultra's cells are only 120 km².
+- **No fjord where the ground is above today's snow line:** those valleys are still full of ice.
+- The mouth's snow line at the coldest must be below 1,500 m (no fjords near the equator), length at most 250 km, at least 8.
+- The final climate is used, not the pre-pass.
+
+| | seed 1 | seed 3 | seed 50 | seed 7 |
+|---|---|---|---|---|
+| Fjords with arms, Normal / Ultra | 48 / - | 145 / 232 | 132 / - | 116 / - |
+| Length, middle / top tenth, km (seed 3, Ultra) | | 32 / 107 | | |
+| Width, depth, middle, m (seed 3, Ultra) | | 1,890, 420 | | |
+
+(Seeds 50 and 7 before the last two rules.) How many depends on how much steep coast lies in the cold: seed 1 has little.
+
+**Drawing:** the ribbons of the river lines with a real width in metres and the colour of the sea off their mouth, on every layer that shows water. **Exports:** layer "Fjords" in the SVGs and `<name>_fjords.geojson`, one area per fjord and per arm, with length, width and depth.
+
+**Open:** names and cards ("Something Fjord"); the raster exports (masks) don't show them; harbours don't use them; regional bakes don't carve them; Ultra and Normal have different ones, as they have different small rivers.
 
 ## 7. Trough lakes on the planet
 

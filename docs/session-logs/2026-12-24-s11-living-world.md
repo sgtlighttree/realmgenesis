@@ -246,3 +246,4 @@ Suite on `13e6403` (stage 8): **green, 349 passed**, clippy clean, gates unchang
 
 - **PR #3:** the only open review comment was right (climate grids with one coarse row crashed): fixed with a test (`24b3aa9`), thread closed. Commits that only touch notes no longer start builds: they took places in GitHub's short queue for Macs, which made the seed comparison red ("NOT COMPARED") without anything being wrong.
 - **Climate:** the stopped `climate-coasts` agent's work scored idea by idea. Kept: a warm ocean layer. Dropped: ocean highs, wind along mountains (climate-physics.md, last section).
+- **Fjords built** (peaks-and-glacial.md §6a). Matt hadn't answered the spec's questions; taken as suggested there: fjord lines first, Earth-like ice ages, off on drawn coasts (switch). Seen in the app on seed 3 at Normal and Ultra: looks like East Greenland.
