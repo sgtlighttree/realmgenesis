@@ -115,7 +115,7 @@ pub fn make(w: &World, thing: Thing) -> Option<Card> {
     }
     match thing.kind {
         Kind::Settlement => town(w, a, thing.id, &mut card)?,
-        Kind::State => state(a, thing.id, &mut card)?,
+        Kind::State => state(w, a, thing.id, &mut card)?,
         Kind::Region => province(a, thing.id, &mut card)?,
         Kind::People => culture(w, a, thing.id, &mut card)?,
         Kind::Landmark => landmark(w, a, thing.id, &mut card)?,
@@ -210,7 +210,7 @@ fn town(w: &World, a: &Alive, id: u32, card: &mut Card) -> Option<()> {
     Some(())
 }
 
-fn state(a: &Alive, id: u32, card: &mut Card) -> Option<()> {
+fn state(w: &World, a: &Alive, id: u32, card: &mut Card) -> Option<()> {
     let r = &a.realms;
     let at = r.states.iter().position(|s| s.id.0 == id)?;
     let s = &r.states[at];
@@ -236,7 +236,7 @@ fn state(a: &Alive, id: u32, card: &mut Card) -> Option<()> {
         RelationRow { stance: r.stance, by_hand: r.by_hand, why, with: link(a, Kind::State, other.0) }
     };
     card.arms = super::arms::card(a, StateId(id));
-    card.army = super::armies::card(a, StateId(id));
+    card.army = super::armies::card(w, a, StateId(id));
     card.relations = a.relations_of(StateId(id)).into_iter().map(row).collect();
     let mut beside: Vec<u16> = Vec::new();
     for b in r.state_borders.lines.iter().filter(|b| b.kind == BorderKind::Land) {

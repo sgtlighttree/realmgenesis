@@ -26,6 +26,8 @@ pub struct Town {
     pub gone: bool,
     /// The town (`gone`) this one stands for: the user moved it here. Its state comes along.
     pub instead_of: Option<u32>,
+    /// For a town put there by hand and moved since: the id it began with.
+    pub first: Option<u32>,
 }
 
 /// A short straight piece of a river (unit directions).

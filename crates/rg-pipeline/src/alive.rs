@@ -213,7 +213,7 @@ pub fn populate(w: &World, on: &dyn Fn(Progress) -> bool) -> Option<Alive> {
 /// Settle a world again, with these settings. What is still there and still speaks its language
 /// keeps its name, and states their arms.
 pub fn settle_again(w: &World, params: &AliveParams, on: &dyn Fn(Progress) -> bool) -> Option<Alive> {
-    let before = w.alive.as_ref().map(|a| Before { names: &a.names, cultures: &a.realms.cultures, tongues: &a.tongues, edits: &w.params.alive.edits, arms: &a.arms });
+    let before = w.alive.as_ref().map(|a| Before { names: &a.names, cultures: &a.realms.cultures, tongues: &a.tongues, edits: &w.params.alive.edits, arms: &a.arms, states: &a.realms.states });
     match w.alive.as_ref().filter(|_| only_religions_differ(w, params)) {
         Some(a) => believe_again(w, a, params, before, on),
         None => people(w, params, before, on),
@@ -317,7 +317,10 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
     if !begin(Stage::Realms) {
         return None;
     }
-    let towns = towns_for_realms(&society, &generated, &moved, &replaced);
+    let mut towns = towns_for_realms(&society, &generated, &moved, &replaced);
+    for t in towns.iter_mut().filter(|t| t.generated.is_none()) {
+        t.first = params.edits.first_id(seed, t.id);
+    }
     let rivers = ways::rivers_of(hy, mean_runoff_mm);
     let ground = RealmsInput {
         radius_m,
@@ -354,7 +357,7 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
     let found = landmarks::find(&landmarks::Input { radius_km: radius_m / 1000.0, plate_id, crust, boundary, height_m, lake_depth_m: hy.map(|h| &h.lake_depth_m), rivers: &rivers, nature: &nature, society: &society, routes: &routes, tech: params.settle.tech });
     let mut landmarks = edits.on_landmarks(seed, &found, radius_m);
     find_cultures(&mut landmarks, &realms);
-    let kept = before.as_ref().map_or(&[][..], |b| b.arms);
+    let kept = before.as_ref().map_or((&[][..], &[][..]), |b| (b.arms, b.states));
     let arms = arms::arms(&arms::Input { seed, radius_km: radius_m / 1000.0, society: &society, realms: &realms, trade: &trade, religions: &religions, landmarks: &landmarks }, kept);
     let names = give_names(seed, radius_m, edits, &realms, &landmarks, &tongues, nameless(&society, &realms, &nature, &landmarks, &religions), before);
     if let (Some(_), Some(fine)) = (&w.normal, &w.hydrology) {
@@ -411,7 +414,7 @@ fn last_step(a: &mut Alive, seed: u64, radius_m: f64, params: &AliveParams) {
 /// The towns as the choice of states sees them: those of the generator, also where the user took
 /// one away, and those by hand.
 fn towns_for_realms(society: &Society, generated: &[Settlement], moved: &[(SettlementId, SettlementId)], replaced: &[SettlementId]) -> Vec<Town> {
-    let row = |s: &Settlement| Town { id: s.id.0, dir: s.dir, population: s.population, capital: s.capital, generated: None, gone: false, instead_of: None };
+    let row = |s: &Settlement| Town { id: s.id.0, dir: s.dir, population: s.population, capital: s.capital, generated: None, gone: false, instead_of: None, first: None };
     // Where another town stands in a lost one's cell, both are listed: two rows with one id.
     let now = |id: SettlementId| society.settlements.iter().find(|s| s.id == id && !replaced.contains(&id));
     let by_generator = generated.iter().map(|g| match now(g.id) {
@@ -586,6 +589,7 @@ fn find_cultures(landmarks: &mut Vec<Landmark>, r: &Realms) {
 struct Before<'a> {
     names: &'a [Named],
     arms: &'a [StateArms],
+    states: &'a [State],
     cultures: &'a [Culture],
     tongues: &'a [Tongue],
     edits: &'a AliveEdits,
@@ -874,7 +878,7 @@ fn check(l: &Lists) -> Result<(), String> {
         ("goods", l.trade.markets.is_empty() || l.trade.markets.len() == l.settlements.len() && l.trade.markets.iter().zip(&l.settlements).all(|(m, t)| m.town == t.id.0)),
         ("relations", l.relations.is_sorted_by_key(|r| r.states) && l.relations.iter().all(|r| r.states[0] < r.states[1] && r.states.iter().all(|id| l.states.iter().any(|s| s.id == *id)))),
         ("arms", l.arms.is_empty() || l.arms.len() == l.states.len() && l.arms.is_sorted_by(|a, b| a.state < b.state) && l.arms.iter().all(|a| l.states.iter().any(|s| s.id == a.state))),
-        ("armies", l.armies.is_empty() || l.armies.len() == l.states.len() && l.armies.is_sorted_by(|a, b| a.state < b.state) && l.armies.iter().all(|a| l.states.iter().any(|s| s.id == a.state) && a.field.iter().all(|f| match f.place {
+        ("armies", l.armies.is_empty() || l.armies.len() == l.states.len() && l.armies.is_sorted_by(|a, b| a.state < b.state) && l.armies.iter().all(|a| l.states.iter().any(|s| s.id == a.state) && a.field.iter().all(|f| f.men <= armies::MOST && match f.place {
             armies::Place::Town(id) => cell(id.0),
             armies::Place::At(d) => (d.length() - 1.0).abs() < 1e-3,
         }))),
@@ -1185,8 +1189,8 @@ mod tests {
             roads: [RoadEdit::Build { from: 1, to: 2, class: RoadClass::Side }, RoadEdit::Remove { at, ends: [RoadEnd::Town(1), RoadEnd::Fork(at)] }].map(|what| HandRoad { seed: 1, what }).into(),
             relations: vec![HandRelation { seed: 1, states: [StateId(0), StateId(2)], stance: Stance::Allied }],
             armies: [ArmyOf::AtHome, ArmyOf::Against(StateId(0)), ArmyOf::New(4)].map(|of| HandArmy { seed: 1, state: StateId(2), of, at: Some(at), men: Some(0) }).to_vec(),
-            arms: arms.iter().flat_map(|a| [a.0, a.1]).map(|arms| HandArms { seed: 1, state: StateId(2), arms }).collect(),
-            towns: vec![TownEdit { seed: 1, town: HandTown { id: SettlementId(7), instead_of: Some(SettlementId(8)), at: Some(at), population: Some(9) } }],
+            arms: arms.iter().flat_map(|a| [a.0, a.1]).map(|arms| HandArms { seed: 1, state: StateId(2), arms, drawn: true }).collect(),
+            towns: vec![TownEdit { seed: 1, town: HandTown { id: SettlementId(7), instead_of: Some(SettlementId(8)), at: Some(at), population: Some(9) }, first: Some(SettlementId(3)) }],
         };
         let tech = [TechLevel::EarlyFarming, TechLevel::Classical, TechLevel::Medieval, TechLevel::EarlyModern, TechLevel::EarlyIndustrial];
         serde_json::json!({

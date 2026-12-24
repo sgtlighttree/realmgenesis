@@ -289,7 +289,7 @@ pub fn apply(app: &mut RealmApp, c: Command) {
                 Err(why) => refused = Some(why),
             }
         }),
-        Command::SetArms { state, arms } => h.edit(w, edits, |w| refused = set_arms(w, StateId(state), arms).err()),
+        Command::SetArms { state, arms } => h.edit(w, edits, |w| refused = set_arms(w, StateId(state), arms, false).err()),
         Command::EditArmy(e) => {
             let moved = !matches!(e, ArmyEdit::Change { at: None, .. } | ArmyEdit::Reset(_));
             let done = h.edit(w, edits, |w| refused = edit_army(w, e).err());
@@ -303,7 +303,7 @@ pub fn apply(app: &mut RealmApp, c: Command) {
             let (seed, radius_km) = (w.params.tectonics.seed, w.params.tectonics.radius_m / 1000.0);
             let state = StateId(state);
             match w.alive.as_ref().and_then(|a| a.other_arms(seed, radius_km, state, app.people.arms_tried)) {
-                Some(arms) => h.edit(w, edits, |w| refused = set_arms(w, state, Some(arms)).err()),
+                Some(arms) => h.edit(w, edits, |w| refused = set_arms(w, state, Some(arms), true).err()),
                 None => false,
             }
         }
@@ -318,9 +318,9 @@ pub fn apply(app: &mut RealmApp, c: Command) {
     crate::ui::people::relabel(app); // also when nothing changed: the card's text field shows the name again
 }
 
-fn set_arms(w: &mut World, state: StateId, arms: Option<Arms>) -> Result<(), String> {
+fn set_arms(w: &mut World, state: StateId, arms: Option<Arms>, drawn: bool) -> Result<(), String> {
     let mut edits = w.params.alive.edits.clone();
-    edits.set_arms(w, state, arms)?;
+    edits.set_arms(w, state, arms, drawn)?;
     alive::set_names(w, &edits);
     Ok(())
 }

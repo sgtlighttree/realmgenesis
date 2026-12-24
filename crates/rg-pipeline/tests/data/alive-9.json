@@ -2455,6 +2455,7 @@
             },
             "shield": "Heater"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -2469,6 +2470,7 @@
             },
             "shield": "Heater"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -2505,6 +2507,7 @@
             },
             "shield": "Round"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -2523,6 +2526,7 @@
             },
             "shield": "Round"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -2555,6 +2559,7 @@
             },
             "shield": "Oval"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -2569,6 +2574,7 @@
             },
             "shield": "Oval"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -2605,6 +2611,7 @@
             },
             "shield": "Kite"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -2623,6 +2630,7 @@
             },
             "shield": "Kite"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -2655,6 +2663,7 @@
             },
             "shield": "Banner"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -2669,6 +2678,7 @@
             },
             "shield": "Banner"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -2705,6 +2715,7 @@
             },
             "shield": "Heater"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -2723,6 +2734,7 @@
             },
             "shield": "Heater"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -2755,6 +2767,7 @@
             },
             "shield": "Round"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -2769,6 +2782,7 @@
             },
             "shield": "Round"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -2805,6 +2819,7 @@
             },
             "shield": "Oval"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -2823,6 +2838,7 @@
             },
             "shield": "Oval"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -2855,6 +2871,7 @@
             },
             "shield": "Kite"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -2869,6 +2886,7 @@
             },
             "shield": "Kite"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -2905,6 +2923,7 @@
             },
             "shield": "Banner"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -2923,6 +2942,7 @@
             },
             "shield": "Banner"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -2955,6 +2975,7 @@
             },
             "shield": "Heater"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -2969,6 +2990,7 @@
             },
             "shield": "Heater"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3005,6 +3027,7 @@
             },
             "shield": "Round"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3023,6 +3046,7 @@
             },
             "shield": "Round"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3055,6 +3079,7 @@
             },
             "shield": "Oval"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3069,6 +3094,7 @@
             },
             "shield": "Oval"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3105,6 +3131,7 @@
             },
             "shield": "Kite"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3123,6 +3150,7 @@
             },
             "shield": "Kite"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3155,6 +3183,7 @@
             },
             "shield": "Banner"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3169,6 +3198,7 @@
             },
             "shield": "Banner"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3205,6 +3235,7 @@
             },
             "shield": "Heater"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3223,6 +3254,7 @@
             },
             "shield": "Heater"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3255,6 +3287,7 @@
             },
             "shield": "Round"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3269,6 +3302,7 @@
             },
             "shield": "Round"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3305,6 +3339,7 @@
             },
             "shield": "Oval"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3323,6 +3358,7 @@
             },
             "shield": "Oval"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3355,6 +3391,7 @@
             },
             "shield": "Kite"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3369,6 +3406,7 @@
             },
             "shield": "Kite"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3405,6 +3443,7 @@
             },
             "shield": "Banner"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3423,6 +3462,7 @@
             },
             "shield": "Banner"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3455,6 +3495,7 @@
             },
             "shield": "Heater"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3469,6 +3510,7 @@
             },
             "shield": "Heater"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3505,6 +3547,7 @@
             },
             "shield": "Round"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3523,6 +3566,7 @@
             },
             "shield": "Round"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3555,6 +3599,7 @@
             },
             "shield": "Oval"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3569,6 +3614,7 @@
             },
             "shield": "Oval"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3605,6 +3651,7 @@
             },
             "shield": "Kite"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3623,6 +3670,7 @@
             },
             "shield": "Kite"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3655,6 +3703,7 @@
             },
             "shield": "Banner"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3669,6 +3718,7 @@
             },
             "shield": "Banner"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3705,6 +3755,7 @@
             },
             "shield": "Heater"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3723,6 +3774,7 @@
             },
             "shield": "Heater"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3755,6 +3807,7 @@
             },
             "shield": "Round"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3769,6 +3822,7 @@
             },
             "shield": "Round"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3805,6 +3859,7 @@
             },
             "shield": "Oval"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3823,6 +3878,7 @@
             },
             "shield": "Oval"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3855,6 +3911,7 @@
             },
             "shield": "Kite"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3869,6 +3926,7 @@
             },
             "shield": "Kite"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3905,6 +3963,7 @@
             },
             "shield": "Banner"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3923,6 +3982,7 @@
             },
             "shield": "Banner"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3955,6 +4015,7 @@
             },
             "shield": "Heater"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -3969,6 +4030,7 @@
             },
             "shield": "Heater"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -4005,6 +4067,7 @@
             },
             "shield": "Round"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -4023,6 +4086,7 @@
             },
             "shield": "Round"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -4055,6 +4119,7 @@
             },
             "shield": "Oval"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -4069,6 +4134,7 @@
             },
             "shield": "Oval"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -4105,6 +4171,7 @@
             },
             "shield": "Kite"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -4123,6 +4190,7 @@
             },
             "shield": "Kite"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -4155,6 +4223,7 @@
             },
             "shield": "Banner"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -4169,6 +4238,7 @@
             },
             "shield": "Banner"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -4205,6 +4275,7 @@
             },
             "shield": "Heater"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -4223,6 +4294,7 @@
             },
             "shield": "Heater"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -4255,6 +4327,7 @@
             },
             "shield": "Round"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -4269,6 +4342,7 @@
             },
             "shield": "Round"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -4305,6 +4379,7 @@
             },
             "shield": "Oval"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -4323,6 +4398,7 @@
             },
             "shield": "Oval"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -4355,6 +4431,7 @@
             },
             "shield": "Kite"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         },
@@ -4369,6 +4446,7 @@
             },
             "shield": "Kite"
           },
+          "drawn": true,
           "seed": 1,
           "state": 2
         }
@@ -4623,6 +4701,7 @@
             0.6,
             0.8
           ],
+          "first": 3,
           "id": 7,
           "instead_of": 8,
           "population": 9,

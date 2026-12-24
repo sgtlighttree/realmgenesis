@@ -8,7 +8,7 @@ use super::relations::Stance;
 use super::{Alive, Kind};
 use glam::DVec3;
 use rg_realms::{BorderKind, NOBODY, ProvinceKind, StateId, WayOfLife};
-use rg_settle::{PortKind, Settlement, SettlementId, TechLevel};
+use rg_settle::{Settlement, SettlementId, TechLevel};
 use serde::{Deserialize, Serialize};
 
 /// A border this close makes a town a border town.
@@ -16,6 +16,8 @@ const BORDER_KM: f64 = 60.0;
 /// Garrisons a state lists: this many, and one more for each so many people.
 const GARRISONS: usize = 12;
 const PEOPLE_PER_GARRISON: f64 = 5.0e6;
+/// No army is larger: for sums that fit, whatever a file says.
+pub const MOST: u32 = 100_000_000;
 /// Smaller ones aren't listed.
 const SMALLEST: f64 = 50.0;
 /// The part of all soldiers in garrisons and small posts, in peace and at war.
@@ -81,7 +83,7 @@ pub struct StateArmy {
 
 impl StateArmy {
     pub fn soldiers(&self) -> u32 {
-        self.posts + self.garrisons.iter().map(|g| g.men).chain(self.field.iter().map(|a| a.men)).sum::<u32>()
+        self.garrisons.iter().map(|g| g.men).chain(self.field.iter().map(|a| a.men)).fold(self.posts, u32::saturating_add)
     }
 }
 
@@ -137,6 +139,10 @@ pub(super) fn armies(a: &Alive, tech: TechLevel, radius_km: f64, by_hand: &[ByHa
             _ => {}
         }
     }
+    for s in &mut out {
+        // Only now: one that got its size by hand stays.
+        s.field.retain(|f| f.men as f64 >= SMALLEST || f.by_hand && f.men > 0);
+    }
     out.sort_by_key(|s| s.state);
     out
 }
@@ -175,8 +181,13 @@ fn army(a: &Alive, k: usize, towns: &[&Settlement], tech: TechLevel, radius_km: 
 
     let mut found: Vec<(f64, Garrison)> = Vec::new();
     let marches: Vec<u32> = a.provinces_of(k).iter().filter(|p| p.kind == ProvinceKind::March).map(|p| p.id.0).collect();
-    let port = towns.iter().find(|t| t.port.is_some_and(|p| p.kind == PortKind::Sea));
     let over_sea = known.iter().find(|(o, r)| matches!(r.stance, Stance::War | Stance::Hostile) && border_with(*o).next().is_none());
+    // The largest town ships sail from. Not by `Settlement::port`, which can go on a finer world.
+    let sails = |id: u32| {
+        let from = |knot: u32| a.routes.knots[knot as usize].town == Some(id);
+        a.routes.sea.iter().any(|s| !s.river && s.ends.iter().any(|&e| from(e)))
+    };
+    let port = if over_sea.is_some() { towns.iter().find(|t| sails(t.id.0)) } else { None };
     for (n, t) in towns.iter().enumerate() {
         let mut reasons: Vec<(f64, GarrisonReason)> = Vec::new();
         if t.id.0 == s.id.0 {
@@ -238,7 +249,6 @@ fn army(a: &Alive, k: usize, towns: &[&Settlement], tech: TechLevel, radius_km: 
         let place = town.map_or(seat, |t| Place::Town(t.id));
         field.push(Army { of: ArmyOf::Against(e), place, men: round(all * marching * strength(e) / against), by_hand: false });
     }
-    field.retain(|f| f.men as f64 >= SMALLEST);
     StateArmy { state: s.id, garrisons, posts: round((held - listed as f64).max(0.0)), field }
 }
 
@@ -316,7 +326,7 @@ impl Alive {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::alive::{AliveEdits, set_names, settle_again, tests::peopled_world};
+    use crate::alive::{AliveEdits, HandArmy, set_names, settle_again, tests::peopled_world};
 
     /// `a` with these two states at that stance, whatever they were.
     fn with(a: &Alive, by_hand: &[([StateId; 2], Stance)], tech: TechLevel) -> Alive {
@@ -400,8 +410,20 @@ mod tests {
         set_names(&mut w, &edits);
         assert_eq!(find(w.alive.as_ref().unwrap(), first.of), None);
         assert_eq!(edits.waiting(&w).armies, 0);
+        assert!(edits.change_army(&w, state, new, Some(there), None).is_err(), "it is gone");
+        // Also when none is left to see.
+        assert!(edits.has_armies(&w, state));
         edits.reset_armies(&w, state);
+        assert!(!edits.has_armies(&w, state));
         set_names(&mut w, &edits);
-        assert!(w.alive.unwrap().armies == before.armies);
+        assert!(w.alive.as_ref().unwrap().armies == before.armies);
+        // Rubbish from a file moves nothing and overflows nothing.
+        edits.armies = vec![HandArmy { seed: w.params.tectonics.seed, state, of: first.of, at: Some(DVec3::ZERO), men: Some(u32::MAX) }, HandArmy { seed: w.params.tectonics.seed, state, of: ArmyOf::New(u32::MAX), at: Some(there), men: Some(u32::MAX) }];
+        set_names(&mut w, &edits);
+        let a = w.alive.as_ref().unwrap();
+        assert_eq!(find(a, first.of), Some(Army { men: MOST, by_hand: true, ..first }));
+        assert!(a.army(state).unwrap().soldiers() >= 2 * MOST);
+        assert_eq!(edits.add_army(&w, state, there, 5), Ok(ArmyOf::New(1)));
+        crate::file::from_file(&crate::file::to_file(&w)).unwrap();
     }
 }

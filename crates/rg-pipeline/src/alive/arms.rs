@@ -7,7 +7,7 @@ use super::trade::Good;
 use super::{Alive, Landmark, Religion, Trade};
 use rg_arms::{Arms, Charge, Facts, Shield, design};
 use rg_climate::Koppen;
-use rg_realms::{NOBODY, Realms, StateId, WayOfLife};
+use rg_realms::{NOBODY, Realms, State, StateId, WayOfLife};
 use rg_settle::{PortKind, Society};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -52,32 +52,33 @@ pub(super) struct Input<'a> {
     pub landmarks: &'a [Landmark],
 }
 
-/// One for each state, sorted by its id. States that had arms keep them.
-pub(super) fn arms(i: &Input, before: &[StateArms]) -> Vec<StateArms> {
+/// One for each state, sorted by its id. States that had arms keep them, wherever their seat is
+/// now. `before`: the arms, and the states whose they are.
+///
+/// Those that are new get what the seat's own surroundings suggest, whatever the others have (but
+/// for two with the very same): so a state that comes back with "undo" has its old arms again.
+pub(super) fn arms(i: &Input, before: (&[StateArms], &[State])) -> Vec<StateArms> {
     let mut out: BTreeMap<StateId, StateArms> = BTreeMap::new();
     for s in &i.realms.states {
-        let old = before.iter().find(|a| a.state == s.id).or(before.iter().find(|a| Some(a.state) == s.moved_from));
-        if let Some(old) = old {
+        // The same state is the one that began in the same place.
+        let first = |s: &State| s.moved_from.unwrap_or(s.id);
+        let same = before.1.iter().filter(|o| first(o) == first(s));
+        // A new one can stand where another began.
+        let same = same.max_by_key(|o| (o.id == s.id, o.moved_from.is_some()));
+        if let Some(old) = same.and_then(|o| before.0.iter().find(|a| a.state == o.id)) {
             out.insert(s.id, StateArms { state: s.id, ..old.clone() });
         }
     }
     let mut taken: BTreeSet<String> = out.values().map(|a| look(&a.own)).collect();
-    let mut used: BTreeMap<Charge, u32> = BTreeMap::new();
-    for charge in out.values().filter_map(|a| symbol(&a.own)) {
-        *used.entry(charge).or_default() += 1;
-    }
     let mut new: Vec<usize> = (0..i.realms.states.len()).filter(|&k| !out.contains_key(&i.realms.states[k].id)).collect();
     new.sort_by_key(|&k| i.realms.states[k].id);
     for k in new {
         let s = &i.realms.states[k];
-        let (mut facts, reasons) = facts(i, k);
-        // What many have already becomes rarer.
-        facts.symbols.iter_mut().for_each(|(c, weight)| *weight /= 1.0 + used.get(c).copied().unwrap_or(0) as f64);
+        let (facts, reasons) = facts(i, k);
         let first = luck(i.seed, s.moved_from.unwrap_or(s.id));
         let own = (0..TRIES).map(|n| design(&facts, first.wrapping_add(n))).find(|a| !taken.contains(&look(a))).unwrap_or_else(|| design(&facts, first));
         taken.insert(look(&own));
         let on_it = symbol(&own);
-        *used.entry(on_it.unwrap_or(Charge::Billet)).or_default() += u32::from(on_it.is_some());
         let why = on_it.and_then(|c| reasons.iter().find(|r| r.0 == c)).map_or(String::new(), |r| r.1.to_string());
         out.insert(s.id, StateArms { state: s.id, own, why, shown: own, by_hand: false });
     }
@@ -85,7 +86,7 @@ pub(super) fn arms(i: &Input, before: &[StateArms]) -> Vec<StateArms> {
 }
 
 /// What to show of each: those by hand, and the overlords' signs on those of their vassals.
-pub(super) fn show(arms: &mut [StateArms], realms: &Realms, by_hand: &[(StateId, Arms)]) {
+pub(super) fn show(arms: &mut [StateArms], realms: &Realms, by_hand: &[(StateId, Arms, bool)]) {
     for a in arms.iter_mut() {
         let hand = by_hand.iter().find(|h| h.0 == a.state);
         a.by_hand = hand.is_some();
@@ -93,10 +94,11 @@ pub(super) fn show(arms: &mut [StateArms], realms: &Realms, by_hand: &[(StateId,
     }
     let lords: Vec<(StateId, StateId)> = realms.states.iter().filter_map(|s| Some((s.id, realms.states[s.overlord? as usize].id))).collect();
     let free: Vec<(StateId, Arms)> = arms.iter().map(|a| (a.state, a.shown)).collect();
-    for a in arms.iter_mut().filter(|a| !a.by_hand) {
+    let is_made = |id: StateId| by_hand.iter().any(|h| h.0 == id && !h.2);
+    for a in arms.iter_mut().filter(|a| !is_made(a.state)) {
         let lord = lords.iter().find(|l| l.0 == a.state).and_then(|l| free.iter().find(|f| f.0 == l.1));
         if let Some((_, lord)) = lord {
-            a.shown = a.own.under(lord);
+            a.shown = a.shown.under(lord);
         }
     }
 }
@@ -107,19 +109,14 @@ impl Alive {
     }
 
     /// Other arms for this state, from the same facts: the `n`th draw. For "New arms".
-    /// A vassal keeps its overlord's sign on them.
+    /// Without the overlord's sign of a vassal.
     pub fn other_arms(&self, seed: u64, radius_km: f64, state: StateId, n: u64) -> Option<Arms> {
         let k = self.realms.states.iter().position(|s| s.id == state)?;
         let i = Input { seed, radius_km, society: &self.society, realms: &self.realms, trade: &self.trade, religions: &self.religions, landmarks: &self.landmarks };
         let start = luck(seed, state).wrapping_add(1000 * (n + 1));
         let is_free = |a: &Arms| !self.arms.iter().any(|b| look(&b.shown) == look(a));
         let facts = facts(&i, k).0;
-        let lord = self.realms.states[k].overlord.and_then(|o| self.arms(self.realms.states[o as usize].id));
-        let draw = |t| {
-            let own = design(&facts, start.wrapping_add(t));
-            lord.map_or(own, |l| own.under(&l.shown))
-        };
-        (0..TRIES).map(draw).find(is_free)
+        (0..TRIES).map(|t| design(&facts, start.wrapping_add(t))).find(is_free)
     }
 }
 
@@ -262,8 +259,8 @@ mod tests {
         let other = before.other_arms(7, 6371.0, id, 0).unwrap();
         assert!(before.other_arms(7, 6371.0, id, 1).unwrap() != other);
         let mut edits = AliveEdits::default();
-        assert!(edits.set_arms(&w, StateId(1), Some(other)).is_err());
-        edits.set_arms(&w, id, Some(other)).unwrap();
+        assert!(edits.set_arms(&w, StateId(1), Some(other), false).is_err());
+        edits.set_arms(&w, id, Some(other), false).unwrap();
         set_names(&mut w, &edits);
         w.params.alive.edits = edits.clone();
         let now = w.alive.as_ref().unwrap();
@@ -284,7 +281,13 @@ mod tests {
             assert!(now.arms(a.state).is_none_or(|b| b.own == a.own && b.why == a.why));
         }
         assert!(less.arms(states[k].id).is_none());
-        edits.set_arms(&w, id, None).unwrap();
+        // It comes back with what it had, though nobody remembers it.
+        let mut without = w.clone();
+        without.alive = Some(less);
+        without.params.alive.edits = edits.clone();
+        let again = settle_again(&without, &w.params.alive, &|_| true).unwrap();
+        assert!(again.arms == now.arms);
+        edits.set_arms(&w, id, None, false).unwrap();
         assert!(edits.arms.is_empty());
         set_names(&mut w, &AliveEdits::default());
         assert!(w.alive.unwrap().arms == before.arms);
@@ -304,9 +307,12 @@ mod tests {
         assert!(v.shown == v.own.under(&of(&list, lord).shown) && v.shown.chief.is_some() && v.shown.is_clear());
         // Arms by hand are shown as they are, and the vassal's follow its overlord's.
         let other = a.other_arms(7, 6371.0, lord, 3).unwrap();
-        show(&mut list, &a.realms, &[(lord, other)]);
+        show(&mut list, &a.realms, &[(lord, other, false)]);
         assert!(of(&list, vassal).shown == v.own.under(&other));
-        show(&mut list, &a.realms, &[(vassal, other)]);
+        show(&mut list, &a.realms, &[(vassal, other, false)]);
         assert!(of(&list, vassal).shown == other);
+        // "New arms" for the vassal, though, stay under its overlord.
+        show(&mut list, &a.realms, &[(vassal, other, true)]);
+        assert!(of(&list, vassal).by_hand && of(&list, vassal).shown == other.under(&of(&list, lord).shown));
     }
 }

@@ -6,6 +6,7 @@ use crate::app::RealmApp;
 use crate::commands::Command;
 use crate::people_edits::ArmyEdit;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, Vec2};
+use rg_pipeline::World;
 use rg_pipeline::alive::rg_names::Kind;
 use rg_pipeline::alive::rg_realms::StateId;
 use rg_pipeline::alive::{Alive, Army, ArmyOf, colour_of};
@@ -87,14 +88,14 @@ pub struct ArmyCard {
     by_hand: bool,
 }
 
-pub fn card(a: &Alive, state: StateId) -> Option<ArmyCard> {
+pub fn card(w: &World, a: &Alive, state: StateId) -> Option<ArmyCard> {
     let x = a.army(state)?;
     let k = a.realms.states.iter().position(|s| s.id == state)?;
     let vassals = a.realms.states.iter().filter(|s| s.overlord == Some(k as u16)).filter_map(|s| a.army(s.id));
-    let of_vassals: u32 = vassals.map(|v| v.soldiers()).sum();
+    let of_vassals: u32 = vassals.map(|v| v.soldiers()).fold(0, u32::saturating_add);
     let mut line = format!("{} soldiers", thousands(x.soldiers() as f64));
     if of_vassals > 0 {
-        line += &format!(", {} with its vassals", thousands((x.soldiers() + of_vassals) as f64));
+        line += &format!(", {} with its vassals", thousands(x.soldiers() as f64 + of_vassals as f64));
     }
     let town = |id: u32| a.name(Kind::Settlement, id).map_or("", |n| n.text.as_str());
     let mut garrisons: Vec<String> = x.garrisons.iter().map(|g| format!("{}: {} men, {}", town(g.town.0), thousands(g.men as f64), a.garrison_words(g.reason))).collect();
@@ -105,7 +106,7 @@ pub fn card(a: &Alive, state: StateId) -> Option<ArmyCard> {
         ArmyOf::New(_) => "army".to_string(),
         _ => a.army_words(f),
     };
-    Some(ArmyCard { line, garrisons: garrisons.join("\n"), field: x.field.iter().map(|f| (*f, words(f), f.men)).collect(), by_hand: x.field.iter().any(|f| f.by_hand) })
+    Some(ArmyCard { line, garrisons: garrisons.join("\n"), field: x.field.iter().map(|f| (*f, words(f), f.men)).collect(), by_hand: w.params.alive.edits.has_armies(w, state) })
 }
 
 pub fn show(app: &mut RealmApp, ui: &mut egui::Ui, state: u32, card: &mut ArmyCard) {

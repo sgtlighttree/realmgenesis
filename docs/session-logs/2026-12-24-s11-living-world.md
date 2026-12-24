@@ -225,3 +225,13 @@ Not covered by the fingerprints: the real sizes, imported heights, regional bake
 **Armies** (files v9). Soldiers by technology and by the worst relation. Seeds 1-8 (Medieval): 1.5 to 2.3 soldiers per 1000 people, 240 to 320 garrisons, 33 to 42 field armies, the largest 69,000 (an empire of 19 M people at war). Changed against the design: an army at war stands at the border town nearest to the enemy's seat as the crow flies, not by road, so that a road built far away moves no army; no riders; no notes on armies.
 
 `last_step` runs in `set_names` only when a relation, arms or an army changed: a renamed town must not change what an older build worked out.
+
+**Fresh review of stage 8 (diplomacy, arms, armies): 14 findings, 13 fixed.** What changed in behaviour:
+- Arms follow their state wherever its seat goes (by the id it began with, `State::moved_from`), also on a second move and on undo. The rule "what many have becomes rarer" is gone: it made a coat depend on all others, so undo and a finer preset could repaint it. Still varied: at most 9 of 71 states share a symbol (seeds 1-3).
+- "New arms" for a vassal keeps its overlord's sign, whoever that is (`HandArms::drawn`); arms made in the editor are shown as made.
+- Relations over sea go by the distance between the ports' cells, and overseas armies by the ship routes: both the same at every preset. (`a_finer_world_has_the_same_people` had caught the second one.)
+- "Reset armies" is there when an army was taken away too. An army with a size by hand doesn't depend on what the generator would give it. An army that has gone while "Move" was in hand is refused.
+- Taking away one of two roads between the same forks takes the one that was clicked.
+- A hand-made town that rules a state keeps the state's luck when it moves (`TownEdit::first`).
+- A relation by hand between lord and vassal is listed as waiting. Damaged files: no endless river, no army in the middle of the planet, no overflow.
+- **Not fixed:** files saved in the 30 minutes between `bee655a` and `9313fe6` with a road taken away don't open (`RoadEdit::Remove` got another field). Nobody should have one.

@@ -156,24 +156,25 @@ pub(super) fn relations(a: &Alive, seed: u64, radius_m: f64, by_hand: &[([StateI
     out
 }
 
-/// Pairs of states (by index) that sea routes join: for each state the quickest few.
+/// Pairs of states (by index) that sea routes join: for each state the nearest few. Distances are
+/// between the cells of the two ports: the length of a route differs a little on a finer world.
 fn over_sea(a: &Alive) -> BTreeSet<(usize, usize)> {
     let owner = |knot: u32| {
-        let town = a.routes.knots[knot as usize].town?;
-        let k = a.realms.state.nearest(SettlementId(town).cell_centre());
-        (k != NOBODY).then_some(k as usize)
+        let at = SettlementId(a.routes.knots[knot as usize].town?).cell_centre();
+        let k = a.realms.state.nearest(at);
+        (k != NOBODY).then_some((k as usize, at))
     };
-    // The best route between each two.
-    let mut days: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+    // The shortest between each two.
+    let mut far: BTreeMap<(usize, usize), f64> = BTreeMap::new();
     for s in a.routes.sea.iter().filter(|s| !s.river) {
-        if let (Some(p), Some(q)) = (owner(s.ends[0]), owner(s.ends[1])) && p != q {
-            let best = days.entry((p.min(q), p.max(q))).or_insert(f64::INFINITY);
-            *best = best.min(s.out_days + s.home_days);
+        if let (Some((p, at)), Some((q, to))) = (owner(s.ends[0]), owner(s.ends[1])) && p != q {
+            let best = far.entry((p.min(q), p.max(q))).or_insert(f64::INFINITY);
+            *best = best.min(at.distance_squared(to));
         }
     }
     let mut out = BTreeSet::new();
     for k in 0..a.realms.states.len() {
-        let mut mine: Vec<_> = days.iter().filter(|(p, _)| p.0 == k || p.1 == k).collect();
+        let mut mine: Vec<_> = far.iter().filter(|(p, _)| p.0 == k || p.1 == k).collect();
         mine.sort_by(|p, q| p.1.total_cmp(q.1).then(p.0.cmp(q.0)));
         out.extend(mine.into_iter().take(SEA_ROUTES).map(|(p, _)| *p));
     }

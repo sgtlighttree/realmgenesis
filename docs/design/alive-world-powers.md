@@ -161,7 +161,7 @@ pub fn shapes(a: &Arms) -> Vec<Shape>;   // filled outlines in a unit square, ba
 - **A symbol without a reason** (a star, a lozenge) says nothing on the card, rather than something made up.
 - **Provinces** come in a second round, if the states' arms please: crownland = the state's arms with a bordure; the others own symbols, with one tincture of their state.
 - **Arms are kept**, like names: a state that is still there keeps its coat, whatever happens to its trade or its neighbours. Only a new state, a new overlord (the chief) or "New arms" makes another. Without that, a road built far away could repaint a banner.
-- **No two alike:** a new coat that equals one in use draws again, up to 20 times. Since the others are kept, nothing passes on from state to state.
+- **No two alike:** a new coat that equals one in use draws again, up to 20 times. Nothing else depends on the other states, so one that is dissolved and brought back has its old arms. Since the others are kept, nothing passes on from state to state.
 - **Shields by culture:** heater, round, oval, kite, or a square banner, one per family of cultures. Heraldry with lions on heater shields is a European habit; the shield at least should differ.
 
 ### 4.3 The pictures

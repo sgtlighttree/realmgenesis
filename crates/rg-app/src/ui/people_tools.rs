@@ -345,7 +345,11 @@ pub fn bar(app: &mut RealmApp, ui: &egui::Ui, view: Rect) {
     let name = |app: &RealmApp, t: Thing| app.world.as_ref().and_then(|w| Some(w.alive.as_ref()?.name(t.kind, t.id)?.text.clone()));
     let gone = match tool {
         Tool::Paint { thing, .. } => name(app, thing).is_none(),
-        Tool::Claim { state } | Tool::Army { state, .. } => name(app, Thing { kind: Kind::State, id: state }).is_none(),
+        Tool::Army { state, moving: Some(of) } => {
+            let army = |a: &rg_pipeline::alive::Alive| a.army(StateId(state)).is_some_and(|x| x.field.iter().any(|f| f.of == of));
+            !app.world.as_ref().and_then(|w| w.alive.as_ref()).is_some_and(army)
+        }
+        Tool::Claim { state } | Tool::Army { state, moving: None } => name(app, Thing { kind: Kind::State, id: state }).is_none(),
         Tool::Town { moving } => moving.is_some_and(|id| name(app, Thing { kind: Kind::Settlement, id }).is_none()),
         Tool::Road { from, .. } => from.is_some_and(|id| name(app, Thing { kind: Kind::Settlement, id }).is_none()),
         Tool::NoRoad { .. } => false,

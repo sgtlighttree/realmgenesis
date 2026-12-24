@@ -186,7 +186,7 @@ fn seats(ground: &Ground, towns: &[Town], culture_of: &[u16], params: &RealmPara
         if !out.iter().any(|s| s.id.0 == id) {
             let town = towns.iter().find(|t| t.id == id && !t.gone);
             let state = found(id, town.map_or(grid.dir[node(id)], |t| t.dir), town.map_or(0.0, |t| t.population as f64), town.is_some_and(|t| t.capital));
-            out.push(State { moved_from: town.and_then(|t| t.instead_of).map(StateId), ..state });
+            out.push(State { moved_from: town.and_then(|t| t.instead_of.or(t.first)).map(StateId), ..state });
         }
     }
     out

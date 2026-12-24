@@ -396,7 +396,9 @@ impl Downriver {
         let beside = |p: DVec3| line.iter().map(|q| q.distance(p)).fold(f64::MAX, f64::min);
         let from = |p: DVec3| -> Option<(f64, Vec<DVec3>)> {
             let (mut path, mut length) = (vec![p], 0.0);
-            while let Some(&next) = self.down.get(&key(path[path.len() - 1])) {
+            // In a damaged file a piece can lead back to itself.
+            for _ in 0..self.points.len() {
+                let Some(&next) = self.down.get(&key(path[path.len() - 1])) else { break };
                 length += next.distance(path[path.len() - 1]);
                 if length > longest {
                     break;

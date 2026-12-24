@@ -31,7 +31,7 @@ impl Planet {
     fn town(&self, d: DVec3, population: u32, capital: bool) -> Town {
         let grid = Grid::new(self.people.res);
         let node = grid.nearest_node(d.normalize());
-        Town { id: grid.node_sample[node], dir: grid.dir[node], population, capital, generated: Some(population), gone: false, instead_of: None }
+        Town { id: grid.node_sample[node], dir: grid.dir[node], population, capital, generated: Some(population), gone: false, instead_of: None, first: None }
     }
 
     fn input(&self) -> RealmsInput<'_> {

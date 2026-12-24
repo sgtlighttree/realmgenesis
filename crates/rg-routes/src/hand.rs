@@ -63,13 +63,13 @@ fn meant(land: &Land, laid: &Laid, towns: &[TownAt], cell_of: &BTreeMap<u32, usi
         }
     };
     let (p, q) = (cell(&ends[0])?, cell(&ends[1])?);
-    // A road straight from town to town is the one, wherever the two have moved.
-    if ends.iter().all(|e| matches!(e, RoadEnd::Town(_))) {
-        let chains = stretches(land, laid, towns).1.into_iter().map(|c| c.0);
-        let same = chains.filter(|c| [(p, q), (q, p)].contains(&(c[0], c[c.len() - 1])));
-        if let Some(chain) = same.min_by(|c, d| far(c).total_cmp(&far(d))) {
-            return Some(chain);
-        }
+    // A road straight from one to the other is the one, between towns wherever they have moved.
+    // Several can join the same two.
+    let between_towns = ends.iter().all(|e| matches!(e, RoadEnd::Town(_)));
+    let chains = stretches(land, laid, towns).1.into_iter().map(|c| c.0);
+    let same = chains.filter(|c| [(p, q), (q, p)].contains(&(c[0], c[c.len() - 1])));
+    if let Some(chain) = same.min_by(|c, d| far(c).total_cmp(&far(d))).filter(|c| between_towns || far(c) <= REACH_KM) {
+        return Some(chain);
     }
     // Forks may have come or gone on the way since, but it leads through no other town.
     let town_cells: BTreeSet<usize> = cell_of.values().copied().collect();
