@@ -497,3 +497,195 @@ Border brush, stage 4, built on the coast brush (`coasts::paint`, circle cursor,
 
 The stroke becomes `Paint { area: Shape::Brush { path, radius_rad }, owner }`. During the stroke only the stroke itself is shown, tinted; the border moves when the brush is let go. `Claim` draws a polygon by clicks; double-click closes it.
 
+## 7. Labels beyond stage 1
+
+Stage 1 places names of states and towns (3.3). Later kinds use the same `Names::put` and its list of taken rectangles.
+
+| Order | Kind | Look | Placed |
+|---|---|---|---|
+| 1 | Sea | blue-white, capitals, wide spacing | widest spot of the sea, as for states |
+| 2 | State | ivory, capitals | widest spot |
+| 3 | Seats, towns | ivory | beside the symbol |
+| 4 | Range | brown-white, spaced | along the range's long axis, turned (`TextShape::angle`), never upside down |
+| 5 | River | blue-white | along its straightest stretch longer than the name, turned |
+| 6 | Province, region | grey, small capitals | widest spot |
+
+Letters stay on a straight line. Curved text would need a mesh per letter; it is worth it only if Matt misses it.
+
+**A state larger than the view** has its widest spot off-screen, so its name vanishes when zooming in. From stage 3: take the widest spot among the cells that are in view (about 40 × 25 sample points on screen, once the view rests).
+
+**In exports**, names must not depend on the zoom. The SVG gets every name at one scale the user picks (`small`, `normal`, `poster` = 16, 8 and 4 km per point) as real `<text>`, one group per kind, so Matt can restyle them in Illustrator. `vector::Shape` needs a new kind for it: `Text { at, text, size_pt, angle }`.
+
+## 8. Exports
+
+**Maps (stage 3).** `export_vectors` already takes extra layers. `people_layers(&World) -> Vec<MapLayer>` gives:
+
+- `States` (one filled area each, own colour, group = overlord), `Cultures`, `Borders` (lines), `Frontiers` (dashed lines), later `Provinces`, `Roads`, `Sea routes`;
+- `Towns` and all names as points with text.
+
+Two things are missing in the exporter. Filled areas run two cells out to sea and must be cut at the coast: put the ocean's shape on top of them in the SVG (it is an area already), and cut properly only for GeoJSON. Symbols need the `Text` shape and a `Point` shape.
+
+**Blender and After Effects.** `export_rasters` gets `states` and `cultures` as id maps (16-bit PNG: 0 = nobody, else list position + 1) plus `peoples.json` with id, name and colour. An id map becomes a mask per state in either program.
+
+### 8.1 Gazetteer (stage 5)
+
+A JSON file that a story engine can read without seeing a map. It is made from the world each time, never kept by hand (tcotg's lesson). File: `~/RealmGenesis/export-<seed>/gazetteer.json`. Scopes: whole world, one state, or everything within N km of a town. A language model can't take in 2,410 towns at about 1.5 KB each, so the scopes matter.
+
+```json
+{
+  "format": "realmgenesis.gazetteer",
+  "version": 1,
+  "world": { "seed": 1, "radius_km": 6371, "north_deg": 0, "scope": "around settlement 123456, 300 km" },
+  "modes": {
+    "walk":  { "km_per_day": 30, "on": "land" },
+    "horse": { "km_per_day": 56, "on": "land" },
+    "cart":  { "km_per_day": 24, "on": "road" },
+    "ship":  { "km_per_day": 190, "on": "sea" },
+    "fly":   { "km_per_day": 400, "on": "straight line" }
+  },
+  "places": [
+    {
+      "id": "settlement:123456",
+      "name": "Thisin", "ascii": "Thisin", "say": "THEE-seen", "means": "clear spring",
+      "kind": "city", "population": 48000, "seat_of": "state:123456",
+      "lat": -18.21, "lon": 17.64,
+      "state": "state:123456", "culture": "culture:88120", "province": "province:123456",
+      "terrain": { "elevation_m": 12, "land": "plain", "relief_10km_m": 40,
+                   "water": ["river mouth", "sea port"], "river": "river:123400" },
+      "climate": { "koppen": "Cfb", "words": "mild and wet all year",
+                   "january_c": 6, "july_c": 18, "rain_mm": 940, "wettest_month": 11 },
+      "neighbours": [
+        {
+          "id": "settlement:123990", "name": "Tesil",
+          "straight_km": 118, "bearing_deg": 62, "direction": "east-northeast",
+          "routes": [
+            { "by": "road", "km": 141, "days": { "walk": 5.1, "horse": 2.7, "cart": 6.4 },
+              "along": ["road:77", "pass:204310"], "crosses": ["river:123400 by bridge"] },
+            { "by": "fly", "km": 118, "days": { "fly": 0.3 } }
+          ]
+        }
+      ],
+      "summary": "Thisin is a city of 48,000 at the mouth of the Orrun, seat of Inmér. Tesil lies five days' walk east-northeast over the Veld Pass."
+    }
+  ],
+  "states":   [ { "id": "state:123456", "name": "Inmér", "seat": "settlement:123456", "people": 50000000, "land_km2": 3100000, "overlord": null, "neighbours": ["state:98211"] } ],
+  "cultures": [ { "id": "culture:88120", "name": "Laurin", "way": "Farmers", "related_to": "culture:71002", "relation": "sister" } ],
+  "features": [ { "id": "river:123400", "name": "Orrun", "kind": "river", "km": 1240, "mouth": "sea:55010" } ],
+  "routes":   [ { "id": "road:77", "from": "settlement:123456", "to": "settlement:123990", "km": 141, "class": "main" } ]
+}
+```
+
+(Names and numbers are examples; the keys are the specification.)
+
+- **Ids** are `kind:number`, the ids of 2.1. They are what a story should store: names can change.
+- **Neighbours:** the 6 nearest towns by travel time, all towns one road away, and the state's seat. Not all pairs.
+- **Days** come from the road network (roads doc). Until there are roads (stage 5), there is no gazetteer: straight-line days would be wrong by a factor nobody could see.
+- **Bearing:** great-circle bearing at the first place, clockwise from north. `north_deg` turns the frame: tcotg's story map was drawn 50° off, and its texts say "west" in the story's frame. Set it per export, and every `bearing_deg` and `direction` is given in that frame. `lat` and `lon` never turn.
+- **`fly`** is for dragons and the like. No physics behind it: Matt sets the speed, and it is left out until he does.
+- **`words` and `summary`** are fixed sentence patterns, no AI.
+- Lists are sorted by id and numbers are rounded as shown, so the same world gives the same bytes.
+
+## 9. Budgets
+
+| | Budget | Now |
+|---|---|---|
+| Towns + realms + names, Normal | 5 s on the M1 | 4.1-4.8 s in the app on the shared cloud machine; M1 not measured |
+| Reaction to a painted border | 2.5 s, in the background | 1.7 s (`realms`) |
+| Rename | next frame | - |
+| Drawing people, per frame | 2 ms on the M1 | not measured |
+| `people::rebuild` | 150 ms | not measured on its own; below 0.3 s together with the names (console) |
+| World file | + 12 MB | + 10-11 MB (7.9 fields, rest estimated) |
+| Roads and sea routes | 3 s | see the roads doc |
+| Gazetteer, whole world | 5 s | - |
+
+If drawing is too slow: skip border pieces by a bounding circle per line first. Only then move borders to the river-ribbon pipeline of `rg-render`, which would also give them depth.
+
+## 10. Build order
+
+Every stage ends with something Matt can see in the app and with a version that can be shipped.
+
+| | Matt gets | Main work | Size |
+|---|---|---|---|
+| **1** | Borders, towns, names on globe and map; saved | section 3; a prototype exists | small |
+| **2** | Peoples panel; click a town or state to read about it; rename, new name, undo | 4, 6.1-6.3, 6.5; `PeopleJob` | medium |
+| **3** | Coloured map of states and of cultures (two new layers); names of rivers, seas, ranges; all of it in the SVG for Illustrator and as masks for Blender | `Layer::{States, Cultures}` with the colours of `realms_map.rs`, cut at the real coast; 6.4, 7, 8 | medium |
+| **4** | Paint borders, claim land, pin and remove towns | 6.1, 5, brush | medium |
+| **5** | Roads, sea routes, travel times; gazetteer | roads doc §2-4, 8.1 | large |
+| **6** | Provinces; volcanoes, waterfalls, passes, bridges, lighthouses | roads doc §5-6 | medium |
+| **7** | Trade and religions | roads doc §7-8 | medium |
+| **8** | Armies, diplomacy, coats of arms | outline only; own design first | large |
+
+Stage 3 may go before 2 if Matt wants pictures sooner than editing. Nothing in 3 needs 2. Layers go at the **end** of `Layer::ALL`: the number keys 1-8 and `RG_LAYER` follow the order.
+
+## 11. Tests
+
+| Test | Stage |
+|---|---|
+| Save → load → save is byte-identical with people; damaged and newer files are refused with a sentence | 1 |
+| Terrain bytes are the same with and without people | 1 |
+| One small file per schema from 7 on still opens (fields all zero, gzipped, a few KB) | 1 |
+| Same world twice gives the same people; also with 1 and with 8 threads | 1 |
+| Every town, state and culture has a name; every seat is a town that exists | 1 |
+| A renamed town keeps its name when a border is painted, after save and load, and after Generate with the same seed | 2 |
+| ⌘Z across a coast edit and a rename takes them back in the right order | 2 |
+| Normal → Ultra: every edit finds a place or is listed as waiting; none disappears | 4 |
+| The order of edits in the list doesn't matter for where they end up | 4 |
+| Gazetteer: every id it mentions is in it or marked as outside the scope; A→B by bearing and B→A differ by 180° at short distance; days agree with length ÷ speed | 5 |
+
+By eye, per stage: seeds 1, 3, 50, whole map, whole globe, one close view, and a world with an imported coast.
+
+## 12. Risks
+
+| Risk | What to do |
+|---|---|
+| Ids are cells: a different town in the same cell inherits a name | Rare and harmless: same place. A hand-given name follows the place, and that is what section 5 promises |
+| The fixed 39 km grid shows: round small states, borders that cut corners | Known in `cultures-and-states.md`. A finer grid would cost about four times the time per halving, and change all ids. If wanted, do it **before** the first real saved world (decision 4) |
+| 10 MB of fields for every world | Acceptable against 36 MB. If not: compress the chunks (`flate2` is there); rule 5 of 2.6 allows it as version 2 |
+| Generator changes make saved settings mean something else | The result is stored. Only "Update" and "Generate" use new code |
+| Names clash with real or rude words | filter in `rg-names`; "New name" for the rest |
+| The panel grows into a second program | Only what a stage needs; no empty sliders for later |
+| Two sessions work on `app.rs` at once | Stage work lives in `ui/people.rs` and `alive.rs`; `app.rs` gets single lines |
+
+## 13. Decisions only Matt can make
+
+New ones:
+
+1. **Should every new world have people from the start?** They add 3-5 s. *Recommendation:* yes; B hides them. Otherwise one checkbox above Generate.
+2. **Do names stay when a border moves over a town?** *Recommendation:* yes, with "New name" to change it.
+3. **Pictures or editing first (stage 3 or 2)?** *Recommendation:* 2 first: a wrong name annoys at once.
+4. **Is 39 km fine enough for towns and borders for good?** It decides how the first real files look. *Recommendation:* yes; finer detail belongs in the regional bakes.
+5. **Speed of a flying mount for the gazetteer?** *Recommendation:* none until he names one.
+
+Already asked (s10 log), repeated once. The design works with either answer:
+
+6. **Does the SVG open well in Illustrator?** *Recommendation:* open `_map.svg` before stage 3. If the groups are a nuisance, stage 3 writes one file per layer as well.
+7. **Exact or smoothed coasts?** *Recommendation:* exact in the app and in the coast file, smoothed as an option in the map SVG. State areas use the same line as the map they are in.
+8. **How much unclaimed land?** Now 30-45% of land with 2-5% of the people. *Recommendation:* keep it, as the deserts and ice are what is empty. `reach` changes it in the panel.
+9. **About 70 states, or fewer?** *Recommendation:* keep 70; at world view the small ones have no name anyway. `small states` 0 gives about 36.
+10. **The look of the regional bakes?** *Recommendation:* good enough for mountains; no plains yet. The alive world doesn't depend on it.
+11. **May a bake show finer coasts than the globe?** *Recommendation:* yes, inside its window. Towns and borders stay in the globe's data, and a harbour town is moved onto the finer coast only when that window is drawn, never in the file.
+
+## 14. Attacked as a hostile reviewer
+
+What I changed because of it:
+
+| Attack | Outcome |
+|---|---|
+| "`generate` with people makes every terrain test 3 s slower and mixes two things." | `populate` is a separate call, made by the app (3.1) |
+| "Names keyed by list position: add one culture and every name on the planet changes." | Keyed by `CultureId` (2.4) |
+| "All cultures share the name-book id 0, so they overwrite each other in your sorted list." | `Named::id` is the `CultureId` for peoples (3.5) |
+| "A painted border names a state by its seat. The seat moves one cell, and Matt has two Inmérs." | Ids in edits are mapped before `realms` runs (5) |
+| "A world without people loses its settings on save." | Settings are in the header, not in the people chunk (2.5) |
+| "Loading what you understand of a newer file is friendly." | No: the next save deletes the rest. Refused with a sentence (2.6) |
+| "A corrupt owner number crashes the app on load." | Checked in `from_chunks` (3.5) |
+| "Off-screen dashes: 85,000 km of frontier at close zoom." | Runs are cut near the view (3.5) |
+| "The horizon test for sea level hides mountain borders at the globe's edge." | Test includes the lift (3.5) |
+| "Two undo stacks, one ⌘Z: it takes back the wrong thing." | One order for both (6.2) |
+| "Days of travel from straight lines look exact and are wrong." | No gazetteer before roads (8.1) |
+| "Your gazetteer is 3.6 MB; no story engine reads that." | Scopes: state, or around a town (8.1) |
+
+What I couldn't remove:
+
+- Between terrain presets half the towns change place. Matt should pick the preset **before** he starts naming things. The app should say so once, when the preset is changed in a world with edits: `Names and borders you made will look for their nearest place on the new terrain.`
+- Greedy placement leaves some names out that a cartographer would fit in.
+- The prototype was seen on one seed, by me, not by Matt.
