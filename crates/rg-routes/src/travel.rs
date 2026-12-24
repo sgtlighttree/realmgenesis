@@ -12,6 +12,8 @@ pub const HORSE_KM: f64 = 56.0;
 pub const CART_KM: f64 = 24.0;
 /// Days to find a ship and load it.
 pub const HARBOUR_DAYS: f64 = 1.0 / 3.0;
+/// The same for a river boat at each town on its way.
+pub const QUAY_DAYS: f64 = 0.1;
 
 /// One leg of a journey.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -90,7 +92,7 @@ impl<'a> Travel<'a> {
             Leg::Road(k, _) => (self.road(k).walk_h / WALK_H_PER_DAY, 0.0),
             Leg::Ship(k, out) => {
                 let s = self.ship(k);
-                let days = HARBOUR_DAYS + if out { s.out_days } else { s.home_days };
+                let days = if s.river { QUAY_DAYS } else { HARBOUR_DAYS } + if out { s.out_days } else { s.home_days };
                 (days, days)
             }
         }

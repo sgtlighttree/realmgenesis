@@ -3,9 +3,10 @@
 //!
 //! ```text
 //! terrain, rivers, climate ─> land (what a step costs) ─> roads ─> network (lines, bridges, passes)
-//! sea, wind, ice ──────────> sea (what a step costs) ──────────────┴> sea routes, ferries
+//! sea, wind, ice ──────────> sea (what a step costs) ──────────────┴> sea routes, ferries, river boats
 //! ```
 
+mod boats;
 mod land;
 mod lines;
 mod network;
@@ -37,6 +38,7 @@ pub fn routes(input: &RoutesInput) -> Routes {
     let grid = Grid::new(SEA_RES);
     let sea = sea::Sea::new(input, &grid);
     sea::add_routes(&sea, &towns, &mut routes);
+    boats::add_routes(input, &grid, &towns, &mut routes);
     routes.round();
     routes
 }

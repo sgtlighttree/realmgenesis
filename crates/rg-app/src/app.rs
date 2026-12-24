@@ -678,7 +678,7 @@ impl RealmApp {
         w.params.alive = self.people_params.clone();
         // Something was renamed meanwhile.
         rg_pipeline::alive::set_names(w, &self.params.alive.edits);
-        if matches!(self.layer, Layer::States | Layer::Cultures) {
+        if self.layer.is_people() {
             self.bake_layer(rs);
         }
         crate::ui::people::rebuild(self);

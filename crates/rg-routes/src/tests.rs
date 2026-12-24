@@ -291,6 +291,26 @@ fn ships_are_faster_with_the_wind() {
     assert!(j.to == 2 && j.ship_days == j.walk_days && (j.walk_days - east - travel::HARBOUR_DAYS).abs() < 1e-9);
 }
 
+/// Four towns on a river that runs west along the equator; the lowest step is a rapid.
+#[test]
+fn boats_go_from_town_to_town_but_not_over_rapids() {
+    let height = |d: DVec3| if block(d) > 0.0 { let lon = d.y.atan2(d.x).to_degrees(); 100.0 + 2.0 * lon + if lon > 10.0 { 500.0 } else { 0.0 } } else { -3000.0 };
+    let mut m = Made::new(height, [0.0, 0.0]);
+    let at = |lon: f64| dir(0.0, lon).as_vec3().as_dvec3();
+    m.rivers = (0..160).map(|k| RiverStretch { from: at(42.0 - k as f64 * 0.25), to: at(41.75 - k as f64 * 0.25), discharge_m3s: 400.0 }).collect();
+    // The third stands 100 km off the river.
+    let towns = [(0.05, 40.0), (0.05, 30.0), (0.9, 25.0), (0.05, 20.0), (0.05, 5.0)].map(|(lat, lon)| m.town(lat, lon, 9_000, false));
+    let r = m.routes();
+    let ends: Vec<_> = r.sea.iter().map(|s| s.ends.map(|e| r.knots[e as usize].town.unwrap())).collect();
+    assert_eq!(BTreeSet::from_iter(ends), BTreeSet::from([[towns[0], towns[1]], [towns[1], towns[3]]]));
+    let s = &r.sea[0];
+    assert!(s.river && (1112.0..1125.0).contains(&s.km) && s.home_days > 2.0 * s.out_days, "{s:?}");
+    // A winter with ice.
+    let cold = |m: usize| if m < 3 { -8.0 } else { 9.0 };
+    m.climate.temp_c.fill(std::array::from_fn(cold));
+    assert!(m.routes().sea.iter().all(|s| s.months == 0xFF8));
+}
+
 #[test]
 fn of_three_ways_the_longest_goes() {
     let ways = [((0, 1), 5), ((1, 2), 6), ((0, 2), 9), ((2, 3), 9)].into_iter().collect();

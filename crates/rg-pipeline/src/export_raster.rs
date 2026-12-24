@@ -225,10 +225,10 @@ fn write_all(world: &World, width: u32, dir: &Path, name: &str, on_progress: &dy
     // One byte per pixel for the whole image: the only product that isn't made in bands.
     let river_field = world.hydrology.as_ref().map(|hy| layers::bake_rivers(width, height, &hy.rivers));
 
-    // States and cultures: a coloured map and one with a grey level for each (`atlas::key`).
+    // States, cultures and religions: a coloured map and one with a grey level for each (`atlas::key`).
     let mut people = Vec::new();
     if let Some(a) = &world.alive {
-        for (kind, layer) in [("states", Layer::States), ("cultures", Layer::Cultures)] {
+        for (kind, layer) in [("states", Layer::States), ("cultures", Layer::Cultures), ("religions", Layer::Religions)] {
             let Some(areas) = Areas::new(a, layer, width, height) else { continue };
             let note = format!("Map of {kind}, sRGB; see {name}_peoples.json. Equirectangular.");
             let color = png_rows(files.create(dir, &format!("{name}_{kind}.png"))?, width, height, Pixels::Color, &note)?;

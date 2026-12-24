@@ -40,6 +40,7 @@ struct File {
     states: Vec<State>,
     provinces: Vec<Province>,
     cultures: Vec<Culture>,
+    religions: Vec<Religion>,
     features: Vec<Feature>,
     landmarks: Vec<Sight>,
     /// Names of everything mentioned above that has no entry of its own, because it lies outside
@@ -88,10 +89,34 @@ struct Place {
     state: Option<String>,
     province: Option<String>,
     culture: Option<String>,
+    /// What most people here believe.
+    religion: Option<String>,
+    trade: Option<Market>,
     terrain: Terrain,
     climate: Climate,
     neighbours: Vec<Neighbour>,
     summary: String,
+}
+
+#[derive(Clone, Serialize)]
+struct Market {
+    /// 1 = the busiest market of the world.
+    rank: u32,
+    sells: Vec<Sells>,
+    buys: Vec<Buys>,
+}
+
+/// `to` and `from`: the town most of it goes to or comes from.
+#[derive(Clone, Serialize)]
+struct Sells {
+    good: &'static str,
+    to: String,
+}
+
+#[derive(Clone, Serialize)]
+struct Buys {
+    good: &'static str,
+    from: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -126,7 +151,7 @@ struct Neighbour {
 
 #[derive(Clone, Serialize)]
 struct Route {
-    /// "road", "trail", "ship" or "road and ship".
+    /// "road", "trail", "ship" or "boat" (on a river), "road and ship" or "road and boat".
     by: &'static str,
     km: f64,
     days: Days,
@@ -206,6 +231,24 @@ struct Feature {
     flows_into: Option<String>,
 }
 
+#[derive(Clone, Serialize)]
+struct Religion {
+    id: String,
+    name: String,
+    belief: &'static str,
+    /// What is most sacred, in the land where it began.
+    sacred: Option<&'static str>,
+    /// The town where it was founded. The old ways of a people have none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    founded_in: Option<String>,
+    /// The people it began among.
+    culture: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    split_from: Option<String>,
+    people: f64,
+    land_km2: f64,
+}
+
 /// A landmark.
 #[derive(Clone, Serialize)]
 struct Sight {
@@ -241,6 +284,9 @@ fn landmark_id(l: &Landmark) -> String {
 }
 fn culture_id(id: u32) -> String {
     format!("culture:{id}")
+}
+fn religion_id(id: super::ReligionId) -> String {
+    format!("religion:{}", id.0)
 }
 
 fn feature_kind(w: What) -> &'static str {
@@ -283,6 +329,7 @@ pub fn gazetteer(w: &World, scope: Scope, north_deg: f64) -> Result<String, Stri
     let states: BTreeSet<&String> = places.iter().filter_map(|p| p.state.as_ref()).collect();
     let provinces: BTreeSet<&String> = places.iter().filter_map(|p| p.province.as_ref()).collect();
     let cultures: BTreeSet<&String> = places.iter().filter_map(|p| p.culture.as_ref()).collect();
+    let religions: BTreeSet<&String> = places.iter().filter_map(|p| p.religion.as_ref()).collect();
     let rivers: BTreeSet<&String> = places.iter().filter_map(|p| p.terrain.river.as_ref()).collect();
     let near = |p: &super::Place| towns.iter().any(|t| t.dir.angle_between(p.at) * g.radius_km <= 300.0 + p.room_km);
     let mut features: Vec<Feature> = a.nature.iter().filter(|p| all || rivers.contains(&g.feature_id(p)) || (p.what != What::River && near(p))).map(|p| g.feature(p)).collect();
@@ -295,11 +342,12 @@ pub fn gazetteer(w: &World, scope: Scope, north_deg: f64) -> Result<String, Stri
             walk: Mode { km_per_day: Some(WALK_KM), note: "on a flat road; slower in mountains, desert and off the road" },
             horse: Mode { km_per_day: Some(HORSE_KM), note: "a rider with one horse, day after day" },
             cart: Mode { km_per_day: Some(CART_KM), note: "roads only, no trails" },
-            ship: Mode { km_per_day: None, note: "by the wind on each route, in the best six months; out and home differ" },
+            ship: Mode { km_per_day: None, note: "at sea by the wind on each route, in the best six months; on rivers 60 km a day down and 25 up. Out and home differ" },
         },
         states: a.realms.states.iter().enumerate().map(|(k, s)| g.state(k, s)).filter(|s| all || states.contains(&s.id)).collect(),
         provinces: a.realms.provinces.iter().map(|p| g.province(p)).filter(|p| all || provinces.contains(&p.id)).collect(),
         cultures: a.realms.cultures.iter().map(|c| g.culture(c)).filter(|c| all || cultures.contains(&c.id)).collect(),
+        religions: a.religions.iter().map(|r| g.religion(r)).filter(|r| all || religions.contains(&r.id)).collect(),
         features,
         landmarks: a.sights().filter(|l| all || towns.iter().any(|t| t.dir.angle_between(l.at) * g.radius_km <= 150.0)).map(|l| g.sight(l)).collect(),
         places,
@@ -340,6 +388,7 @@ fn text(file: &File) -> serde_json::Result<String> {
         ("states", list(&file.states)?),
         ("provinces", list(&file.provinces)?),
         ("cultures", list(&file.cultures)?),
+        ("religions", list(&file.religions)?),
         ("features", list(&file.features)?),
         ("landmarks", list(&file.landmarks)?),
         ("outside", serde_json::to_string(&file.outside)?),
@@ -367,10 +416,10 @@ impl Writer<'_> {
 
     fn outside(&self, file: &File) -> BTreeMap<String, String> {
         let mut ids = BTreeSet::new();
-        for v in [serde_json::to_value(&file.places), serde_json::to_value(&file.states), serde_json::to_value(&file.provinces), serde_json::to_value(&file.cultures), serde_json::to_value(&file.features)] {
+        for v in [serde_json::to_value(&file.places), serde_json::to_value(&file.states), serde_json::to_value(&file.provinces), serde_json::to_value(&file.cultures), serde_json::to_value(&file.religions), serde_json::to_value(&file.features)] {
             mentioned(&v.unwrap_or_default(), &mut ids);
         }
-        let here = file.places.iter().map(|p| &p.id).chain(file.states.iter().map(|s| &s.id)).chain(file.provinces.iter().map(|p| &p.id)).chain(file.cultures.iter().map(|c| &c.id)).chain(file.features.iter().map(|f| &f.id)).chain(file.landmarks.iter().map(|l| &l.id));
+        let here = file.places.iter().map(|p| &p.id).chain(file.states.iter().map(|s| &s.id)).chain(file.provinces.iter().map(|p| &p.id)).chain(file.cultures.iter().map(|c| &c.id)).chain(file.religions.iter().map(|r| &r.id)).chain(file.features.iter().map(|f| &f.id)).chain(file.landmarks.iter().map(|l| &l.id));
         for id in here {
             ids.remove(id);
         }
@@ -382,6 +431,7 @@ impl Writer<'_> {
                 "state" => self.name(Kind::State, n),
                 "province" => self.name(Kind::Region, n),
                 "culture" => self.name(Kind::People, n),
+                "religion" => self.a.religion_title(self.a.religions.iter().find(|r| r.id.0 == n)?),
                 "landmark" => self.a.landmark_title(self.a.landmark(n)?),
                 _ => self.title(self.a.nature.iter().find(|p| p.id == n && feature_kind(p.what) == kind)?),
             };
@@ -442,6 +492,12 @@ impl Writer<'_> {
             state: state.map(state_id),
             province: a.province_at(centre).map(|p| province_id(p.id.0)),
             culture: culture.map(culture_id),
+            religion: a.religion_at(centre).map(|r| religion_id(r.id)),
+            trade: a.market(id).map(|m| Market {
+                rank: m.rank,
+                sells: m.sells.iter().map(|d| Sells { good: d.good.word(), to: town_id(d.with) }).collect(),
+                buys: m.buys.iter().map(|d| Buys { good: d.good.word(), from: town_id(d.with) }).collect(),
+            }),
             terrain: Terrain { elevation_m: round(t.elevation_m.max(0.0) as f64, 0), land: self.land(t.dir), water, river: river.map(|r| self.feature_id(r)) },
             climate: self.climate(t),
             neighbours,
@@ -567,11 +623,14 @@ impl Writer<'_> {
         }
         let ships = j.legs.iter().filter_map(|l| if let Leg::Ship(k, _) = l { Some(self.travel.ship(*k).months) } else { None });
         let open = ships.fold(0xFFF, |all, m| all & m);
+        let boats = j.legs.iter().all(|l| if let Leg::Ship(k, _) = l { self.travel.ship(*k).river } else { true });
         let trail = roads.iter().any(|&k| self.travel.road(k).class == RoadClass::Trail);
         let days = |d: f64| Some(round(d.max(0.1), 1));
         Route {
             by: match by {
+                By::Sea if boats => "boat",
                 By::Sea => "ship",
+                By::Both if boats => "road and boat",
                 By::Both => "road and ship",
                 By::Land if trail => "trail",
                 By::Land => "road",
@@ -621,10 +680,14 @@ impl Writer<'_> {
             let (days, how) = match (r.days.walk, r.days.ship) {
                 (Some(d), None) => (d, "on foot"),
                 (Some(d), Some(_)) => (d, "on foot and by ship"),
-                (None, d) => (d.unwrap_or(0.0), "by ship"),
+                (None, d) => (d.unwrap_or(0.0), if r.by == "boat" { "by river boat" } else { "by ship" }),
             };
             let time = if days < 0.75 { "Less than a day".into() } else if days < 1.5 { "A day".to_string() } else { format!("About {days:.0} days") };
             s += &format!(" {time} {how} to the {} lies {}.", n.direction, n.name);
+        }
+        if let Some(m) = p.trade.as_ref().filter(|m| !m.sells.is_empty()) {
+            let goods: Vec<&str> = m.sells.iter().map(|d| d.good).collect();
+            s += &format!(" It is known for its {}.", super::trade::listed(&goods));
         }
         s
     }
@@ -674,6 +737,21 @@ impl Writer<'_> {
                 Kinship::Sister => "sister",
                 Kinship::Cousin => "cousin",
             }),
+        }
+    }
+
+    fn religion(&self, r: &super::Religion) -> Religion {
+        let way = self.a.realms.cultures.iter().find(|c| c.id.0 == r.culture).map(|c| c.way);
+        Religion {
+            id: religion_id(r.id),
+            name: self.a.religion_title(r),
+            belief: r.belief.words(),
+            sacred: way.map(super::religion::sacred),
+            founded_in: r.id.city().map(town_id),
+            culture: culture_id(r.culture),
+            split_from: r.parent.map(|p| religion_id(self.a.religions[p as usize].id)),
+            people: round(r.people, -3),
+            land_km2: round(r.land_km2, -2),
         }
     }
 
@@ -754,10 +832,11 @@ mod tests {
         let list = |v: &serde_json::Value, key: &str| v[key].as_array().unwrap().clone();
         let places = list(&world, "places");
         assert_eq!(places.len(), a.society.settlements.len());
-        let ids: BTreeSet<String> = ["places", "states", "provinces", "cultures", "features", "landmarks"].iter().flat_map(|k| list(&world, k)).map(|p| p["id"].as_str().unwrap().to_string()).collect();
+        let ids: BTreeSet<String> = ["places", "states", "provinces", "cultures", "religions", "features", "landmarks"].iter().flat_map(|k| list(&world, k)).map(|p| p["id"].as_str().unwrap().to_string()).collect();
         let exists = |v: &serde_json::Value| v.is_null() || ids.contains(v.as_str().unwrap());
         let (mut near, mut roads) = (0, 0);
         for p in &places {
+            assert!(p["trade"]["rank"].as_u64().is_some_and(|r| r >= 1) && p["religion"].is_string() && exists(&p["religion"]));
             assert!(exists(&p["state"]) && exists(&p["culture"]) && exists(&p["terrain"]["river"]), "{p}");
             let summary = p["summary"].as_str().unwrap();
             assert!(summary.starts_with(p["name"].as_str().unwrap()) && summary.ends_with('.') && !summary.contains("  "), "{summary}");
@@ -820,7 +899,7 @@ mod tests {
         for file in [&some, &small] {
             let mut ids = BTreeSet::new();
             let own = |k: &str| list(file, k).iter().map(|p| p["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-            let known: BTreeSet<String> = ["places", "states", "provinces", "cultures", "features", "landmarks"].iter().flat_map(|k| own(k)).collect();
+            let known: BTreeSet<String> = ["places", "states", "provinces", "cultures", "religions", "features", "landmarks"].iter().flat_map(|k| own(k)).collect();
             mentioned(file, &mut ids);
             for id in ids.difference(&known) {
                 assert!(file["outside"][id].as_str().is_some_and(|n| !n.is_empty()), "{id}");

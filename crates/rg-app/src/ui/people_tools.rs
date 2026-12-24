@@ -9,7 +9,7 @@ use egui::{Color32, Rect};
 use glam::DVec3;
 use rg_pipeline::alive::rg_names::Kind;
 use rg_pipeline::alive::rg_realms::{CultureId, ProvinceId, Shape, StateId, To};
-use rg_pipeline::alive::{BorderEdit, LandmarkKind, colour_of};
+use rg_pipeline::alive::{BorderEdit, LandmarkKind, ReligionId, colour_of};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tool {
@@ -79,6 +79,11 @@ fn what(tool: Tool) -> BorderEdit {
     match tool {
         Tool::Paint { thing, to } if thing.kind == Kind::People => BorderEdit::Culture(match to {
             PaintTo::Thing => To::Owner(CultureId(thing.id)),
+            PaintTo::Nobody => To::Nobody,
+            PaintTo::Generated => To::Generated,
+        }),
+        Tool::Paint { thing, to } if thing.kind == Kind::Religion => BorderEdit::Religion(match to {
+            PaintTo::Thing => To::Owner(ReligionId(thing.id)),
             PaintTo::Nobody => To::Nobody,
             PaintTo::Generated => To::Generated,
         }),
@@ -170,6 +175,7 @@ fn colour(app: &RealmApp, edit: BorderEdit) -> [u8; 3] {
         BorderEdit::Claim(s) => Some((Kind::State, s.0)),
         BorderEdit::Culture(to) => to.owner().map(|c| (Kind::People, c.0)),
         BorderEdit::Province(_) => None,
+        BorderEdit::Religion(to) => to.owner().map(|r| (Kind::Religion, r.0)),
     };
     thing.and_then(|(kind, id)| colour_of(a, kind, id)).unwrap_or(FREE)
 }
@@ -259,7 +265,11 @@ pub fn bar(app: &mut RealmApp, ui: &egui::Ui, view: Rect) {
                     Tool::Paint { thing, to } => {
                         ui.label("Paint land for");
                         let who = name(app, *thing).unwrap_or_default();
-                        let none = if thing.kind == Kind::People { "Wilderness" } else { "Nobody" };
+                        let none = match thing.kind {
+                            Kind::People => "Wilderness",
+                            Kind::Religion => "The old ways",
+                            _ => "Nobody",
+                        };
                         ui.selectable_value(to, PaintTo::Thing, who);
                         if thing.kind != Kind::Region {
                             ui.selectable_value(to, PaintTo::Nobody, none);

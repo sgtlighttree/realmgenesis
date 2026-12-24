@@ -27,13 +27,14 @@ pub enum Layer {
     PrecipAnnual,
     /// False colours for finding flaws, see [`height_bands`].
     HeightBands,
-    /// Who rules the land, and who lives on it (`alive::Areas`).
+    /// Who rules the land, who lives on it, and what they believe (`alive::Areas`).
     States,
     Cultures,
+    Religions,
 }
 
 impl Layer {
-    pub const ALL: [Layer; 12] = [
+    pub const ALL: [Layer; 13] = [
         Layer::Satellite,
         Layer::Elevation,
         Layer::Plates,
@@ -46,6 +47,7 @@ impl Layer {
         Layer::HeightBands,
         Layer::States,
         Layer::Cultures,
+        Layer::Religions,
     ];
 
     pub fn label(self) -> &'static str {
@@ -62,7 +64,13 @@ impl Layer {
             Layer::HeightBands => "Height bands · check",
             Layer::States => "States",
             Layer::Cultures => "Cultures",
+            Layer::Religions => "Religions",
         }
+    }
+
+    /// Does it show the people, in one colour for each state, culture or religion?
+    pub fn is_people(self) -> bool {
+        matches!(self, Layer::States | Layer::Cultures | Layer::Religions)
     }
 }
 
@@ -124,8 +132,8 @@ impl Equirect {
                     Layer::Plates => plates_color(world, lat, lon, hf),
                     Layer::Margins => margins_color(world, lat, lon, hf),
                     Layer::HeightBands => height_bands(&self.heights, w as usize, x, y),
-                    Layer::States | Layer::Cultures if hf <= 0.0 => PEOPLE_SEA,
-                    Layer::States | Layer::Cultures => areas.as_ref().and_then(|a| a.colour(x, y)).unwrap_or(NOBODYS_LAND),
+                    _ if layer.is_people() && hf <= 0.0 => PEOPLE_SEA,
+                    _ if layer.is_people() => areas.as_ref().and_then(|a| a.colour(x, y)).unwrap_or(NOBODYS_LAND),
                     _ => {
                         let s = ClimateSample::at_with_noise(world, lat, lon, hf, self.ragged[i]);
                         match layer {
@@ -141,13 +149,13 @@ impl Equirect {
                             Layer::TempJanuary => palette::temperature(s.t[0]),
                             Layer::TempJuly => palette::temperature(s.t[6]),
                             Layer::PrecipAnnual => palette::precipitation(s.p.iter().sum()),
-                            Layer::Elevation | Layer::Plates | Layer::Margins | Layer::HeightBands | Layer::States | Layer::Cultures => unreachable!(),
+                            Layer::Elevation | Layer::Plates | Layer::Margins | Layer::HeightBands | Layer::States | Layer::Cultures | Layer::Religions => unreachable!(),
                         }
                     }
                 };
                 // Lakes: standing water in closed basins (from the erosion stage).
                 let rgb = match (&lakes, layer) {
-                    (Some(lk), Layer::Satellite | Layer::Elevation | Layer::PrecipAnnual | Layer::States | Layer::Cultures) if hf > 0.0 => {
+                    (Some(lk), Layer::Satellite | Layer::Elevation | Layer::PrecipAnnual | Layer::States | Layer::Cultures | Layer::Religions) if hf > 0.0 => {
                         let depth = lk.sample(dir(lat, lon));
                         if depth <= 2.0 {
                             rgb
@@ -546,7 +554,7 @@ pub fn dir(lat: f64, lon: f64) -> DVec3 {
 
 pub(crate) fn lake_color(layer: Layer) -> Rgb {
     match layer {
-        Layer::States | Layer::Cultures => [52, 74, 98],
+        Layer::States | Layer::Cultures | Layer::Religions => [52, 74, 98],
         Layer::Satellite => [44, 92, 124],
         _ => [120, 170, 214],
     }
@@ -556,7 +564,7 @@ pub(crate) fn lake_color(layer: Layer) -> Rgb {
 pub fn river_color(layer: Layer) -> Rgb {
     match layer {
         Layer::Satellite => [46, 96, 132],
-        Layer::States | Layer::Cultures => [58, 82, 108],
+        Layer::States | Layer::Cultures | Layer::Religions => [58, 82, 108],
         _ => [60, 110, 200],
     }
 }
@@ -569,7 +577,7 @@ pub const RIVER_FIELD_BIAS: f64 = 2.0;
 
 /// Does this layer show rivers?
 pub fn layer_has_rivers(layer: Layer) -> bool {
-    matches!(layer, Layer::Satellite | Layer::Elevation | Layer::PrecipAnnual | Layer::States | Layer::Cultures)
+    layer.is_people() || matches!(layer, Layer::Satellite | Layer::Elevation | Layer::PrecipAnnual)
 }
 
 /// Bake the rivers into a one-byte-per-texel equirect image (`w` × `h`, row 0 = north,

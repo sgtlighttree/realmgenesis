@@ -9,21 +9,22 @@
 //! be settled again: change `AliveEdits` with its methods, then call `settle_again`.
 
 use super::landmarks::{self, Landmark, LandmarkKind};
+use super::religion::{self, ReligionId};
 use super::{Before, Named, Tongue, book_of, find_cultures, give_names, landmark_rows, society_grid, tongues_of};
 use crate::World;
 use glam::DVec3;
 use rg_geo::CubeField;
 use rg_names::{Kind, Name, Preset};
 use rg_realms::{Claim, CultureId, Edits, Paint, ProvinceId, Shape, StateId, To};
-use rg_settle::{HandTown, Settlement, SettlementId, Society, TOWN_REACH_KM, places};
+use rg_settle::{HandTown, SOCIETY_RES, Settlement, SettlementId, Society, TOWN_REACH_KM, places};
 use serde::{Deserialize, Serialize};
 
 /// How far an edit looks for its place, km.
 const HEARTH_REACH_KM: f64 = 300.0;
 const LANDMARK_REACH_KM: f64 = 100.0;
 const LONGEST: usize = 40;
-/// Kinds whose id is a town: the town itself and what it rules.
-const SEATS: [Kind; 3] = [Kind::Settlement, Kind::State, Kind::Region];
+/// Kinds whose id is a town: the town itself, what it rules, and the religion that began there.
+const SEATS: [Kind; 4] = [Kind::Settlement, Kind::State, Kind::Region, Kind::Religion];
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -35,6 +36,7 @@ pub struct AliveEdits {
     pub states: Vec<HandState>,
     pub towns: Vec<TownEdit>,
     pub landmarks: Vec<HandLandmark>,
+    pub religions: Vec<HandReligion>,
 }
 
 /// A landmark put there, taken away or written about by hand.
@@ -69,6 +71,17 @@ pub enum BorderEdit {
     /// Inside a state. A dab of a province on its own seat founds it; one of `Nobody` ends the
     /// province that is ruled from there.
     Province(To<ProvinceId>),
+    /// What people believe there. `Nobody`: the old ways of their culture.
+    Religion(To<ReligionId>),
+}
+
+/// A religion that begins in this town, or doesn't, because the user says so.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HandReligion {
+    pub seed: u64,
+    /// `SettlementId`.
+    pub town: u32,
+    pub exists: bool,
 }
 
 /// A state that exists, or doesn't, because the user says so. The id is its seat.
@@ -114,8 +127,11 @@ impl AliveEdits {
     /// (index of the edit, id of the thing it names) for one kind; `None` = waiting.
     fn names_of(&self, seed: u64, kind: Kind, names: &[Named], radius_m: f64) -> Vec<(usize, Option<u64>)> {
         let word = format!("{kind:?}");
-        // The name of a town that the user took away goes with it, not to a town nearby.
-        let gone = |id: u64| SEATS.contains(&kind) && self.removed(seed, id);
+        // The name of a town or landmark that the user took away goes with it, not to one nearby.
+        let gone = |id: u64| match kind {
+            Kind::Landmark => self.landmarks_of(seed).iter().any(|e| !e.added && e.gone && landmarks::key(e.kind, e.cell, false) as u64 == id),
+            _ => SEATS.contains(&kind) && self.removed(seed, id),
+        };
         let mine: Vec<usize> = (0..self.names.len()).filter(|&i| self.names[i].seed == seed && self.names[i].kind == word && !gone(self.names[i].id)).collect();
         if mine.is_empty() {
             return Vec::new();
@@ -124,6 +140,9 @@ impl AliveEdits {
         let things: Vec<u64> = names.iter().filter(|n| n.kind == kind).map(|n| n.id).collect();
         if kind == Kind::Landmark {
             return mine.into_iter().zip(landmark_places(&ids, &things, LANDMARK_REACH_KM * 1000.0 / radius_m)).collect();
+        }
+        if kind == Kind::Religion {
+            return mine.into_iter().zip(religion_places(&ids, &things, radius_m)).collect();
         }
         let reach_km = match kind {
             Kind::People => HEARTH_REACH_KM,
@@ -175,7 +194,9 @@ impl AliveEdits {
     }
 
     fn landmarks_of(&self, seed: u64) -> Vec<&HandLandmark> {
-        self.landmarks.iter().filter(|l| l.seed == seed).collect()
+        // Only a damaged file has one that stands nowhere.
+        let is_somewhere = |l: &HandLandmark| SettlementId::is_cell(l.cell as u64) && (l.at.length() - 1.0).abs() < 1e-3;
+        self.landmarks.iter().filter(|l| l.seed == seed && is_somewhere(l)).collect()
     }
 
     /// The generated landmarks in `found` with the edits of this world on them.
@@ -190,7 +211,7 @@ impl AliveEdits {
     }
 
     fn put_landmark(&mut self, w: &World, kind: LandmarkKind, at: DVec3, moving: Option<u32>) -> Result<u32, String> {
-        let a = w.alive.as_ref().ok_or("Nobody lives here.")?;
+        let a = w.alive.as_ref().filter(|a| !a.realms.cultures.is_empty()).ok_or("Nobody lives here.")?;
         let seed = w.params.tectonics.seed;
         let cell = SettlementId::at(&society_grid(), at).0;
         if a.sights().any(|l| (l.kind, l.cell) == (kind, cell) && Some(l.key()) != moving) {
@@ -205,7 +226,7 @@ impl AliveEdits {
         let a = w.alive.as_ref().ok_or("Nobody lives here.")?;
         let l = a.landmark(key).ok_or("That landmark isn't there any more.")?;
         let seed = w.params.tectonics.seed;
-        self.remove_landmark(w, key);
+        self.remove_landmark(w, key); // also writes down whose name is whose
         let new = self.put_landmark(w, l.kind, to, Some(key))?;
         self.landmarks.last_mut().expect("just added").note = l.note.clone();
         let word = format!("{:?}", Kind::Landmark);
@@ -216,6 +237,7 @@ impl AliveEdits {
 
     pub fn remove_landmark(&mut self, w: &World, key: u32) {
         let Some(l) = w.alive.as_ref().and_then(|a| a.landmark(key)) else { return };
+        self.settle_landmarks(w);
         let seed = w.params.tectonics.seed;
         if l.by_hand {
             self.landmarks.retain(|e| !(e.added && (e.seed, e.kind, e.cell) == (seed, l.kind, l.cell)));
@@ -228,8 +250,26 @@ impl AliveEdits {
 
     pub fn write_note(&mut self, w: &World, key: u32, note: &str) {
         let Some(l) = w.alive.as_ref().and_then(|a| a.landmark(key)) else { return };
+        self.settle_landmarks(w);
         self.landmark_edit(w.params.tectonics.seed, l).note = note.trim().to_string();
         self.landmarks.retain(|e| e.added || e.gone || !e.note.is_empty());
+    }
+
+    /// After a change of the terrain an edit can be for a landmark in the next cell. Before one is
+    /// changed, write down which they are for now.
+    fn settle_landmarks(&mut self, w: &World) {
+        let Some(a) = &w.alive else { return };
+        let (seed, radius_m) = (w.params.tectonics.seed, w.params.tectonics.radius_m);
+        for (i, id) in self.names_of(seed, Kind::Landmark, &a.names, radius_m) {
+            self.names[i].id = id.unwrap_or(self.names[i].id);
+        }
+        let mine: Vec<HandLandmark> = self.landmarks_of(seed).into_iter().cloned().collect();
+        let targets = landmarks::targets(&a.landmarks, &mine.iter().collect::<Vec<_>>(), LANDMARK_REACH_KM * 1000.0 / radius_m);
+        for (old, now) in mine.iter().zip(targets) {
+            if let (Some(l), Some(e)) = (now.map(|i| &a.landmarks[i]), self.landmarks.iter_mut().find(|e| *e == old)) {
+                (e.cell, e.at) = (l.cell, l.at);
+            }
+        }
     }
 
     /// The edit of this landmark, made if there is none.
@@ -251,7 +291,8 @@ impl AliveEdits {
     /// that is now: it may have shifted a little.
     fn owners_now(&self, seed: u64, society: &Society, radius_m: f64) -> Vec<(u32, Option<u32>)> {
         let painted = self.borders.iter().filter(|b| b.seed == seed).filter_map(|b| b.what.seat());
-        let mut ids: Vec<u32> = painted.chain(self.states.iter().filter(|s| s.seed == seed).map(|s| s.id.0)).collect();
+        let ids = painted.chain(self.states.iter().filter(|s| s.seed == seed).map(|s| s.id.0));
+        let mut ids: Vec<u32> = ids.chain(self.religions.iter().filter(|r| r.seed == seed).map(|r| r.town)).collect();
         // A state whose seat the user took away is gone; no town nearby takes over its paint.
         ids.retain(|&id| !self.removed(seed, id as u64));
         ids.sort_unstable();
@@ -290,7 +331,27 @@ impl AliveEdits {
                     _ => out.province_paint.push(Paint { area, to }),
                 },
                 BorderEdit::Claim(id) => out.claims.extend(state(id).map(|state| Claim { area, state })),
+                BorderEdit::Religion(_) => {} // later: see `of_religions`
             }
+        }
+        out
+    }
+
+    /// The edits of religions, for the towns there are now.
+    pub(super) fn of_religions(&self, seed: u64, society: &Society, radius_m: f64) -> religion::Edits {
+        let owners = self.owners_now(seed, society, radius_m);
+        let town = |id: u32| owners.iter().find(|o| o.0 == id).and_then(|o| o.1);
+        let mut out = religion::Edits::default();
+        for r in self.religions.iter().filter(|r| r.seed == seed) {
+            if r.exists { &mut out.founded } else { &mut out.ended }.extend(town(r.town));
+        }
+        for b in self.borders.iter().filter(|b| b.seed == seed) {
+            let BorderEdit::Religion(to) = b.what else { continue };
+            let to = match to {
+                To::Owner(id) if id.city().is_some() => id.city().and_then(town).map(|t| To::Owner(ReligionId(t))),
+                same => Some(same),
+            };
+            out.paint.extend(to.map(|to| Paint { area: b.area.clone(), to }));
         }
         out
     }
@@ -323,7 +384,7 @@ impl AliveEdits {
 
     /// The same, but not names, sounds and landmarks, which don't need the people to be settled again.
     pub fn same_places(&self, other: &AliveEdits) -> bool {
-        self.borders == other.borders && self.states == other.states && self.towns == other.towns
+        self.borders == other.borders && self.states == other.states && self.towns == other.towns && self.religions == other.religions
     }
 
     /// Let the edits speak of `new` where they spoke of `old`: a town has moved.
@@ -335,8 +396,15 @@ impl AliveEdits {
         for b in self.borders.iter_mut().filter(|b| b.seed == seed && b.what.seat() == Some(old)) {
             b.what = b.what.of(|_| new);
         }
+        // That it rules a province or doesn't: `set_province`.
+        for b in self.borders.iter_mut().filter(|b| b.seed == seed && matches!(b.what, BorderEdit::Province(_)) && b.area == own_cell(old)) {
+            b.area = own_cell(new);
+        }
         for s in self.states.iter_mut().filter(|s| s.seed == seed && s.id == StateId(old)) {
             s.id = StateId(new);
+        }
+        for r in self.religions.iter_mut().filter(|r| r.seed == seed && r.town == old) {
+            r.town = new;
         }
     }
 
@@ -360,6 +428,9 @@ impl AliveEdits {
         for s in self.states.iter_mut().filter(|s| s.seed == seed) {
             s.id = StateId(now(s.id.0));
         }
+        for r in self.religions.iter_mut().filter(|r| r.seed == seed) {
+            r.town = now(r.town);
+        }
     }
 
     /// Another town comes to this cell: what the edits said about an earlier one there (its
@@ -367,8 +438,10 @@ impl AliveEdits {
     fn forget(&mut self, seed: u64, id: SettlementId) {
         let kinds = SEATS.map(|k| format!("{k:?}"));
         self.names.retain(|n| n.seed != seed || n.id != id.0 as u64 || !kinds.contains(&n.kind));
-        self.borders.retain(|b| b.seed != seed || b.what.seat() != Some(id.0));
+        let about = |b: &HandBorder| b.what.seat() == Some(id.0) || matches!(b.what, BorderEdit::Province(_)) && b.area == own_cell(id.0);
+        self.borders.retain(|b| b.seed != seed || !about(b));
         self.states.retain(|s| s.seed != seed || s.id != StateId(id.0));
+        self.religions.retain(|r| r.seed != seed || r.town != id.0);
     }
 
     /// The edit of this town, made if there is none yet: then the town stays where it is,
@@ -404,7 +477,7 @@ impl AliveEdits {
             self.forget(seed, new);
             // Generated names belong to a place, so write the names down.
             let named = self.placed(seed, &a.names, w.params.tectonics.radius_m);
-            for kind in [Kind::Settlement, Kind::State] {
+            for kind in SEATS {
                 let is_by_hand = named.iter().any(|n| n.1 == (kind, id as u64));
                 if let Some(name) = a.name(kind, id).filter(|_| !is_by_hand) {
                     self.names.push(HandName::new(seed, kind, id, name.clone()));
@@ -451,12 +524,20 @@ impl AliveEdits {
         self.states.push(HandState { seed, id, exists });
     }
 
+    /// Let a religion begin in this town, or end the one that did. The land it had is won by
+    /// others or goes back to the old ways.
+    pub fn set_religion(&mut self, w: &World, town: u32, exists: bool) {
+        self.settle_ids(w);
+        let seed = w.params.tectonics.seed;
+        self.religions.retain(|r| r.seed != seed || r.town != town);
+        self.religions.push(HandReligion { seed, town, exists });
+    }
+
     /// Let this town rule a province of its own, or no longer.
     pub fn set_province(&mut self, w: &World, id: u32, exists: bool) {
         self.settle_ids(w);
         let seed = w.params.tectonics.seed;
-        // Just its own cell.
-        let area = Shape::Brush { path: vec![SettlementId(id).cell_centre()], radius_rad: 0.6 * society_grid().spacing_rad() };
+        let area = own_cell(id);
         self.borders.retain(|b| b.seed != seed || b.area != area || !matches!(b.what, BorderEdit::Province(_)));
         let to = if exists { To::Owner(ProvinceId(id)) } else { To::Nobody };
         self.borders.push(HandBorder { seed, what: BorderEdit::Province(to), area });
@@ -480,6 +561,11 @@ impl AliveEdits {
     }
 }
 
+/// A dab of the brush on just this town's cell.
+fn own_cell(town: u32) -> Shape {
+    Shape::Brush { path: vec![SettlementId(town).cell_centre()], radius_rad: 0.6 * CubeField::<u8> { res: SOCIETY_RES, data: Vec::new() }.spacing_rad() }
+}
+
 impl BorderEdit {
     /// The town whose state or province it speaks of.
     pub fn seat(self) -> Option<u32> {
@@ -487,6 +573,7 @@ impl BorderEdit {
             BorderEdit::State(to) => to.owner().map(|s| s.0),
             BorderEdit::Claim(id) => Some(id.0),
             BorderEdit::Province(to) => to.owner().map(|p| p.0),
+            BorderEdit::Religion(to) => to.owner().and_then(|r| r.city()),
             BorderEdit::Culture(_) => None,
         }
     }
@@ -497,6 +584,7 @@ impl BorderEdit {
             BorderEdit::State(To::Owner(id)) => BorderEdit::State(To::Owner(StateId(other(id.0)))),
             BorderEdit::Claim(id) => BorderEdit::Claim(StateId(other(id.0))),
             BorderEdit::Province(To::Owner(id)) => BorderEdit::Province(To::Owner(ProvinceId(other(id.0)))),
+            BorderEdit::Religion(To::Owner(id)) if id.city().is_some() => BorderEdit::Religion(To::Owner(ReligionId(other(id.0)))),
             same => same,
         }
     }
@@ -508,9 +596,27 @@ impl HandName {
     }
 }
 
+/// `places` for religions: founded ones go with their town, old beliefs with a hearth.
+fn religion_places(edits: &[u64], things: &[u64], radius_m: f64) -> Vec<Option<u64>> {
+    let mut out = vec![None; edits.len()];
+    // (hearth or town, reach, back to an id)
+    type Side = (fn(ReligionId) -> Option<u32>, f64, fn(u32) -> ReligionId);
+    let sides: [Side; 2] = [(ReligionId::city, TOWN_REACH_KM, ReligionId), (ReligionId::people, HEARTH_REACH_KM, ReligionId::old)];
+    for (cell, reach_km, id_of) in sides {
+        let cell = |id: u64| cell(ReligionId(u32::try_from(id).ok()?)).map(|c| c as u64);
+        let mine: Vec<usize> = (0..edits.len()).filter(|&i| cell(edits[i]).is_some()).collect();
+        let ids: Vec<u64> = mine.iter().filter_map(|&i| cell(edits[i])).collect();
+        let cells: Vec<u64> = things.iter().filter_map(|&t| cell(t)).collect();
+        for (i, found) in mine.into_iter().zip(places(&ids, &cells, reach_km * 1000.0 / radius_m)) {
+            out[i] = found.map(|c| id_of(c as u32).0 as u64);
+        }
+    }
+    out
+}
+
 /// `places` for landmarks: each looks among those of its own kind. One placed by hand is there
 /// or it isn't; nothing else takes its name.
-fn landmark_places(edits: &[u64], things: &[u64], reach_rad: f64) -> Vec<Option<u64>> {
+pub(super) fn landmark_places(edits: &[u64], things: &[u64], reach_rad: f64) -> Vec<Option<u64>> {
     let mut out: Vec<Option<u64>> = edits.iter().map(|e| things.contains(e).then_some(*e)).collect();
     for kind in LandmarkKind::ALL {
         let cell = |id: u64| landmarks::of_key(u32::try_from(id).ok()?).filter(|k| k.0 == kind && !k.2).map(|k| k.1 as u64);
@@ -622,7 +728,8 @@ pub fn set_names(w: &mut World, edits: &AliveEdits) {
         a.landmarks = edits.on_landmarks(seed, &a.landmarks, radius_m);
         find_cultures(&mut a.landmarks, realms);
         rows.retain(|n| n.kind != Kind::Landmark);
-        rows.extend(landmark_rows(&a.landmarks)); // the last kind, in order
+        rows.extend(landmark_rows(&a.landmarks));
+        rows.sort_by_key(|n| (n.kind, n.id));
     }
     let old = Before { names: &a.names, cultures, tongues: &a.tongues, edits: &before };
     a.names = give_names(seed, radius_m, edits, realms, &a.landmarks, &tongues, rows, Some(old));
@@ -1010,6 +1117,32 @@ mod tests {
             let now = after.alive.as_ref().unwrap().realms.cultures.iter().find(|d| d.id == c.id).unwrap();
             println!("{:.0} -> {:.0} km²", c.land_km2, now.land_km2);
             assert!(now.land_km2 > 0.8 * c.land_km2, "{} -> {}", c.land_km2, now.land_km2);
+        }
+    }
+
+    /// A seat that moves takes its province along, name and all; and one that shall rule none
+    /// doesn't get one again.
+    #[test]
+    fn a_province_moves_with_its_seat() {
+        let mut w = small_world();
+        w.alive = populate(&w, &|_| true);
+        let a = w.alive.clone().unwrap();
+        let state_seat = |id: u32| a.realms.states.iter().any(|s| s.id.0 == id);
+        let seats: Vec<u32> = a.realms.provinces.iter().map(|p| p.id.0).filter(|&id| !state_seat(id)).collect();
+        let (keeps, ends) = (seats[0], seats[seats.len() - 1]);
+        let mut edits = AliveEdits::default();
+        edits.set_province(&w, ends, false);
+        let w = settled(&w, &edits);
+        assert!(w.alive.as_ref().unwrap().realms.provinces.iter().all(|p| p.id.0 != ends));
+        let at = |id: u32| free_land(&w, town_of(&w, id).unwrap().dir, 0.007);
+        let kept = edits.move_town(&w, keeps, at(keeps)).unwrap();
+        let ended = edits.move_town(&w, ends, at(ends)).unwrap();
+        assert!(kept != keeps && ended != ends);
+        let now = settled(&w, &edits);
+        let ids: Vec<u32> = now.alive.as_ref().unwrap().realms.provinces.iter().map(|p| p.id.0).collect();
+        assert!(!ids.contains(&ended));
+        if ids.contains(&kept) {
+            assert_eq!(name_of(&now, Kind::Region, kept), name_of(&w, Kind::Region, keeps));
         }
     }
 }

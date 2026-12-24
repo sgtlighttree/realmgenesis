@@ -205,6 +205,7 @@ impl<'a> Sea<'a> {
             home_days: mean(|m| m.1),
             months: (0..12).filter(|&m| months[m].is_some()).map(|m| 1 << m).sum(),
             ferry: false,
+            river: false,
         };
         Some((route, water_km))
     }

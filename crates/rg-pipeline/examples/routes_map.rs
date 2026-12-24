@@ -70,7 +70,9 @@ fn report(w: &World, r: &Routes) {
     }
     println!("detour to the six nearest: {} ({:.2} ms per town)", spread(detours), t.elapsed().as_secs_f64() * 1000.0 / at.len() as f64);
     let ferries = r.sea.iter().filter(|s| s.ferry).count();
-    println!("sea: {} routes, {} ferries; km {}; km/day {}; there against back {}", r.sea.len() - ferries, ferries, spread(r.sea.iter().map(|s| s.km).collect()), spread(r.sea.iter().map(|s| 2.0 * s.km / (s.out_days + s.home_days)).collect()), spread(r.sea.iter().map(|s| s.out_days.max(s.home_days) / s.out_days.min(s.home_days)).collect()));
+    let (boats, ships): (Vec<_>, Vec<_>) = r.sea.iter().partition(|s| s.river);
+    println!("river boats: {}; km {}", boats.len(), spread(boats.iter().map(|s| s.km).collect()));
+    println!("sea: {} routes, {} ferries; km {}; km/day {}; there against back {}", ships.len() - ferries, ferries, spread(ships.iter().map(|s| s.km).collect()), spread(ships.iter().map(|s| 2.0 * s.km / (s.out_days + s.home_days)).collect()), spread(ships.iter().map(|s| s.out_days.max(s.home_days) / s.out_days.min(s.home_days)).collect()));
 }
 
 fn lat_lon(d: DVec3) -> (f64, f64) {

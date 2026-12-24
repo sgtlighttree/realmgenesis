@@ -42,6 +42,8 @@ pub struct PeopleView {
     pub provinces: bool,
     /// Roads and sea routes.
     pub roads: bool,
+    /// Roads and routes as wide as their trade.
+    pub trade: bool,
     /// A journey to show, for this frame (`ways::Trip::legs`).
     pub journey: Vec<rg_pipeline::alive::rg_routes::travel::Leg>,
     pub towns: bool,
@@ -70,7 +72,7 @@ pub struct PeopleView {
 
 impl Default for PeopleView {
     fn default() -> Self {
-        Self { shown: true, borders: true, provinces: true, roads: true, journey: Vec::new(), towns: true, landmarks: true, names: true, nature: true, selected: None, card: None, waiting: Vec::new(), select_next: None, tool: None, hand: Hand::default(), select_at: None, marks: Marks::default(), written: Vec::new(), km_per_pt: 0.0 }
+        Self { shown: true, borders: true, provinces: true, roads: true, trade: false, journey: Vec::new(), towns: true, landmarks: true, names: true, nature: true, selected: None, card: None, waiting: Vec::new(), select_next: None, tool: None, hand: Hand::default(), select_at: None, marks: Marks::default(), written: Vec::new(), km_per_pt: 0.0 }
     }
 }
 
@@ -78,6 +80,7 @@ impl Default for PeopleView {
 struct Marks {
     states: Areas,
     cultures: Areas,
+    religions: Areas,
     /// Here `frontier` means that the state ends there too. Names only where a state has more than one.
     provinces: Areas,
     /// In the order of `labels::towns`.
@@ -88,7 +91,7 @@ struct Marks {
     ways: Ways,
 }
 
-/// All states, or all cultures.
+/// All states, all cultures or all religions.
 #[derive(Default)]
 struct Areas {
     borders: Vec<BorderMark>,
@@ -146,6 +149,24 @@ fn landmark_marks(a: &Alive, terrain: &TerrainSampler) -> Vec<LandmarkMark> {
     out
 }
 
+/// What the borders and names are of, on this map.
+fn kind_on(layer: Layer) -> Kind {
+    match layer {
+        Layer::Cultures => Kind::People,
+        Layer::Religions => Kind::Religion,
+        _ => Kind::State,
+    }
+}
+
+/// The name of a state, culture, religion or province, as written across its land.
+fn area_name(a: &Alive, kind: Kind, id: u32) -> String {
+    match kind {
+        Kind::Religion => a.religions.iter().find(|r| r.id.0 == id).map_or(String::new(), |r| a.religion_title(r)),
+        _ => a.name(kind, id).map_or(String::new(), |n| n.text.clone()),
+    }
+    .to_uppercase()
+}
+
 /// Everything that stays the same until the world changes.
 fn marks(world: &World, terrain: &TerrainSampler) -> Marks {
     let Some(a) = &world.alive else { return Marks::default() };
@@ -155,22 +176,23 @@ fn marks(world: &World, terrain: &TerrainSampler) -> Marks {
         let id = |owner: u16| ids.get(owner as usize).copied();
         let mark = |b: &Border| BorderMark { line: b.line.iter().map(|&d| spot(d)).collect(), frontier: b.kind == BorderKind::Frontier, sides: [id(b.left), id(b.right)] };
         let borders = borders.lines.iter().filter(|b| b.kind != BorderKind::Water).map(mark).collect();
-        let area = |s: labels::Area| AreaMark { id: s.id, name: name(kind, s.id).to_uppercase(), at: spot(s.at), room_km: s.room_km };
+        let area = |s: labels::Area| AreaMark { id: s.id, name: area_name(a, kind, s.id), at: spot(s.at), room_km: s.room_km };
         Areas { borders, names: labels::areas(a, kind, terrain.radius_m / 1000.0).into_iter().map(area).collect() }
     };
     let r = &a.realms;
     let states = areas(Kind::State, &r.state_borders, r.states.iter().map(|s| s.id.0).collect());
     let cultures = areas(Kind::People, &r.culture_borders, r.cultures.iter().map(|c| c.id.0).collect());
+    let religions = areas(Kind::Religion, &a.religion_borders, a.religions.iter().map(|r| r.id.0).collect());
     let ids: Vec<u32> = r.provinces.iter().map(|p| p.id.0).collect();
     let state_of = |o: u16| r.provinces.get(o as usize).map(|p| p.state);
     let line = |b: &Border| BorderMark { line: b.line.iter().map(|&d| spot(d)).collect(), frontier: state_of(b.left) != state_of(b.right), sides: [b.left, b.right].map(|o| ids.get(o as usize).copied()) };
-    let area = |p: labels::Area| AreaMark { id: p.id, name: name(Kind::Region, p.id).to_uppercase(), at: spot(p.at), room_km: p.room_km };
+    let area = |p: labels::Area| AreaMark { id: p.id, name: area_name(a, Kind::Region, p.id), at: spot(p.at), room_km: p.room_km };
     let provinces = Areas {
         borders: r.province_borders.lines.iter().filter(|b| b.kind != BorderKind::Water).map(line).collect(),
         names: labels::areas(a, Kind::Region, terrain.radius_m / 1000.0).into_iter().filter(|p| a.shares_state(p.id)).map(area).collect(),
     };
     let town = |(t, look): (&Settlement, Look)| TownMark { id: t.id.0, name: name(Kind::Settlement, t.id.0), at: spot(t.dir), look };
-    Marks { states, cultures, provinces, towns: labels::towns(a).into_iter().map(town).collect(), landmarks: landmark_marks(a, terrain), nature: nature::marks(a, terrain), ways: ways::ways(&a.routes, terrain) }
+    Marks { states, cultures, religions, provinces, towns: labels::towns(a).into_iter().map(town).collect(), landmarks: landmark_marks(a, terrain), nature: nature::marks(a, terrain), ways: ways::ways(&a.routes, &a.trade, terrain) }
 }
 
 /// Call whenever the world changes.
@@ -202,9 +224,9 @@ pub fn relabel(app: &mut RealmApp) {
     let Some(a) = app.world.as_ref().and_then(|w| w.alive.as_ref()) else { return refresh_card(app) };
     let name = |kind, id| a.name(kind, id).map_or(String::new(), |n| n.text.clone());
     let marks = &mut app.people.marks;
-    for (kind, areas) in [(Kind::State, &mut marks.states), (Kind::People, &mut marks.cultures), (Kind::Region, &mut marks.provinces)] {
+    for (kind, areas) in [(Kind::State, &mut marks.states), (Kind::People, &mut marks.cultures), (Kind::Religion, &mut marks.religions), (Kind::Region, &mut marks.provinces)] {
         for s in &mut areas.names {
-            s.name = name(kind, s.id).to_uppercase();
+            s.name = area_name(a, kind, s.id);
         }
     }
     for t in &mut marks.towns {
@@ -238,7 +260,12 @@ fn refresh_card(app: &mut RealmApp) {
     };
     app.people.waiting = app.world.as_ref().map_or(Vec::new(), |w| waiting(w));
     let selected = app.people.selected;
+    // A note that isn't finished stays in its field.
+    let note = app.people.card.as_ref().filter(|c| c.thing == selected).and_then(|c| c.unsent_note()).map(str::to_string);
     select(app, selected);
+    if let (Some(note), Some(card)) = (note, &mut app.people.card) {
+        card.keep_note(note);
+    }
 }
 
 /// Open the card of a thing. Closes it when the thing doesn't exist (any more).
@@ -248,8 +275,8 @@ pub fn select(app: &mut RealmApp, thing: Option<Thing>) {
     app.people.card = card;
 }
 
-/// The town whose symbol is at most `reach` (radians) away and shown at this zoom, else the state, or on the map of
-/// cultures the culture.
+/// The town whose symbol is at most `reach` (radians) away and shown at this zoom, else the state, or on their
+/// maps the culture or religion.
 fn thing_at(app: &RealmApp, dir: DVec3, km_per_pt: f64) -> Option<Thing> {
     let a = app.world.as_ref()?.alive.as_ref()?;
     let reach = 10.0 * km_per_pt * 1000.0 / app.style.radius_m; // 10 points
@@ -261,6 +288,7 @@ fn thing_at(app: &RealmApp, dir: DVec3, km_per_pt: f64) -> Option<Thing> {
             let c = a.realms.cultures.get(a.realms.culture.nearest(dir) as usize);
             c.map(|c| Thing { kind: Kind::People, id: c.id.0 })
         }
+        _ if app.layer == Layer::Religions => a.religion_at(dir).map(|r| Thing { kind: Kind::Religion, id: r.id.0 }),
         _ => {
             let state = a.state_at(dir).map(|s| Thing { kind: Kind::State, id: s.id.0 });
             // The first click gets the state, the next one there the province.
@@ -286,6 +314,10 @@ pub fn click(app: &mut RealmApp, at: Option<Pos2>, lat: f64, lon: f64) {
     }
     if let (Some(thing), Some(text)) = (app.people.selected, app.people.card.as_ref().and_then(|c| c.unsent_note()).map(str::to_string)) {
         crate::people_edits::edit_landmark(app, crate::people_edits::LandmarkEdit::Note { key: thing.id, text });
+    }
+    // It couldn't be taken over just now: the card stays, and says why.
+    if app.people.card.as_ref().is_some_and(|c| c.unsent_note().is_some()) {
+        return;
     }
     let named = app.people.written.iter().find(|w| at.is_some_and(|p| w.1.contains(p))).map(|w| w.0);
     if named.is_some() {
@@ -321,6 +353,11 @@ impl Screen<'_> {
             }
         };
         Some(self.rect.min + Vec2::new(fx as f32 * self.rect.width(), fy as f32 * self.rect.height()))
+    }
+
+    /// Ground size of a point, km.
+    pub fn km_per_pt(&self) -> f64 {
+        self.app.people.km_per_pt
     }
 
     /// On the flat map: how many points the whole world is wide.
@@ -379,7 +416,7 @@ impl Sight {
 
     fn new(screen: &Screen, covered: &[Rect]) -> Option<Self> {
         let a = screen.app.world.as_ref()?.alive.as_ref()?;
-        let cultures = screen.app.layer == Layer::Cultures;
+        let kind = kind_on(screen.app.layer);
         let (columns, rows) = ((screen.rect.width() / Self::STEP) as usize, (screen.rect.height() / Self::STEP) as usize);
         let corner = screen.rect.min + Vec2::splat(Self::STEP * 0.5);
         let thing = |k: usize| {
@@ -393,11 +430,12 @@ impl Sight {
             }
             // States and cultures run on a little beyond the coast.
             (a.society.land_km2.nearest(dir) > 0.0).then_some(())?;
-            if cultures {
-                let c = a.realms.cultures.get(a.realms.culture.nearest(dir) as usize)?;
-                return Some(Thing { kind: Kind::People, id: c.id.0 });
-            }
-            a.state_at(dir).map(|s| Thing { kind: Kind::State, id: s.id.0 })
+            let id = match kind {
+                Kind::People => a.realms.cultures.get(a.realms.culture.nearest(dir) as usize)?.id.0,
+                Kind::Religion => a.religion_at(dir)?.id.0,
+                _ => a.state_at(dir)?.id.0,
+            };
+            Some(Thing { kind, id })
         };
         let things: Vec<Option<Thing>> = (0..columns * rows).map(thing).collect();
         // From the edges inwards, one ring after the other.
@@ -448,21 +486,26 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         screen.sight = Sight::new(&screen, &covered);
     }
     let screen = screen;
-    // The map of cultures has their borders and names instead of the states'.
-    let (kind, areas) = if app.layer == Layer::Cultures { (Kind::People, &v.marks.cultures) } else { (Kind::State, &v.marks.states) };
+    // The maps of cultures and religions have their borders and names instead of the states'.
+    let kind = kind_on(app.layer);
+    let areas = match kind {
+        Kind::People => &v.marks.cultures,
+        Kind::Religion => &v.marks.religions,
+        _ => &v.marks.states,
+    };
     // On the map, a line across the seam opposite the centre would jump a whole world.
     let half_world = match app.view {
         ViewMode::Globe => f32::INFINITY,
         ViewMode::Map => (PI / app.map.width_rad) as f32 * rect.width(),
     };
-    if v.roads {
+    if v.roads || v.trade {
         let (lat, lon, horizon) = match app.view {
             // A little further than the horizon at sea level, for roads on mountains behind it.
             ViewMode::Globe => (app.camera.lat, app.camera.lon, (app.camera.radius_m / app.camera.eye().length()).min(1.0).acos() + 0.05),
             ViewMode::Map => (app.map.center_lat, app.map.center_lon, app.map.width_rad),
         };
         let centre = DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
-        v.marks.ways.draw(&painter, &screen, v.km_per_pt, centre, horizon, half_world);
+        v.marks.ways.draw(&painter, &screen, v.trade, centre, horizon, half_world);
     }
     let provinces = v.provinces && kind == Kind::State && v.km_per_pt <= labels::PROVINCE_KM;
     if provinces {
@@ -511,9 +554,10 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         }
     }
     let mut standing: Vec<(&LandmarkMark, Pos2)> = Vec::new();
-    for l in v.marks.landmarks.iter().filter(|l| v.landmarks && kind == Kind::State && v.km_per_pt <= l.look.symbol_km) {
+    let is_chosen = |l: &LandmarkMark| v.selected == Some(Thing { kind: Kind::Landmark, id: l.key });
+    for l in v.marks.landmarks.iter().filter(|l| is_chosen(l) || v.landmarks && kind == Kind::State && v.km_per_pt <= l.look.symbol_km) {
         let Some(p) = screen.at(l.at).filter(|p| rect.contains(*p)) else { continue };
-        let chosen = v.selected == Some(Thing { kind: Kind::Landmark, id: l.key });
+        let chosen = is_chosen(l);
         let (own, strength) = (Rect::from_center_size(p, Vec2::splat(l.look.size as f32 + 2.0)), screen.strength(l.at));
         // Two symbols on top of each other can't be read. Closer by, there is room.
         if strength <= 0.0 || !chosen && taken.iter().any(|t| t.intersects(own)) {
@@ -705,7 +749,7 @@ impl Names<'_> {
     }
 }
 
-/// For the readout under the cursor: the state (or on the map of cultures the culture) and the
+/// For the readout under the cursor: the state (or on their maps the culture or religion) and the
 /// town there, or the lake or sea.
 pub fn describe(app: &RealmApp, dir: DVec3) -> Option<String> {
     let a = app.world.as_ref()?.alive.as_ref()?;
@@ -720,6 +764,8 @@ pub fn describe(app: &RealmApp, dir: DVec3) -> Option<String> {
             Some(c) => a.name(Kind::People, c.id.0)?.text.clone(),
             None => "wilderness".to_string(),
         }
+    } else if app.layer == Layer::Religions {
+        a.religion_at(dir).map_or("wilderness".to_string(), |r| a.religion_title(r))
     } else {
         match a.state_at(dir) {
             Some(s) => a.name(Kind::State, s.id.0)?.text.clone(),
@@ -773,7 +819,10 @@ pub fn switches(app: &mut RealmApp, ui: &mut egui::Ui) {
                 ui.checkbox(&mut app.people.names, "Names").on_hover_text("Of towns and states. More of them appear as you zoom in.");
             });
             ui.checkbox(&mut app.people.landmarks, "Landmarks").on_hover_text("Volcanoes, waterfalls, gorges, passes, bridges, lighthouses, and what you add. They appear as you zoom in; each has a reason in the terrain, on its card.");
-            ui.checkbox(&mut app.people.roads, "Roads and ships").on_hover_text("They appear as you zoom in: main roads and dashed sea routes first, then side roads and dashed trails. A town's card tells how long journeys take.");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut app.people.roads, "Roads and ships").on_hover_text("They appear as you zoom in: main roads and dashed sea routes first, then side roads, boats on rivers and dashed trails. A town's card tells how long journeys take.");
+                ui.checkbox(&mut app.people.trade, "Trade").on_hover_text("Roads and routes by how much is carried on them: the wider, the more. What each town sells and buys is on its card.");
+            });
             ui.checkbox(&mut app.people.nature, "Seas, mountains, rivers").on_hover_text("Their names. Click a name for its card.");
         });
     });

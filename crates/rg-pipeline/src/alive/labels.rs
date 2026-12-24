@@ -62,7 +62,7 @@ pub fn landmark(kind: LandmarkKind, by_hand: bool) -> Look {
 
 /// Where the name of a state or culture goes.
 pub struct Area {
-    /// `StateId`, `CultureId` or `ProvinceId`.
+    /// `StateId`, `CultureId`, `ReligionId` or `ProvinceId`.
     pub id: u32,
     /// The place on its land farthest from any border or coast. The seat, when it is too small
     /// to have an inside.
@@ -71,11 +71,12 @@ pub struct Area {
     pub room_km: f64,
 }
 
-/// All states, all cultures (`Kind::People`) or all provinces (`Kind::Region`), most people first.
+/// All states, cultures (`Kind::People`), religions or provinces (`Kind::Region`), most people first.
 pub fn areas(a: &Alive, kind: Kind, radius_km: f64) -> Vec<Area> {
     let r = &a.realms;
     let (field, all): (_, Vec<(u32, DVec3, f64)>) = match kind {
         Kind::People => (&r.culture, r.cultures.iter().map(|c| (c.id.0, c.hearth, c.people)).collect()),
+        Kind::Religion => (&a.religion, a.religions.iter().map(|r| (r.id.0, r.at, r.people)).collect()),
         Kind::Region => (&r.province, r.provinces.iter().map(|p| (p.id.0, p.seat, p.people)).collect()),
         _ => (&r.state, r.states.iter().map(|s| (s.id.0, s.seat, s.people)).collect()),
     };

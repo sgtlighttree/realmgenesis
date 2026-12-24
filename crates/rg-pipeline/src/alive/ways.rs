@@ -157,7 +157,7 @@ pub(super) mod tests {
             roads: [RoadClass::Trail, RoadClass::Side, RoadClass::Main].map(road).into(),
             crossings: [CrossingKind::Ford, CrossingKind::Bridge, CrossingKind::Ferry].map(|kind| Crossing { at, kind, discharge_m3s: 60.0, road: 2 }).into(),
             passes: vec![Pass { at, height_m: 1200.0, road: 0 }],
-            sea: vec![SeaRoute { ends: [1, 0], line: Vec::new(), km: 200.0, out_days: 1.0, home_days: 2.0, months: 7, ferry: true }],
+            sea: vec![SeaRoute { ends: [1, 0], line: Vec::new(), km: 200.0, out_days: 1.0, home_days: 2.0, months: 7, ferry: true, river: true }],
         };
         serde_json::to_value(File { routes, points: vec![2; 4] }).unwrap()
     }

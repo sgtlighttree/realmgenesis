@@ -69,6 +69,7 @@ fn kind_word(kind: Kind) -> &'static str {
         Kind::State => "States",
         Kind::People => "Peoples",
         Kind::Person => "Persons",
+        Kind::Religion => "Religions",
     }
 }
 

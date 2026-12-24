@@ -1,4 +1,4 @@
-//! States and cultures as coloured areas on a flat map (the layers `States` and `Cultures`).
+//! States, cultures and religions as coloured areas on a flat map (the layers of these names).
 
 use super::{Alive, rg_realms::Realms};
 use crate::layers::{Layer, dir, lat_of_row, lon_of_col};
@@ -22,6 +22,7 @@ impl Areas {
         let (borders, field, colours) = match layer {
             Layer::States => (&r.state_borders, &r.state, state_colours(r)),
             Layer::Cultures => (&r.culture_borders, &r.culture, culture_colours(r)),
+            Layer::Religions => (&a.religion_borders, &a.religion, religion_colours(a)),
             _ => return None,
         };
         Some(Areas { width: width as usize, owner: owners(borders, field, width as usize, height as usize), colours })
@@ -32,7 +33,7 @@ impl Areas {
         self.colours.get(self.owner(x, y) as usize).copied()
     }
 
-    /// Position in the list of states or cultures, or `NOBODY`.
+    /// Position in the list of states, cultures or religions, or `NOBODY`.
     pub fn owner(&self, x: usize, y: usize) -> u16 {
         self.owner[y * self.width + x]
     }
@@ -85,13 +86,13 @@ fn hsv(h: f64, s: f64, v: f64) -> Rgb {
     })
 }
 
-/// The colour of a state or culture on its map.
+/// The colour of a state, culture or religion on its map.
 pub fn colour_of(a: &super::Alive, kind: rg_names::Kind, id: u32) -> Option<Rgb> {
     let r = &a.realms;
-    if kind == rg_names::Kind::People {
-        r.cultures.iter().position(|c| c.id.0 == id).map(|k| culture_colours(r)[k])
-    } else {
-        r.states.iter().position(|s| s.id.0 == id).map(|k| state_colours(r)[k])
+    match kind {
+        rg_names::Kind::People => r.cultures.iter().position(|c| c.id.0 == id).map(|k| culture_colours(r)[k]),
+        rg_names::Kind::Religion => a.religions.iter().position(|r| r.id.0 == id).map(|k| religion_colours(a)[k]),
+        _ => r.states.iter().position(|s| s.id.0 == id).map(|k| state_colours(r)[k]),
     }
 }
 
@@ -135,6 +136,21 @@ pub(crate) fn state_colours(r: &Realms) -> Vec<Rgb> {
         if r.states[k].overlord.is_some() { hsv(h, 0.22, 0.76) } else { hsv(h, 0.40, 0.68) }
     };
     (0..n).map(colour).collect()
+}
+
+/// Neighbours differ. Those that were founded are strong in colour, old beliefs pale.
+pub(crate) fn religion_colours(a: &super::Alive) -> Vec<Rgb> {
+    let mut touch = vec![BTreeSet::new(); a.religions.len()];
+    for b in a.religion_borders.lines.iter().filter(|b| b.left != NOBODY && b.right != NOBODY) {
+        touch[b.left as usize].insert(b.right as usize);
+        touch[b.right as usize].insert(b.left as usize);
+    }
+    let ids: Vec<u32> = a.religions.iter().map(|r| r.id.0).collect();
+    let colour = |(r, hue): (&super::Religion, usize)| {
+        let h = hue as f64 / HUES as f64;
+        if r.id.city().is_some() { hsv(h, 0.52, 0.72) } else { hsv(h, 0.14, 0.60) }
+    };
+    a.religions.iter().zip(hues(&ids, &touch)).map(colour).collect()
 }
 
 /// A hue for each family; its cultures differ in strength and brightness.

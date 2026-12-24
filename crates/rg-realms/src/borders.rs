@@ -12,6 +12,9 @@ use std::collections::BTreeMap;
 
 /// Territories reach this many cells into the water, so the real coastline can cut them.
 const COASTAL_CELLS: usize = 2;
+/// Around a territory of up to so many cells the lines stay close to the grid. Smoothed, or
+/// pulled to a river from both sides, it would lose most of its land.
+const SMALL_CELLS: u32 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum BorderKind {
@@ -114,7 +117,10 @@ pub fn trace(grid: &Grid, land: &[bool], owner: &[u16], ground: &Ground, outer: 
         at[c.triangles[1]].push(k);
     }
     let pinned: Vec<Option<DVec3>> = numbers.iter().map(|n| outer?.points.get(n).copied()).collect();
-    let points = smooth(grid, &centres, &crossings, &at, ground, &pinned);
+    let mut cells = vec![0u32; NOBODY as usize + 1];
+    (0..grid.n).filter(|&a| land[a]).for_each(|a| cells[owner[a] as usize] += 1);
+    let small = |t: usize| at[t].iter().flat_map(|&k| crossings[k].cells).any(|a| cells[owner[a] as usize] <= SMALL_CELLS);
+    let points = smooth(grid, &centres, &crossings, &at, ground, &pinned, &small);
 
     let kind = |c: &Crossing| {
         let [a, b] = c.cells;
@@ -227,9 +233,13 @@ fn crossings(grid: &Grid, owner: &[u16]) -> (Vec<DVec3>, Vec<u32>, Vec<Crossing>
 
 /// Take the zigzag out of the lines and lay those that follow a river onto it, without moving
 /// any point far enough to cross another line. Points in `pinned` stay there.
-fn smooth(grid: &Grid, centres: &[DVec3], crossings: &[Crossing], at: &[Vec<usize>], ground: &Ground, pinned: &[Option<DVec3>]) -> Vec<DVec3> {
+fn smooth(grid: &Grid, centres: &[DVec3], crossings: &[Crossing], at: &[Vec<usize>], ground: &Ground, pinned: &[Option<DVec3>], small: &dyn Fn(usize) -> bool) -> Vec<DVec3> {
     let farthest = 0.5 * grid.spacing_rad();
+    let small: Vec<bool> = (0..centres.len()).map(small).collect();
     let river = |t: usize| {
+        if small[t] {
+            return None;
+        }
         let along = at[t].iter().map(|&k| crossings[k].cells).find(|c| ground.step(c[0], c[1]).river_h >= 10.0)?;
         ground.river_near(along, centres[t]).filter(|p| p.distance(centres[t]) < 1.8 * farthest)
     };
@@ -245,7 +255,7 @@ fn smooth(grid: &Grid, centres: &[DVec3], crossings: &[Crossing], at: &[Vec<usiz
             let mean = next.sum::<DVec3>() / here.len() as f64;
             points[t] = match rivers[t] {
                 Some(bank) => (0.2 * mean + 0.8 * bank).normalize(),
-                None => (centres[t] + (0.5 * (before[t] + mean) - centres[t]).clamp_length_max(farthest)).normalize(),
+                None => (centres[t] + (0.5 * (before[t] + mean) - centres[t]).clamp_length_max(if small[t] { 0.3 * farthest } else { farthest })).normalize(),
             };
         }
     }

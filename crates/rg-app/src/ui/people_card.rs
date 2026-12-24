@@ -11,12 +11,15 @@ use rg_pipeline::Layer;
 use rg_pipeline::World;
 use rg_pipeline::alive::rg_names::{Kind, Preset};
 use rg_pipeline::alive::rg_realms::{BorderKind, Kinship, NOBODY, ProvinceKind, WayOfLife};
-use rg_pipeline::alive::rg_settle::{PortKind, SettlementClass, SettlementId, Site, TechLevel};
-use rg_pipeline::alive::{Alive, LandmarkKind, NamedAfter, Scope, Tongue, by_hand, climate_words, sound_by_hand};
+use rg_pipeline::alive::rg_settle::{PortKind, Settlement, SettlementClass, SettlementId, Site, TechLevel};
+use rg_pipeline::alive::religion::sacred;
+use rg_pipeline::alive::trade::{Deal, listed};
+use rg_pipeline::alive::{Alive, Good, LandmarkKind, NamedAfter, Scope, Tongue, by_hand, climate_words, sound_by_hand};
 
 /// What the card says. Made once when something is selected or changed.
 #[derive(Default)]
 pub struct Card {
+    pub thing: Option<Thing>,
     /// The name in the text field.
     typing: String,
     name: String,
@@ -26,12 +29,23 @@ pub struct Card {
     pub links: Vec<(&'static str, Vec<(String, Thing)>)>,
     /// For a culture: its sound, and whether the user chose it.
     sound: Option<(String, bool)>,
+    /// For a religion: the town (`SettlementId`) where it was founded.
+    ends_religion: Option<u32>,
     town: Option<TownCard>,
     /// For a landmark: the note in the text field.
     note: Option<String>,
     stored_note: String,
+    trade: Option<TradeCard>,
     /// For a town: the nearest ones over land, and by ship.
     trips: [Vec<Trip>; 2],
+}
+
+/// What a town sells and buys, each with the town most of it goes to or comes from.
+struct TradeCard {
+    rank: u32,
+    of: usize,
+    sells: Vec<(&'static str, (String, Thing))>,
+    buys: Vec<(&'static str, (String, Thing))>,
 }
 
 /// What can be changed about a town.
@@ -47,6 +61,8 @@ struct TownCard {
     rules: Option<String>,
     /// It lies in a state but rules none of its provinces.
     may_rule_province: bool,
+    /// No religion began here.
+    may_found: bool,
 }
 
 impl Card {
@@ -60,6 +76,10 @@ impl Card {
         self.note.as_ref().filter(|n| n.trim() != self.stored_note).map(|n| n.as_str())
     }
 
+    pub fn keep_note(&mut self, text: String) {
+        self.note = Some(text);
+    }
+
     pub fn keep_typing(&mut self, text: String) {
         self.typing = text;
     }
@@ -68,7 +88,7 @@ impl Card {
 pub fn make(w: &World, thing: Thing) -> Option<Card> {
     let a = w.alive.as_ref()?;
     let n = a.name(thing.kind, thing.id)?;
-    let mut card = Card { typing: n.text.clone(), name: n.text.clone(), by_hand: by_hand(w, thing.kind, thing.id), ..Card::default() };
+    let mut card = Card { thing: Some(thing), typing: n.text.clone(), name: n.text.clone(), by_hand: by_hand(w, thing.kind, thing.id), ..Card::default() };
     let mut meaning = String::new();
     if !n.say.is_empty() {
         meaning = format!("“{}”", n.say);
@@ -85,13 +105,32 @@ pub fn make(w: &World, thing: Thing) -> Option<Card> {
         Kind::Region => province(a, thing.id, &mut card)?,
         Kind::People => culture(w, a, thing.id, &mut card)?,
         Kind::Landmark => landmark(w, a, thing.id, &mut card)?,
+        Kind::Religion => religion(a, thing.id, &mut card)?,
         _ => super::nature::describe(a, thing, w.params.tectonics.radius_m / 1000.0, &mut card)?,
     }
     Some(card)
 }
 
 pub fn link(a: &Alive, kind: Kind, id: u32) -> (String, Thing) {
-    (a.name(kind, id).map_or(String::new(), |n| n.text.clone()), Thing { kind, id })
+    let name = match kind {
+        Kind::Religion => a.religions.iter().find(|r| r.id.0 == id).map_or(String::new(), |r| a.religion_title(r)),
+        _ => a.name(kind, id).map_or(String::new(), |n| n.text.clone()),
+    };
+    (name, Thing { kind, id })
+}
+
+/// "Known for wine and salt". What the towns in an area sell, the most common first.
+fn known_for(a: &Alive, inside: impl Fn(&Settlement) -> bool) -> Option<String> {
+    let mut much: Vec<(Good, f64)> = Good::ALL.iter().map(|&g| (g, 0.0)).collect();
+    // `markets` are in the order of the towns. The first good of a town counts most.
+    for (t, m) in a.society.settlements.iter().zip(&a.trade.markets).filter(|(t, _)| inside(t)) {
+        for (k, d) in m.sells.iter().enumerate() {
+            much[d.good as usize].1 += (t.population as f64).sqrt() / (k + 1) as f64;
+        }
+    }
+    much.sort_by(|p, q| q.1.total_cmp(&p.1)); // stable: the same every time
+    let words: Vec<&str> = much.iter().filter(|m| m.1 > 0.0).take(3).map(|m| m.0.word()).collect();
+    (!words.is_empty()).then(|| format!("Known for {}", listed(&words)))
 }
 
 fn town(w: &World, a: &Alive, id: u32, card: &mut Card) -> Option<()> {
@@ -106,8 +145,8 @@ fn town(w: &World, a: &Alive, id: u32, card: &mut Card) -> Option<()> {
     let edit = w.params.alive.edits.town(w.params.tectonics.seed, id);
     let rules = a.realms.states.iter().any(|s| s.id.0 == id).then(|| link(a, Kind::State, id).0);
     let province = a.province_at(t.id.cell_centre()).filter(|p| a.shares_state(p.id.0));
-    let may_rule_province = rules.is_none() && a.state_at(t.id.cell_centre()).is_some() && a.realms.provinces.iter().all(|p| p.id.0 != id);
-    card.town = Some(TownCard { may_rule_province, people: t.population, now: t.population, by_hand: edit.is_some(), generated: edit.is_none_or(|e| e.instead_of.is_some()), rules });
+    let may_rule_province = a.state_at(t.id.cell_centre()).is_some() && a.realms.provinces.iter().all(|p| p.id.0 != id); // also for the seat of the state
+    card.town = Some(TownCard { may_found: false, may_rule_province, people: t.population, now: t.population, by_hand: edit.is_some(), generated: edit.is_none_or(|e| e.instead_of.is_some()), rules });
     let site = match t.site {
         Site::Inland => "Among its fields",
         Site::Riverside => "On a river",
@@ -139,6 +178,16 @@ fn town(w: &World, a: &Alive, id: u32, card: &mut Card) -> Option<()> {
     if let Some(c) = a.realms.cultures.get(a.realms.culture.nearest(t.id.cell_centre()) as usize) {
         card.links.push(("Culture", vec![link(a, Kind::People, c.id.0)]));
     }
+    if let Some(r) = a.religion_at(t.id.cell_centre()) {
+        card.links.push(("Religion", vec![link(a, Kind::Religion, r.id.0)]));
+    }
+    if let Some(m) = a.market(id) {
+        let deals = |deals: &[Deal]| -> Vec<(&'static str, (String, Thing))> { deals.iter().map(|d| (d.good.word(), link(a, Kind::Settlement, d.with))).collect() };
+        card.trade = Some(TradeCard { rank: m.rank, of: a.trade.markets.len(), sells: deals(&m.sells), buys: deals(&m.buys) });
+    }
+    if let Some(t) = &mut card.town {
+        t.may_found = a.religions.iter().all(|r| r.id.city() != Some(id));
+    }
     card.trips = trips(a, id);
     Some(())
 }
@@ -168,7 +217,46 @@ fn state(a: &Alive, id: u32, card: &mut Card) -> Option<()> {
         }
     }
     beside.sort_unstable();
+    card.lines.extend(known_for(a, |t| r.state.nearest(t.id.cell_centre()) as usize == at));
+    if let Some(f) = main_religion(a, |t| r.state.nearest(t.id.cell_centre()) as usize == at) {
+        card.links.push(("Religion", vec![f]));
+    }
     card.links.push(("Neighbours", beside.iter().map(|&b| link(a, Kind::State, r.states[b as usize].id.0)).collect()));
+    Some(())
+}
+
+/// The one that most people of these towns follow.
+fn main_religion(a: &Alive, inside: impl Fn(&Settlement) -> bool) -> Option<(String, Thing)> {
+    let mut follow = vec![0u64; a.religions.len()];
+    for t in a.society.settlements.iter().filter(|t| inside(t)) {
+        if let Some(n) = follow.get_mut(a.religion.nearest(t.id.cell_centre()) as usize) {
+            *n += t.population as u64;
+        }
+    }
+    let most = (0..follow.len()).filter(|&k| follow[k] > 0).max_by_key(|&k| (follow[k], std::cmp::Reverse(k)))?;
+    Some(link(a, Kind::Religion, a.religions[most].id.0))
+}
+
+fn religion(a: &Alive, id: u32, card: &mut Card) -> Option<()> {
+    let at = a.religions.iter().position(|r| r.id.0 == id)?;
+    let r = &a.religions[at];
+    card.lines.insert(0, a.religion_title(r));
+    card.lines.push(r.belief.words().into());
+    if let Some(c) = a.realms.cultures.iter().find(|c| c.id.0 == r.culture) {
+        card.lines.push(format!("Most sacred: {}", sacred(c.way)));
+        card.links.push((if r.id.city().is_some() { "Began among the" } else { "Of the" }, vec![link(a, Kind::People, c.id.0)]));
+    }
+    card.lines.push(format!("{} people · {} km²", thousands(r.people), thousands(r.land_km2)));
+    if let Some(city) = r.id.city() {
+        card.links.push(("Founded in", vec![link(a, Kind::Settlement, city)]));
+        card.ends_religion = Some(city);
+    }
+    let of = |k: usize| link(a, Kind::Religion, a.religions[k].id.0);
+    card.links.push((if r.id.city().is_some() { "Split from" } else { "Grew out of" }, r.parent.map(|p| of(p as usize)).into_iter().collect()));
+    card.links.push(("Later split off", (0..a.religions.len()).filter(|&k| a.religions[k].parent == Some(at as u16)).map(of).collect()));
+    let mut states: Vec<&rg_pipeline::alive::rg_realms::State> = a.realms.states.iter().filter(|s| a.religion_at(s.seat).is_some_and(|q| q.id == r.id)).collect();
+    states.sort_by(|p, q| q.people.total_cmp(&p.people));
+    card.links.push(("Followed in the capitals of", states.iter().map(|s| link(a, Kind::State, s.id.0)).collect()));
     Some(())
 }
 
@@ -180,7 +268,7 @@ fn landmark(w: &World, a: &Alive, key: u32, card: &mut Card) -> Option<()> {
         card.lines.push(format!("About {} m above the sea", thousands(height as f64)));
     }
     match l.after {
-        Some(NamedAfter::Town(id)) => card.links.push(("Near", vec![link(a, Kind::Settlement, id)])),
+        Some(NamedAfter::Town(id)) => card.links.push((if l.kind == LandmarkKind::Lighthouse { "Shows the way to" } else { "Near" }, vec![link(a, Kind::Settlement, id)])),
         Some(NamedAfter::River(id)) => card.links.push(("On the river", vec![link(a, Kind::River, id)])),
         None => {}
     }
@@ -198,7 +286,7 @@ fn province(a: &Alive, id: u32, card: &mut Card) -> Option<()> {
     let p = r.provinces.iter().find(|p| p.id.0 == id)?;
     let what = match p.kind {
         ProvinceKind::Crownland => "The land around the state's seat",
-        ProvinceKind::Plain => "A province in the interior",
+        ProvinceKind::Plain => "A province",
         ProvinceKind::March => "A border province",
         ProvinceKind::Island => "Islands",
     };
@@ -255,6 +343,7 @@ fn go(app: &mut RealmApp, thing: Thing) {
         Kind::People => r.cultures.iter().find(|c| c.id.0 == thing.id).map(|c| c.hearth),
         Kind::Region => r.provinces.iter().find(|p| p.id.0 == thing.id).map(|p| p.seat),
         Kind::Landmark => a.landmark(thing.id).map(|l| l.at),
+        Kind::Religion => a.religions.iter().find(|r| r.id.0 == thing.id).map(|r| r.at),
         _ => a.nature.iter().find(|p| p.what.kind() == thing.kind && p.id == thing.id).map(|p| p.at),
     };
     if let Some(d) = at {
@@ -279,6 +368,7 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
                 Kind::State => "State",
                 Kind::Region => "Province",
                 Kind::People => "Culture",
+                Kind::Religion => "Religion",
                 Kind::Landmark => rg_pipeline::alive::landmarks::of_key(thing.id).map_or("", |k| k.0.word()),
                 _ => super::nature::word(app.world.as_ref().and_then(|w| w.alive.as_ref()), thing),
             };
@@ -326,7 +416,23 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
                 }
             });
         }
-        for (word, trips) in ["On the road", "By ship"].into_iter().zip(&card.trips).filter(|t| !t.1.is_empty()) {
+        if let Some(t) = &card.trade {
+            ui.add_space(2.0);
+            ui.weak(if t.rank <= 100 { format!("Trade: no. {} of the world's {} towns", t.rank, thousands(t.of as f64)) } else { "Trade".to_string() });
+            for (word, deals) in [("Sells", &t.sells), ("Buys", &t.buys)].into_iter().filter(|d| !d.1.is_empty()) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak(word);
+                    for (good, (name, with)) in deals {
+                        ui.label(*good);
+                        ui.weak(if word == "Sells" { "to" } else { "from" });
+                        if ui.link(name).clicked() {
+                            to = Some(*with);
+                        }
+                    }
+                });
+            }
+        }
+        for (word, trips) in ["On the road", "By water"].into_iter().zip(&card.trips).filter(|t| !t.1.is_empty()) {
             ui.add_space(2.0);
             ui.weak(word);
             for t in trips {
@@ -388,7 +494,7 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
         let paint = |app: &mut RealmApp, layer| {
             app.push(Command::TakeTool(Some(Tool::Paint { thing, to: PaintTo::Thing })));
             // The borders that change should be the ones on the map.
-            if app.layer != layer && (layer == Layer::Cultures || app.layer == Layer::Cultures) {
+            if app.layer != layer && (layer != Layer::States || app.layer.is_people()) {
                 app.push(Command::SetLayer(layer));
             }
         };
@@ -422,6 +528,15 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
                 }
                 if ui.button("Dissolve").on_hover_text("Its neighbours in the state take the land. Its towns stay.").clicked() {
                     app.push(Command::EditPeople(PeopleEdit::Province { id: thing.id, exists: false }));
+                }
+            });
+        } else if thing.kind == Kind::Religion {
+            ui.horizontal(|ui| {
+                if ui.button("Paint land").on_hover_text("Say where people follow it").clicked() {
+                    paint(app, Layer::Religions);
+                }
+                if let Some(id) = card.ends_religion && ui.button("End it").on_hover_text("It was never founded. Others spread over its land, or the old ways stay. Undo with ⌘Z.").clicked() {
+                    app.push(Command::EditPeople(PeopleEdit::Religion { id, exists: false }));
                 }
             });
         } else if thing.kind == Kind::People && ui.button("Paint land").on_hover_text("Say where this culture lives. Towns there get names in its language, except those you named.").clicked() {
@@ -479,6 +594,9 @@ fn town_buttons(app: &mut RealmApp, ui: &mut egui::Ui, id: u32, t: &mut TownCard
     }
     if t.may_rule_province && ui.button("Make it a province").on_hover_text("This town becomes the seat of a province of its own, inside the state.").clicked() {
         edit(app, PeopleEdit::Province { id, exists: true });
+    }
+    if t.may_found && ui.button("Found a religion here").on_hover_text("It spreads from here along the roads and sea routes. See the layer Religions.").clicked() {
+        edit(app, PeopleEdit::Religion { id, exists: true });
     }
 }
 

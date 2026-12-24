@@ -5,7 +5,7 @@ use super::people_card::link;
 use crate::people_edits::Thing;
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke};
 use glam::DVec3;
-use rg_pipeline::alive::Alive;
+use rg_pipeline::alive::{Alive, Trade};
 use rg_pipeline::alive::rg_names::Kind;
 use rg_pipeline::alive::rg_routes::travel::{By, HORSE_KM, Journey, Leg, Travel};
 use rg_pipeline::alive::rg_routes::{RoadClass, Routes};
@@ -18,6 +18,8 @@ enum What {
     Road(RoadClass),
     Ship,
     Ferry,
+    /// On a river.
+    Boat,
 }
 
 /// All roads, then all sea routes, in the order of `Routes`.
@@ -35,10 +37,12 @@ struct Way {
     /// It lies within `reach` radians of `centre`.
     centre: DVec3,
     reach: f64,
+    /// 0..1, see `Trade`.
+    busy: f32,
 }
 
-pub fn ways(routes: &Routes, terrain: &TerrainSampler) -> Ways {
-    let way = |what: What, line: &[DVec3]| {
+pub fn ways(routes: &Routes, trade: &Trade, terrain: &TerrainSampler) -> Ways {
+    let way = |what: What, line: &[DVec3], busy: Option<&f32>| {
         let line: Vec<Spot> = line.iter().map(|&d| Spot::on(terrain, d)).collect();
         let mut coarse: Vec<Spot> = line.iter().step_by(4).copied().collect();
         if line.len() % 4 != 1 {
@@ -46,22 +50,30 @@ pub fn ways(routes: &Routes, terrain: &TerrainSampler) -> Ways {
         }
         let centre = line[line.len() / 2].dir;
         let reach = line.iter().map(|s| s.dir.angle_between(centre)).fold(0.0, f64::max);
-        Way { what, line, coarse, centre, reach }
+        Way { what, line, coarse, centre, reach, busy: busy.copied().unwrap_or(0.0) }
     };
-    let roads = routes.roads.iter().map(|r| way(What::Road(r.class), &r.line));
-    let ships = routes.sea.iter().map(|s| way(if s.ferry { What::Ferry } else { What::Ship }, &s.line));
+    let roads = routes.roads.iter().enumerate().map(|(k, r)| way(What::Road(r.class), &r.line, trade.roads.get(k)));
+    let ships = routes.sea.iter().enumerate().map(|(k, s)| {
+        let what = if s.river { What::Boat } else if s.ferry { What::Ferry } else { What::Ship };
+        way(what, &s.line, trade.sea.get(k))
+    });
     Ways { ways: roads.chain(ships).collect(), roads: routes.roads.len() }
 }
 
 impl Ways {
     /// `horizon`: only what is at most this far (radians) from `centre` can be in view.
-    pub fn draw(&self, painter: &Painter, screen: &Screen, km_per_pt: f64, centre: DVec3, horizon: f64, half_world: f32) {
+    /// `trade`: as wide as their trade, and the busiest from any distance.
+    pub fn draw(&self, painter: &Painter, screen: &Screen, trade: bool, centre: DVec3, horizon: f64, half_world: f32) {
+        let km_per_pt = screen.km_per_pt();
+        if trade {
+            return self.draw_trade(painter, screen, km_per_pt, centre, horizon, half_world);
+        }
         // Small ones first, so that main roads end up on top.
-        for what in [What::Ship, What::Ferry, What::Road(RoadClass::Trail), What::Road(RoadClass::Side), What::Road(RoadClass::Main)] {
+        for what in [What::Ship, What::Boat, What::Ferry, What::Road(RoadClass::Trail), What::Road(RoadClass::Side), What::Road(RoadClass::Main)] {
             // From how far away it is shown.
             let far = match what {
                 What::Road(RoadClass::Main) | What::Ship => 16.0,
-                What::Road(RoadClass::Side) => 6.0,
+                What::Road(RoadClass::Side) | What::Boat => 6.0,
                 What::Road(RoadClass::Trail) | What::Ferry => 4.0,
             };
             if km_per_pt > far {
@@ -70,6 +82,25 @@ impl Ways {
             let near = (1.5 - km_per_pt / far).clamp(0.6, 1.3) as f32; // thinner from afar
             for w in self.ways.iter().filter(|w| w.what == what && w.centre.angle_between(centre) <= horizon + w.reach) {
                 w.draw(painter, screen, km_per_pt, half_world, near, None);
+            }
+        }
+    }
+
+    fn draw_trade(&self, painter: &Painter, screen: &Screen, km_per_pt: f64, centre: DVec3, horizon: f64, half_world: f32) {
+        // From far away only the great routes, or the map is a tangle.
+        let least = (km_per_pt as f32 * 0.004).min(0.08);
+        let mut shown: Vec<&Way> = self.ways.iter().filter(|w| w.busy > least && w.centre.angle_between(centre) <= horizon + w.reach).collect();
+        shown.sort_by(|p, q| p.busy.total_cmp(&q.busy));
+        for w in shown {
+            let line = if km_per_pt > 2.5 { &w.coarse } else { &w.line };
+            let ink = match w.what {
+                What::Road(_) => Color32::from_rgb(240, 160, 70),
+                _ => Color32::from_rgb(120, 200, 235),
+            };
+            let width = 0.6 + 7.0 * w.busy.sqrt();
+            for run in runs(screen, line, half_world) {
+                painter.add(Shape::line(run.clone(), Stroke::new(width + 1.4, HALO)));
+                painter.add(Shape::line(run, Stroke::new(width, ink)));
             }
         }
     }
@@ -96,6 +127,7 @@ impl Way {
             What::Road(RoadClass::Side) => (Color32::from_rgb(222, 178, 124), 1.1, None),
             What::Road(RoadClass::Trail) => (Color32::from_rgb(222, 178, 124), 1.0, Some((3.0, 3.0))),
             What::Ship => (Color32::from_rgb(150, 192, 224), 1.0, Some((5.0, 4.0))),
+            What::Boat => (Color32::from_rgb(150, 192, 224), 1.4, Some((1.5, 3.5))),
             What::Ferry => (Color32::from_rgb(230, 238, 244), 1.2, Some((2.5, 2.5))),
         };
         let stroke = Stroke::new(width * thick, ink.unwrap_or(own));
@@ -152,7 +184,9 @@ pub fn trips(a: &Alive, town: u32) -> [Vec<Trip>; 2] {
             let back = back.map_or(String::new(), |b| about_days(b.walk_days));
             let there = days(j.walk_days);
             let text = if back.is_empty() || back == there { there.clone() } else { format!("{there}, back {back}") };
-            (text, format!("{:.0} km by ship. Out and home differ because of the wind.", j.sea_km))
+            let boats = j.legs.iter().all(|l| matches!(l, Leg::Ship(k, _) if a.routes.sea[*k as usize].river));
+            let tip = if boats { "by boat on the river. Down is quicker than up" } else { "by ship. Out and home differ because of the wind" };
+            (text, format!("{:.0} km {tip}.", j.sea_km))
         } else {
             let ferry = if j.ship_days > 0.0 { ", with a ferry" } else { "" };
             (format!("{}, riding {}", days(j.walk_days), days(j.days(HORSE_KM))), format!("{:.0} km by road{ferry}. On foot about 30 km a day on the flat, riding 56.", j.road_km))

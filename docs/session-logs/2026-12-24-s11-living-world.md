@@ -122,3 +122,24 @@ Built as noted in alive-world-roads-and-provinces.md §5 and §6. What came up:
 - The first landmarks: a "volcano" 29 m high, no gorge at all, and a volcano on a mainland whose card said "an island in the deep ocean". Thresholds now follow measured distributions (seed 1), and each claim is checked.
 - `a_finer_world_has_the_same_people` caught two flaws: volcanoes came from the finer world's plate map (Normal's is now kept in the file), and rivers saved in single precision could put a landmark into the next cell after loading (people now always read rivers as precise as the file has them).
 - Tried in the app: cards, New landmark, a note, clicking away while writing, undo. In the SVG: symbols and names, the arc along the coast of Fasnoel.
+
+**Fresh review of stage 6 (2026-12-24): 11 findings,** being fixed now, worst first:
+
+1. A world where nobody can live crashes (a volcano without a culture asks for a name) and Generate loses it.
+2. Removing a renamed landmark gives its name to its neighbour.
+3. A note being typed is lost when the people are settled meanwhile, or while a world is generated.
+4. A note can't be cleared once its landmark has shifted a cell; two edits can land on one landmark.
+5. Moving a town renames its province, and brings back one that was dissolved.
+6. "A province in the interior" is mostly false.
+7. Bridges are "near" and named after towns up to 600 km away.
+8. An absurd cell in a hand-made landmark crashes the settling.
+9. A new landmark can be invisible (zoomed out, or on the map of cultures).
+10. Small provinces are squeezed flat in the exports (59 of 986 under 70% of their land), some seats lie outside.
+11. A dissolved crownland can't be brought back by a button.
+
+### Stage 7: river boats, trade, religions (core built)
+
+- **River boats** (`rg-routes/src/boats.rs`): from town to town down rivers of 100 m³/s or more, not through rapids. 60 km a day down, 25 up; closed in frozen months. Seed 1: 415 legs.
+- **Trade** (`alive/trade.rs`): 19 goods from climate, height, coasts, forests and luck in the ground. Each town sells up to three it has more of than others, buys where the way is cheap (ship « wagon « pack), and the ways it uses become busy. A first ranking put tiny ports on top because ships pass them; now only goods that change hands or vehicles count in full.
+- **Religions** (`alive/religion.rs`): each family of cultures has old beliefs; a few religions are founded in large cities and travel along roads and ships, slower among strangers and across borders; the largest one can split. About 60% of seed 1's people follow a founded one. At first it was 29%: too few for about 1300 CE.
+- Still to come: cards, a map of religions, busy routes, exports, gazetteer, tests.

@@ -87,7 +87,7 @@ fn names_are_unique_and_obey_the_rules() {
         let mut book = world(seed);
         let all = requests(30);
         let names = book.name_all(&all);
-        assert_eq!(names.len(), 5400);
+        assert_eq!(names.len(), all.len());
         let mut seen = BTreeSet::new();
         for (r, n) in all.iter().zip(&names) {
             assert!(seen.insert(n.ascii.to_lowercase()), "{n:?} twice");
@@ -135,7 +135,7 @@ fn regenerating_with_one_more_town_barely_matters() {
 fn few_features_lose_their_first_choice() {
     // A crowded culture; most have fewer of everything.
     let load = [(Kind::Settlement, 200), (Kind::River, 40), (Kind::Mountain, 20), (Kind::Sea, 3), (Kind::Lake, 5),
-        (Kind::Region, 6), (Kind::State, 3), (Kind::People, 4), (Kind::Person, 40)];
+        (Kind::Region, 6), (Kind::State, 3), (Kind::People, 4), (Kind::Person, 40), (Kind::Landmark, 12), (Kind::Religion, 2)];
     let mut all = Vec::new();
     for r in requests(200) {
         let count = load.iter().find(|l| l.0 == r.key.kind).expect("every kind has a load").1;

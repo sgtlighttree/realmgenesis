@@ -500,6 +500,16 @@
         "place": "coast river hills forest cold dry",
         "say": "THEE",
         "text": "Thî"
+      },
+      {
+        "ascii": "Thi",
+        "culture": 0,
+        "gloss": "water",
+        "id": 1,
+        "kind": "Religion",
+        "place": "coast river hills forest cold dry",
+        "say": "THEE",
+        "text": "Thî"
       }
     ],
     "natural_ground": 0.5,
@@ -771,6 +781,150 @@
           0.8
         ],
         "state": 0
+      }
+    ],
+    "religion_borders": {
+      "lines": [
+        {
+          "kind": "Land",
+          "left": 0,
+          "line": [
+            [
+              0.0,
+              0.6,
+              0.8
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "natural": 0.25,
+          "right": 65535
+        },
+        {
+          "kind": "Frontier",
+          "left": 0,
+          "line": [
+            [
+              0.0,
+              0.6,
+              0.8
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "natural": 0.25,
+          "right": 65535
+        },
+        {
+          "kind": "Water",
+          "left": 0,
+          "line": [
+            [
+              0.0,
+              0.6,
+              0.8
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "natural": 0.25,
+          "right": 65535
+        }
+      ]
+    },
+    "religions": [
+      {
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "belief": "OneGod",
+        "by_hand": true,
+        "culture": 0,
+        "id": 5,
+        "land_km2": 1.0,
+        "parent": null,
+        "people": 2.0
+      },
+      {
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "belief": "ManyGods",
+        "by_hand": true,
+        "culture": 0,
+        "id": 5,
+        "land_km2": 1.0,
+        "parent": null,
+        "people": 2.0
+      },
+      {
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "belief": "TwoPowers",
+        "by_hand": true,
+        "culture": 0,
+        "id": 5,
+        "land_km2": 1.0,
+        "parent": null,
+        "people": 2.0
+      },
+      {
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "belief": "Teaching",
+        "by_hand": true,
+        "culture": 0,
+        "id": 5,
+        "land_km2": 1.0,
+        "parent": null,
+        "people": 2.0
+      },
+      {
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "belief": "Spirits",
+        "by_hand": true,
+        "culture": 0,
+        "id": 5,
+        "land_km2": 1.0,
+        "parent": null,
+        "people": 2.0
+      },
+      {
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "belief": "Ancestors",
+        "by_hand": true,
+        "culture": 0,
+        "id": 5,
+        "land_km2": 1.0,
+        "parent": null,
+        "people": 2.0
       }
     ],
     "settlements": [
@@ -1092,6 +1246,680 @@
       }
     ],
     "total_population": 9.0,
+    "trade": {
+      "markets": [
+        {
+          "buys": [],
+          "rank": 1,
+          "sells": [
+            {
+              "good": "Grain",
+              "with": 1
+            },
+            {
+              "good": "Cattle",
+              "with": 1
+            },
+            {
+              "good": "Horses",
+              "with": 1
+            },
+            {
+              "good": "Wool",
+              "with": 1
+            },
+            {
+              "good": "Timber",
+              "with": 1
+            },
+            {
+              "good": "Furs",
+              "with": 1
+            },
+            {
+              "good": "Fish",
+              "with": 1
+            },
+            {
+              "good": "Salt",
+              "with": 1
+            },
+            {
+              "good": "Wine",
+              "with": 1
+            },
+            {
+              "good": "OliveOil",
+              "with": 1
+            },
+            {
+              "good": "Cotton",
+              "with": 1
+            },
+            {
+              "good": "Silk",
+              "with": 1
+            },
+            {
+              "good": "Spices",
+              "with": 1
+            },
+            {
+              "good": "Incense",
+              "with": 1
+            },
+            {
+              "good": "Stone",
+              "with": 1
+            },
+            {
+              "good": "Iron",
+              "with": 1
+            },
+            {
+              "good": "Copper",
+              "with": 1
+            },
+            {
+              "good": "Silver",
+              "with": 1
+            },
+            {
+              "good": "Crafts",
+              "with": 1
+            }
+          ],
+          "town": 0
+        },
+        {
+          "buys": [],
+          "rank": 1,
+          "sells": [
+            {
+              "good": "Grain",
+              "with": 1
+            },
+            {
+              "good": "Cattle",
+              "with": 1
+            },
+            {
+              "good": "Horses",
+              "with": 1
+            },
+            {
+              "good": "Wool",
+              "with": 1
+            },
+            {
+              "good": "Timber",
+              "with": 1
+            },
+            {
+              "good": "Furs",
+              "with": 1
+            },
+            {
+              "good": "Fish",
+              "with": 1
+            },
+            {
+              "good": "Salt",
+              "with": 1
+            },
+            {
+              "good": "Wine",
+              "with": 1
+            },
+            {
+              "good": "OliveOil",
+              "with": 1
+            },
+            {
+              "good": "Cotton",
+              "with": 1
+            },
+            {
+              "good": "Silk",
+              "with": 1
+            },
+            {
+              "good": "Spices",
+              "with": 1
+            },
+            {
+              "good": "Incense",
+              "with": 1
+            },
+            {
+              "good": "Stone",
+              "with": 1
+            },
+            {
+              "good": "Iron",
+              "with": 1
+            },
+            {
+              "good": "Copper",
+              "with": 1
+            },
+            {
+              "good": "Silver",
+              "with": 1
+            },
+            {
+              "good": "Crafts",
+              "with": 1
+            }
+          ],
+          "town": 1
+        },
+        {
+          "buys": [],
+          "rank": 1,
+          "sells": [
+            {
+              "good": "Grain",
+              "with": 1
+            },
+            {
+              "good": "Cattle",
+              "with": 1
+            },
+            {
+              "good": "Horses",
+              "with": 1
+            },
+            {
+              "good": "Wool",
+              "with": 1
+            },
+            {
+              "good": "Timber",
+              "with": 1
+            },
+            {
+              "good": "Furs",
+              "with": 1
+            },
+            {
+              "good": "Fish",
+              "with": 1
+            },
+            {
+              "good": "Salt",
+              "with": 1
+            },
+            {
+              "good": "Wine",
+              "with": 1
+            },
+            {
+              "good": "OliveOil",
+              "with": 1
+            },
+            {
+              "good": "Cotton",
+              "with": 1
+            },
+            {
+              "good": "Silk",
+              "with": 1
+            },
+            {
+              "good": "Spices",
+              "with": 1
+            },
+            {
+              "good": "Incense",
+              "with": 1
+            },
+            {
+              "good": "Stone",
+              "with": 1
+            },
+            {
+              "good": "Iron",
+              "with": 1
+            },
+            {
+              "good": "Copper",
+              "with": 1
+            },
+            {
+              "good": "Silver",
+              "with": 1
+            },
+            {
+              "good": "Crafts",
+              "with": 1
+            }
+          ],
+          "town": 2
+        },
+        {
+          "buys": [],
+          "rank": 1,
+          "sells": [
+            {
+              "good": "Grain",
+              "with": 1
+            },
+            {
+              "good": "Cattle",
+              "with": 1
+            },
+            {
+              "good": "Horses",
+              "with": 1
+            },
+            {
+              "good": "Wool",
+              "with": 1
+            },
+            {
+              "good": "Timber",
+              "with": 1
+            },
+            {
+              "good": "Furs",
+              "with": 1
+            },
+            {
+              "good": "Fish",
+              "with": 1
+            },
+            {
+              "good": "Salt",
+              "with": 1
+            },
+            {
+              "good": "Wine",
+              "with": 1
+            },
+            {
+              "good": "OliveOil",
+              "with": 1
+            },
+            {
+              "good": "Cotton",
+              "with": 1
+            },
+            {
+              "good": "Silk",
+              "with": 1
+            },
+            {
+              "good": "Spices",
+              "with": 1
+            },
+            {
+              "good": "Incense",
+              "with": 1
+            },
+            {
+              "good": "Stone",
+              "with": 1
+            },
+            {
+              "good": "Iron",
+              "with": 1
+            },
+            {
+              "good": "Copper",
+              "with": 1
+            },
+            {
+              "good": "Silver",
+              "with": 1
+            },
+            {
+              "good": "Crafts",
+              "with": 1
+            }
+          ],
+          "town": 3
+        },
+        {
+          "buys": [],
+          "rank": 1,
+          "sells": [
+            {
+              "good": "Grain",
+              "with": 1
+            },
+            {
+              "good": "Cattle",
+              "with": 1
+            },
+            {
+              "good": "Horses",
+              "with": 1
+            },
+            {
+              "good": "Wool",
+              "with": 1
+            },
+            {
+              "good": "Timber",
+              "with": 1
+            },
+            {
+              "good": "Furs",
+              "with": 1
+            },
+            {
+              "good": "Fish",
+              "with": 1
+            },
+            {
+              "good": "Salt",
+              "with": 1
+            },
+            {
+              "good": "Wine",
+              "with": 1
+            },
+            {
+              "good": "OliveOil",
+              "with": 1
+            },
+            {
+              "good": "Cotton",
+              "with": 1
+            },
+            {
+              "good": "Silk",
+              "with": 1
+            },
+            {
+              "good": "Spices",
+              "with": 1
+            },
+            {
+              "good": "Incense",
+              "with": 1
+            },
+            {
+              "good": "Stone",
+              "with": 1
+            },
+            {
+              "good": "Iron",
+              "with": 1
+            },
+            {
+              "good": "Copper",
+              "with": 1
+            },
+            {
+              "good": "Silver",
+              "with": 1
+            },
+            {
+              "good": "Crafts",
+              "with": 1
+            }
+          ],
+          "town": 4
+        },
+        {
+          "buys": [],
+          "rank": 1,
+          "sells": [
+            {
+              "good": "Grain",
+              "with": 1
+            },
+            {
+              "good": "Cattle",
+              "with": 1
+            },
+            {
+              "good": "Horses",
+              "with": 1
+            },
+            {
+              "good": "Wool",
+              "with": 1
+            },
+            {
+              "good": "Timber",
+              "with": 1
+            },
+            {
+              "good": "Furs",
+              "with": 1
+            },
+            {
+              "good": "Fish",
+              "with": 1
+            },
+            {
+              "good": "Salt",
+              "with": 1
+            },
+            {
+              "good": "Wine",
+              "with": 1
+            },
+            {
+              "good": "OliveOil",
+              "with": 1
+            },
+            {
+              "good": "Cotton",
+              "with": 1
+            },
+            {
+              "good": "Silk",
+              "with": 1
+            },
+            {
+              "good": "Spices",
+              "with": 1
+            },
+            {
+              "good": "Incense",
+              "with": 1
+            },
+            {
+              "good": "Stone",
+              "with": 1
+            },
+            {
+              "good": "Iron",
+              "with": 1
+            },
+            {
+              "good": "Copper",
+              "with": 1
+            },
+            {
+              "good": "Silver",
+              "with": 1
+            },
+            {
+              "good": "Crafts",
+              "with": 1
+            }
+          ],
+          "town": 5
+        },
+        {
+          "buys": [],
+          "rank": 1,
+          "sells": [
+            {
+              "good": "Grain",
+              "with": 1
+            },
+            {
+              "good": "Cattle",
+              "with": 1
+            },
+            {
+              "good": "Horses",
+              "with": 1
+            },
+            {
+              "good": "Wool",
+              "with": 1
+            },
+            {
+              "good": "Timber",
+              "with": 1
+            },
+            {
+              "good": "Furs",
+              "with": 1
+            },
+            {
+              "good": "Fish",
+              "with": 1
+            },
+            {
+              "good": "Salt",
+              "with": 1
+            },
+            {
+              "good": "Wine",
+              "with": 1
+            },
+            {
+              "good": "OliveOil",
+              "with": 1
+            },
+            {
+              "good": "Cotton",
+              "with": 1
+            },
+            {
+              "good": "Silk",
+              "with": 1
+            },
+            {
+              "good": "Spices",
+              "with": 1
+            },
+            {
+              "good": "Incense",
+              "with": 1
+            },
+            {
+              "good": "Stone",
+              "with": 1
+            },
+            {
+              "good": "Iron",
+              "with": 1
+            },
+            {
+              "good": "Copper",
+              "with": 1
+            },
+            {
+              "good": "Silver",
+              "with": 1
+            },
+            {
+              "good": "Crafts",
+              "with": 1
+            }
+          ],
+          "town": 6
+        },
+        {
+          "buys": [],
+          "rank": 1,
+          "sells": [
+            {
+              "good": "Grain",
+              "with": 1
+            },
+            {
+              "good": "Cattle",
+              "with": 1
+            },
+            {
+              "good": "Horses",
+              "with": 1
+            },
+            {
+              "good": "Wool",
+              "with": 1
+            },
+            {
+              "good": "Timber",
+              "with": 1
+            },
+            {
+              "good": "Furs",
+              "with": 1
+            },
+            {
+              "good": "Fish",
+              "with": 1
+            },
+            {
+              "good": "Salt",
+              "with": 1
+            },
+            {
+              "good": "Wine",
+              "with": 1
+            },
+            {
+              "good": "OliveOil",
+              "with": 1
+            },
+            {
+              "good": "Cotton",
+              "with": 1
+            },
+            {
+              "good": "Silk",
+              "with": 1
+            },
+            {
+              "good": "Spices",
+              "with": 1
+            },
+            {
+              "good": "Incense",
+              "with": 1
+            },
+            {
+              "good": "Stone",
+              "with": 1
+            },
+            {
+              "good": "Iron",
+              "with": 1
+            },
+            {
+              "good": "Copper",
+              "with": 1
+            },
+            {
+              "good": "Silver",
+              "with": 1
+            },
+            {
+              "good": "Crafts",
+              "with": 1
+            }
+          ],
+          "town": 7
+        }
+      ],
+      "roads": [
+        0.5
+      ],
+      "sea": [
+        1.0
+      ]
+    },
     "version": 5
   },
   "presets": [
@@ -1210,7 +2038,8 @@
         "home_days": 2.0,
         "km": 200.0,
         "months": 7,
-        "out_days": 1.0
+        "out_days": 1.0,
+        "river": true
       }
     ]
   },
@@ -1337,6 +2166,26 @@
               "Owner": 9
             }
           }
+        },
+        {
+          "area": {
+            "Brush": {
+              "path": [
+                [
+                  0.0,
+                  0.6,
+                  0.8
+                ]
+              ],
+              "radius_rad": 0.5
+            }
+          },
+          "seed": 1,
+          "what": {
+            "Religion": {
+              "Owner": 3
+            }
+          }
         }
       ],
       "landmarks": [
@@ -1362,6 +2211,13 @@
           "say": "",
           "seed": 1,
           "text": "Thî"
+        }
+      ],
+      "religions": [
+        {
+          "exists": true,
+          "seed": 1,
+          "town": 6
         }
       ],
       "sounds": [

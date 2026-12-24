@@ -1,7 +1,7 @@
 //! People, borders and names as layers for the vector export (alive-world.md §8).
 
 use super::labels::{self, Boxes, upright};
-use super::map::{culture_colours, state_colours};
+use super::map::{culture_colours, religion_colours, state_colours};
 use super::{Alive, Landmark, Place, What, rg_names::Kind, symbols};
 use crate::World;
 use crate::palette::Rgb;
@@ -31,10 +31,14 @@ fn degrees(d: DVec3) -> (f64, f64) {
 }
 
 fn text(a: &Alive, kind: Kind, id: u32) -> String {
+    if kind == Kind::Religion {
+        return a.religions.iter().find(|r| r.id.0 == id).map_or(String::new(), |r| a.religion_title(r));
+    }
     a.name(kind, id).map_or(String::new(), |n| n.text.clone())
 }
 
-/// The land of every state, culture (`Kind::People`) or province (`Kind::Region`), cut at the coast.
+/// The land of every state, culture (`Kind::People`), religion or province (`Kind::Region`), cut at
+/// the coast.
 pub fn areas(a: &Alive, kind: Kind, land: Arc<Vec<Region>>) -> MapLayer {
     let r = &a.realms;
     // Paler than on the globe: names and rivers have to be readable on top.
@@ -66,6 +70,19 @@ pub fn areas(a: &Alive, kind: Kind, land: Arc<Vec<Region>>) -> MapLayer {
             add(&r.culture_borders, k, text(a, kind, c.id.0), colour, props);
         }
         "Cultures"
+    } else if kind == Kind::Religion {
+        for (k, (r, colour)) in a.religions.iter().zip(religion_colours(a)).enumerate() {
+            let mut props = vec![
+                ("id".into(), json!(r.id.0)),
+                ("belief".into(), json!(r.belief.words())),
+                ("people".into(), json!(r.people.round())),
+                ("land_km2".into(), json!(r.land_km2.round())),
+            ];
+            props.extend(r.id.city().map(|t| ("founded_in".into(), json!(text(a, Kind::Settlement, t)))));
+            props.extend(r.parent.map(|p| ("split_from".into(), json!(text(a, kind, a.religions[p as usize].id.0)))));
+            add(&a.religion_borders, k, text(a, kind, r.id.0), colour, props);
+        }
+        "Religions"
     } else {
         for (k, (s, colour)) in r.states.iter().zip(state_colours(r)).enumerate() {
             let mut props = vec![
@@ -92,6 +109,8 @@ pub fn borders(a: &Alive, kind: Kind) -> [MapLayer; 2] {
     let r = &a.realms;
     let (lines, ids): (_, Vec<u32>) = if kind == Kind::People {
         (&r.culture_borders.lines, r.cultures.iter().map(|c| c.id.0).collect())
+    } else if kind == Kind::Religion {
+        (&a.religion_borders.lines, a.religions.iter().map(|r| r.id.0).collect())
     } else {
         (&r.state_borders.lines, r.states.iter().map(|s| s.id.0).collect())
     };
@@ -104,7 +123,11 @@ pub fn borders(a: &Alive, kind: Kind) -> [MapLayer; 2] {
         };
         MapLayer::new(name, style, lines.iter().filter(|b| b.kind == of).map(line).collect())
     };
-    let what = if kind == Kind::People { "Culture" } else { "State" };
+    let what = match kind {
+        Kind::People => "Culture",
+        Kind::Religion => "Religion",
+        _ => "State",
+    };
     [layer(&format!("{what} borders"), BorderKind::Land, None), layer(&format!("{what} frontiers"), BorderKind::Frontier, Some([4.0, 3.0]))]
 }
 
@@ -119,8 +142,8 @@ pub fn province_borders(a: &Alive) -> MapLayer {
     MapLayer::new("Province borders", style, r.inner_province_borders().map(line).collect())
 }
 
-/// Roads, trails and sea routes, as three layers.
-pub fn ways(a: &Alive) -> [MapLayer; 3] {
+/// Roads, trails, river boats and sea routes. Those with much trade are wider.
+pub fn ways(a: &Alive) -> [MapLayer; 4] {
     let r = &a.routes;
     let ends = |ends: [u32; 2]| {
         let town = |e: u32| r.knots[e as usize].town;
@@ -132,22 +155,29 @@ pub fn ways(a: &Alive) -> [MapLayer; 3] {
         Feature { props, ..Feature::new(name, Shape::Line { points: points.to_vec(), closed: false }) }
     };
     let day = |d: f64| json!((d * 10.0).round() / 10.0);
+    // 0..1, see `Trade`.
+    let busy = |all: &[f32], k: usize| (all.get(k).copied().unwrap_or(0.0) as f64 * 1000.0).round() / 1000.0;
     let roads = |class: RoadClass, group: &str, width: f64| -> Vec<Feature> {
-        let road = |r: &rg_routes::Road| {
-            let more = vec![("km", json!(r.km.round())), ("days_on_foot", day(r.walk_h / WALK_H_PER_DAY))];
-            Feature { group: group.into(), stroke_width: Some(width), ..line(&r.line, ends(r.ends), more) }
+        let road = |(k, r): (usize, &rg_routes::Road)| {
+            let busy = busy(&a.trade.roads, k);
+            let more = vec![("km", json!(r.km.round())), ("days_on_foot", day(r.walk_h / WALK_H_PER_DAY)), ("trade", json!(busy))];
+            Feature { group: group.into(), stroke_width: Some(width * (1.0 + busy)), ..line(&r.line, ends(r.ends), more) }
         };
-        r.roads.iter().filter(|r| r.class == class).map(road).collect()
+        r.roads.iter().enumerate().filter(|r| r.1.class == class).map(road).collect()
     };
     let style = |stroke: Rgb, dash| Style { fill: None, stroke: Some(stroke), stroke_width: 0.4, dash };
     let mut built = roads(RoadClass::Side, "Side roads", 0.45);
     built.extend(roads(RoadClass::Main, "Main roads", 1.0));
-    let ship = |s: &rg_routes::SeaRoute| {
-        let more = vec![("km", json!(s.km.round())), ("days_out", day(s.out_days)), ("days_home", day(s.home_days)), ("ferry", json!(s.ferry))];
-        line(&s.line, ends(s.ends), more)
+    let ship = |(k, s): (usize, &rg_routes::SeaRoute)| {
+        let busy = busy(&a.trade.sea, k);
+        let mut more = vec![("km", json!(s.km.round())), ("days_out", day(s.out_days)), ("days_home", day(s.home_days)), ("trade", json!(busy))];
+        more.extend((!s.river).then(|| ("ferry", json!(s.ferry))));
+        Feature { stroke_width: Some(0.4 * (1.0 + 2.0 * busy)), ..line(&s.line, ends(s.ends), more) }
     };
+    let ships = |river: bool| r.sea.iter().enumerate().filter(|s| s.1.river == river).map(ship).collect();
     [
-        MapLayer::new("Sea routes", style([92, 134, 166], Some([3.0, 2.5])), r.sea.iter().map(ship).collect()),
+        MapLayer::new("Sea routes", style([92, 134, 166], Some([3.0, 2.5])), ships(false)),
+        MapLayer::new("River boats", style([92, 134, 166], Some([1.2, 1.6])), ships(true)),
         MapLayer::new("Trails", style(ROAD_INK, Some([1.5, 1.5])), roads(RoadClass::Trail, "", 0.4)),
         MapLayer::new("Roads", style(ROAD_INK, None), built),
     ]
@@ -159,12 +189,18 @@ pub fn towns(a: &Alive, unit: f64) -> MapLayer {
         let state = a.state_at(t.id.cell_centre()).map(|s| text(a, Kind::State, s.id.0));
         let province = a.province_at(t.id.cell_centre()).map(|p| text(a, Kind::Region, p.id.0));
         let shape = Shape::Point { at: t.dir, size: look.size * unit, square: look.square };
+        let religion = a.religion_at(t.id.cell_centre()).map(|r| a.religion_title(r));
+        let market = a.market(t.id.0);
+        let known_for = market.map(|m| m.sells.iter().map(|d| d.good.word()).collect::<Vec<_>>());
         let props = vec![
             ("id".into(), json!(t.id.0)),
             ("people".into(), json!(t.population)),
             ("seat".into(), json!(look.square)),
             ("state".into(), json!(state)),
             ("province".into(), json!(province)),
+            ("religion".into(), json!(religion)),
+            ("known_for".into(), json!(known_for)),
+            ("trade_rank".into(), json!(market.map(|m| m.rank))),
         ];
         let group = match t.class {
             _ if look.square => "Seats",
@@ -271,13 +307,14 @@ impl Writer<'_> {
 }
 
 /// All names that fit, as on the globe at a zoom of `km_per_pt`: with states and towns, or with
-/// cultures (`Kind::People`). `unit` is the length of a point in units of the SVG.
+/// cultures (`Kind::People`) or religions. `unit` is the length of a point in units of the SVG.
 pub fn names(world: &World, a: &Alive, kind: Kind, sheet: &Sheet, unit: f64) -> MapLayer {
     let radius_km = world.params.tectonics.radius_m / 1000.0;
     let km_per_pt = sheet.km_per_unit(radius_km) * unit;
     let size = sheet.size() / unit;
     let mut w = Writer { sheet, unit, km_per_pt, boxes: Boxes { frame: [DVec2::ZERO, size], taken: Vec::new() }, out: Vec::new() };
-    let towns: Vec<_> = if kind == Kind::People { Vec::new() } else { labels::towns(a) };
+    let with_towns = kind == Kind::State;
+    let towns: Vec<_> = if with_towns { labels::towns(a) } else { Vec::new() };
     // Names keep off the symbols of towns that are large enough to have one at this scale.
     for (t, look) in towns.iter().filter(|t| km_per_pt <= t.1.symbol_km) {
         if let Some(p) = w.at(t.dir) {
@@ -285,7 +322,7 @@ pub fn names(world: &World, a: &Alive, kind: Kind, sheet: &Sheet, unit: f64) -> 
             w.boxes.taken.push([p - half, p + half]);
         }
     }
-    let sights: Vec<_> = a.sights().filter(|_| kind != Kind::People).map(|l| (l, labels::landmark(l.kind, l.by_hand))).collect();
+    let sights: Vec<_> = a.sights().filter(|_| with_towns).map(|l| (l, labels::landmark(l.kind, l.by_hand))).collect();
     for (l, look) in sights.iter().filter(|l| km_per_pt <= l.1.symbol_km) {
         if let Some(p) = w.at(l.at) {
             let half = DVec2::splat(look.size * 0.5 + 1.0);
@@ -302,7 +339,11 @@ pub fn names(world: &World, a: &Alive, kind: Kind, sheet: &Sheet, unit: f64) -> 
     for s in labels::areas(a, kind, radius_km) {
         let room = s.room_km / km_per_pt;
         if let Some(size) = labels::area_size(room) {
-            let group = if kind == Kind::People { "Cultures" } else { "States" };
+            let group = match kind {
+                Kind::People => "Cultures",
+                Kind::Religion => "Religions",
+                _ => "States",
+            };
             w.stacked(&Writing { text: &text(a, kind, s.id).to_uppercase(), group, size, spacing: 0.0, ink: INK }, s.at, room);
         }
     }
@@ -315,7 +356,7 @@ pub fn names(world: &World, a: &Alive, kind: Kind, sheet: &Sheet, unit: f64) -> 
         let around = [DVec2::new(x, 0.0), DVec2::new(-x, 0.0), DVec2::new(0.0, -y), DVec2::new(0.0, y)].map(|d| p + d);
         w.put(&Writing { text: &name, group, size: look.font, spacing: 0.0, ink }, f64::INFINITY, around, 0.0);
     }
-    if kind != Kind::People && km_per_pt <= labels::PROVINCE_KM {
+    if with_towns && km_per_pt <= labels::PROVINCE_KM {
         for p in labels::areas(a, Kind::Region, radius_km).iter().filter(|p| a.shares_state(p.id)) {
             let room = p.room_km / km_per_pt;
             if let Some(size) = labels::province_size(room) {
@@ -327,7 +368,7 @@ pub fn names(world: &World, a: &Alive, kind: Kind, sheet: &Sheet, unit: f64) -> 
         w.nature(p, &title(p));
     }
     // One group per kind. The order in a group stays.
-    w.out.sort_by_key(|f| ["Seas", "Lakes", "Rivers", "Mountains", "Landmarks", "Towns", "Provinces", "States", "Cultures"].iter().position(|g| *g == f.group));
+    w.out.sort_by_key(|f| ["Seas", "Lakes", "Rivers", "Mountains", "Landmarks", "Towns", "Provinces", "States", "Cultures", "Religions"].iter().position(|g| *g == f.group));
     MapLayer::new("Names", Style::default(), w.out)
 }
 
@@ -397,8 +438,8 @@ pub fn name_lakes(a: &Alive, lakes: &mut MapLayer) {
     }
 }
 
-/// Who is who in the exported images (`<name>_peoples.json`): the grey level of every state and
-/// culture in the id maps, its colour, and what there is to know about it.
+/// Who is who in the exported images (`<name>_peoples.json`): the grey level of every state,
+/// culture and religion in the id maps, its colour, and what there is to know about it.
 pub fn key(a: &Alive) -> serde_json::Value {
     let r = &a.realms;
     let hex = |[r, g, b]: Rgb| format!("#{r:02x}{g:02x}{b:02x}");
@@ -415,11 +456,19 @@ pub fn key(a: &Alive) -> serde_json::Value {
         v
     }).collect();
     let cultures: Vec<_> = r.cultures.iter().zip(culture_colours(r)).enumerate().map(|(k, (c, colour))| row(k, Kind::People, c.id.0, colour, c.hearth, c.people, c.land_km2)).collect();
+    let religions: Vec<_> = a.religions.iter().zip(religion_colours(a)).enumerate().map(|(k, (r, c))| {
+        let mut v = row(k, Kind::Religion, r.id.0, c, r.at, r.people, r.land_km2);
+        v["belief"] = json!(r.belief.words());
+        v["founded_in"] = json!(r.id.city().map(|t| text(a, Kind::Settlement, t)));
+        v["split_from_grey"] = json!(r.parent.map(|p| grey(p as usize)));
+        v
+    }).collect();
     json!({
         "format": "realmgenesis-peoples",
         "version": 1,
-        "grey": "level in the 16-bit id maps (_states_id.png, _cultures_id.png); 0 = sea or nobody's land",
-        "color": "sRGB, in _states.png and _cultures.png",
+        "grey": "level in the 16-bit id maps (_states_id.png, _cultures_id.png, _religions_id.png); 0 = sea or nobody's land",
+        "color": "sRGB, in _states.png, _cultures.png and _religions.png",
+        "religions": religions,
         "states": states,
         "cultures": cultures,
     })
@@ -463,12 +512,15 @@ mod tests {
         // GeoJSON: as many states and towns as there are, and the land the simulation gave them.
         let json = |file: &str| -> serde_json::Value { json_of(&read(file)) };
         assert_eq!(json("w_towns.geojson")["features"].as_array().unwrap().len(), a.society.settlements.len());
-        let ways: usize = ["w_roads.geojson", "w_trails.geojson", "w_sea-routes.geojson"].iter().map(|f| json(f)["features"].as_array().unwrap().len()).sum();
+        let ways: usize = ["w_roads.geojson", "w_trails.geojson", "w_river-boats.geojson", "w_sea-routes.geojson"].iter().map(|f| json(f)["features"].as_array().unwrap().len()).sum();
         assert_eq!(ways, a.routes.lines().count());
         assert!(map.contains("data-name=\"Main roads\"") && json("w_gazetteer.json")["places"].as_array().unwrap().len() == a.society.settlements.len());
         let states = json("w_states.geojson");
         assert_eq!(states["features"].as_array().unwrap().len(), a.realms.states.len());
-        for file in [&states, &json("w_cultures.geojson")] {
+        assert!(read("w_religions.svg").contains("data-name=\"Religion borders\""));
+        assert_eq!(json("w_peoples.json")["religions"].as_array().unwrap().len(), a.religions.len());
+        assert!(json("w_towns.geojson")["features"][0]["properties"]["religion"].is_string());
+        for file in [&states, &json("w_cultures.geojson"), &json("w_religions.geojson")] {
             for f in file["features"].as_array().unwrap() {
                 let g = &f["geometry"];
                 let polygons = if g["type"] == "Polygon" { vec![&g["coordinates"]] } else { g["coordinates"].as_array().unwrap().iter().collect() };

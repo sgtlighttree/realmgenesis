@@ -351,25 +351,28 @@ impl Finder<'_> {
     }
 }
 
-/// Move the courses onto the rivers of a finer world, where those are close by.
-pub(super) fn follow_finer(places: &mut [Place], fine: &Hydrology) {
+/// The nearest point on a river that drains more than `least_km2`, or `d` when there is none close by.
+pub(super) fn onto_river(fine: &Hydrology, d: DVec3, least_km2: f64) -> DVec3 {
     let flow = &fine.drainage_km2;
     let step = flow.spacing_rad();
     let rings = (REACH_RAD / step).ceil() as usize;
+    let (x, y) = d.any_orthonormal_pair();
+    let near = (0..=rings).find_map(|r| {
+        let n = (6 * r).max(1);
+        let ring = (0..n).map(|i| {
+            let (s, c) = (i as f64 / n as f64 * std::f64::consts::TAU).sin_cos();
+            flow.nearest_dir((d + (x * c + y * s) * r as f64 * step).normalize())
+        });
+        ring.max_by(|a, b| flow.nearest(*a).total_cmp(&flow.nearest(*b))).filter(|&d| flow.nearest(d) as f64 > least_km2)
+    });
+    near.unwrap_or(d)
+}
+
+/// Move the courses onto the rivers of a finer world, where those are close by.
+pub(super) fn follow_finer(places: &mut [Place], fine: &Hydrology) {
     for p in places.iter_mut().filter(|p| p.what == What::River) {
-        for d in &mut p.line {
-            let (x, y) = d.any_orthonormal_pair();
-            // Upstream it is smaller, but far larger than the streams beside it.
-            let near = (0..=rings).find_map(|r| {
-                let n = (6 * r).max(1);
-                let ring = (0..n).map(|i| {
-                    let (s, c) = (i as f64 / n as f64 * std::f64::consts::TAU).sin_cos();
-                    flow.nearest_dir((*d + (x * c + y * s) * r as f64 * step).normalize())
-                });
-                ring.max_by(|a, b| flow.nearest(*a).total_cmp(&flow.nearest(*b))).filter(|&d| flow.nearest(d) as f64 > 8.0e3)
-            });
-            *d = near.unwrap_or(*d);
-        }
+        // Upstream it is smaller, but far larger than the streams beside it.
+        p.line.iter_mut().for_each(|d| *d = onto_river(fine, *d, 8.0e3));
         p.line.dedup();
         if p.line.len() < 2 {
             p.line = vec![p.at, p.at];

@@ -1,0 +1,359 @@
+//! Religions: the old beliefs of each family of cultures, and those that were founded somewhere
+//! and spread along the roads and sea routes (`docs/design/alive-world-roads-and-provinces.md` §8).
+//! All invented, and all numbers are our own choice.
+
+use super::rg_realms::{NOBODY, Realms, To, WayOfLife};
+use super::rg_routes::Routes;
+use super::rg_routes::travel::{HARBOUR_DAYS, QUAY_DAYS, WALK_H_PER_DAY};
+use super::rg_settle::{Settlement, Society, TechLevel};
+use glam::DVec3;
+use rg_geo::CubeField;
+use super::rg_realms::{Kinship, Paint};
+use rg_tectonics::grid::Grid;
+use rg_tectonics::util::fbm;
+use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+
+/// Names a religion for good. One that was founded: the town (`SettlementId`) where that was. The
+/// old beliefs of a family of cultures: the hearth of its first culture, with [`OLD`] added.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ReligionId(pub u32);
+
+const OLD: u32 = 1 << 20;
+
+impl ReligionId {
+    pub fn old(hearth: u32) -> Self {
+        ReligionId(hearth | OLD)
+    }
+
+    /// The town where it was founded; `None` for old beliefs.
+    pub fn city(self) -> Option<u32> {
+        (self.0 & OLD == 0).then_some(self.0)
+    }
+
+    /// For old beliefs: the `CultureId` they have their name from.
+    pub fn people(self) -> Option<u32> {
+        (self.0 & OLD != 0).then_some(self.0 & !OLD)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Belief {
+    OneGod,
+    ManyGods,
+    /// Two powers that fight over the world.
+    TwoPowers,
+    /// A way to live, taught by its founder, rather than gods.
+    Teaching,
+    Spirits,
+    Ancestors,
+}
+
+impl Belief {
+    pub const ALL: [Belief; 6] = [Belief::OneGod, Belief::ManyGods, Belief::TwoPowers, Belief::Teaching, Belief::Spirits, Belief::Ancestors];
+
+    pub fn words(self) -> &'static str {
+        match self {
+            Belief::OneGod => "One god",
+            Belief::ManyGods => "Many gods",
+            Belief::TwoPowers => "Two powers that fight over the world",
+            Belief::Teaching => "A teaching without gods",
+            Belief::Spirits => "Spirits in all things",
+            Belief::Ancestors => "The ancestors watch over the living",
+        }
+    }
+}
+
+/// What is most sacred to people who live like this.
+pub fn sacred(way: WayOfLife) -> &'static str {
+    match way {
+        WayOfLife::Farmers => "the earth and the harvest",
+        WayOfLife::RiverPeople => "the rivers and their floods",
+        WayOfLife::Seafarers => "the sea and its storms",
+        WayOfLife::Highlanders => "the high peaks",
+        WayOfLife::Nomads => "the open sky",
+        WayOfLife::Woodlanders => "the old trees",
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Religion {
+    pub id: ReligionId,
+    /// Where it comes from.
+    pub at: DVec3,
+    /// The `CultureId` it began in, whose way of life says what is sacred.
+    pub culture: u32,
+    /// The religion it split from (index in the same list, always a lower one).
+    pub parent: Option<u16>,
+    pub belief: Belief,
+    /// Founded or split off by hand.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_hand: bool,
+    /// Where most people follow it.
+    pub land_km2: f64,
+    pub people: f64,
+}
+
+impl Religion {
+    /// As on a map: "Faith of Orrun". A name that somebody typed with the word in it stays.
+    pub fn title(&self, name: &str) -> String {
+        let said = ["faith", "church", "way", "ways", "path", "cult", "temple", "gods", "teachings", "teaching", "beliefs", "religion", "order"];
+        if name.is_empty() || name.split_whitespace().any(|w| said.contains(&w.to_lowercase().as_str())) || name.to_lowercase().ends_with("ism") {
+            return name.to_string();
+        }
+        match self.belief {
+            _ if self.id.city().is_none() => format!("Old Ways of the {name}"),
+            Belief::ManyGods => format!("Gods of {name}"),
+            Belief::TwoPowers => format!("Path of {name}"),
+            Belief::Teaching => format!("Teachings of {name}"),
+            _ => format!("Faith of {name}"),
+        }
+    }
+}
+
+pub(super) struct Input<'a> {
+    pub seed: u64,
+    pub radius_km: f64,
+    pub society: &'a Society,
+    pub realms: &'a Realms,
+    pub routes: &'a Routes,
+    pub tech: TechLevel,
+    pub edits: &'a Edits,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Edits {
+    /// Towns in which a religion begins, or none does, because the user says so.
+    pub founded: Vec<u32>,
+    pub ended: Vec<u32>,
+    pub paint: Vec<Paint<ReligionId>>,
+}
+
+/// How many are founded: so many, and one more for each so many people; never more than `MOST`.
+const FIRST: f64 = 2.0;
+const PER_PEOPLE: f64 = 100.0e6;
+const MOST: usize = 8;
+/// Founding cities this far apart don't get in each other's way, km.
+const APART_KM: f64 = 3000.0;
+/// Days of travel that a missionary's way counts for: among the own people, related ones, strangers.
+const AMONG: [f64; 3] = [1.0, 1.5, 2.5];
+/// Extra days for each state border.
+const BORDER_DAYS: f64 = 5.0;
+/// How far a religion gets by about 1300 CE, days: from the unluckiest to the luckiest. By then
+/// most people on Earth followed one that had been founded somewhere.
+const REACH_DAYS: [f64; 2] = [90.0, 320.0];
+/// One founded by hand is a lucky one.
+const REACH_BY_HAND: f64 = 180.0;
+/// The largest splits when at least this share of it follows from another culture.
+const SPLIT: f64 = 0.15;
+/// Country people follow the town this near, km (thrice as far to go across a culture's border).
+const COUNTRY_KM: f64 = 220.0;
+
+/// The religions, and the one most people follow in every cell of the society grid.
+pub(super) fn religions(input: &Input) -> (Vec<Religion>, CubeField<u16>) {
+    let grid = super::society_grid();
+    let r = input.realms;
+    let towns = &input.society.settlements;
+    let salt = (input.seed ^ (input.seed >> 32)) as u32 ^ 0xFA17_4000;
+    // Luck tied to a place, about -1..1, so that what happens elsewhere doesn't change it.
+    let luck = |d: DVec3, stream: u32| (fbm(d, salt ^ stream, 40.0, 1, 0.5) / 0.35).clamp(-1.0, 1.0);
+
+    let mut list: Vec<Religion> = Vec::new();
+    let mut old_of: Vec<u16> = Vec::new();
+    for c in &r.cultures {
+        let shared = c.parent.filter(|p| p.kinship != Kinship::Cousin || luck(c.hearth, 1) > 0.0);
+        old_of.push(shared.map_or(list.len() as u16, |p| old_of[p.culture as usize]));
+        if shared.is_none() {
+            let belief = [Belief::Spirits, Belief::Ancestors, Belief::ManyGods][((luck(c.hearth, 2) + 1.0) * 1.49) as usize];
+            let parent = c.parent.map(|p| old_of[p.culture as usize]);
+            list.push(Religion { id: ReligionId::old(c.id.0), at: c.hearth, culture: c.id.0, parent, belief, by_hand: false, land_km2: 0.0, people: 0.0 });
+        }
+    }
+
+    let cities = founding_cities(input, &luck);
+    let first = list.len();
+    let mut reach = Vec::new();
+    for &(t, by_hand) in &cities {
+        let t = &towns[t];
+        let Some(c) = super::culture_of(r, t.id.index(), t.dir) else { continue };
+        let belief = [Belief::OneGod, Belief::ManyGods, Belief::Teaching, Belief::TwoPowers][((luck(t.dir, 3) + 1.0) * 1.99) as usize];
+        list.push(Religion { id: ReligionId(t.id.0), at: t.dir, culture: c.id.0, parent: None, belief, by_hand, land_km2: 0.0, people: 0.0 });
+        let days = REACH_DAYS[0] + (REACH_DAYS[1] - REACH_DAYS[0]) * 0.5 * (1.0 + luck(t.dir, 4));
+        // The older the world, the longer they have been on their way.
+        let since = match input.tech {
+            TechLevel::EarlyFarming => 0.2,
+            TechLevel::Classical => 0.5,
+            TechLevel::Medieval => 1.0,
+            TechLevel::EarlyModern => 1.3,
+            TechLevel::EarlyIndustrial => 1.6,
+        };
+        reach.push(since * if by_hand { days.max(REACH_BY_HAND) } else { days });
+    }
+    let mut follows: Vec<Option<u16>> = spread(input, &list, first, &reach);
+    split(input, &mut list, first, &mut follows);
+
+    // The country follows its towns, as far as they are near.
+    let nearest = nearest_towns(input, &grid);
+    let mut owner: Vec<u16> = (0..grid.n).map(|a| {
+        let sample = grid.node_sample[a] as usize;
+        let Some(&old) = old_of.get(r.culture.data[sample] as usize) else { return NOBODY };
+        nearest[a].and_then(|t| follows[t]).unwrap_or(old)
+    }).collect();
+    let unpainted = if input.edits.paint.is_empty() { Vec::new() } else { owner.clone() };
+    for p in &input.edits.paint {
+        let to = p.to.owner().map(|id| list.iter().position(|r| r.id == id));
+        for a in (0..grid.n).filter(|&a| p.area.contains(grid.dir[a])) {
+            owner[a] = match (p.to, to) {
+                (To::Owner(_), Some(Some(k))) => k as u16,
+                (To::Owner(_), _) => continue, // it isn't there now
+                (To::Nobody, _) => old_of.get(r.culture.data[grid.node_sample[a] as usize] as usize).copied().unwrap_or(NOBODY),
+                (To::Generated, _) => unpainted[a],
+            };
+        }
+    }
+    let people = input.society.people_per_cell();
+    for (a, &o) in owner.iter().enumerate() {
+        if let Some(r) = list.get_mut(o as usize) {
+            let sample = grid.node_sample[a] as usize;
+            r.people += people.data[sample] as f64;
+            r.land_km2 += input.society.land_km2.data[sample] as f64;
+        }
+    }
+    (list, CubeField { res: grid.res, data: grid.sample_node.iter().map(|&a| owner[a as usize]).collect() })
+}
+
+/// Large towns far from each other, with luck: position in the list of towns, and whether by hand.
+fn founding_cities(input: &Input, luck: &dyn Fn(DVec3, u32) -> f64) -> Vec<(usize, bool)> {
+    let towns = &input.society.settlements;
+    let wanted = if input.tech == TechLevel::EarlyFarming { 0 } else { ((FIRST + input.society.total_population / PER_PEOPLE) as usize).min(MOST) };
+    let ended = |t: &Settlement| input.edits.ended.contains(&t.id.0);
+    let mut score: Vec<f64> = towns.iter().map(|t| (t.population as f64).sqrt() * (1.0 + 0.8 * luck(t.dir, 5))).collect();
+    let mut out: Vec<(usize, bool)> = Vec::new();
+    for _ in 0..wanted {
+        let best = (0..towns.len()).max_by(|&a, &b| score[a].total_cmp(&score[b]).then(towns[b].id.cmp(&towns[a].id)));
+        let Some(best) = best.filter(|&b| score[b] > 0.0) else { break };
+        out.push((best, false));
+        for (s, t) in score.iter_mut().zip(towns) {
+            let near = t.dir.distance(towns[best].dir) * input.radius_km / APART_KM;
+            *s *= (near * near).min(1.0);
+        }
+    }
+    // One that the user has ended keeps its place in the choice, so that no other takes it.
+    out.retain(|&(t, _)| !ended(&towns[t]));
+    for id in &input.edits.founded {
+        let Some(t) = towns.iter().position(|t| t.id.0 == *id) else { continue };
+        match out.iter_mut().find(|o| o.0 == t) {
+            Some(o) => o.1 = true,
+            None => out.push((t, true)),
+        }
+    }
+    out
+}
+
+/// From town to town along the roads and routes. Each town follows the one that reaches it first.
+fn spread(input: &Input, list: &[Religion], first: usize, reach: &[f64]) -> Vec<Option<u16>> {
+    let (r, routes) = (input.realms, input.routes);
+    let index = |id: u32| r.cultures.iter().position(|c| c.id.0 == id).unwrap_or(0);
+    let mut around: Vec<Vec<(usize, f64)>> = vec![Vec::new(); routes.knots.len()];
+    let mut join = |ends: [u32; 2], out: f64, home: f64| {
+        around[ends[0] as usize].push((ends[1] as usize, out));
+        around[ends[1] as usize].push((ends[0] as usize, home));
+    };
+    routes.roads.iter().for_each(|w| join(w.ends, w.walk_h / WALK_H_PER_DAY, w.walk_h / WALK_H_PER_DAY));
+    for s in &routes.sea {
+        let wait = if s.river { QUAY_DAYS } else { HARBOUR_DAYS };
+        join(s.ends, wait + s.out_days, wait + s.home_days);
+    }
+    let at: Vec<(u16, u16)> = routes.knots.iter().map(|k| (r.culture.nearest(k.at), r.state.nearest(k.at))).collect();
+    let mut found: Vec<Option<u16>> = vec![None; routes.knots.len()];
+    // Seconds, so that the order is the same on every machine.
+    let mut heap = BinaryHeap::new();
+    for (k, f) in list.iter().enumerate().skip(first) {
+        if let Some(n) = routes.knots.iter().position(|n| n.town == f.id.city()) {
+            heap.push(Reverse((0u64, k as u16, n)));
+        }
+    }
+    let mut best: BTreeMap<usize, u64> = BTreeMap::new();
+    while let Some(Reverse((t, who, a))) = heap.pop() {
+        if found[a].is_some() {
+            continue;
+        }
+        found[a] = Some(who);
+        let home = index(list[who as usize].culture);
+        for &(b, days) in around[a].iter().filter(|n| found[n.0].is_none()) {
+            let there = at[b].0 as usize;
+            let kin = r.cultures.get(there).is_some_and(|c| c.family == r.cultures[home].family);
+            let among = if there == home { AMONG[0] } else if kin { AMONG[1] } else { AMONG[2] };
+            let border = if at[a].1 != at[b].1 { BORDER_DAYS } else { 0.0 };
+            let next = t + ((days * among + border) * 86_400.0) as u64 + 1;
+            if next as f64 <= reach[who as usize - first] * 86_400.0 && best.get(&b).is_none_or(|&o| next < o) {
+                best.insert(b, next);
+                heap.push(Reverse((next, who, b)));
+            }
+        }
+    }
+    let of: BTreeMap<u32, u16> = routes.knots.iter().zip(&found).filter_map(|(k, f)| Some((k.town?, (*f)?))).collect();
+    input.society.settlements.iter().map(|t| of.get(&t.id.0).copied()).collect()
+}
+
+/// The largest religion breaks apart: the largest foreign culture in it goes its own way.
+fn split(input: &Input, list: &mut Vec<Religion>, first: usize, follows: &mut [Option<u16>]) {
+    let (towns, r) = (&input.society.settlements, input.realms);
+    let mut people: BTreeMap<u16, f64> = BTreeMap::new();
+    let mut by_culture: BTreeMap<(u16, u16), f64> = BTreeMap::new();
+    let culture: Vec<u16> = towns.iter().map(|t| r.culture.nearest(t.dir)).collect();
+    for (t, f) in follows.iter().enumerate() {
+        let Some(f) = f else { continue };
+        *people.entry(*f).or_default() += towns[t].population as f64;
+        *by_culture.entry((*f, culture[t])).or_default() += towns[t].population as f64;
+    }
+    let Some((&who, &all)) = people.iter().max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0))) else { return };
+    let home = list[who as usize].culture;
+    let foreign = by_culture.iter().filter(|((f, c), _)| *f == who && r.cultures.get(*c as usize).is_some_and(|c| c.id.0 != home));
+    let Some((&(_, c), &much)) = foreign.max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0))) else { return };
+    let taken: BTreeSet<ReligionId> = list[first..].iter().map(|r| r.id).collect();
+    let mine = |t: &usize| follows[*t] == Some(who) && culture[*t] == c;
+    let city = (0..towns.len()).filter(mine).filter(|&t| !taken.contains(&ReligionId(towns[t].id.0)) && !input.edits.ended.contains(&towns[t].id.0));
+    let Some(city) = city.max_by_key(|&t| (towns[t].population, Reverse(towns[t].id))) else { return };
+    if much < SPLIT * all {
+        return;
+    }
+    let new = list.len() as u16;
+    let belief = list[who as usize].belief;
+    list.push(Religion { id: ReligionId(towns[city].id.0), at: towns[city].dir, culture: r.cultures[c as usize].id.0, parent: Some(who), belief, by_hand: false, land_km2: 0.0, people: 0.0 });
+    for t in 0..towns.len() {
+        if follows[t] == Some(who) && culture[t] == c {
+            follows[t] = Some(new);
+        }
+    }
+}
+
+/// The town each cell looks to, if one is near.
+fn nearest_towns(input: &Input, grid: &Grid) -> Vec<Option<usize>> {
+    let (r, towns) = (input.realms, &input.society.settlements);
+    let sample = |a: usize| grid.node_sample[a] as usize;
+    let mut found: Vec<Option<usize>> = vec![None; grid.n];
+    let mut best = vec![u32::MAX; grid.n];
+    let mut heap: BinaryHeap<_> = towns.iter().enumerate().map(|(t, s)| Reverse((0u32, t, grid.sample_node[s.id.index()] as usize))).collect();
+    while let Some(Reverse((m, t, a))) = heap.pop() {
+        if found[a].is_some() {
+            continue;
+        }
+        found[a] = Some(t);
+        for &b in grid.neighbors(a) {
+            let b = b as usize;
+            if found[b].is_some() || r.culture.data[sample(b)] == NOBODY {
+                continue;
+            }
+            let foreign = r.culture.data[sample(a)] != r.culture.data[sample(b)] || r.state.data[sample(a)] != r.state.data[sample(b)];
+            let km = grid.dir[a].distance(grid.dir[b]) * input.radius_km * if foreign { 3.0 } else { 1.0 };
+            let next = m + (km * 1000.0) as u32;
+            if next as f64 <= COUNTRY_KM * 1000.0 && next < best[b] {
+                best[b] = next;
+                heap.push(Reverse((next, t, b)));
+            }
+        }
+    }
+    found
+}

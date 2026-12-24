@@ -52,6 +52,8 @@ pub enum PeopleEdit {
     State { id: u32, exists: bool },
     /// The same for a province within its state.
     Province { id: u32, exists: bool },
+    /// Let a religion begin in this town, or end the one that did.
+    Religion { id: u32, exists: bool },
 }
 
 /// The edits, and what the world was called with them.
@@ -264,7 +266,8 @@ pub fn apply(app: &mut RealmApp, c: Command) {
 
 /// Landmarks need nobody to be settled again.
 pub fn edit_landmark(app: &mut RealmApp, e: LandmarkEdit) {
-    if app.generating() {
+    // A note is like a name: the new world takes it over.
+    if app.generating() && !matches!(e, LandmarkEdit::Note { .. }) {
         return refuse(app, "A world is being generated. Try again once that's done.".into());
     }
     if busy(app) {
@@ -335,6 +338,10 @@ pub fn edit(app: &mut RealmApp, e: PeopleEdit) {
                 edits.set_state(w, id, exists);
             }
             PeopleEdit::Province { id, exists } => edits.set_province(w, id, exists),
+            PeopleEdit::Religion { id, exists } => {
+                town(id)?;
+                edits.set_religion(w, id, exists);
+            }
         }
         Ok(())
     });

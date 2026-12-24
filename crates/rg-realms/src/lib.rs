@@ -58,5 +58,18 @@ pub fn realms(input: &RealmsInput, params: &RealmParams, edits: &Edits) -> Realm
     }
 }
 
+/// Borders for any other division of the land, such as religions: `owner` with its strip of
+/// coastal water, and the lines, which follow rivers and crests as those of states do.
+/// `owner` has one value per sample of the realm grid; water counts for nothing.
+pub fn outline(input: &RealmsInput, seed: u64, owner: &rg_geo::CubeField<u16>) -> (rg_geo::CubeField<u16>, Borders) {
+    let grid = Grid::new(input.people.res);
+    let ground = ground::Ground::new(input, &grid, seed);
+    let land: Vec<bool> = ground.cells.iter().map(|c| c.is_land).collect();
+    let of: Vec<u16> = (0..grid.n).map(|a| owner.data[grid.node_sample[a] as usize]).collect();
+    let shore = borders::with_coastal_water(&grid, &land, &of);
+    let borders = borders::trace(&grid, &land, &shore, &ground, None).borders;
+    (rg_geo::CubeField { res: grid.res, data: grid.sample_node.iter().map(|&a| shore[a as usize]).collect() }, borders)
+}
+
 #[cfg(test)]
 mod tests;

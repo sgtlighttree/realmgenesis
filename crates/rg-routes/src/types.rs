@@ -99,7 +99,7 @@ pub struct Pass {
     pub road: u32,
 }
 
-/// A way for ships between two ports.
+/// A way for ships between two ports, or for boats between two towns on a river.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SeaRoute {
     /// Indices into `Routes::knots` (towns).
@@ -116,6 +116,9 @@ pub struct SeaRoute {
     pub months: u16,
     /// A short crossing that joins two road networks.
     pub ferry: bool,
+    /// Boats on a river; the first end lies upstream.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub river: bool,
 }
 
 /// All roads and sea routes of a world.

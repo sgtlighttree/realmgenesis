@@ -189,7 +189,7 @@ pub fn world_layers(world: &World, options: &VectorOptions) -> Vec<MapLayer> {
 }
 
 /// The layers of the world's ground with its people on them, for one sheet: states and towns, or
-/// cultures (`Kind::People`). `unit` is the length of a point of text in units of the SVG.
+/// cultures (`Kind::People`) or religions. `unit` is the length of a point of text in units of the SVG.
 fn with_people(world: &World, ground: &[MapLayer], kind: Kind, sheet: &Sheet, unit: f64) -> Vec<MapLayer> {
     let mut layers = ground.to_vec();
     let Some(a) = &world.alive else { return layers };
@@ -197,11 +197,11 @@ fn with_people(world: &World, ground: &[MapLayer], kind: Kind, sheet: &Sheet, un
     let coast = MapLayer { name: "Coastline".into(), style: Style { fill: None, ..ground[0].style.clone() }, ..ground[0].clone() };
     layers.splice(1..1, [atlas::areas(a, kind, land_of(ground)), coast]);
     layers.extend(atlas::ways(a));
-    if kind != Kind::People {
+    if kind == Kind::State {
         layers.push(atlas::province_borders(a));
     }
     layers.extend(atlas::borders(a, kind));
-    if kind != Kind::People {
+    if kind == Kind::State {
         layers.push(atlas::landmarks(a, unit, sheet.km_per_unit(world.params.tectonics.radius_m / 1000.0) * unit));
         layers.push(atlas::towns(a, unit));
     }
@@ -226,7 +226,8 @@ const OCEAN: [u8; 3] = [214, 228, 234];
 /// Export the world into the folder `dir` and return the files written:
 /// - `<name>_map.svg`: the world map with all layers, equirectangular;
 /// - `<name>_coast.svg`: only the land, for the coast import (which takes any fill as land);
-/// - `<name>_cultures.svg`: the world map with cultures in place of states, when people live there;
+/// - `<name>_cultures.svg` and `<name>_religions.svg`: the world map with these in place of states,
+///   when people live there;
 /// - `<name>_region.svg`: a regional map, if `options.region` asks for one;
 /// - `<name>_land.geojson` and one more for each other layer except the names. Seas, lakes, ranges
 ///   and rivers with a name are points in `<name>_places.geojson`;
@@ -262,9 +263,12 @@ pub fn export_vectors(world: &World, options: &VectorOptions, extra: &[MapLayer]
         go_on(0.6)?;
         let mut layers = states;
         if let Some(a) = &world.alive {
-            put(format!("{name}_cultures.svg"), svg(&with_people(world, &ground, Kind::People, &sheet, WORLD_POINT), &sheet, name))?;
+            for (kind, file) in [(Kind::People, "cultures"), (Kind::Religion, "religions")] {
+                put(format!("{name}_{file}.svg"), svg(&with_people(world, &ground, kind, &sheet, WORLD_POINT), &sheet, name))?;
+            }
             layers.pop(); // the names: they belong to the sheet
             layers.push(atlas::areas(a, Kind::People, land_of(&ground)));
+            layers.push(atlas::areas(a, Kind::Religion, land_of(&ground)));
             layers.push(atlas::areas(a, Kind::Region, land_of(&ground)));
             layers.push(atlas::places(a));
             // On the sheet are only the more notable ones.

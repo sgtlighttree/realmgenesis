@@ -24,10 +24,11 @@ pub enum Kind {
     Lake,
     /// A volcano, a pass, falls, a ruin: anything else that stands somewhere.
     Landmark,
+    Religion,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 10] = [
+    pub const ALL: [Kind; 11] = [
         Kind::Settlement,
         Kind::River,
         Kind::Mountain,
@@ -38,13 +39,14 @@ impl Kind {
         Kind::Person,
         Kind::Lake,
         Kind::Landmark,
+        Kind::Religion,
     ];
 
     /// Shortest and longest display name, in letters (spaces and apostrophes included).
     pub fn length(self) -> (usize, usize) {
         match self {
             Kind::Settlement | Kind::River => (3, 12),
-            Kind::Mountain | Kind::Sea | Kind::Lake | Kind::Region | Kind::State | Kind::Landmark => (4, 14),
+            Kind::Mountain | Kind::Sea | Kind::Lake | Kind::Region | Kind::State | Kind::Landmark | Kind::Religion => (4, 14),
             Kind::People => (4, 12),
             Kind::Person => (6, 20),
         }
@@ -357,6 +359,8 @@ pub fn propose(lang: &Language, rng: &mut Rng, kind: Kind, id: u64, attempt: u32
                 plain(root)
             }
         }
+        // Of a founder or a holy place nobody can explain any more.
+        Kind::Religion => plain(opaque(lang, rng)),
         Kind::Person => person(lang, rng, setting),
     };
     finish(lang, draft, kind.length())

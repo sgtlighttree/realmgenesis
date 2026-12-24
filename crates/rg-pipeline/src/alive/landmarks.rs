@@ -188,6 +188,8 @@ const FALL_SPACING_KM: f64 = 300.0;
 /// Both banks this much higher than the river. The Iron Gates of the Danube have about as much;
 /// at 10 km between points deeper ones hardly exist.
 const GORGE_M: f32 = 300.0;
+/// A bridge or ferry has its name from a town up to this far away, km.
+const NEAR_KM: f64 = 40.0;
 const GORGES: usize = 20;
 
 struct Finder<'a> {
@@ -391,7 +393,6 @@ impl Finder<'_> {
     fn on_roads(&self, out: &mut Vec<Landmark>) {
         let r = self.input.routes;
         let class = |road: u32| r.roads[road as usize].class;
-        let town = |knot: u32| r.knots[knot as usize].town;
         let mut passes: Vec<_> = r.passes.iter().filter(|p| class(p.road) != RoadClass::Trail).collect();
         passes.sort_by_key(|p| class(p.road) != RoadClass::Main); // stable: main roads first
         for p in passes {
@@ -409,9 +410,8 @@ impl Finder<'_> {
             if out.iter().any(|o| matches!(o.kind, LandmarkKind::Bridge | LandmarkKind::Ferry) && self.km(o.at, c.at) < 60.0) {
                 continue;
             }
-            let ends = r.roads[c.road as usize].ends.into_iter().filter_map(town);
-            let at = |id: u32| self.input.society.settlements.iter().find(|t| t.id.0 == id).map_or(f64::INFINITY, |t| self.km(t.dir, c.at));
-            let near = ends.map(|id| (at(id), id)).min_by(|p, q| p.0.total_cmp(&q.0)).map(|n| NamedAfter::Town(n.1));
+            let near = self.input.society.settlements.iter().map(|t| (self.km(t.dir, c.at), t.id.0)).min_by(|p, q| p.0.total_cmp(&q.0));
+            let near = near.filter(|n| n.0 <= NEAR_KM).map(|n| NamedAfter::Town(n.1));
             let river = self.river_at(c.at, 5.0).map(NamedAfter::River);
             let after = [near, river].into_iter().flatten().find(|n| called.insert(*n));
             let why = format!("The main road crosses the river {by}. It carries about {} m³ of water a second.", two_figures(c.discharge_m3s as f64));
@@ -432,7 +432,7 @@ impl Finder<'_> {
             }
             let beside_sea = |d: DVec3| self.around(d, 8.0).any(|p| self.height(p) <= 0.0);
             let seen = |d: DVec3| lines.iter().any(|l| l.iter().any(|&p| self.km(p, d) < 30.0));
-            let points = self.around(t.dir, 80.0).filter(|&d| self.is_dry(d) && beside_sea(d) && seen(d));
+            let points = self.around(t.dir, 60.0).filter(|&d| self.is_dry(d) && beside_sea(d) && seen(d));
             let best = points.map(|d| (self.land_share(d, 60.0), d)).filter(|p| p.0 < POINT_LAND).min_by(|p, q| p.0.total_cmp(&q.0));
             if let Some((_, at)) = best.filter(|b| out.iter().all(|o| o.kind != LandmarkKind::Lighthouse || self.km(o.at, b.1) >= 60.0)) {
                 let why = format!("A point that reaches into the sea on the way to a great port; {} sea routes lead there.", lines.len());
@@ -452,10 +452,9 @@ fn two_figures(n: f64) -> String {
 pub(super) fn with_edits(found: &[Landmark], edits: &[&HandLandmark], reach_rad: f64) -> Vec<Landmark> {
     let clean = |l: &Landmark| Landmark { gone: false, note: String::new(), ..l.clone() };
     let mut out: Vec<Landmark> = found.iter().filter(|l| !l.by_hand).map(clean).collect();
-    for e in edits.iter().filter(|e| !e.added) {
-        if let Some(l) = target(&out, e, reach_rad).map(|i| &mut out[i]) {
-            l.gone = e.gone;
-            l.note = e.note.clone();
+    for (e, i) in edits.iter().zip(targets(&out, edits, reach_rad)) {
+        if let Some(l) = i.map(|i| &mut out[i]) {
+            (l.gone, l.note) = (e.gone, e.note.clone());
         }
     }
     for e in edits.iter().filter(|e| e.added) {
@@ -466,18 +465,23 @@ pub(super) fn with_edits(found: &[Landmark], edits: &[&HandLandmark], reach_rad:
     out
 }
 
-/// The generated landmark that this edit speaks of: the same one, or the closest of its kind.
-fn target(all: &[Landmark], e: &HandLandmark, reach_rad: f64) -> Option<usize> {
-    let mine = |l: &Landmark| l.kind == e.kind && !l.by_hand;
-    all.iter().position(|l| mine(l) && l.cell == e.cell).or_else(|| {
-        let near = (0..all.len()).filter(|&i| mine(&all[i])).map(|i| (all[i].at.angle_between(e.at), i));
-        near.filter(|n| n.0 <= reach_rad).min_by(|p, q| p.0.total_cmp(&q.0)).map(|n| n.1)
-    })
+/// Which generated landmark each edit speaks of (index into `all`): the same one, or the closest
+/// of its kind that no other edit is for. `None` too for those that add one.
+pub(super) fn targets(all: &[Landmark], edits: &[&HandLandmark], reach_rad: f64) -> Vec<Option<usize>> {
+    let made: Vec<(u64, usize)> = all.iter().enumerate().filter(|(_, l)| !l.by_hand).map(|(i, l)| (l.key() as u64, i)).collect();
+    let things: Vec<u64> = made.iter().map(|m| m.0).collect();
+    let mine: Vec<u64> = edits.iter().filter(|e| !e.added).map(|e| key(e.kind, e.cell, false) as u64).collect();
+    let mut found = super::edits::landmark_places(&mine, &things, reach_rad).into_iter();
+    let target = |e: &&HandLandmark| {
+        let id = if e.added { None } else { found.next().flatten() }?;
+        made.iter().find(|m| m.0 == id).map(|m| m.1)
+    };
+    edits.iter().map(target).collect()
 }
 
 /// Edits of landmarks that aren't there now.
 pub(super) fn waiting(all: &[Landmark], edits: &[&HandLandmark], reach_rad: f64) -> usize {
-    edits.iter().filter(|e| !e.added && target(all, e, reach_rad).is_none()).count()
+    edits.iter().zip(targets(all, edits, reach_rad)).filter(|(e, found)| !e.added && found.is_none()).count()
 }
 
 /// Onto the ground of a finer world: summits, rivers and coasts are close by, but not in the same
@@ -609,5 +613,46 @@ mod tests {
         edits.landmarks.clear();
         set_names(&mut w, &edits);
         assert!(w.alive.as_ref().unwrap().landmarks == first.landmarks);
+    }
+
+    /// What the review of stage 6 found: edits that went to a neighbour, or couldn't be undone.
+    #[test]
+    fn edits_of_landmarks_stay_with_them() {
+        let mut w = small_world();
+        w.alive = populate(&w, &|_| true);
+        let a = w.alive.clone().unwrap();
+        let km = |p: &Landmark, q: &Landmark| p.at.angle_between(q.at) * t_radius_km(&w);
+        // Two of a kind, close together.
+        let two = a.landmarks.iter().flat_map(|p| a.landmarks.iter().map(move |q| (p, q))).find(|(p, q)| p.kind == q.kind && p.cell != q.cell && km(p, q) < 95.0);
+        let (one, other) = two.map(|(p, q)| (p.key(), q.key())).expect("two landmarks side by side");
+        let name = |w: &World, key: u32| w.alive.as_ref().unwrap().name(Kind::Landmark, key).map(|n| n.text.clone());
+        let was = name(&w, other);
+        super::super::rename(&mut w, Kind::Landmark, one, super::super::typed("Heroes").unwrap());
+        let mut edits = w.params.alive.edits.clone();
+        edits.remove_landmark(&w, one);
+        set_names(&mut w, &edits);
+        assert_eq!((name(&w, one), name(&w, other)), (None, was));
+        assert!(edits.waiting(&w).names.is_empty());
+
+        // A note from when the landmark stood in the next cell can be cleared.
+        let mut edits = super::super::AliveEdits::default();
+        edits.write_note(&w, other, "Old note");
+        let grid = super::super::society_grid();
+        let here = grid.sample_node[edits.landmarks[0].cell as usize] as usize;
+        let beside = grid.node_sample[grid.neighbors(here)[0] as usize];
+        edits.landmarks[0].cell = beside;
+        edits.landmarks[0].at = super::super::rg_settle::SettlementId(beside).cell_centre();
+        set_names(&mut w, &edits);
+        let note = |w: &World| w.alive.as_ref().unwrap().landmarks.iter().map(|l| l.note.clone()).collect::<String>();
+        assert_eq!(note(&w), "Old note");
+        let l = w.alive.as_ref().unwrap().landmarks.iter().find(|l| !l.note.is_empty()).unwrap().key();
+        edits.write_note(&w, l, "");
+        set_names(&mut w, &edits);
+        assert_eq!((note(&w).as_str(), edits.landmarks.len()), ("", 0));
+
+        // A damaged file.
+        edits.landmarks.push(HandLandmark { seed: 7, kind: LandmarkKind::Castle, cell: 4_000_000, at: DVec3::X, added: true, gone: false, note: String::new() });
+        set_names(&mut w, &edits);
+        assert!(a.landmarks.len() == w.alive.as_ref().unwrap().landmarks.len());
     }
 }
