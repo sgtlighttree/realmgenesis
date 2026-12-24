@@ -81,6 +81,11 @@ pub struct Named {
 }
 
 impl Alive {
+    /// Made before there were roads (files up to version 3).
+    pub fn has_no_roads(&self) -> bool {
+        self.routes.knots.is_empty() && !self.society.settlements.is_empty()
+    }
+
     pub fn name(&self, kind: Kind, id: u32) -> Option<&Name> {
         self.named(kind, id).map(|n| &n.name)
     }
@@ -627,7 +632,7 @@ pub fn from_chunks(f: &WorldFile) -> Result<Option<Alive>, String> {
     };
     let mut names = l.names.into_iter().map(named).collect::<Result<Vec<_>, _>>()?;
     names.sort_by_key(|n| (n.kind, n.id)); // the order of `Kind` may differ between builds
-    Ok(Some(Alive { society, realms, tongues: l.tongues, nature: l.nature, water, routes, names, behind: l.behind || l.version < 4 }))
+    Ok(Some(Alive { society, realms, tongues: l.tongues, nature: l.nature, water, routes, names, behind: l.behind }))
 }
 
 #[cfg(test)]
@@ -812,7 +817,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<serde_json::Value>(&now).unwrap(), kept);
         let lists: Lists = serde_json::from_value(kept["lists"].clone()).unwrap();
         assert_eq!(serde_json::to_value(&lists).unwrap(), kept["lists"]);
-        ways::from_chunks(kept["routes"].to_string().as_bytes(), &[0.0; 24]).unwrap();
+        ways::from_chunks(kept["routes"].to_string().as_bytes(), &[0.6, 0.8, 0.0].repeat(8)).unwrap();
 
         // Older files. Version 1 has no rivers and seas: the app offers to make the people again.
         for (version, text) in [(1, include_str!("../tests/data/alive-1.json")), (2, include_str!("../tests/data/alive-2.json")), (3, include_str!("../tests/data/alive-3.json"))] {

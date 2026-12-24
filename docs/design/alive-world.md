@@ -579,6 +579,9 @@ Two things are missing in the exporter. Filled areas run two cells out to sea an
 - One place, state, culture or feature per line: half the size of indented JSON.
 - A route has `through` (the towns on the way) and `passes_m` (heights) in place of `along`. Without a list `routes` at the end: roads are lines in `..._roads.geojson`.
 - `outside`: id and name of everything mentioned that lies outside the scope.
+- Routes are listed by time, the quickest first. A mixed way ("road and ship") is listed when it is quicker than road or ship alone. `frozen_months` when ice closes a sea route.
+- A crossing names its river when a named one is within 3 km, else "a river".
+- People from before there were roads get no gazetteer, but a sentence that says to click Update.
 - `days` are whole journeys. On a way by land and water, `ship` says how many of the days are aboard.
 - `terrain.land` is judged by the relief within about 25 km (plain below 150 m, mountains from 600 m); no `relief_10km_m`. A named river counts for towns up to 30 km away.
 - `north_deg` works, but has no field in the app yet. `fly` waits for Matt's speed, `province` for stage 6.

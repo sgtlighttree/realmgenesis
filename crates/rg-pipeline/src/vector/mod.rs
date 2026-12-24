@@ -259,7 +259,7 @@ pub fn export_vectors(world: &World, options: &VectorOptions, extra: &[MapLayer]
             layers.pop(); // the names: they belong to the sheet
             layers.push(atlas::areas(a, Kind::People, land_of(&ground)));
             layers.push(atlas::places(a));
-            if let Some(text) = crate::alive::gazetteer(world, crate::alive::Scope::World, 0.0) {
+            if let Ok(text) = crate::alive::gazetteer(world, crate::alive::Scope::World, 0.0) {
                 put(format!("{name}_gazetteer.json"), text)?;
             }
         }

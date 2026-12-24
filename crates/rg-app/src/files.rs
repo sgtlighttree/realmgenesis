@@ -91,7 +91,7 @@ fn run(app: &mut RealmApp, c: &Command, rs: &egui_wgpu::RenderState) -> Result<S
         }
         Command::ExportGazetteer(scope) => {
             let w = app.world.as_ref().ok_or("nothing to export yet")?;
-            let text = rg_pipeline::alive::gazetteer(w, *scope, 0.0).ok_or("nobody lives there")?;
+            let text = rg_pipeline::alive::gazetteer(w, *scope, 0.0)?;
             let what = match scope {
                 Scope::World => String::new(),
                 Scope::State(id) => format!("-state-{id}"),

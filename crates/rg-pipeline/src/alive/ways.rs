@@ -92,6 +92,18 @@ pub(super) fn from_chunks(json: &[u8], xyz: &[f32]) -> Result<Routes, String> {
     if routes.crossings.iter().map(|c| c.road).chain(routes.passes.iter().map(|p| p.road)).any(|r| r >= all) {
         return Err(wrong("a bridge or pass without a road"));
     }
+    // A damaged number would make a search run forever, or draw a line through the planet.
+    let amount = |v: f64| (0.0..=1e6).contains(&v);
+    let unit = |d: glam::DVec3| (d.length() - 1.0).abs() < 1e-3;
+    let numbers = routes.roads.iter().all(|r| amount(r.km) && amount(r.walk_h))
+        && routes.sea.iter().all(|s| amount(s.km) && amount(s.out_days) && amount(s.home_days))
+        && routes.crossings.iter().all(|c| unit(c.at) && amount(c.discharge_m3s as f64))
+        && routes.passes.iter().all(|p| unit(p.at) && p.height_m.is_finite())
+        && routes.knots.iter().all(|k| unit(k.at))
+        && xyz.chunks_exact(3).all(|c| unit(Vec3::from_slice(c).as_dvec3()));
+    if !numbers {
+        return Err(wrong("a number that can't be"));
+    }
     let count: usize = points.iter().map(|&n| n as usize).sum();
     if points.len() != routes.lines().count() || xyz.len() != 3 * count || points.iter().any(|&n| n < 2) {
         return Err(wrong("the lines don't fit the roads"));
@@ -108,7 +120,7 @@ pub(super) mod tests {
     use super::*;
     use glam::DVec3;
     use rg_routes::{Crossing, CrossingKind, Knot, Pass, Road, RoadClass, SeaRoute};
-    use std::collections::BTreeMap;
+    use std::collections::BTreeSet;
 
     /// Taking one town away changes the roads around it, not those on the other side of the world.
     #[test]
@@ -121,13 +133,13 @@ pub(super) mod tests {
         p.edits.remove_town(w.params.tectonics.seed, town);
         let after = super::super::settle_again(&w, &p, &|_| true).unwrap();
         assert!(after.society.settlements.iter().all(|t| t.id != town.id));
-        let key = |r: &rg_routes::Routes| -> BTreeMap<_, _> { r.roads.iter().map(|x| (x.ends.map(|e| r.knots[e as usize].town), (x.class, x.line[x.line.len() / 2]))).collect() };
-        let (old, new) = (key(&before.routes), key(&after.routes));
+        // A road is the same when its line is, to the last bit.
+        let line = |r: &Road| -> Vec<u64> { r.line.iter().flat_map(|d| d.to_array()).map(f64::to_bits).collect() };
+        let new: BTreeSet<(RoadClass, Vec<u64>)> = after.routes.roads.iter().map(|r| (r.class, line(r))).collect();
         let mut shares = [[0u32; 2]; 6];
-        for (ends, (class, middle)) in &old {
-            let far = (middle.angle_between(town.dir) * 6.371 / 2.0) as usize;
-            let same = new.get(ends).is_some_and(|n| n.0 == *class && n.1.distance(*middle) < 1e-4);
-            shares[far.min(5)][same as usize] += 1;
+        for r in &before.routes.roads {
+            let far = (r.line[r.line.len() / 2].angle_between(town.dir) * 6.371 / 2.0) as usize;
+            shares[far.min(5)][new.contains(&(r.class, line(r))) as usize] += 1;
         }
         println!("changed, same by distance (steps of 2,000 km): {shares:?}");
         let (changed, same) = shares[1..].iter().fold((0, 0), |s, x| (s.0 + x[0], s.1 + x[1]));
@@ -136,7 +148,7 @@ pub(super) mod tests {
 
     /// One of everything that is stored as a word: two lines with two points each.
     pub fn one_of_each() -> serde_json::Value {
-        let at = DVec3::new(0.0, 0.5, 0.75);
+        let at = DVec3::new(0.0, 0.6, 0.8);
         let road = |class| Road { ends: [0, 1], class, line: Vec::new(), km: 30.0, walk_h: 6.0 };
         let routes = Routes {
             knots: vec![Knot { at, town: Some(3) }, Knot { at, town: None }],
@@ -153,12 +165,23 @@ pub(super) mod tests {
         let read = |change: &dyn Fn(&mut serde_json::Value), numbers: usize| {
             let mut v = one_of_each();
             change(&mut v);
-            from_chunks(v.to_string().as_bytes(), &vec![0.5; numbers])
+            from_chunks(v.to_string().as_bytes(), &[0.6, 0.8, 0.0].repeat(numbers / 3))
         };
         assert_eq!(read(&|_| (), 24).unwrap().lines().count(), 4);
         assert!(read(&|_| (), 21).is_err());
         assert!(read(&|v| v["points"] = serde_json::json!([2, 2, 3, 1]), 24).is_err());
         assert!(read(&|v| v["sea"][0]["ends"][1] = 2.into(), 24).is_err());
         assert!(read(&|v| v["passes"][0]["road"] = 3.into(), 24).is_err());
+        // Numbers with which a search would never end, or a line would leave the ground.
+        assert!(read(&|v| v["roads"][0]["walk_h"] = 1e300.into(), 24).is_err());
+        assert!(read(&|v| v["sea"][0]["home_days"] = (-1.0).into(), 24).is_err());
+        assert!(read(&|v| v["knots"][0]["at"] = serde_json::json!([0.0, 0.0, 0.0]), 24).is_err());
+        let json = one_of_each().to_string();
+        for bad in [f32::NAN, f32::INFINITY, 7.0] {
+            let mut xyz = [0.6, 0.8, 0.0].repeat(8);
+            assert!(from_chunks(json.as_bytes(), &xyz).is_ok());
+            xyz[4] = bad;
+            assert!(from_chunks(json.as_bytes(), &xyz).is_err());
+        }
     }
 }

@@ -120,7 +120,7 @@ impl<'a> Travel<'a> {
                     (By::Land, Leg::Ship(k, _)) => self.ship(k).ferry,
                     (By::Sea, leg) => matches!(leg, Leg::Ship(..)),
                 };
-                let next = t + (self.days(leg).0 * 86_400.0).round() as u64;
+                let next = t.saturating_add((self.days(leg).0 * 86_400.0).round() as u64);
                 if ok && best.get(&b).is_none_or(|o| next < o.0) {
                     best.insert(b, (next, Some((a, leg))));
                     heap.push(Reverse((next, b)));

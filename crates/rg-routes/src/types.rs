@@ -141,29 +141,66 @@ impl Routes {
         self.roads.iter_mut().map(|r| &mut r.line).chain(self.sea.iter_mut().map(|s| &mut s.line))
     }
 
-    /// Towns stand elsewhere now (`to`: by id). The roads near them give way.
+    /// Towns stand elsewhere now (`to`: by id). The roads near them give way, with their bridges
+    /// and passes; ships go on to the new place.
     pub fn follow(&mut self, radius_km: f64, to: impl Fn(u32) -> Option<DVec3>) {
-        let shift: Vec<DVec3> = self.knots.iter().map(|k| k.town.and_then(&to).map_or(DVec3::ZERO, |p| p - k.at)).collect();
-        for r in self.roads.iter_mut().filter(|r| r.ends.iter().any(|&e| shift[e as usize] != DVec3::ZERO)) {
-            let give = (GIVE_KM / radius_km).min(r.km / radius_km);
-            let [a, b] = r.ends.map(|e| (self.knots[e as usize].at, shift[e as usize]));
-            for d in &mut r.line {
-                let part = |from: DVec3| (1.0 - d.distance(from) / give).max(0.0);
-                *d = (*d + a.1 * part(a.0) + b.1 * part(b.0)).normalize();
+        let new: Vec<DVec3> = self.knots.iter().map(|k| k.town.and_then(&to).unwrap_or(k.at)).collect();
+        for (k, r) in self.roads.iter_mut().enumerate() {
+            let shift = r.ends.map(|e| new[e as usize] - self.knots[e as usize].at);
+            if shift == [DVec3::ZERO; 2] {
+                continue;
             }
-            r.km = crate::lines::length_km(&r.line, radius_km);
+            let old = std::mem::take(&mut r.line);
+            // How far along the road each point is, so that at one end nothing is left of the
+            // other end's shift.
+            let mut along = vec![0.0];
+            for w in old.windows(2) {
+                along.push(along[along.len() - 1] + w[0].distance(w[1]) * radius_km);
+            }
+            let all = along[along.len() - 1];
+            let give = GIVE_KM.min(all).max(1e-6);
+            let part = |km: f64| (1.0 - km / give).max(0.0);
+            let moved = |k: usize| shift[0] * part(along[k]) + shift[1] * part(all - along[k]);
+            r.line = old.iter().enumerate().map(|(k, d)| (*d + moved(k)).normalize()).collect();
+            let near = |at: DVec3| (0..old.len()).min_by(|&a, &b| old[a].distance_squared(at).total_cmp(&old[b].distance_squared(at))).unwrap_or(0);
+            let on_it = |at: &mut DVec3| *at = (*at + moved(near(*at))).normalize();
+            self.crossings.iter_mut().filter(|c| c.road == k as u32).for_each(|c| on_it(&mut c.at));
+            self.passes.iter_mut().filter(|p| p.road == k as u32).for_each(|p| on_it(&mut p.at));
+            let km = crate::lines::length_km(&r.line, radius_km);
+            r.walk_h *= km / r.km.max(1e-6);
+            r.km = km;
         }
-        for (k, s) in self.knots.iter_mut().zip(shift) {
-            k.at = (k.at + s).normalize();
+        for s in self.sea.iter_mut().filter(|s| s.ends.iter().any(|&e| new[e as usize] != self.knots[e as usize].at)) {
+            let last = s.line.len() - 1;
+            (s.line[0], s.line[last]) = (new[s.ends[0] as usize], new[s.ends[1] as usize]);
+            let km = crate::lines::length_km(&s.line, radius_km);
+            let longer = km / s.km.max(1e-6);
+            (s.km, s.out_days, s.home_days) = (km, s.out_days * longer, s.home_days * longer);
+        }
+        for (k, at) in self.knots.iter_mut().zip(new) {
+            k.at = at;
         }
         self.round();
     }
 
     /// To the precision of the file (single precision, half a metre), so that a saved world is
-    /// the same as before.
+    /// the same as before. Lengths and times to a thousandth: their last digits come from `exp`
+    /// and `acos`, which aren't the same on every machine.
     pub(crate) fn round(&mut self) {
         let round = |d: &mut DVec3| *d = d.as_vec3().as_dvec3();
         self.lines_mut().flatten().for_each(round);
         self.knots.iter_mut().for_each(|k| round(&mut k.at));
+        self.crossings.iter_mut().for_each(|c| round(&mut c.at));
+        self.passes.iter_mut().for_each(|p| round(&mut p.at));
+        let number = |v: &mut f64| *v = (*v * 1000.0).round() / 1000.0;
+        for r in &mut self.roads {
+            number(&mut r.km);
+            number(&mut r.walk_h);
+        }
+        for s in &mut self.sea {
+            number(&mut s.km);
+            number(&mut s.out_days);
+            number(&mut s.home_days);
+        }
     }
 }

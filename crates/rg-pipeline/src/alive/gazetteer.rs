@@ -17,6 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 const NEIGHBOURS: usize = 6;
 /// A named river this near is the one a town stands on, km.
 const AT_RIVER_KM: f64 = 30.0;
+/// A bridge this near to a named river is over it, km; its tributaries have none of its name.
+const OVER_RIVER_KM: f64 = 3.0;
 
 /// Which part of the world. Everything is too much for a language model at once.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -115,12 +117,13 @@ struct Neighbour {
     straight_km: f64,
     bearing_deg: f64,
     direction: &'static str,
+    /// The quickest first.
     routes: Vec<Route>,
 }
 
 #[derive(Clone, Serialize)]
 struct Route {
-    /// "road", "trail" or "ship".
+    /// "road", "trail", "ship" or "road and ship".
     by: &'static str,
     km: f64,
     days: Days,
@@ -132,6 +135,9 @@ struct Route {
     /// Heights of the passes on the way, m.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     passes_m: Vec<f64>,
+    /// Months (1-12) in which ice stops the ships.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    frozen_months: Vec<u32>,
 }
 
 /// All days are whole journeys. On a way by land and water, `ship` says how many of them are aboard.
@@ -211,19 +217,23 @@ fn feature_kind(w: What) -> &'static str {
 }
 
 /// The gazetteer as JSON text. `north_deg`: what counts as north, clockwise from true north, for
-/// stories whose map is turned. `None` without people, or when the scope doesn't exist.
-pub fn gazetteer(w: &World, scope: Scope, north_deg: f64) -> Option<String> {
-    let a = w.alive.as_ref()?;
+/// stories whose map is turned. The error is a sentence for the user.
+pub fn gazetteer(w: &World, scope: Scope, north_deg: f64) -> Result<String, String> {
+    let a = w.alive.as_ref().ok_or("nobody lives in this world")?;
+    // Without roads all days would be missing, and a story would take that for a fact.
+    if a.has_no_roads() {
+        return Err("these people have no roads yet: click Update under Peoples first".into());
+    }
     let g = Writer { w, a, travel: Travel::new(&a.routes), radius_km: w.params.tectonics.radius_m / 1000.0, north_deg };
     let town = |id: u32| a.society.settlements.iter().find(|t| t.id.0 == id);
     let (words, mut towns): (String, Vec<&Settlement>) = match scope {
         Scope::World => ("the whole world".into(), a.society.settlements.iter().collect()),
         Scope::State(id) => {
-            let at = a.realms.states.iter().position(|s| s.id.0 == id)? as u16;
+            let at = a.realms.states.iter().position(|s| s.id.0 == id).ok_or("there is no such state")? as u16;
             (format!("{} ({})", state_id(id), g.name(Kind::State, id)), a.society.settlements.iter().filter(|t| a.realms.state.nearest(t.id.cell_centre()) == at).collect())
         }
         Scope::Around { town: id, km } => {
-            let centre = town(id)?.dir;
+            let centre = town(id).ok_or("there is no such town")?.dir;
             (format!("within {km:.0} km of {} ({})", town_id(id), g.name(Kind::Settlement, id)), a.society.settlements.iter().filter(|t| t.dir.angle_between(centre) * g.radius_km <= km).collect())
         }
     };
@@ -255,7 +265,7 @@ pub fn gazetteer(w: &World, scope: Scope, north_deg: f64) -> Option<String> {
         outside: BTreeMap::new(),
     };
     file.outside = g.outside(&file);
-    text(&file).ok()
+    text(&file).map_err(|e| e.to_string())
 }
 
 /// All ids in a place, state, culture or feature: its own, and those it mentions.
@@ -347,7 +357,7 @@ impl Writer<'_> {
         let seat_of = a.realms.states.iter().any(|s| s.id.0 == id).then(|| state_id(id));
         let state = a.state_at(centre).map(|s| s.id.0);
         let culture = a.realms.cultures.get(a.realms.culture.nearest(centre) as usize).map(|c| c.id.0);
-        let river = (t.discharge_m3s > 0.0).then(|| self.river_at(t.dir)).flatten();
+        let river = (t.discharge_m3s > 0.0).then(|| self.river_at(t.dir, AT_RIVER_KM)).flatten();
         let mut water = Vec::new();
         water.extend(match t.site {
             Site::RiverMouth => Some("river mouth"),
@@ -395,11 +405,17 @@ impl Writer<'_> {
         place
     }
 
-    /// The river with a name that this place lies on.
-    fn river_at(&self, d: DVec3) -> Option<&super::Place> {
+    /// The nearest river with a name, up to `km` away.
+    fn river_at(&self, d: DVec3, km: f64) -> Option<&super::Place> {
         let rivers = self.a.nature.iter().filter(|p| p.what == What::River);
-        let far = |p: &super::Place| p.line.iter().map(|q| q.angle_between(d)).fold(f64::INFINITY, f64::min) * self.radius_km;
-        rivers.map(|p| (far(p), p)).filter(|r| r.0 <= AT_RIVER_KM).min_by(|p, q| p.0.total_cmp(&q.0)).map(|r| r.1)
+        // To the course between its points, too.
+        let to_piece = |w: &[DVec3]| {
+            let along = w[1] - w[0];
+            let t = ((d - w[0]).dot(along) / along.length_squared().max(1e-18)).clamp(0.0, 1.0);
+            (w[0] + along * t).distance(d)
+        };
+        let far = |p: &super::Place| p.line.windows(2).map(to_piece).fold(f64::INFINITY, f64::min) * self.radius_km;
+        rivers.map(|p| (far(p), p)).filter(|r| r.0 <= km).min_by(|p, q| p.0.total_cmp(&q.0)).map(|r| r.1)
     }
 
     /// Plain, hills or mountains, by the difference in height within about 25 km.
@@ -451,15 +467,14 @@ impl Writer<'_> {
         ids.extend(state.filter(|s| *s != id && !ids.contains(s)));
         let to = |to: &u32| {
             let other = self.a.society.settlements.iter().find(|o| o.id.0 == *to)?;
-            let mut routes = Vec::new();
-            for by in [By::Land, By::Sea] {
-                let journey = self.travel.from_town(id, by, |town, _| town == *to).pop().filter(|j| j.to == *to);
-                routes.extend(journey.map(|j| self.route(&j, by)));
-            }
-            if routes.is_empty() {
-                let journey = self.travel.from_town(id, By::Both, |town, _| town == *to).pop().filter(|j| j.to == *to);
-                routes.extend(journey.map(|j| self.route(&j, By::Both)));
-            }
+            let journey = |by: By| self.travel.from_town(id, by, |town, _| town == *to).pop().filter(|j| j.to == *to);
+            let mut ways: Vec<(Journey, By)> = [By::Land, By::Sea].into_iter().filter_map(|by| Some((journey(by)?, by))).collect();
+            // A ferry alone is the same as the ship.
+            ways.retain(|(j, by)| *by == By::Sea || j.road_km > 0.0);
+            let quickest = ways.iter().map(|w| w.0.walk_days).fold(f64::INFINITY, f64::min);
+            ways.extend(journey(By::Both).filter(|j| j.walk_days < 0.95 * quickest).map(|j| (j, By::Both)));
+            ways.sort_by(|a, b| a.0.walk_days.total_cmp(&b.0.walk_days));
+            let routes = ways.iter().map(|(j, by)| self.route(j, *by)).collect();
             let bearing = (bearing_deg(t.dir, other.dir) - self.north_deg).rem_euclid(360.0);
             Some(Neighbour {
                 id: town_id(*to),
@@ -486,9 +501,23 @@ impl Writer<'_> {
             through.extend(routes.knots[end as usize].town.map(town_id));
         }
         let crossing = |c: &&rg_routes::Crossing| {
-            let river = self.river_at(c.at).map_or("a river".to_string(), |r| self.feature_id(r));
+            let river = self.river_at(c.at, OVER_RIVER_KM).map_or("a river".to_string(), |r| self.feature_id(r));
             format!("{river} by {}", match c.kind { CrossingKind::Ford => "ford", CrossingKind::Bridge => "bridge", CrossingKind::Ferry => "ferry" })
         };
+        // Bridges and passes in the order one comes to them.
+        let ahead = |leg: &Leg| if let Leg::Road(k, out) = *leg { Some((k, out)) } else { None };
+        let mut crosses = Vec::new();
+        let mut passes_m = Vec::new();
+        for (k, out) in j.legs.iter().filter_map(ahead) {
+            let mut here: Vec<String> = routes.crossings.iter().filter(|c| c.road == k).map(|c| crossing(&c)).collect();
+            if !out {
+                here.reverse();
+            }
+            crosses.extend(here);
+            passes_m.extend(routes.passes.iter().filter(|p| p.road == k).map(|p| round(p.height_m as f64, -1)));
+        }
+        let ships = j.legs.iter().filter_map(|l| if let Leg::Ship(k, _) = l { Some(self.travel.ship(*k).months) } else { None });
+        let open = ships.fold(0xFFF, |all, m| all & m);
         let trail = roads.iter().any(|&k| self.travel.road(k).class == RoadClass::Trail);
         let days = |d: f64| Some(round(d.max(0.1), 1));
         Route {
@@ -506,8 +535,9 @@ impl Writer<'_> {
                 Days { walk: days(j.walk_days), horse: days(j.days(HORSE_KM)), cart: days(j.days(CART_KM)).filter(|_| carts), ship: days(j.ship_days).filter(|_| j.ship_days > 0.0) }
             },
             through,
-            crosses: roads.iter().flat_map(|&k| routes.crossings.iter().filter(move |c| c.road == k)).map(|c| crossing(&c)).collect(),
-            passes_m: roads.iter().flat_map(|&k| routes.passes.iter().filter(move |p| p.road == k)).map(|p| round(p.height_m as f64, -1)).collect(),
+            crosses,
+            passes_m,
+            frozen_months: (0..12).filter(|m| open & (1 << m) == 0).map(|m| m + 1).collect(),
         }
     }
 
@@ -539,11 +569,11 @@ impl Writer<'_> {
         let first = p.neighbours.iter().find_map(|n| Some((n, n.routes.first()?)));
         if let Some((n, r)) = first {
             let (days, how) = match (r.days.walk, r.days.ship) {
-                (Some(d), _) => (d, if d < 1.5 { "walk" } else { "on foot" }),
+                (Some(d), None) => (d, "on foot"),
+                (Some(d), Some(_)) => (d, "on foot and by ship"),
                 (None, d) => (d.unwrap_or(0.0), "by ship"),
             };
             let time = if days < 0.75 { "Less than a day".into() } else if days < 1.5 { "A day".to_string() } else { format!("About {days:.0} days") };
-            let how = if how == "walk" { "on foot" } else { how };
             s += &format!(" {time} {how} to the {} lies {}.", n.direction, n.name);
         }
         s
@@ -604,7 +634,11 @@ impl Writer<'_> {
 fn thousands(n: u32) -> String {
     let step = if n >= 10_000 { 1000 } else { 100 };
     let n = (n + step / 2) / step * step;
-    if n >= 1000 { format!("{},{:03}", n / 1000, n % 1000) } else { n.to_string() }
+    match n {
+        0..1000 => n.to_string(),
+        1000..1_000_000 => format!("{},{:03}", n / 1000, n % 1000),
+        _ => format!("{},{:03},{:03}", n / 1_000_000, n / 1000 % 1000, n % 1000),
+    }
 }
 
 fn degrees(d: DVec3) -> (f64, f64) {
@@ -638,7 +672,7 @@ mod tests {
             assert_eq!(direction(bearing_deg(at(0.0, 0.0), at(q.0, q.1))), says);
         }
         assert_eq!(direction(359.0), "north");
-        assert_eq!((thousands(1_234), thousands(102_287)), ("1,200".into(), "102,000".into()));
+        assert_eq!((thousands(1_234), thousands(102_287), thousands(1_234_567)), ("1,200".into(), "102,000".into(), "1,235,000".into()));
     }
 
     /// Everything a gazetteer speaks of exists, the way back is about as long, and the turned
@@ -672,6 +706,31 @@ mod tests {
                 }
             }
         }
+        // The quickest way comes first, and the nearest towns are in order of it.
+        let days = |r: &serde_json::Value| r["days"]["walk"].as_f64().or(r["days"]["ship"].as_f64()).unwrap();
+        let (mut both_ways, mut with_bridges) = (0, 0);
+        for p in &places {
+            let ns = list(p, "neighbours");
+            let quickest: Vec<f64> = ns.iter().map(|n| list(n, "routes").iter().map(days).fold(f64::INFINITY, f64::min)).collect();
+            assert!(ns.iter().zip(&quickest).all(|(n, q)| q.is_infinite() || days(&n["routes"][0]) == *q), "{p}");
+            // Ways that are hardly quicker than another one listed are left out.
+            assert!(quickest[..ns.len().min(NEIGHBOURS)].windows(2).all(|w| w[1] >= w[0] * 0.94 - 0.2), "{} {quickest:?}", p["name"]);
+            // The way back meets the same towns and rivers the other way round.
+            for n in &ns {
+                let back = places.iter().find(|q| q["id"] == n["id"]).unwrap();
+                let Some(m) = list(back, "neighbours").into_iter().find(|m| m["id"] == p["id"]) else { continue };
+                let road = |v: &serde_json::Value| list(v, "routes").into_iter().find(|r| r["by"] == "road");
+                let (Some(out), Some(home)) = (road(n), road(&m)) else { continue };
+                let items = |r: &serde_json::Value, key: &str| r[key].as_array().cloned().unwrap_or_default();
+                let turned = |key: &str| items(&home, key).into_iter().rev().collect::<Vec<_>>();
+                if items(&out, "through") == turned("through") && out["km"] == home["km"] {
+                    assert_eq!(items(&out, "crosses"), turned("crosses"), "{} to {}", p["name"], n["name"]);
+                    both_ways += 1;
+                    with_bridges += (items(&out, "crosses").len() > 1) as usize;
+                }
+            }
+        }
+        assert!(both_ways > 100 && with_bridges > 10, "{both_ways} {with_bridges}");
         assert!(near > 3 * places.len() && roads > near / 2, "{near} neighbours, {roads} by road, {} places", places.len());
 
         let first = a.society.settlements[0].id.0;
@@ -700,7 +759,11 @@ mod tests {
                 assert!(file["outside"][id].as_str().is_some_and(|n| !n.is_empty()), "{id}");
             }
         }
-        assert_eq!(gazetteer(&w, Scope::State(u32::MAX), 0.0), None);
+        assert!(gazetteer(&w, Scope::State(u32::MAX), 0.0).is_err());
         assert_eq!(gazetteer(&w, Scope::World, 0.0), gazetteer(&w, Scope::World, 0.0));
+        // People from before there were roads.
+        let mut old = w.clone();
+        old.alive.as_mut().unwrap().routes = Default::default();
+        assert!(gazetteer(&old, Scope::World, 0.0).unwrap_err().contains("Update"));
     }
 }

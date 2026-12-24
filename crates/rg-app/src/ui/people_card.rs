@@ -455,12 +455,12 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
             }
         });
     }
-    let stale = app.world.as_ref().is_some_and(|w| w.params.alive != app.params.alive || w.alive.as_ref().is_some_and(|a| a.behind));
+    let stale = app.world.as_ref().is_some_and(|w| w.params.alive != app.params.alive || w.alive.as_ref().is_some_and(|a| a.behind || a.has_no_roads()));
     if has_people && changed && stale {
         app.push(Command::UpdatePeople);
     } else if has_people && stale && !working && !app.generating() && !ui.input(|i| i.pointer.any_down()) {
         // On lines of its own, so that it wraps instead of widening the sidebar.
-        let behind = app.world.as_ref().is_some_and(|w| w.alive.as_ref().is_some_and(|a| a.behind));
+        let behind = app.world.as_ref().is_some_and(|w| w.alive.as_ref().is_some_and(|a| a.behind || a.has_no_roads()));
         let text = if behind { "Since these people were made, the climate, your edits or the app changed: borders, seas or rivers may be missing or off." } else { "The people don't follow the settings yet." };
         ui.label(egui::RichText::new(text).small());
         if ui.small_button("Update").clicked() {

@@ -1,7 +1,7 @@
 //! From cells with a road to a network: stretches between towns and forks, with their bridges
 //! and passes.
 
-use crate::land::{Land, Met, WIDE_RIVER, without_returns};
+use crate::land::{Land, Met, WIDE_RIVER, crossing_h, without_returns};
 use crate::lines::{length_km, pulled, rounded};
 use crate::roads::Laid;
 use crate::{Crossing, CrossingKind, Knot, Pass, Road, RoadClass, Routes, TownAt};
@@ -17,6 +17,8 @@ const PASS_RISE: f64 = 300.0;
 const PASS_REACH: f64 = 100.0;
 /// Bridges over one river closer than this, km, are the road touching its bends.
 const BENDS_KM: f64 = 40.0;
+/// A town on a river has its own bridge: none is noted this near to it, km.
+const IN_TOWN_KM: f64 = 1.0;
 
 pub fn network(land: &Land, laid: &Laid, towns: &[TownAt]) -> Routes {
     let grid = land.grid;
@@ -63,8 +65,10 @@ pub fn network(land: &Land, laid: &Laid, towns: &[TownAt]) -> Routes {
         let line = rounded(&points, land.radius_km, |d| land.is_dry(d));
         let walk_h: f64 = points.windows(2).map(|w| land.road_h(w[0], w[1]).expect("a step that can be walked")).sum();
         let walk_h = if *class == RoadClass::Trail { walk_h / 0.6 } else { walk_h };
-        let road = Road { ends, class: *class, km: length_km(&line, land.radius_km), walk_h, line };
-        Some((crossings(land, &road, k as u32), pass(land, &road, k as u32), road))
+        let mut road = Road { ends, class: *class, km: length_km(&line, land.radius_km), walk_h, line };
+        let crossings = crossings(land, &road, k as u32, ends.map(|e| knots[e as usize].town.is_some()));
+        road.walk_h += crossings.iter().map(|c| crossing_h(c.discharge_m3s)).sum::<f64>();
+        Some((crossings, pass(land, &road, k as u32), road))
     });
     let mut out = Routes { knots, ..Routes::default() };
     for (crossings, pass, road) in made.into_iter().flatten() {
@@ -75,7 +79,7 @@ pub fn network(land: &Land, laid: &Laid, towns: &[TownAt]) -> Routes {
     out
 }
 
-fn crossings(land: &Land, road: &Road, index: u32) -> Vec<Crossing> {
+fn crossings(land: &Land, road: &Road, index: u32, towns: [bool; 2]) -> Vec<Crossing> {
     // Places along the road in km.
     let mut met: Vec<Met> = Vec::new();
     let mut km = vec![0.0];
@@ -84,6 +88,8 @@ fn crossings(land: &Land, road: &Road, index: u32) -> Vec<Crossing> {
         met.extend(land.rivers_met(w[0], w[1]).iter().map(|m| Met { t: start + m.t * len, ..*m }));
         km.push(start + len);
     }
+    let end = km[km.len() - 1];
+    met.retain(|m| !(towns[0] && m.t < IN_TOWN_KM || towns[1] && m.t > end - IN_TOWN_KM));
     let kind = |q: f32| match q {
         q if q > WIDE_RIVER => CrossingKind::Ferry,
         q if q > FORD_RIVER || road.class > RoadClass::Trail => CrossingKind::Bridge,

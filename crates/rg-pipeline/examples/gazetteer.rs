@@ -21,7 +21,7 @@ fn main() -> Result<(), String> {
         world.alive = rg_pipeline::alive::populate(&world, &|_| true);
     }
     let start = std::time::Instant::now();
-    let text = gazetteer(&world, scope, 0.0).ok_or("nobody lives there")?;
+    let text = gazetteer(&world, scope, 0.0)?;
     println!("{} KB in {:.2} s", text.len() / 1000, start.elapsed().as_secs_f64());
     std::fs::write(out, text).map_err(|e| e.to_string())
 }

@@ -2,7 +2,7 @@
 //! each step takes. Whole seconds, so searches order their work the same on every machine.
 
 use crate::{RoutesInput, TownAt};
-use glam::{DVec2, DVec3};
+use glam::DVec3;
 use rg_climate::Koppen;
 use rg_realms::RiverStretch;
 use rg_tectonics::grid::Grid;
@@ -48,6 +48,8 @@ pub struct Met {
     /// Part of the way, 0..1.
     pub t: f64,
     pub discharge_m3s: f32,
+    /// To the river's left bank, looking downstream.
+    pub to_left: bool,
 }
 
 impl<'a> Land<'a> {
@@ -119,8 +121,8 @@ impl<'a> Land<'a> {
         best.map(|b| b.1)
     }
 
-    /// Hours on a road straight from `p` to `q`, both directions averaged. `None` if there is
-    /// water in the way.
+    /// Hours on a road straight from `p` to `q`, both directions averaged, without what rivers
+    /// cost. `None` if there is water in the way.
     pub fn road_h(&self, p: DVec3, q: DVec3) -> Option<f64> {
         let km = p.distance(q) * self.radius_km;
         let n = (km / LOOK_KM).ceil().max(1.0) as usize;
@@ -133,15 +135,15 @@ impl<'a> Land<'a> {
             hours += walk_h((h - before).abs(), km / n as f64) * self.hardship[self.grid.nearest_node(d)] as f64;
             before = h;
         }
-        let rivers: f64 = self.rivers_met(p, q).iter().map(|m| if m.discharge_m3s > WIDE_RIVER { FERRY_H } else { BRIDGE_H }).sum();
-        Some(hours + rivers)
+        Some(hours)
     }
 
     /// Hours as the builders of a road see them. A little luck in the ground keeps roads over
     /// plains from being ruled lines along the grid.
     pub fn effort(&self, p: DVec3, q: DVec3) -> Option<f64> {
         let luck = |d: DVec3| self.luck[self.grid.nearest_node(d)] as f64;
-        Some(self.road_h(p, q)? * 0.5 * (luck(p) + luck(q)))
+        let rivers: f64 = without_returns(self.rivers_met(p, q), 1.0).iter().map(|m| crossing_h(m.discharge_m3s)).sum();
+        Some((self.road_h(p, q)? + rivers) * 0.5 * (luck(p) + luck(q)))
     }
 
     /// How much slower than in easy country. Our estimates, as in `rg-settle`.
@@ -153,30 +155,16 @@ impl<'a> Land<'a> {
         }
     }
 
-    /// The rivers to cross on the straight way from `p` to `q`, in order. A way that swings
-    /// over a river and back again doesn't have to cross it.
+    /// Every place where the straight way from `p` to `q` crosses a river, in order.
     pub fn rivers_met(&self, p: DVec3, q: DVec3) -> Vec<Met> {
         let steps = (2.0 * p.distance(q) / self.grid.spacing_rad()).ceil().max(1.0) as usize;
         let mut cells: Vec<usize> = (0..=steps).map(|k| self.grid.nearest_node(p.lerp(q, k as f64 / steps as f64).normalize())).collect();
         cells.dedup();
         cells.retain(|&a| self.has_river[a]);
-        let mut met = Vec::new();
-        if cells.is_empty() {
-            return met;
-        }
-        // Flat coordinates around the middle: ways are short.
-        let mid = (p + q).normalize();
-        let (east, north) = tangents(mid);
-        let flat = |d: DVec3| DVec2::new(d.dot(east), d.dot(north));
-        let (fp, fq) = (flat(p), flat(q));
-        for r in cells.iter().filter_map(|&a| self.rivers.get(&(a as u32))).flatten() {
-            if let Some(t) = crossing(fp, fq, flat(r.from), flat(r.to)) {
-                met.push(Met { t, discharge_m3s: r.discharge_m3s });
-            }
-        }
+        let mut met: Vec<Met> = cells.iter().filter_map(|&a| self.rivers.get(&(a as u32))).flatten().filter_map(|r| crossing(p, q, r)).collect();
         met.sort_by(|a, b| a.t.total_cmp(&b.t));
         met.dedup_by(|a, b| a.t == b.t); // one stretch, listed in two cells
-        without_returns(met, 1.0)
+        met
     }
 }
 
@@ -194,29 +182,40 @@ pub fn mirror(grid: &Grid, value: &mut [u32]) {
 }
 
 /// Leave out crossings of one river that undo each other, when they are at most `apart` from
-/// each other. It is the same river when it carries about the same water.
+/// each other: over it and back again. It is the same river when it carries about the same water.
 pub fn without_returns(met: Vec<Met>, apart: f64) -> Vec<Met> {
     let mut out: Vec<Met> = Vec::new();
     for m in met {
         match out.last() {
-            Some(l) if m.t - l.t <= apart && (m.discharge_m3s / l.discharge_m3s).ln().abs() < 0.15 => _ = out.pop(),
+            Some(l) if m.t - l.t <= apart && m.to_left != l.to_left && (m.discharge_m3s / l.discharge_m3s).ln().abs() < 0.15 => _ = out.pop(),
             _ => out.push(m),
         }
     }
     out
 }
 
-/// Where on `p`-`q` (0..1) the line `a`-`b` crosses it. Touching at an end of `p`-`q` is no crossing:
-/// a town at a river stands exactly on it.
-pub fn crossing(p: DVec2, q: DVec2, a: DVec2, b: DVec2) -> Option<f64> {
-    let (d, e) = (q - p, b - a);
-    let den = d.perp_dot(e);
-    if den == 0.0 {
+/// About 2 cm, in no special direction. Roads often turn exactly on a river: both keep to the
+/// lowest ground. With all roads moved by this, no point of a road is ever on a river, so of the
+/// two pieces that meet there exactly one crosses it, or none, or both.
+const ASIDE: DVec3 = DVec3::new(3.1e-9, -1.7e-9, 2.3e-9);
+
+/// Where the way `p`-`q` crosses this stretch of river. All in one half of the globe.
+pub fn crossing(p: DVec3, q: DVec3, r: &RiverStretch) -> Option<Met> {
+    let (p, q) = (p + ASIDE, q + ASIDE);
+    // The sides of the planes through the planet's centre. A point shared by two pieces gives the
+    // same number for both, so the pieces agree about it.
+    let river = r.from.cross(r.to);
+    let (at_p, at_q) = (p.dot(river), q.dot(river));
+    let way = p.cross(q);
+    if (at_p > 0.0) == (at_q > 0.0) || (r.from.dot(way) > 0.0) == (r.to.dot(way) > 0.0) {
         return None;
     }
-    let t = (a - p).perp_dot(e) / den;
-    let s = (a - p).perp_dot(d) / den;
-    (t > 0.01 && t < 0.99 && (0.0..1.0).contains(&s)).then_some(t)
+    Some(Met { t: at_p / (at_p - at_q), discharge_m3s: r.discharge_m3s, to_left: at_q > 0.0 })
+}
+
+/// Hours lost at a river.
+pub fn crossing_h(discharge_m3s: f32) -> f64 {
+    if discharge_m3s > WIDE_RIVER { FERRY_H } else { BRIDGE_H }
 }
 
 /// Hours for `km` with a rise or fall of `rise_m`: Tobler's hiking function (Tobler 1993),

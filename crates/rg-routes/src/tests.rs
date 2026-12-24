@@ -123,34 +123,126 @@ fn the_order_of_the_towns_doesnt_matter() {
     assert_eq!(one, m.routes());
 }
 
-/// Every place where a road crosses a river has a bridge or ferry, compared with trying all rivers.
+/// A road that ends on the other bank has crossed the river an odd number of times. Checked by
+/// which side of the river its ends are on, so without the code under test. Half of the rivers
+/// run exactly through the points where roads turn.
 #[test]
 fn no_crossing_is_missed() {
     let mut m = Made::new(block, [5.0, 0.0]);
     scattered(&mut m);
-    // Rivers from north to south, each with its own discharge, in stretches of about 10 km.
-    for k in 0..9 {
-        let lon = 4.0 + 2.8 * k as f64;
-        let at = |s: f64| dir(20.0 - s, lon + 0.6 * (s * 0.9).sin());
-        m.rivers.extend((0..400).map(|s| RiverStretch { from: at(s as f64 * 0.1), to: at((s + 1) as f64 * 0.1), discharge_m3s: 60.0 * 1.6f32.powi(k) }));
+    let (grid, count) = (rg_tectonics::grid::Grid::new(512), 10);
+    // From north to south, each with its own discharge.
+    let courses: Vec<Vec<DVec3>> = (0..count)
+        .map(|k| {
+            let lon = 4.0 + 2.4 * k as f64;
+            let wavy = |s: usize| dir(20.0 - 0.1 * s as f64, lon + 0.6 * (0.09 * s as f64).sin());
+            let mut line: Vec<DVec3> = (0..=400).map(wavy).collect();
+            if k % 2 == 0 {
+                // A column of the grid here is a meridian.
+                line = (0..=400).map(|s| grid.dir[grid.nearest_node(dir(20.0 - 0.1 * s as f64, lon))]).collect();
+                line.dedup();
+            }
+            line
+        })
+        .collect();
+    let flow = |k: usize| 60.0 * 1.6f32.powi(k as i32);
+    for (k, line) in courses.iter().enumerate() {
+        m.rivers.extend(line.windows(2).map(|w| RiverStretch { from: w[0], to: w[1], discharge_m3s: flow(k) }));
     }
     let r = m.routes();
-    let mut odd = 0;
-    for (k, road) in r.roads.iter().enumerate() {
-        for q in (0..9).map(|k| 60.0 * 1.6f32.powi(k)) {
-            let (mut hits, d) = (0, road.line[0]);
-            let (east, north) = land::tangents(d);
-            let flat = |p: DVec3| glam::DVec2::new(p.dot(east) / p.dot(d), p.dot(north) / p.dot(d)); // straight lines stay straight
-            for w in road.line.windows(2) {
-                hits += m.rivers.iter().filter(|r| r.discharge_m3s == q && r.from.dot(d) > 0.5 && land::crossing(flat(w[0]), flat(w[1]), flat(r.from), flat(r.to)).is_some()).count();
+    let place = |d: DVec3| (d.z.asin().to_degrees(), d.y.atan2(d.x).to_degrees());
+    // Degrees east of the river, at the same latitude.
+    let east_of = |line: &[DVec3], d: DVec3| {
+        let (lat, lon) = place(d);
+        let k = line.partition_point(|p| place(*p).0 > lat).clamp(1, line.len() - 1);
+        let (p, q) = (place(line[k - 1]), place(line[k]));
+        lon - (p.1 + (q.1 - p.1) * (p.0 - lat) / (p.0 - q.0))
+    };
+    let mut odd = [0; 2];
+    for (k, line) in courses.iter().enumerate() {
+        for (n, road) in r.roads.iter().enumerate() {
+            let ends = [road.line[0], road.line[road.line.len() - 1]].map(|d| east_of(line, d));
+            if ends.iter().any(|e| e.abs() < 0.02) {
+                continue; // it ends on the river
             }
-            let found = r.crossings.iter().filter(|c| c.road == k as u32 && c.discharge_m3s == q).count();
-            assert_eq!(found % 2, hits % 2, "road {k} over {q} m³/s: {found} of {hits}");
-            odd += hits % 2;
+            let found = r.crossings.iter().filter(|c| c.road == n as u32 && c.discharge_m3s == flow(k)).count();
+            let other_side = (ends[0] > 0.0) != (ends[1] > 0.0);
+            assert_eq!(found % 2 == 1, other_side, "road {n} over river {k}: {found}, ends {ends:?} degrees east");
+            odd[k % 2] += other_side as i32;
         }
     }
-    assert!(odd > 20, "only {odd}");
+    assert!(odd[0] > 20 && odd[1] > 20, "only {odd:?}");
     assert!(r.crossings.iter().any(|c| c.kind == CrossingKind::Ferry) && r.crossings.iter().any(|c| c.kind == CrossingKind::Bridge));
+}
+
+/// Over a river and back is no crossing; over two like rivers side by side is two.
+#[test]
+fn only_real_returns_cancel() {
+    let river = |lon: f64| RiverStretch { from: dir(1.0, lon), to: dir(-1.0, lon), discharge_m3s: 500.0 };
+    let [a, b, c] = [9.9, 10.1, 10.3].map(|lon| dir(0.0, lon));
+    let (first, second) = (river(10.0), river(10.2));
+    let over = |p, q, r| land::crossing(p, q, r).unwrap();
+    let later = |m: land::Met| land::Met { t: m.t + 1.0, ..m };
+    assert!(land::without_returns(vec![over(a, b, &first), later(over(b, a, &first))], 2.0).is_empty());
+    assert_eq!(land::without_returns(vec![over(a, b, &first), later(over(b, c, &second))], 2.0).len(), 2);
+    assert!(land::crossing(a, b, &second).is_none());
+}
+
+/// The same land across the 180° meridian and over a pole.
+#[test]
+fn seam_and_pole_are_like_everywhere() {
+    for middle in [dir(0.0, 180.0), DVec3::Z] {
+        let (x, y) = middle.any_orthonormal_pair();
+        let mut m = Made::new(move |d| if d.dot(middle) > 16f64.to_radians().cos() { 200.0 } else { -3000.0 }, [5.0, 0.0]);
+        for k in 0..24 {
+            let ((s, c), far) = ((k as f64 * 2.399).sin_cos(), (k as f64 / 24.0).sqrt() * 0.24);
+            let at = (middle + (x * c + y * s) * far).normalize();
+            m.towns.push(TownAt { id: k + 1, dir: at, population: 5000 + k, seat: k % 8 == 0, harbour: None, only_trails: false });
+        }
+        let r = m.routes();
+        let travel = travel::Travel::new(&r);
+        for t in &m.towns {
+            let near = travel.from_town(t.id, travel::By::Land, |_, _| false);
+            assert_eq!(near.len(), 23);
+            let to = m.towns.iter().find(|o| o.id == near[0].to).unwrap();
+            assert!(near[0].road_km < 1.6 * 6371.0 * t.dir.angle_between(to.dir), "{} to {}: {} km", t.id, to.id, near[0].road_km);
+        }
+        for road in &r.roads {
+            assert!(road.line.windows(2).all(|w| w[0].distance(w[1]) * 6371.0 < 60.0), "a jump");
+        }
+    }
+}
+
+/// Towns that move take their roads, bridges and ships along.
+#[test]
+fn routes_follow_their_towns() {
+    let island = |d: DVec3| if d.dot(dir(0.0, 10.0)).max(d.dot(dir(0.0, 25.0))) > 4f64.to_radians().cos() { 200.0 } else { -3000.0 };
+    let mut m = Made::new(island, [8.0, 0.0]);
+    m.town(0.0, 8.0, 60_000, true);
+    m.town(0.5, 13.5, 60_000, true);
+    m.town(0.0, 22.0, 60_000, true);
+    m.towns[1].harbour = Some((dir(0.5, 14.2), 0));
+    m.towns[2].harbour = Some((dir(0.0, 20.8), 0));
+    m.rivers = (0..40).map(|s| RiverStretch { from: dir(2.0 - 0.1 * s as f64, 13.2), to: dir(1.9 - 0.1 * s as f64, 13.2), discharge_m3s: 500.0 }).collect();
+    let old = m.routes();
+    assert!(old.roads.len() == 1 && old.sea.len() == 1 && old.crossings.len() == 1, "{old:?}");
+    let mut new = old.clone();
+    let to = |id: u32| Some(if id == 2 { dir(0.2, 13.3) } else { m.towns[id as usize - 1].dir });
+    new.follow(6371.0, to);
+    for r in [&old, &new] {
+        let lines = r.roads.iter().map(|x| (x.ends, &x.line, x.km)).chain(r.sea.iter().map(|x| (x.ends, &x.line, x.km)));
+        for (ends, line, km) in lines {
+            assert_eq!([line[0], line[line.len() - 1]], ends.map(|e| r.knots[e as usize].at));
+            assert!((lines::length_km(line, 6371.0) - km).abs() < 0.1);
+        }
+        let near = r.roads[0].line.windows(2).map(|w| w[0].distance(r.crossings[0].at) + w[1].distance(r.crossings[0].at) - w[0].distance(w[1])).fold(f64::INFINITY, f64::min);
+        assert!(near * 6371.0 < 1.0, "the bridge is {} km off its road", near * 6371.0);
+    }
+    let pace = |r: &Road| r.walk_h / r.km;
+    assert!((pace(&old.roads[0]) / pace(&new.roads[0]) - 1.0).abs() < 1e-3 && old.roads[0].km != new.roads[0].km);
+    let mut same = old.clone();
+    same.follow(6371.0, |_| None);
+    assert!(same == old);
 }
 
 /// A wall of mountains with one gap: the road takes the gap, and a road over the wall has a pass.

@@ -26,13 +26,15 @@ Code: `crates/rg-routes` (`land`, `roads`, `network`, `lines`, `sea`, `travel`),
 | - | `Land::effort`: slow noise in the ground, about ± 30% | without it, roads over plains follow the grid's eight directions |
 | Ways over 40 days aren't built | 200 days for main roads | seats lie far apart |
 | Pieces shared between roads | roads end at `Knot`s (towns and junctions), so no stretch is stored twice | simpler, same result |
-| Crossing: from cell to cell over a river | where the drawn line crosses the river's own line; over and back again counts as none | |
+| Crossing: from cell to cell over a river | where the drawn line crosses the river's own line (`land::crossing`: all roads are shifted by 2 cm, because they often turn exactly on a river); over and back again counts as none; within 1 km of a town the town has the bridge | |
 | Sea route from harbour to harbour | from town to town: the way up the bay or river to the town (up to 45 km) counts at 3 knots | 316 of 18,000 trips came out shorter than the straight line |
 | A route is dropped when changing ships takes < 15% longer | < 25% longer | |
 
-Seed 1 at Normal: 130,000 km of main roads, 333,000 km of side roads, 112,000 km of trails; 419 bridges, 34 fords, 72 river ferries, 114 passes; 514 sea routes; 10 of 2,344 towns without a road. Ships make 89 km a day (median), and the slower direction takes 1.54 times as long. Time: 5 s on the cloud machine (aim was 3; not measured on the M1); names are made at the same time.
+Seed 1 at Normal: 133,000 km of main roads, 328,000 km of side roads, 116,000 km of trails; 508 bridges, 37 fords, 107 river ferries, 112 passes; 512 sea routes; 10 of 2,344 towns without a road. Ships make 86 km a day (median), and the slower direction takes 1.36 times as long. Time: 3.6 s on the cloud machine (aim was 3; not measured on the M1); names are made at the same time.
 
 An edit changes the roads around it only: without one town, 6 of 4,193 roads differ, all within 2,000 km (`far_roads_stay_when_a_town_goes`).
+
+**Known:** a pass exactly at a town or a fork isn't noted.
 
 **Not built:** roads by hand (`Build`, `Remove`), river boats, names of passes (with the markers, stage 6).
 

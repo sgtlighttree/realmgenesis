@@ -99,3 +99,13 @@ The gazetteer's test found a real flaw: ship routes were measured from harbour w
 Two yardsticks in `rg-routes/src/tests.rs` changed: the road through a gap is now checked to be in the gap (before: longer than the one over the wall, which held only by luck of the ground), and the ship's distance includes the harbours.
 
 An edit stays local: one town less changes 6 of 4,193 roads, all within 2,000 km.
+
+**Fresh review of stage 5: 14 findings, 13 fixed.** The ones that mattered:
+
+- One bridge in eight was missing: a river met near *any* bend of a road was ignored (meant only for towns on a river). Crossings are exact now. The old test used the function it tested; the new one asks on which bank a road's ends are, with rivers laid exactly through the roads' turning points, and fails with the old rule.
+- The gazetteer hid the quickest way: "118 days on foot" where road and ship take 12. It gave tributaries' bridges the main river's name, listed crossings backwards on the way back, and wrote a file without days for people made before there were roads.
+- Absurd numbers in a damaged file could make a search run forever. They are refused.
+- On finer worlds only roads followed their towns; now ships, bridges, passes and times do too.
+- Opening a version 3 file with hand edits would have made its people again without asking. `Alive::has_no_roads` is apart from `behind` now.
+
+Left: a pass exactly at a fork isn't noted.
