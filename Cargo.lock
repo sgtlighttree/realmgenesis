@@ -2823,6 +2823,7 @@ dependencies = [
  "glam",
  "i_overlay",
  "png",
+ "rg-arms",
  "rg-climate",
  "rg-erosion",
  "rg-geo",

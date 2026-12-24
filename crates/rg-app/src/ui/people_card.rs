@@ -35,6 +35,7 @@ pub struct Card {
     town: Option<TownCard>,
     /// For a state: how it stands with those it knows.
     relations: Vec<RelationRow>,
+    arms: Option<super::arms::ArmsCard>,
     /// What the user wrote about it: in the text field, and stored.
     note: String,
     stored_note: String,
@@ -230,6 +231,7 @@ fn state(a: &Alive, id: u32, card: &mut Card) -> Option<()> {
         let why = if reasons.is_empty() { "Nothing speaks for or against it.".into() } else { reasons.join("\n") };
         RelationRow { stance: r.stance, by_hand: r.by_hand, why, with: link(a, Kind::State, other.0) }
     };
+    card.arms = super::arms::card(a, StateId(id));
     card.relations = a.relations_of(StateId(id)).into_iter().map(row).collect();
     let mut beside: Vec<u16> = Vec::new();
     for b in r.state_borders.lines.iter().filter(|b| b.kind == BorderKind::Land) {
@@ -455,6 +457,9 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
             }
         });
         ui.add_space(4.0);
+        if let Some(arms) = &card.arms {
+            super::arms::show(app, ui, thing.id, arms);
+        }
         for l in &card.lines {
             ui.label(l);
         }

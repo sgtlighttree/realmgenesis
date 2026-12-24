@@ -10,6 +10,7 @@
 
 use super::landmarks::{self, Landmark, LandmarkKind};
 use super::relations::{Stance, pair};
+use rg_arms::Arms;
 use super::religion::{self, ReligionId};
 use super::{Alive, Before, Named, Tongue, book_of, find_cultures, give_names, has_own_name, landmark_rows, society_grid, tongues_of};
 use crate::World;
@@ -21,7 +22,7 @@ use rg_routes::{RoadClass, RoadEdit, RoadEnd};
 use rg_realms::{Claim, Culture, CultureId, Edits, Paint, ProvinceId, Shape, StateId, To};
 use rg_settle::{HandTown, SOCIETY_RES, Settlement, SettlementId, Society, TOWN_REACH_KM, places};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How far an edit looks for its place, km.
 const HEARTH_REACH_KM: f64 = 300.0;
@@ -47,6 +48,16 @@ pub struct AliveEdits {
     pub roads: Vec<HandRoad>,
     /// Each pair of states at most once.
     pub relations: Vec<HandRelation>,
+    /// At most one for each state.
+    pub arms: Vec<HandArms>,
+}
+
+/// The coat of arms the user gave a state.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HandArms {
+    pub seed: u64,
+    pub state: StateId,
+    pub arms: Arms,
 }
 
 /// How two states stand, because the user says so.
@@ -242,6 +253,7 @@ impl AliveEdits {
             notes: notes.filter(|(_, id)| id.is_none()).map(|(i, _)| &self.notes[i]).collect(),
             roads: self.roads_waiting(seed, a, radius_m),
             relations: self.relations_now(seed, a, radius_m).iter().filter(|(r, now)| now.is_none() && !r.states.iter().any(|s| self.is_ended(seed, *s))).count(),
+            arms: self.arms_now(seed, a, radius_m).iter().filter(|(h, now)| now.is_none() && !self.is_ended(seed, h.state)).count(),
             towns: self.towns_of(seed).iter().filter(|t| t.at.is_some() && !there(t.id)).count(),
             landmarks: landmarks::waiting(&a.landmarks, &self.landmarks_of(seed), LANDMARK_REACH_KM * 1000.0 / radius_m),
             borders: self.borders.iter().filter(|b| b.seed == seed && is_lost(b.what)).count(),
@@ -445,18 +457,47 @@ impl AliveEdits {
         Ok(())
     }
 
+    /// The state each of these ids means now; `None` when it is gone.
+    fn states_now(&self, seed: u64, a: &Alive, radius_m: f64) -> impl Fn(StateId) -> Option<StateId> {
+        let owners = self.owners_now(seed, &a.society, radius_m);
+        let there: BTreeSet<StateId> = a.realms.states.iter().map(|s| s.id).collect();
+        move |id| Some(StateId(owners.iter().find(|o| o.0 == id.0)?.1?)).filter(|now| there.contains(now))
+    }
+
     /// The relations by hand, for the states there are now: `None` for a state that is gone.
     fn relations_now(&self, seed: u64, a: &Alive, radius_m: f64) -> Vec<(&HandRelation, Option<[StateId; 2]>)> {
         if self.relations.is_empty() {
             return Vec::new();
         }
-        let owners = self.owners_now(seed, &a.society, radius_m);
-        let state = |id: StateId| {
-            let now = StateId(owners.iter().find(|o| o.0 == id.0)?.1?);
-            a.realms.states.iter().any(|s| s.id == now).then_some(now)
-        };
+        let state = self.states_now(seed, a, radius_m);
         let both = |r: &HandRelation| Some(pair(state(r.states[0])?, state(r.states[1])?));
         self.relations.iter().filter(|r| r.seed == seed).map(|r| (r, both(r))).collect()
+    }
+
+    /// The same for arms.
+    fn arms_now(&self, seed: u64, a: &Alive, radius_m: f64) -> Vec<(&HandArms, Option<StateId>)> {
+        if self.arms.is_empty() {
+            return Vec::new();
+        }
+        let state = self.states_now(seed, a, radius_m);
+        self.arms.iter().filter(|h| h.seed == seed).map(|h| (h, state(h.state))).collect()
+    }
+
+    pub(super) fn of_arms(&self, seed: u64, a: &Alive, radius_m: f64) -> Vec<(StateId, Arms)> {
+        self.arms_now(seed, a, radius_m).into_iter().filter_map(|(h, now)| Some((now?, h.arms))).collect()
+    }
+
+    /// Give a state these arms; `None`: those drawn for it. It changes the world with [`set_names`].
+    pub fn set_arms(&mut self, w: &World, state: StateId, arms: Option<Arms>) -> Result<(), String> {
+        let a = w.alive.as_ref().ok_or("Nobody lives here.")?;
+        if a.arms(state).is_none() {
+            return Err("That state isn't there any more.".into());
+        }
+        self.settle_ids(w);
+        let seed = w.params.tectonics.seed;
+        self.arms.retain(|h| h.seed != seed || h.state != state);
+        self.arms.extend(arms.map(|arms| HandArms { seed, state, arms }));
+        Ok(())
     }
 
     pub(super) fn of_relations(&self, seed: u64, a: &Alive, radius_m: f64) -> Vec<([StateId; 2], Stance)> {
@@ -494,6 +535,7 @@ impl AliveEdits {
         let ids = painted.chain(self.states.iter().filter(|s| s.seed == seed).map(|s| s.id.0));
         let ids = ids.chain(self.religions.iter().filter(|r| r.seed == seed).map(|r| r.town));
         let ids = ids.chain(self.relations.iter().filter(|r| r.seed == seed).flat_map(|r| r.states.map(|s| s.0)));
+        let ids = ids.chain(self.arms.iter().filter(|h| h.seed == seed).map(|h| h.state.0));
         let mut ids: Vec<u32> = ids.chain(self.roads.iter().filter(|r| r.seed == seed).flat_map(|r| r.towns())).collect();
         // A state whose seat the user took away is gone; no town nearby takes over its paint.
         ids.retain(|&id| !self.removed(seed, id as u64));
@@ -607,7 +649,7 @@ impl AliveEdits {
         list(self) == list(other)
     }
 
-    /// The same, but not names, notes, sounds, landmarks and relations, which don't need the people to be settled again.
+    /// The same, but not names, notes, sounds, landmarks, relations and arms, which don't need the people to be settled again.
     pub fn same_places(&self, other: &AliveEdits) -> bool {
         self.borders == other.borders && self.states == other.states && self.towns == other.towns && self.religions == other.religions && self.roads == other.roads
     }
@@ -640,6 +682,9 @@ impl AliveEdits {
         for r in self.relations.iter_mut().filter(|r| r.seed == seed && r.states.contains(&StateId(old))) {
             let [p, q] = r.states.map(|s| if s == StateId(old) { StateId(new) } else { s });
             r.states = pair(p, q);
+        }
+        for h in self.arms.iter_mut().filter(|h| h.seed == seed && h.state == StateId(old)) {
+            h.state = StateId(new);
         }
     }
 
@@ -677,6 +722,9 @@ impl AliveEdits {
             let [p, q] = r.states.map(|s| StateId(now(s.0)));
             r.states = pair(p, q);
         }
+        for h in self.arms.iter_mut().filter(|h| h.seed == seed) {
+            h.state = StateId(now(h.state.0));
+        }
         let old = self.old_beliefs_now(seed, &a.realms.cultures, radius_m);
         for b in self.borders.iter_mut().filter(|b| b.seed == seed) {
             if let BorderEdit::Religion(To::Owner(id)) = &mut b.what {
@@ -697,6 +745,7 @@ impl AliveEdits {
         self.states.retain(|s| s.seed != seed || s.id != StateId(id.0));
         self.religions.retain(|r| r.seed != seed || r.town != id.0);
         self.relations.retain(|r| r.seed != seed || !r.states.contains(&StateId(id.0)));
+        self.arms.retain(|h| h.seed != seed || h.state != StateId(id.0));
     }
 
     /// The edit of this town, made if there is none yet: then the town stays where it is,
@@ -920,8 +969,9 @@ pub(super) fn landmark_places(edits: &[u64], things: &[u64], reach_rad: f64) -> 
 pub struct Waiting<'a> {
     pub names: Vec<&'a HandName>,
     pub notes: Vec<&'a HandNote>,
-    /// Roads that can't be built: a town isn't there, or no way over land leads to the other one.
     pub relations: usize,
+    pub arms: usize,
+    /// Roads that can't be built: a town isn't there, or no way over land leads to the other one.
     pub roads: Vec<&'a HandRoad>,
     pub towns: usize,
     pub borders: usize,
@@ -1030,6 +1080,7 @@ pub fn set_names(w: &mut World, edits: &AliveEdits) {
     w.params.alive.edits.landmarks = edits.landmarks.clone();
     w.params.alive.edits.notes = edits.notes.clone();
     w.params.alive.edits.relations = edits.relations.clone();
+    w.params.alive.edits.arms = edits.arms.clone();
     let edits = &w.params.alive.edits;
     let Some(a) = w.alive.as_mut().filter(|_| before != *edits) else { return };
     let (realms, cultures) = (&a.realms, &a.realms.cultures);
@@ -1046,10 +1097,10 @@ pub fn set_names(w: &mut World, edits: &AliveEdits) {
         rows.extend(landmark_rows(&a.landmarks));
         rows.sort_by_key(|n| (n.kind, n.id));
     }
-    let old = Before { names: &a.names, cultures, tongues: &a.tongues, edits: &before };
+    let old = Before { names: &a.names, cultures, tongues: &a.tongues, edits: &before, arms: &[] };
     a.names = give_names(seed, radius_m, edits, realms, &a.landmarks, &tongues, rows, Some(old));
     a.tongues = tongues;
-    super::find_relations(a, seed, radius_m, edits);
+    super::last_step(a, seed, radius_m, edits);
 }
 
 /// Give a thing this name. Does nothing when the thing doesn't exist.

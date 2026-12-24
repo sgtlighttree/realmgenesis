@@ -1,0 +1,4521 @@
+{
+  "lists": {
+    "arms": [
+      {
+        "by_hand": true,
+        "own": {
+          "band": {
+            "edge": "Plain",
+            "ordinary": "Pale",
+            "tincture": "Or",
+            "upon": [
+              "Star",
+              "Or"
+            ]
+          },
+          "bordure": "Or",
+          "charges": {
+            "charge": "Anchor",
+            "count": 3,
+            "tincture": "Or"
+          },
+          "chief": {
+            "tincture": "Or",
+            "upon": [
+              "Anchor",
+              "Or"
+            ]
+          },
+          "field": {
+            "Plain": "Or"
+          },
+          "shield": "Heater"
+        },
+        "shown": {
+          "band": null,
+          "bordure": null,
+          "charges": null,
+          "chief": null,
+          "field": {
+            "Plain": "Or"
+          },
+          "shield": "Heater"
+        },
+        "state": 0,
+        "why": "its harbour"
+      },
+      {
+        "by_hand": true,
+        "own": {
+          "band": {
+            "edge": "Wavy",
+            "ordinary": "Fess",
+            "tincture": "Argent",
+            "upon": [
+              "Star",
+              "Argent"
+            ]
+          },
+          "bordure": "Argent",
+          "charges": {
+            "charge": "Annulet",
+            "count": 3,
+            "tincture": "Argent"
+          },
+          "chief": {
+            "tincture": "Argent",
+            "upon": [
+              "Annulet",
+              "Argent"
+            ]
+          },
+          "field": {
+            "Parted": [
+              "Pale",
+              "Argent",
+              "Gules"
+            ]
+          },
+          "shield": "Round"
+        },
+        "shown": {
+          "band": null,
+          "bordure": null,
+          "charges": null,
+          "chief": null,
+          "field": {
+            "Parted": [
+              "Pale",
+              "Argent",
+              "Gules"
+            ]
+          },
+          "shield": "Round"
+        },
+        "state": 2,
+        "why": "its harbour"
+      }
+    ],
+    "behind": true,
+    "culture_borders": {
+      "lines": [
+        {
+          "kind": "Land",
+          "left": 0,
+          "line": [
+            [
+              0.0,
+              0.6,
+              0.8
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "natural": 0.25,
+          "right": 65535
+        },
+        {
+          "kind": "Frontier",
+          "left": 0,
+          "line": [
+            [
+              0.0,
+              0.6,
+              0.8
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "natural": 0.25,
+          "right": 65535
+        },
+        {
+          "kind": "Water",
+          "left": 0,
+          "line": [
+            [
+              0.0,
+              0.6,
+              0.8
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "natural": 0.25,
+          "right": 65535
+        }
+      ]
+    },
+    "cultures": [
+      {
+        "expansion": 1.0,
+        "family": 0,
+        "hearth": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "id": 0,
+        "land_km2": 2.0,
+        "parent": null,
+        "people": 3.0,
+        "way": "Farmers"
+      },
+      {
+        "expansion": 1.0,
+        "family": 0,
+        "hearth": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "id": 1,
+        "land_km2": 2.0,
+        "parent": {
+          "culture": 0,
+          "kinship": "Sister"
+        },
+        "people": 3.0,
+        "way": "RiverPeople"
+      },
+      {
+        "expansion": 1.0,
+        "family": 0,
+        "hearth": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "id": 2,
+        "land_km2": 2.0,
+        "parent": {
+          "culture": 0,
+          "kinship": "Cousin"
+        },
+        "people": 3.0,
+        "way": "Seafarers"
+      },
+      {
+        "expansion": 1.0,
+        "family": 0,
+        "hearth": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "id": 3,
+        "land_km2": 2.0,
+        "parent": {
+          "culture": 0,
+          "kinship": "Dialect"
+        },
+        "people": 3.0,
+        "way": "Highlanders"
+      },
+      {
+        "expansion": 1.0,
+        "family": 0,
+        "hearth": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "id": 4,
+        "land_km2": 2.0,
+        "parent": {
+          "culture": 0,
+          "kinship": "Sister"
+        },
+        "people": 3.0,
+        "way": "Nomads"
+      },
+      {
+        "expansion": 1.0,
+        "family": 0,
+        "hearth": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "id": 5,
+        "land_km2": 2.0,
+        "parent": {
+          "culture": 0,
+          "kinship": "Cousin"
+        },
+        "people": 3.0,
+        "way": "Woodlanders"
+      }
+    ],
+    "landmarks": [
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Volcano",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "HotSpring",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Waterfall",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Gorge",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Pass",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Bridge",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "Town": 1
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Ferry",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Lighthouse",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Castle",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Ruin",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Temple",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Battlefield",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Mine",
+        "note": "A note.",
+        "why": "A reason."
+      },
+      {
+        "after": {
+          "River": 2
+        },
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "by_hand": true,
+        "cell": 3,
+        "culture": 0,
+        "gone": true,
+        "kind": "Other",
+        "note": "A note.",
+        "why": "A reason."
+      }
+    ],
+    "names": [
+      {
+        "ascii": "Thi",
+        "culture": 0,
+        "gloss": "water",
+        "id": 1,
+        "kind": "Settlement",
+        "place": "coast river hills forest cold dry",
+        "say": "THEE",
+        "text": "Thî"
+      },
+      {
+        "ascii": "Thi",
+        "culture": 0,
+        "gloss": "water",
+        "id": 1,
+        "kind": "River",
+        "place": "coast river hills forest cold dry",
+        "say": "THEE",
+        "text": "Thî"
+      },
+      {
+        "ascii": "Thi",
+        "culture": 0,
+        "gloss": "water",
+        "id": 1,
+        "kind": "Mountain",
+        "place": "coast river hills forest cold dry",
+        "say": "THEE",
+        "text": "Thî"
+      },
+      {
+        "ascii": "Thi",
+        "culture": 0,
+        "gloss": "water",
+        "id": 1,
+        "kind": "Sea",
+        "place": "coast river hills forest cold dry",
+        "say": "THEE",
+        "text": "Thî"
+      },
+      {
+        "ascii": "Thi",
+        "culture": 0,
+        "gloss": "water",
+        "id": 1,
+        "kind": "Region",
+        "place": "coast river hills forest cold dry",
+        "say": "THEE",
+        "text": "Thî"
+      },
+      {
+        "ascii": "Thi",
+        "culture": 0,
+        "gloss": "water",
+        "id": 1,
+        "kind": "State",
+        "place": "coast river hills forest cold dry",
+        "say": "THEE",
+        "text": "Thî"
+      },
+      {
+        "ascii": "Thi",
+        "culture": 0,
+        "gloss": "water",
+        "id": 1,
+        "kind": "People",
+        "place": "coast river hills forest cold dry",
+        "say": "THEE",
+        "text": "Thî"
+      },
+      {
+        "ascii": "Thi",
+        "culture": 0,
+        "gloss": "water",
+        "id": 1,
+        "kind": "Person",
+        "place": "coast river hills forest cold dry",
+        "say": "THEE",
+        "text": "Thî"
+      },
+      {
+        "ascii": "Thi",
+        "culture": 0,
+        "gloss": "water",
+        "id": 1,
+        "kind": "Lake",
+        "place": "coast river hills forest cold dry",
+        "say": "THEE",
+        "text": "Thî"
+      },
+      {
+        "ascii": "Thi",
+        "culture": 0,
+        "gloss": "water",
+        "id": 1,
+        "kind": "Landmark",
+        "place": "coast river hills forest cold dry",
+        "say": "THEE",
+        "text": "Thî"
+      },
+      {
+        "ascii": "Thi",
+        "culture": 0,
+        "gloss": "water",
+        "id": 1,
+        "kind": "Religion",
+        "place": "coast river hills forest cold dry",
+        "say": "THEE",
+        "text": "Thî"
+      }
+    ],
+    "natural_ground": 0.5,
+    "nature": [
+      {
+        "area_km2": 4.0,
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "culture": 0,
+        "id": 2,
+        "into": 0,
+        "line": [
+          [
+            0.0,
+            0.6,
+            0.8
+          ],
+          [
+            0.0,
+            0.6,
+            0.8
+          ]
+        ],
+        "room_km": 3.0,
+        "summit_m": 5.0,
+        "what": "Ocean"
+      },
+      {
+        "area_km2": 4.0,
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "culture": 0,
+        "id": 2,
+        "into": 0,
+        "line": [
+          [
+            0.0,
+            0.6,
+            0.8
+          ],
+          [
+            0.0,
+            0.6,
+            0.8
+          ]
+        ],
+        "room_km": 3.0,
+        "summit_m": 5.0,
+        "what": "Sea"
+      },
+      {
+        "area_km2": 4.0,
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "culture": 0,
+        "id": 2,
+        "into": 0,
+        "line": [
+          [
+            0.0,
+            0.6,
+            0.8
+          ],
+          [
+            0.0,
+            0.6,
+            0.8
+          ]
+        ],
+        "room_km": 3.0,
+        "summit_m": 5.0,
+        "what": "Bay"
+      },
+      {
+        "area_km2": 4.0,
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "culture": 0,
+        "id": 2,
+        "into": 0,
+        "line": [
+          [
+            0.0,
+            0.6,
+            0.8
+          ],
+          [
+            0.0,
+            0.6,
+            0.8
+          ]
+        ],
+        "room_km": 3.0,
+        "summit_m": 5.0,
+        "what": "Lake"
+      },
+      {
+        "area_km2": 4.0,
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "culture": 0,
+        "id": 2,
+        "into": 0,
+        "line": [
+          [
+            0.0,
+            0.6,
+            0.8
+          ],
+          [
+            0.0,
+            0.6,
+            0.8
+          ]
+        ],
+        "room_km": 3.0,
+        "summit_m": 5.0,
+        "what": "River"
+      },
+      {
+        "area_km2": 4.0,
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "culture": 0,
+        "id": 2,
+        "into": 0,
+        "line": [
+          [
+            0.0,
+            0.6,
+            0.8
+          ],
+          [
+            0.0,
+            0.6,
+            0.8
+          ]
+        ],
+        "room_km": 3.0,
+        "summit_m": 5.0,
+        "what": "Mountains"
+      }
+    ],
+    "province_borders": {
+      "lines": [
+        {
+          "kind": "Land",
+          "left": 0,
+          "line": [
+            [
+              0.0,
+              0.6,
+              0.8
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "natural": 0.25,
+          "right": 65535
+        },
+        {
+          "kind": "Frontier",
+          "left": 0,
+          "line": [
+            [
+              0.0,
+              0.6,
+              0.8
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "natural": 0.25,
+          "right": 65535
+        },
+        {
+          "kind": "Water",
+          "left": 0,
+          "line": [
+            [
+              0.0,
+              0.6,
+              0.8
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "natural": 0.25,
+          "right": 65535
+        }
+      ]
+    },
+    "provinces": [
+      {
+        "id": 4,
+        "kind": "Crownland",
+        "land_km2": 7.0,
+        "parts": 2,
+        "people": 8.0,
+        "seat": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "state": 0
+      },
+      {
+        "id": 4,
+        "kind": "Plain",
+        "land_km2": 7.0,
+        "parts": 2,
+        "people": 8.0,
+        "seat": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "state": 0
+      },
+      {
+        "id": 4,
+        "kind": "March",
+        "land_km2": 7.0,
+        "parts": 2,
+        "people": 8.0,
+        "seat": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "state": 0
+      },
+      {
+        "id": 4,
+        "kind": "Island",
+        "land_km2": 7.0,
+        "parts": 2,
+        "people": 8.0,
+        "seat": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "state": 0
+      }
+    ],
+    "relations": [
+      {
+        "by_hand": true,
+        "reasons": [
+          [
+            "SameCulture",
+            -1
+          ],
+          [
+            "KinCulture",
+            -1
+          ]
+        ],
+        "stance": "War",
+        "states": [
+          0,
+          2
+        ]
+      },
+      {
+        "by_hand": true,
+        "reasons": [
+          [
+            "SameReligion",
+            -1
+          ],
+          [
+            "OtherReligion",
+            -1
+          ]
+        ],
+        "stance": "Hostile",
+        "states": [
+          0,
+          2
+        ]
+      },
+      {
+        "by_hand": true,
+        "reasons": [
+          [
+            "SplitReligion",
+            -1
+          ],
+          [
+            "NaturalBorder",
+            -1
+          ]
+        ],
+        "stance": "Cold",
+        "states": [
+          0,
+          2
+        ]
+      },
+      {
+        "by_hand": true,
+        "reasons": [
+          [
+            {
+              "OpenBorder": {
+                "km": 600.0
+              }
+            },
+            -1
+          ],
+          [
+            {
+              "Claim": {
+                "by": 0,
+                "provinces": [
+                  4
+                ]
+              }
+            },
+            -1
+          ]
+        ],
+        "stance": "Neutral",
+        "states": [
+          0,
+          2
+        ]
+      },
+      {
+        "by_hand": true,
+        "reasons": [
+          [
+            {
+              "Unequal": {
+                "stronger": 2
+              }
+            },
+            -1
+          ],
+          [
+            "History",
+            -1
+          ]
+        ],
+        "stance": "Friendly",
+        "states": [
+          0,
+          2
+        ]
+      },
+      {
+        "by_hand": true,
+        "reasons": [
+          [
+            {
+              "Overlord": 2
+            },
+            -1
+          ]
+        ],
+        "stance": "Allied",
+        "states": [
+          0,
+          2
+        ]
+      }
+    ],
+    "religion_borders": {
+      "lines": [
+        {
+          "kind": "Land",
+          "left": 0,
+          "line": [
+            [
+              0.0,
+              0.6,
+              0.8
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "natural": 0.25,
+          "right": 65535
+        },
+        {
+          "kind": "Frontier",
+          "left": 0,
+          "line": [
+            [
+              0.0,
+              0.6,
+              0.8
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "natural": 0.25,
+          "right": 65535
+        },
+        {
+          "kind": "Water",
+          "left": 0,
+          "line": [
+            [
+              0.0,
+              0.6,
+              0.8
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "natural": 0.25,
+          "right": 65535
+        }
+      ]
+    },
+    "religions": [
+      {
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "belief": "OneGod",
+        "by_hand": true,
+        "culture": 0,
+        "id": 5,
+        "land_km2": 1.0,
+        "parent": null,
+        "people": 2.0
+      },
+      {
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "belief": "ManyGods",
+        "by_hand": true,
+        "culture": 0,
+        "id": 5,
+        "land_km2": 1.0,
+        "parent": null,
+        "people": 2.0
+      },
+      {
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "belief": "TwoPowers",
+        "by_hand": true,
+        "culture": 0,
+        "id": 5,
+        "land_km2": 1.0,
+        "parent": null,
+        "people": 2.0
+      },
+      {
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "belief": "Teaching",
+        "by_hand": true,
+        "culture": 0,
+        "id": 5,
+        "land_km2": 1.0,
+        "parent": null,
+        "people": 2.0
+      },
+      {
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "belief": "Spirits",
+        "by_hand": true,
+        "culture": 0,
+        "id": 5,
+        "land_km2": 1.0,
+        "parent": null,
+        "people": 2.0
+      },
+      {
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "belief": "Ancestors",
+        "by_hand": true,
+        "culture": 0,
+        "id": 5,
+        "land_km2": 1.0,
+        "parent": null,
+        "people": 2.0
+      }
+    ],
+    "settlements": [
+      {
+        "capital": true,
+        "class": "SmallTown",
+        "dir": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "discharge_m3s": 60.0,
+        "elevation_m": 12.0,
+        "harbour": 0.5,
+        "id": 0,
+        "koppen": 5,
+        "population": 1000,
+        "port": null,
+        "rank": 1,
+        "site": "Inland"
+      },
+      {
+        "capital": false,
+        "class": "Town",
+        "dir": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "discharge_m3s": 60.0,
+        "elevation_m": 12.0,
+        "harbour": 0.5,
+        "id": 1,
+        "koppen": 5,
+        "population": 1000,
+        "port": {
+          "kind": "Sea",
+          "sea": 0,
+          "water": [
+            0.0,
+            0.6,
+            0.8
+          ]
+        },
+        "rank": 2,
+        "site": "Riverside"
+      },
+      {
+        "capital": false,
+        "class": "City",
+        "dir": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "discharge_m3s": 60.0,
+        "elevation_m": 12.0,
+        "harbour": 0.5,
+        "id": 2,
+        "koppen": 5,
+        "population": 1000,
+        "port": {
+          "kind": "Lake",
+          "sea": null,
+          "water": [
+            0.0,
+            0.6,
+            0.8
+          ]
+        },
+        "rank": 3,
+        "site": "Confluence"
+      },
+      {
+        "capital": false,
+        "class": "GreatCity",
+        "dir": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "discharge_m3s": 60.0,
+        "elevation_m": 12.0,
+        "harbour": 0.5,
+        "id": 3,
+        "koppen": 5,
+        "population": 1000,
+        "port": {
+          "kind": "River",
+          "sea": null,
+          "water": [
+            0.0,
+            0.6,
+            0.8
+          ]
+        },
+        "rank": 4,
+        "site": "LakeShore"
+      },
+      {
+        "capital": false,
+        "class": "SmallTown",
+        "dir": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "discharge_m3s": 60.0,
+        "elevation_m": 12.0,
+        "harbour": 0.5,
+        "id": 4,
+        "koppen": 5,
+        "population": 1000,
+        "port": null,
+        "rank": 5,
+        "site": "LakeOutlet"
+      },
+      {
+        "capital": false,
+        "class": "Town",
+        "dir": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "discharge_m3s": 60.0,
+        "elevation_m": 12.0,
+        "harbour": 0.5,
+        "id": 5,
+        "koppen": 5,
+        "population": 1000,
+        "port": {
+          "kind": "Sea",
+          "sea": 0,
+          "water": [
+            0.0,
+            0.6,
+            0.8
+          ]
+        },
+        "rank": 6,
+        "site": "Coast"
+      },
+      {
+        "capital": false,
+        "class": "City",
+        "dir": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "discharge_m3s": 60.0,
+        "elevation_m": 12.0,
+        "harbour": 0.5,
+        "id": 6,
+        "koppen": 5,
+        "population": 1000,
+        "port": {
+          "kind": "Lake",
+          "sea": null,
+          "water": [
+            0.0,
+            0.6,
+            0.8
+          ]
+        },
+        "rank": 7,
+        "site": "Harbour"
+      },
+      {
+        "capital": false,
+        "class": "GreatCity",
+        "dir": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "discharge_m3s": 60.0,
+        "elevation_m": 12.0,
+        "harbour": 0.5,
+        "id": 7,
+        "koppen": 5,
+        "population": 1000,
+        "port": {
+          "kind": "River",
+          "sea": null,
+          "water": [
+            0.0,
+            0.6,
+            0.8
+          ]
+        },
+        "rank": 8,
+        "site": "RiverMouth"
+      }
+    ],
+    "state_borders": {
+      "lines": [
+        {
+          "kind": "Land",
+          "left": 0,
+          "line": [
+            [
+              0.0,
+              0.6,
+              0.8
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "natural": 0.25,
+          "right": 65535
+        },
+        {
+          "kind": "Frontier",
+          "left": 0,
+          "line": [
+            [
+              0.0,
+              0.6,
+              0.8
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "natural": 0.25,
+          "right": 65535
+        },
+        {
+          "kind": "Water",
+          "left": 0,
+          "line": [
+            [
+              0.0,
+              0.6,
+              0.8
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "natural": 0.25,
+          "right": 65535
+        }
+      ]
+    },
+    "states": [
+      {
+        "culture": 0,
+        "detached": [
+          {
+            "by_hand": true,
+            "cell": 7,
+            "dir": [
+              0.0,
+              0.6,
+              0.8
+            ],
+            "land_km2": 1.0
+          }
+        ],
+        "great": true,
+        "id": 0,
+        "land_km2": 5.0,
+        "moved_from": 1,
+        "overlord": 0,
+        "people": 6.0,
+        "seat": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "strength": 1.0
+      },
+      {
+        "culture": 0,
+        "detached": [
+          {
+            "by_hand": true,
+            "cell": 7,
+            "dir": [
+              0.0,
+              0.6,
+              0.8
+            ],
+            "land_km2": 1.0
+          }
+        ],
+        "great": true,
+        "id": 2,
+        "land_km2": 5.0,
+        "moved_from": 1,
+        "overlord": 0,
+        "people": 6.0,
+        "seat": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "strength": 1.0
+      }
+    ],
+    "tongues": [
+      {
+        "Own": {
+          "preset": "Brook"
+        }
+      },
+      {
+        "Daughter": {
+          "distance": "Sister",
+          "parent": 0
+        }
+      },
+      {
+        "Daughter": {
+          "distance": "Cousin",
+          "parent": 0
+        }
+      },
+      {
+        "Daughter": {
+          "distance": "Dialect",
+          "parent": 0
+        }
+      },
+      {
+        "Daughter": {
+          "distance": "Sister",
+          "parent": 0
+        }
+      },
+      {
+        "Daughter": {
+          "distance": "Cousin",
+          "parent": 0
+        }
+      }
+    ],
+    "total_population": 9.0,
+    "trade": {
+      "markets": [
+        {
+          "buys": [],
+          "rank": 1,
+          "sells": [
+            {
+              "good": "Grain",
+              "with": 1
+            },
+            {
+              "good": "Cattle",
+              "with": 1
+            },
+            {
+              "good": "Horses",
+              "with": 1
+            },
+            {
+              "good": "Wool",
+              "with": 1
+            },
+            {
+              "good": "Timber",
+              "with": 1
+            },
+            {
+              "good": "Furs",
+              "with": 1
+            },
+            {
+              "good": "Fish",
+              "with": 1
+            },
+            {
+              "good": "Salt",
+              "with": 1
+            },
+            {
+              "good": "Wine",
+              "with": 1
+            },
+            {
+              "good": "OliveOil",
+              "with": 1
+            },
+            {
+              "good": "Cotton",
+              "with": 1
+            },
+            {
+              "good": "Silk",
+              "with": 1
+            },
+            {
+              "good": "Spices",
+              "with": 1
+            },
+            {
+              "good": "Incense",
+              "with": 1
+            },
+            {
+              "good": "Stone",
+              "with": 1
+            },
+            {
+              "good": "Iron",
+              "with": 1
+            },
+            {
+              "good": "Copper",
+              "with": 1
+            },
+            {
+              "good": "Silver",
+              "with": 1
+            },
+            {
+              "good": "Crafts",
+              "with": 1
+            }
+          ],
+          "town": 0
+        },
+        {
+          "buys": [],
+          "rank": 1,
+          "sells": [
+            {
+              "good": "Grain",
+              "with": 1
+            },
+            {
+              "good": "Cattle",
+              "with": 1
+            },
+            {
+              "good": "Horses",
+              "with": 1
+            },
+            {
+              "good": "Wool",
+              "with": 1
+            },
+            {
+              "good": "Timber",
+              "with": 1
+            },
+            {
+              "good": "Furs",
+              "with": 1
+            },
+            {
+              "good": "Fish",
+              "with": 1
+            },
+            {
+              "good": "Salt",
+              "with": 1
+            },
+            {
+              "good": "Wine",
+              "with": 1
+            },
+            {
+              "good": "OliveOil",
+              "with": 1
+            },
+            {
+              "good": "Cotton",
+              "with": 1
+            },
+            {
+              "good": "Silk",
+              "with": 1
+            },
+            {
+              "good": "Spices",
+              "with": 1
+            },
+            {
+              "good": "Incense",
+              "with": 1
+            },
+            {
+              "good": "Stone",
+              "with": 1
+            },
+            {
+              "good": "Iron",
+              "with": 1
+            },
+            {
+              "good": "Copper",
+              "with": 1
+            },
+            {
+              "good": "Silver",
+              "with": 1
+            },
+            {
+              "good": "Crafts",
+              "with": 1
+            }
+          ],
+          "town": 1
+        },
+        {
+          "buys": [],
+          "rank": 1,
+          "sells": [
+            {
+              "good": "Grain",
+              "with": 1
+            },
+            {
+              "good": "Cattle",
+              "with": 1
+            },
+            {
+              "good": "Horses",
+              "with": 1
+            },
+            {
+              "good": "Wool",
+              "with": 1
+            },
+            {
+              "good": "Timber",
+              "with": 1
+            },
+            {
+              "good": "Furs",
+              "with": 1
+            },
+            {
+              "good": "Fish",
+              "with": 1
+            },
+            {
+              "good": "Salt",
+              "with": 1
+            },
+            {
+              "good": "Wine",
+              "with": 1
+            },
+            {
+              "good": "OliveOil",
+              "with": 1
+            },
+            {
+              "good": "Cotton",
+              "with": 1
+            },
+            {
+              "good": "Silk",
+              "with": 1
+            },
+            {
+              "good": "Spices",
+              "with": 1
+            },
+            {
+              "good": "Incense",
+              "with": 1
+            },
+            {
+              "good": "Stone",
+              "with": 1
+            },
+            {
+              "good": "Iron",
+              "with": 1
+            },
+            {
+              "good": "Copper",
+              "with": 1
+            },
+            {
+              "good": "Silver",
+              "with": 1
+            },
+            {
+              "good": "Crafts",
+              "with": 1
+            }
+          ],
+          "town": 2
+        },
+        {
+          "buys": [],
+          "rank": 1,
+          "sells": [
+            {
+              "good": "Grain",
+              "with": 1
+            },
+            {
+              "good": "Cattle",
+              "with": 1
+            },
+            {
+              "good": "Horses",
+              "with": 1
+            },
+            {
+              "good": "Wool",
+              "with": 1
+            },
+            {
+              "good": "Timber",
+              "with": 1
+            },
+            {
+              "good": "Furs",
+              "with": 1
+            },
+            {
+              "good": "Fish",
+              "with": 1
+            },
+            {
+              "good": "Salt",
+              "with": 1
+            },
+            {
+              "good": "Wine",
+              "with": 1
+            },
+            {
+              "good": "OliveOil",
+              "with": 1
+            },
+            {
+              "good": "Cotton",
+              "with": 1
+            },
+            {
+              "good": "Silk",
+              "with": 1
+            },
+            {
+              "good": "Spices",
+              "with": 1
+            },
+            {
+              "good": "Incense",
+              "with": 1
+            },
+            {
+              "good": "Stone",
+              "with": 1
+            },
+            {
+              "good": "Iron",
+              "with": 1
+            },
+            {
+              "good": "Copper",
+              "with": 1
+            },
+            {
+              "good": "Silver",
+              "with": 1
+            },
+            {
+              "good": "Crafts",
+              "with": 1
+            }
+          ],
+          "town": 3
+        },
+        {
+          "buys": [],
+          "rank": 1,
+          "sells": [
+            {
+              "good": "Grain",
+              "with": 1
+            },
+            {
+              "good": "Cattle",
+              "with": 1
+            },
+            {
+              "good": "Horses",
+              "with": 1
+            },
+            {
+              "good": "Wool",
+              "with": 1
+            },
+            {
+              "good": "Timber",
+              "with": 1
+            },
+            {
+              "good": "Furs",
+              "with": 1
+            },
+            {
+              "good": "Fish",
+              "with": 1
+            },
+            {
+              "good": "Salt",
+              "with": 1
+            },
+            {
+              "good": "Wine",
+              "with": 1
+            },
+            {
+              "good": "OliveOil",
+              "with": 1
+            },
+            {
+              "good": "Cotton",
+              "with": 1
+            },
+            {
+              "good": "Silk",
+              "with": 1
+            },
+            {
+              "good": "Spices",
+              "with": 1
+            },
+            {
+              "good": "Incense",
+              "with": 1
+            },
+            {
+              "good": "Stone",
+              "with": 1
+            },
+            {
+              "good": "Iron",
+              "with": 1
+            },
+            {
+              "good": "Copper",
+              "with": 1
+            },
+            {
+              "good": "Silver",
+              "with": 1
+            },
+            {
+              "good": "Crafts",
+              "with": 1
+            }
+          ],
+          "town": 4
+        },
+        {
+          "buys": [],
+          "rank": 1,
+          "sells": [
+            {
+              "good": "Grain",
+              "with": 1
+            },
+            {
+              "good": "Cattle",
+              "with": 1
+            },
+            {
+              "good": "Horses",
+              "with": 1
+            },
+            {
+              "good": "Wool",
+              "with": 1
+            },
+            {
+              "good": "Timber",
+              "with": 1
+            },
+            {
+              "good": "Furs",
+              "with": 1
+            },
+            {
+              "good": "Fish",
+              "with": 1
+            },
+            {
+              "good": "Salt",
+              "with": 1
+            },
+            {
+              "good": "Wine",
+              "with": 1
+            },
+            {
+              "good": "OliveOil",
+              "with": 1
+            },
+            {
+              "good": "Cotton",
+              "with": 1
+            },
+            {
+              "good": "Silk",
+              "with": 1
+            },
+            {
+              "good": "Spices",
+              "with": 1
+            },
+            {
+              "good": "Incense",
+              "with": 1
+            },
+            {
+              "good": "Stone",
+              "with": 1
+            },
+            {
+              "good": "Iron",
+              "with": 1
+            },
+            {
+              "good": "Copper",
+              "with": 1
+            },
+            {
+              "good": "Silver",
+              "with": 1
+            },
+            {
+              "good": "Crafts",
+              "with": 1
+            }
+          ],
+          "town": 5
+        },
+        {
+          "buys": [],
+          "rank": 1,
+          "sells": [
+            {
+              "good": "Grain",
+              "with": 1
+            },
+            {
+              "good": "Cattle",
+              "with": 1
+            },
+            {
+              "good": "Horses",
+              "with": 1
+            },
+            {
+              "good": "Wool",
+              "with": 1
+            },
+            {
+              "good": "Timber",
+              "with": 1
+            },
+            {
+              "good": "Furs",
+              "with": 1
+            },
+            {
+              "good": "Fish",
+              "with": 1
+            },
+            {
+              "good": "Salt",
+              "with": 1
+            },
+            {
+              "good": "Wine",
+              "with": 1
+            },
+            {
+              "good": "OliveOil",
+              "with": 1
+            },
+            {
+              "good": "Cotton",
+              "with": 1
+            },
+            {
+              "good": "Silk",
+              "with": 1
+            },
+            {
+              "good": "Spices",
+              "with": 1
+            },
+            {
+              "good": "Incense",
+              "with": 1
+            },
+            {
+              "good": "Stone",
+              "with": 1
+            },
+            {
+              "good": "Iron",
+              "with": 1
+            },
+            {
+              "good": "Copper",
+              "with": 1
+            },
+            {
+              "good": "Silver",
+              "with": 1
+            },
+            {
+              "good": "Crafts",
+              "with": 1
+            }
+          ],
+          "town": 6
+        },
+        {
+          "buys": [],
+          "rank": 1,
+          "sells": [
+            {
+              "good": "Grain",
+              "with": 1
+            },
+            {
+              "good": "Cattle",
+              "with": 1
+            },
+            {
+              "good": "Horses",
+              "with": 1
+            },
+            {
+              "good": "Wool",
+              "with": 1
+            },
+            {
+              "good": "Timber",
+              "with": 1
+            },
+            {
+              "good": "Furs",
+              "with": 1
+            },
+            {
+              "good": "Fish",
+              "with": 1
+            },
+            {
+              "good": "Salt",
+              "with": 1
+            },
+            {
+              "good": "Wine",
+              "with": 1
+            },
+            {
+              "good": "OliveOil",
+              "with": 1
+            },
+            {
+              "good": "Cotton",
+              "with": 1
+            },
+            {
+              "good": "Silk",
+              "with": 1
+            },
+            {
+              "good": "Spices",
+              "with": 1
+            },
+            {
+              "good": "Incense",
+              "with": 1
+            },
+            {
+              "good": "Stone",
+              "with": 1
+            },
+            {
+              "good": "Iron",
+              "with": 1
+            },
+            {
+              "good": "Copper",
+              "with": 1
+            },
+            {
+              "good": "Silver",
+              "with": 1
+            },
+            {
+              "good": "Crafts",
+              "with": 1
+            }
+          ],
+          "town": 7
+        }
+      ],
+      "roads": [
+        0.5
+      ],
+      "sea": [
+        1.0
+      ]
+    },
+    "version": 8
+  },
+  "presets": [
+    "Brook",
+    "Flint",
+    "Shoal",
+    "Reed",
+    "Frost",
+    "Loom",
+    "Drum"
+  ],
+  "routes": {
+    "crossings": [
+      {
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "discharge_m3s": 60.0,
+        "kind": "Ford",
+        "road": 2
+      },
+      {
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "discharge_m3s": 60.0,
+        "kind": "Bridge",
+        "road": 2
+      },
+      {
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "discharge_m3s": 60.0,
+        "kind": "Ferry",
+        "road": 2
+      }
+    ],
+    "knots": [
+      {
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "town": 3
+      },
+      {
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "town": null
+      }
+    ],
+    "passes": [
+      {
+        "at": [
+          0.0,
+          0.6,
+          0.8
+        ],
+        "height_m": 1200.0,
+        "road": 0
+      }
+    ],
+    "points": [
+      2,
+      2,
+      2,
+      2
+    ],
+    "roads": [
+      {
+        "class": "Trail",
+        "ends": [
+          0,
+          1
+        ],
+        "km": 30.0,
+        "walk_h": 6.0
+      },
+      {
+        "class": "Side",
+        "ends": [
+          0,
+          1
+        ],
+        "km": 30.0,
+        "walk_h": 6.0
+      },
+      {
+        "class": "Main",
+        "ends": [
+          0,
+          1
+        ],
+        "km": 30.0,
+        "walk_h": 6.0
+      }
+    ],
+    "sea": [
+      {
+        "ends": [
+          1,
+          0
+        ],
+        "ferry": true,
+        "home_days": 2.0,
+        "km": 200.0,
+        "months": 7,
+        "out_days": 1.0,
+        "river": true
+      }
+    ]
+  },
+  "settings": {
+    "edits": {
+      "arms": [
+        {
+          "arms": {
+            "band": {
+              "edge": "Plain",
+              "ordinary": "Pale",
+              "tincture": "Or",
+              "upon": [
+                "Star",
+                "Or"
+              ]
+            },
+            "bordure": "Or",
+            "charges": {
+              "charge": "Anchor",
+              "count": 3,
+              "tincture": "Or"
+            },
+            "chief": {
+              "tincture": "Or",
+              "upon": [
+                "Anchor",
+                "Or"
+              ]
+            },
+            "field": {
+              "Plain": "Or"
+            },
+            "shield": "Heater"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Plain": "Or"
+            },
+            "shield": "Heater"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Wavy",
+              "ordinary": "Fess",
+              "tincture": "Argent",
+              "upon": [
+                "Star",
+                "Argent"
+              ]
+            },
+            "bordure": "Argent",
+            "charges": {
+              "charge": "Annulet",
+              "count": 3,
+              "tincture": "Argent"
+            },
+            "chief": {
+              "tincture": "Argent",
+              "upon": [
+                "Annulet",
+                "Argent"
+              ]
+            },
+            "field": {
+              "Parted": [
+                "Pale",
+                "Argent",
+                "Gules"
+              ]
+            },
+            "shield": "Round"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Parted": [
+                "Pale",
+                "Argent",
+                "Gules"
+              ]
+            },
+            "shield": "Round"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Embattled",
+              "ordinary": "Bend",
+              "tincture": "Gules",
+              "upon": [
+                "Star",
+                "Gules"
+              ]
+            },
+            "bordure": "Gules",
+            "charges": {
+              "charge": "Arrow",
+              "count": 3,
+              "tincture": "Gules"
+            },
+            "chief": {
+              "tincture": "Gules",
+              "upon": [
+                "Arrow",
+                "Gules"
+              ]
+            },
+            "field": {
+              "Plain": "Argent"
+            },
+            "shield": "Oval"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Plain": "Argent"
+            },
+            "shield": "Oval"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Plain",
+              "ordinary": "Chevron",
+              "tincture": "Azure",
+              "upon": [
+                "Star",
+                "Azure"
+              ]
+            },
+            "bordure": "Azure",
+            "charges": {
+              "charge": "Axe",
+              "count": 3,
+              "tincture": "Azure"
+            },
+            "chief": {
+              "tincture": "Azure",
+              "upon": [
+                "Axe",
+                "Azure"
+              ]
+            },
+            "field": {
+              "Parted": [
+                "Fess",
+                "Azure",
+                "Sable"
+              ]
+            },
+            "shield": "Kite"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Parted": [
+                "Fess",
+                "Azure",
+                "Sable"
+              ]
+            },
+            "shield": "Kite"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Wavy",
+              "ordinary": "Cross",
+              "tincture": "Sable",
+              "upon": [
+                "Star",
+                "Sable"
+              ]
+            },
+            "bordure": "Sable",
+            "charges": {
+              "charge": "Bell",
+              "count": 3,
+              "tincture": "Sable"
+            },
+            "chief": {
+              "tincture": "Sable",
+              "upon": [
+                "Bell",
+                "Sable"
+              ]
+            },
+            "field": {
+              "Plain": "Gules"
+            },
+            "shield": "Banner"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Plain": "Gules"
+            },
+            "shield": "Banner"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Embattled",
+              "ordinary": "Saltire",
+              "tincture": "Vert",
+              "upon": [
+                "Star",
+                "Vert"
+              ]
+            },
+            "bordure": "Vert",
+            "charges": {
+              "charge": "Billet",
+              "count": 3,
+              "tincture": "Vert"
+            },
+            "chief": {
+              "tincture": "Vert",
+              "upon": [
+                "Billet",
+                "Vert"
+              ]
+            },
+            "field": {
+              "Parted": [
+                "Bend",
+                "Vert",
+                "Purpure"
+              ]
+            },
+            "shield": "Heater"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Parted": [
+                "Bend",
+                "Vert",
+                "Purpure"
+              ]
+            },
+            "shield": "Heater"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Plain",
+              "ordinary": "Pale",
+              "tincture": "Purpure",
+              "upon": [
+                "Star",
+                "Purpure"
+              ]
+            },
+            "bordure": "Purpure",
+            "charges": {
+              "charge": "Book",
+              "count": 3,
+              "tincture": "Purpure"
+            },
+            "chief": {
+              "tincture": "Purpure",
+              "upon": [
+                "Book",
+                "Purpure"
+              ]
+            },
+            "field": {
+              "Plain": "Azure"
+            },
+            "shield": "Round"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Plain": "Azure"
+            },
+            "shield": "Round"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Wavy",
+              "ordinary": "Fess",
+              "tincture": "Ermine",
+              "upon": [
+                "Star",
+                "Ermine"
+              ]
+            },
+            "bordure": "Ermine",
+            "charges": {
+              "charge": "Bow",
+              "count": 3,
+              "tincture": "Ermine"
+            },
+            "chief": {
+              "tincture": "Ermine",
+              "upon": [
+                "Bow",
+                "Ermine"
+              ]
+            },
+            "field": {
+              "Parted": [
+                "Saltire",
+                "Ermine",
+                "Or"
+              ]
+            },
+            "shield": "Oval"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Parted": [
+                "Saltire",
+                "Ermine",
+                "Or"
+              ]
+            },
+            "shield": "Oval"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Embattled",
+              "ordinary": "Bend",
+              "tincture": "Or",
+              "upon": [
+                "Star",
+                "Or"
+              ]
+            },
+            "bordure": "Or",
+            "charges": {
+              "charge": "Bridge",
+              "count": 3,
+              "tincture": "Or"
+            },
+            "chief": {
+              "tincture": "Or",
+              "upon": [
+                "Bridge",
+                "Or"
+              ]
+            },
+            "field": {
+              "Plain": "Sable"
+            },
+            "shield": "Kite"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Plain": "Sable"
+            },
+            "shield": "Kite"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Plain",
+              "ordinary": "Chevron",
+              "tincture": "Argent",
+              "upon": [
+                "Star",
+                "Argent"
+              ]
+            },
+            "bordure": "Argent",
+            "charges": {
+              "charge": "Castle",
+              "count": 3,
+              "tincture": "Argent"
+            },
+            "chief": {
+              "tincture": "Argent",
+              "upon": [
+                "Castle",
+                "Argent"
+              ]
+            },
+            "field": {
+              "Parted": [
+                "Chevron",
+                "Argent",
+                "Gules"
+              ]
+            },
+            "shield": "Banner"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Parted": [
+                "Chevron",
+                "Argent",
+                "Gules"
+              ]
+            },
+            "shield": "Banner"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Wavy",
+              "ordinary": "Cross",
+              "tincture": "Gules",
+              "upon": [
+                "Star",
+                "Gules"
+              ]
+            },
+            "bordure": "Gules",
+            "charges": {
+              "charge": "Crescent",
+              "count": 3,
+              "tincture": "Gules"
+            },
+            "chief": {
+              "tincture": "Gules",
+              "upon": [
+                "Crescent",
+                "Gules"
+              ]
+            },
+            "field": {
+              "Plain": "Vert"
+            },
+            "shield": "Heater"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Plain": "Vert"
+            },
+            "shield": "Heater"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Embattled",
+              "ordinary": "Saltire",
+              "tincture": "Azure",
+              "upon": [
+                "Star",
+                "Azure"
+              ]
+            },
+            "bordure": "Azure",
+            "charges": {
+              "charge": "Crown",
+              "count": 3,
+              "tincture": "Azure"
+            },
+            "chief": {
+              "tincture": "Azure",
+              "upon": [
+                "Crown",
+                "Azure"
+              ]
+            },
+            "field": {
+              "Parted": [
+                "Quarterly",
+                "Azure",
+                "Sable"
+              ]
+            },
+            "shield": "Round"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Parted": [
+                "Quarterly",
+                "Azure",
+                "Sable"
+              ]
+            },
+            "shield": "Round"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Plain",
+              "ordinary": "Pale",
+              "tincture": "Sable",
+              "upon": [
+                "Star",
+                "Sable"
+              ]
+            },
+            "bordure": "Sable",
+            "charges": {
+              "charge": "Cup",
+              "count": 3,
+              "tincture": "Sable"
+            },
+            "chief": {
+              "tincture": "Sable",
+              "upon": [
+                "Cup",
+                "Sable"
+              ]
+            },
+            "field": {
+              "Plain": "Purpure"
+            },
+            "shield": "Oval"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Plain": "Purpure"
+            },
+            "shield": "Oval"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Wavy",
+              "ordinary": "Fess",
+              "tincture": "Vert",
+              "upon": [
+                "Star",
+                "Vert"
+              ]
+            },
+            "bordure": "Vert",
+            "charges": {
+              "charge": "Fish",
+              "count": 3,
+              "tincture": "Vert"
+            },
+            "chief": {
+              "tincture": "Vert",
+              "upon": [
+                "Fish",
+                "Vert"
+              ]
+            },
+            "field": {
+              "Parted": [
+                "Paly",
+                "Vert",
+                "Purpure"
+              ]
+            },
+            "shield": "Kite"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Parted": [
+                "Paly",
+                "Vert",
+                "Purpure"
+              ]
+            },
+            "shield": "Kite"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Embattled",
+              "ordinary": "Bend",
+              "tincture": "Purpure",
+              "upon": [
+                "Star",
+                "Purpure"
+              ]
+            },
+            "bordure": "Purpure",
+            "charges": {
+              "charge": "Flame",
+              "count": 3,
+              "tincture": "Purpure"
+            },
+            "chief": {
+              "tincture": "Purpure",
+              "upon": [
+                "Flame",
+                "Purpure"
+              ]
+            },
+            "field": {
+              "Plain": "Ermine"
+            },
+            "shield": "Banner"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Plain": "Ermine"
+            },
+            "shield": "Banner"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Plain",
+              "ordinary": "Chevron",
+              "tincture": "Ermine",
+              "upon": [
+                "Star",
+                "Ermine"
+              ]
+            },
+            "bordure": "Ermine",
+            "charges": {
+              "charge": "FleurDeLis",
+              "count": 3,
+              "tincture": "Ermine"
+            },
+            "chief": {
+              "tincture": "Ermine",
+              "upon": [
+                "FleurDeLis",
+                "Ermine"
+              ]
+            },
+            "field": {
+              "Parted": [
+                "Barry",
+                "Ermine",
+                "Or"
+              ]
+            },
+            "shield": "Heater"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Parted": [
+                "Barry",
+                "Ermine",
+                "Or"
+              ]
+            },
+            "shield": "Heater"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Wavy",
+              "ordinary": "Cross",
+              "tincture": "Or",
+              "upon": [
+                "Star",
+                "Or"
+              ]
+            },
+            "bordure": "Or",
+            "charges": {
+              "charge": "Grapes",
+              "count": 3,
+              "tincture": "Or"
+            },
+            "chief": {
+              "tincture": "Or",
+              "upon": [
+                "Grapes",
+                "Or"
+              ]
+            },
+            "field": {
+              "Plain": "Or"
+            },
+            "shield": "Round"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Plain": "Or"
+            },
+            "shield": "Round"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Embattled",
+              "ordinary": "Saltire",
+              "tincture": "Argent",
+              "upon": [
+                "Star",
+                "Argent"
+              ]
+            },
+            "bordure": "Argent",
+            "charges": {
+              "charge": "Hammer",
+              "count": 3,
+              "tincture": "Argent"
+            },
+            "chief": {
+              "tincture": "Argent",
+              "upon": [
+                "Hammer",
+                "Argent"
+              ]
+            },
+            "field": {
+              "Parted": [
+                "Bendy",
+                "Argent",
+                "Gules"
+              ]
+            },
+            "shield": "Oval"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Parted": [
+                "Bendy",
+                "Argent",
+                "Gules"
+              ]
+            },
+            "shield": "Oval"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Plain",
+              "ordinary": "Pale",
+              "tincture": "Gules",
+              "upon": [
+                "Star",
+                "Gules"
+              ]
+            },
+            "bordure": "Gules",
+            "charges": {
+              "charge": "Horn",
+              "count": 3,
+              "tincture": "Gules"
+            },
+            "chief": {
+              "tincture": "Gules",
+              "upon": [
+                "Horn",
+                "Gules"
+              ]
+            },
+            "field": {
+              "Plain": "Argent"
+            },
+            "shield": "Kite"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Plain": "Argent"
+            },
+            "shield": "Kite"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Wavy",
+              "ordinary": "Fess",
+              "tincture": "Azure",
+              "upon": [
+                "Star",
+                "Azure"
+              ]
+            },
+            "bordure": "Azure",
+            "charges": {
+              "charge": "Horseshoe",
+              "count": 3,
+              "tincture": "Azure"
+            },
+            "chief": {
+              "tincture": "Azure",
+              "upon": [
+                "Horseshoe",
+                "Azure"
+              ]
+            },
+            "field": {
+              "Parted": [
+                "Chequy",
+                "Azure",
+                "Sable"
+              ]
+            },
+            "shield": "Banner"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Parted": [
+                "Chequy",
+                "Azure",
+                "Sable"
+              ]
+            },
+            "shield": "Banner"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Embattled",
+              "ordinary": "Bend",
+              "tincture": "Sable",
+              "upon": [
+                "Star",
+                "Sable"
+              ]
+            },
+            "bordure": "Sable",
+            "charges": {
+              "charge": "Key",
+              "count": 3,
+              "tincture": "Sable"
+            },
+            "chief": {
+              "tincture": "Sable",
+              "upon": [
+                "Key",
+                "Sable"
+              ]
+            },
+            "field": {
+              "Plain": "Gules"
+            },
+            "shield": "Heater"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Plain": "Gules"
+            },
+            "shield": "Heater"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Plain",
+              "ordinary": "Chevron",
+              "tincture": "Vert",
+              "upon": [
+                "Star",
+                "Vert"
+              ]
+            },
+            "bordure": "Vert",
+            "charges": {
+              "charge": "Leaf",
+              "count": 3,
+              "tincture": "Vert"
+            },
+            "chief": {
+              "tincture": "Vert",
+              "upon": [
+                "Leaf",
+                "Vert"
+              ]
+            },
+            "field": {
+              "Parted": [
+                "Lozengy",
+                "Vert",
+                "Purpure"
+              ]
+            },
+            "shield": "Round"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Parted": [
+                "Lozengy",
+                "Vert",
+                "Purpure"
+              ]
+            },
+            "shield": "Round"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Wavy",
+              "ordinary": "Cross",
+              "tincture": "Purpure",
+              "upon": [
+                "Star",
+                "Purpure"
+              ]
+            },
+            "bordure": "Purpure",
+            "charges": {
+              "charge": "Lozenge",
+              "count": 3,
+              "tincture": "Purpure"
+            },
+            "chief": {
+              "tincture": "Purpure",
+              "upon": [
+                "Lozenge",
+                "Purpure"
+              ]
+            },
+            "field": {
+              "Plain": "Azure"
+            },
+            "shield": "Oval"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Plain": "Azure"
+            },
+            "shield": "Oval"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Embattled",
+              "ordinary": "Saltire",
+              "tincture": "Ermine",
+              "upon": [
+                "Star",
+                "Ermine"
+              ]
+            },
+            "bordure": "Ermine",
+            "charges": {
+              "charge": "Mountain",
+              "count": 3,
+              "tincture": "Ermine"
+            },
+            "chief": {
+              "tincture": "Ermine",
+              "upon": [
+                "Mountain",
+                "Ermine"
+              ]
+            },
+            "field": {
+              "Parted": [
+                "Pale",
+                "Ermine",
+                "Or"
+              ]
+            },
+            "shield": "Kite"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Parted": [
+                "Pale",
+                "Ermine",
+                "Or"
+              ]
+            },
+            "shield": "Kite"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Plain",
+              "ordinary": "Pale",
+              "tincture": "Or",
+              "upon": [
+                "Star",
+                "Or"
+              ]
+            },
+            "bordure": "Or",
+            "charges": {
+              "charge": "Pick",
+              "count": 3,
+              "tincture": "Or"
+            },
+            "chief": {
+              "tincture": "Or",
+              "upon": [
+                "Pick",
+                "Or"
+              ]
+            },
+            "field": {
+              "Plain": "Sable"
+            },
+            "shield": "Banner"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Plain": "Sable"
+            },
+            "shield": "Banner"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Wavy",
+              "ordinary": "Fess",
+              "tincture": "Argent",
+              "upon": [
+                "Star",
+                "Argent"
+              ]
+            },
+            "bordure": "Argent",
+            "charges": {
+              "charge": "PineTree",
+              "count": 3,
+              "tincture": "Argent"
+            },
+            "chief": {
+              "tincture": "Argent",
+              "upon": [
+                "PineTree",
+                "Argent"
+              ]
+            },
+            "field": {
+              "Parted": [
+                "Fess",
+                "Argent",
+                "Gules"
+              ]
+            },
+            "shield": "Heater"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Parted": [
+                "Fess",
+                "Argent",
+                "Gules"
+              ]
+            },
+            "shield": "Heater"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Embattled",
+              "ordinary": "Bend",
+              "tincture": "Gules",
+              "upon": [
+                "Star",
+                "Gules"
+              ]
+            },
+            "bordure": "Gules",
+            "charges": {
+              "charge": "Rose",
+              "count": 3,
+              "tincture": "Gules"
+            },
+            "chief": {
+              "tincture": "Gules",
+              "upon": [
+                "Rose",
+                "Gules"
+              ]
+            },
+            "field": {
+              "Plain": "Vert"
+            },
+            "shield": "Round"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Plain": "Vert"
+            },
+            "shield": "Round"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Plain",
+              "ordinary": "Chevron",
+              "tincture": "Azure",
+              "upon": [
+                "Star",
+                "Azure"
+              ]
+            },
+            "bordure": "Azure",
+            "charges": {
+              "charge": "Roundel",
+              "count": 3,
+              "tincture": "Azure"
+            },
+            "chief": {
+              "tincture": "Azure",
+              "upon": [
+                "Roundel",
+                "Azure"
+              ]
+            },
+            "field": {
+              "Parted": [
+                "Bend",
+                "Azure",
+                "Sable"
+              ]
+            },
+            "shield": "Oval"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Parted": [
+                "Bend",
+                "Azure",
+                "Sable"
+              ]
+            },
+            "shield": "Oval"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Wavy",
+              "ordinary": "Cross",
+              "tincture": "Sable",
+              "upon": [
+                "Star",
+                "Sable"
+              ]
+            },
+            "bordure": "Sable",
+            "charges": {
+              "charge": "Sheaf",
+              "count": 3,
+              "tincture": "Sable"
+            },
+            "chief": {
+              "tincture": "Sable",
+              "upon": [
+                "Sheaf",
+                "Sable"
+              ]
+            },
+            "field": {
+              "Plain": "Purpure"
+            },
+            "shield": "Kite"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Plain": "Purpure"
+            },
+            "shield": "Kite"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Embattled",
+              "ordinary": "Saltire",
+              "tincture": "Vert",
+              "upon": [
+                "Star",
+                "Vert"
+              ]
+            },
+            "bordure": "Vert",
+            "charges": {
+              "charge": "Shell",
+              "count": 3,
+              "tincture": "Vert"
+            },
+            "chief": {
+              "tincture": "Vert",
+              "upon": [
+                "Shell",
+                "Vert"
+              ]
+            },
+            "field": {
+              "Parted": [
+                "Saltire",
+                "Vert",
+                "Purpure"
+              ]
+            },
+            "shield": "Banner"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Parted": [
+                "Saltire",
+                "Vert",
+                "Purpure"
+              ]
+            },
+            "shield": "Banner"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Plain",
+              "ordinary": "Pale",
+              "tincture": "Purpure",
+              "upon": [
+                "Star",
+                "Purpure"
+              ]
+            },
+            "bordure": "Purpure",
+            "charges": {
+              "charge": "Ship",
+              "count": 3,
+              "tincture": "Purpure"
+            },
+            "chief": {
+              "tincture": "Purpure",
+              "upon": [
+                "Ship",
+                "Purpure"
+              ]
+            },
+            "field": {
+              "Plain": "Ermine"
+            },
+            "shield": "Heater"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Plain": "Ermine"
+            },
+            "shield": "Heater"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Wavy",
+              "ordinary": "Fess",
+              "tincture": "Ermine",
+              "upon": [
+                "Star",
+                "Ermine"
+              ]
+            },
+            "bordure": "Ermine",
+            "charges": {
+              "charge": "Sickle",
+              "count": 3,
+              "tincture": "Ermine"
+            },
+            "chief": {
+              "tincture": "Ermine",
+              "upon": [
+                "Sickle",
+                "Ermine"
+              ]
+            },
+            "field": {
+              "Parted": [
+                "Chevron",
+                "Ermine",
+                "Or"
+              ]
+            },
+            "shield": "Round"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Parted": [
+                "Chevron",
+                "Ermine",
+                "Or"
+              ]
+            },
+            "shield": "Round"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Embattled",
+              "ordinary": "Bend",
+              "tincture": "Or",
+              "upon": [
+                "Star",
+                "Or"
+              ]
+            },
+            "bordure": "Or",
+            "charges": {
+              "charge": "Star",
+              "count": 3,
+              "tincture": "Or"
+            },
+            "chief": {
+              "tincture": "Or",
+              "upon": [
+                "Star",
+                "Or"
+              ]
+            },
+            "field": {
+              "Plain": "Or"
+            },
+            "shield": "Oval"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Plain": "Or"
+            },
+            "shield": "Oval"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Plain",
+              "ordinary": "Chevron",
+              "tincture": "Argent",
+              "upon": [
+                "Star",
+                "Argent"
+              ]
+            },
+            "bordure": "Argent",
+            "charges": {
+              "charge": "Sun",
+              "count": 3,
+              "tincture": "Argent"
+            },
+            "chief": {
+              "tincture": "Argent",
+              "upon": [
+                "Sun",
+                "Argent"
+              ]
+            },
+            "field": {
+              "Parted": [
+                "Quarterly",
+                "Argent",
+                "Gules"
+              ]
+            },
+            "shield": "Kite"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Parted": [
+                "Quarterly",
+                "Argent",
+                "Gules"
+              ]
+            },
+            "shield": "Kite"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Wavy",
+              "ordinary": "Cross",
+              "tincture": "Gules",
+              "upon": [
+                "Star",
+                "Gules"
+              ]
+            },
+            "bordure": "Gules",
+            "charges": {
+              "charge": "Sword",
+              "count": 3,
+              "tincture": "Gules"
+            },
+            "chief": {
+              "tincture": "Gules",
+              "upon": [
+                "Sword",
+                "Gules"
+              ]
+            },
+            "field": {
+              "Plain": "Argent"
+            },
+            "shield": "Banner"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Plain": "Argent"
+            },
+            "shield": "Banner"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Embattled",
+              "ordinary": "Saltire",
+              "tincture": "Azure",
+              "upon": [
+                "Star",
+                "Azure"
+              ]
+            },
+            "bordure": "Azure",
+            "charges": {
+              "charge": "Tower",
+              "count": 3,
+              "tincture": "Azure"
+            },
+            "chief": {
+              "tincture": "Azure",
+              "upon": [
+                "Tower",
+                "Azure"
+              ]
+            },
+            "field": {
+              "Parted": [
+                "Paly",
+                "Azure",
+                "Sable"
+              ]
+            },
+            "shield": "Heater"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Parted": [
+                "Paly",
+                "Azure",
+                "Sable"
+              ]
+            },
+            "shield": "Heater"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Plain",
+              "ordinary": "Pale",
+              "tincture": "Sable",
+              "upon": [
+                "Star",
+                "Sable"
+              ]
+            },
+            "bordure": "Sable",
+            "charges": {
+              "charge": "Tree",
+              "count": 3,
+              "tincture": "Sable"
+            },
+            "chief": {
+              "tincture": "Sable",
+              "upon": [
+                "Tree",
+                "Sable"
+              ]
+            },
+            "field": {
+              "Plain": "Gules"
+            },
+            "shield": "Round"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Plain": "Gules"
+            },
+            "shield": "Round"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Wavy",
+              "ordinary": "Fess",
+              "tincture": "Vert",
+              "upon": [
+                "Star",
+                "Vert"
+              ]
+            },
+            "bordure": "Vert",
+            "charges": {
+              "charge": "Trefoil",
+              "count": 3,
+              "tincture": "Vert"
+            },
+            "chief": {
+              "tincture": "Vert",
+              "upon": [
+                "Trefoil",
+                "Vert"
+              ]
+            },
+            "field": {
+              "Parted": [
+                "Barry",
+                "Vert",
+                "Purpure"
+              ]
+            },
+            "shield": "Oval"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Parted": [
+                "Barry",
+                "Vert",
+                "Purpure"
+              ]
+            },
+            "shield": "Oval"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": {
+              "edge": "Embattled",
+              "ordinary": "Bend",
+              "tincture": "Purpure",
+              "upon": [
+                "Star",
+                "Purpure"
+              ]
+            },
+            "bordure": "Purpure",
+            "charges": {
+              "charge": "Wheel",
+              "count": 3,
+              "tincture": "Purpure"
+            },
+            "chief": {
+              "tincture": "Purpure",
+              "upon": [
+                "Wheel",
+                "Purpure"
+              ]
+            },
+            "field": {
+              "Plain": "Azure"
+            },
+            "shield": "Kite"
+          },
+          "seed": 1,
+          "state": 2
+        },
+        {
+          "arms": {
+            "band": null,
+            "bordure": null,
+            "charges": null,
+            "chief": null,
+            "field": {
+              "Plain": "Azure"
+            },
+            "shield": "Kite"
+          },
+          "seed": 1,
+          "state": 2
+        }
+      ],
+      "borders": [
+        {
+          "area": {
+            "Brush": {
+              "path": [
+                [
+                  0.0,
+                  0.6,
+                  0.8
+                ]
+              ],
+              "radius_rad": 0.5
+            }
+          },
+          "seed": 1,
+          "what": {
+            "State": {
+              "Owner": 3
+            }
+          }
+        },
+        {
+          "area": {
+            "Brush": {
+              "path": [
+                [
+                  0.0,
+                  0.6,
+                  0.8
+                ]
+              ],
+              "radius_rad": 0.5
+            }
+          },
+          "seed": 1,
+          "what": {
+            "State": "Nobody"
+          }
+        },
+        {
+          "area": {
+            "Brush": {
+              "path": [
+                [
+                  0.0,
+                  0.6,
+                  0.8
+                ]
+              ],
+              "radius_rad": 0.5
+            }
+          },
+          "seed": 1,
+          "what": {
+            "Culture": "Generated"
+          }
+        },
+        {
+          "area": {
+            "Brush": {
+              "path": [
+                [
+                  0.0,
+                  0.6,
+                  0.8
+                ]
+              ],
+              "radius_rad": 0.5
+            }
+          },
+          "seed": 1,
+          "what": {
+            "Culture": {
+              "Owner": 4
+            }
+          }
+        },
+        {
+          "area": {
+            "Polygon": [
+              [
+                0.0,
+                0.6,
+                0.8
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                1.0,
+                0.0,
+                0.0
+              ]
+            ]
+          },
+          "seed": 1,
+          "what": {
+            "Claim": 5
+          }
+        },
+        {
+          "area": {
+            "Brush": {
+              "path": [
+                [
+                  0.0,
+                  0.6,
+                  0.8
+                ]
+              ],
+              "radius_rad": 0.5
+            }
+          },
+          "seed": 1,
+          "what": {
+            "Province": {
+              "Owner": 9
+            }
+          }
+        },
+        {
+          "area": {
+            "Brush": {
+              "path": [
+                [
+                  0.0,
+                  0.6,
+                  0.8
+                ]
+              ],
+              "radius_rad": 0.5
+            }
+          },
+          "seed": 1,
+          "what": {
+            "Religion": {
+              "Owner": 3
+            }
+          }
+        }
+      ],
+      "landmarks": [
+        {
+          "added": true,
+          "at": [
+            0.0,
+            0.6,
+            0.8
+          ],
+          "cell": 5,
+          "gone": false,
+          "kind": "Ruin",
+          "note": "Haunted.",
+          "seed": 1
+        }
+      ],
+      "names": [
+        {
+          "ascii": "Thi",
+          "id": 0,
+          "kind": "State",
+          "say": "",
+          "seed": 1,
+          "text": "Thî"
+        }
+      ],
+      "notes": [
+        {
+          "id": 5,
+          "kind": "River",
+          "seed": 1,
+          "text": "Holy."
+        }
+      ],
+      "relations": [
+        {
+          "seed": 1,
+          "stance": "Allied",
+          "states": [
+            0,
+            2
+          ]
+        }
+      ],
+      "religions": [
+        {
+          "exists": true,
+          "seed": 1,
+          "town": 6
+        }
+      ],
+      "roads": [
+        {
+          "seed": 1,
+          "what": {
+            "Build": {
+              "class": "Side",
+              "from": 1,
+              "to": 2
+            }
+          }
+        },
+        {
+          "seed": 1,
+          "what": {
+            "Remove": {
+              "at": [
+                0.0,
+                0.6,
+                0.8
+              ],
+              "ends": [
+                {
+                  "Town": 1
+                },
+                {
+                  "Fork": [
+                    0.0,
+                    0.6,
+                    0.8
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "sounds": [
+        {
+          "culture": 0,
+          "preset": "Loom",
+          "seed": 1
+        }
+      ],
+      "states": [
+        {
+          "exists": false,
+          "id": 6,
+          "seed": 1
+        }
+      ],
+      "towns": [
+        {
+          "at": [
+            0.0,
+            0.6,
+            0.8
+          ],
+          "id": 7,
+          "instead_of": 8,
+          "population": 9,
+          "seed": 1
+        }
+      ]
+    },
+    "realms": {
+      "cultures": null,
+      "generated": true,
+      "lesser_states": 1.0,
+      "reach": 1.0,
+      "seed": 1
+    },
+    "settle": {
+      "capitals": null,
+      "population": null,
+      "seed": 1,
+      "settlement_density": 1.0,
+      "tech": "Medieval"
+    }
+  },
+  "technology": [
+    "EarlyFarming",
+    "Classical",
+    "Medieval",
+    "EarlyModern",
+    "EarlyIndustrial"
+  ]
+}

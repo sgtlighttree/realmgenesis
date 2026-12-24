@@ -545,7 +545,7 @@ impl RealmApp {
             }
             Command::TogglePeople => self.people.shown = !self.people.shown,
             Command::Select(thing) => crate::ui::people::select(self, thing),
-            Command::Rename { .. } | Command::NewName(_) | Command::SetSound { .. } | Command::WriteNote { .. } | Command::SetRelation { .. } => crate::people_edits::apply(self, c),
+            Command::Rename { .. } | Command::NewName(_) | Command::SetSound { .. } | Command::WriteNote { .. } | Command::SetRelation { .. } | Command::SetArms { .. } | Command::NewArms(_) => crate::people_edits::apply(self, c),
             Command::EditPeople(e) => crate::people_edits::edit(self, e),
             Command::EditLandmark(e) => crate::people_edits::edit_landmark(self, e),
             Command::TakeTool(t) => crate::ui::people_tools::take(self, t),
@@ -572,7 +572,7 @@ impl RealmApp {
                     Err(e) => self.log(format!("⚠ {e}")),
                 }
             }
-            Command::SaveWorld | Command::LoadWorld | Command::ExportMaps | Command::ExportGazetteer(_) => {
+            Command::SaveWorld | Command::LoadWorld | Command::ExportMaps | Command::ExportGazetteer(_) | Command::ExportArms(_) => {
                 crate::files::handle(self, c, rs);
             }
         }

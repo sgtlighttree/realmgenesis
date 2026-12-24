@@ -11,12 +11,10 @@ fn main() {
     let one = |charge| Arms { shield: Shield::Heater, field: Field::Plain(Tincture::Argent), band: None, charges: Some(Charges { charge, count: 1, tincture: Tincture::Gules }), chief: None, bordure: None };
     let mut all: Vec<Arms> = Charge::ALL.map(one).to_vec();
     for k in first..first + 65 {
-        let symbols = (0..3).map(|j| Charge::ALL[((k * 7 + j * 11) % 39) as usize]).collect();
-        let mut facts = Facts { shield: Shield::ALL[(k / 13) as usize % 5], symbols, river: k % 3 == 0, forest: k % 7 == 0, overlord: None };
-        if k % 6 == 5 {
-            facts.overlord = Some(design(&facts, k + 500));
-        }
-        let a = design(&facts, k);
+        let symbols = (0..3).map(|j| (Charge::ALL[((k * 7 + j * 11) % 39) as usize], 1.0)).collect();
+        let facts = Facts { shield: Shield::ALL[(k / 13) as usize % 5], symbols, river: k % 3 == 0, forest: k % 7 == 0 };
+        let own = design(&facts, k);
+        let a = if k % 6 == 5 { own.under(&design(&facts, k + 500)) } else { own };
         println!("{k}: {}", blazon(&a));
         all.push(a);
     }

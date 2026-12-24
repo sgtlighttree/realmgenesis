@@ -8,14 +8,12 @@ use Tincture::*;
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
     pub shield: Shield,
-    /// What could stand on the shield, the best first.
-    pub symbols: Vec<Charge>,
+    /// What could stand on the shield, and how well it fits (1 = well).
+    pub symbols: Vec<(Charge, f64)>,
     /// A river runs through it: a band may be wavy.
     pub river: bool,
     /// Green is more likely.
     pub forest: bool,
-    /// Those of the overlord.
-    pub overlord: Option<Arms>,
 }
 
 struct Lots(u64);
@@ -52,24 +50,11 @@ pub fn design(facts: &Facts, luck: u64) -> Arms {
         let fits: Vec<(Tincture, f64)> = tinctures.into_iter().filter(|t| t.0 != than && t.0.shows_on(than) == shows && Some(t.0) != not && (t.0 != Ermine || shows)).collect();
         lots.of(&fits)
     };
-    // Under a chief in the overlord's colour the field has to be of the other kind.
-    let lord = facts.overlord.map(|o| {
-        let t = match o.field {
-            Field::Plain(t) | Field::Parted(_, t, _) => t,
-        };
-        let sign = o.charges.map(|c| (c.charge, c.tincture)).or(o.band.and_then(|b| b.upon)).filter(|c| c.1.shows_on(t));
-        Chief { tincture: t, upon: sign }
-    });
-    let ground = match lord {
-        Some(c) => other(&mut lots, c.tincture, true, None),
-        None => lots.of(&tinctures),
-    };
-    let mut arms = Arms { shield: facts.shield, field: Field::Plain(ground), band: None, charges: None, chief: lord, bordure: None };
+    let ground = lots.of(&tinctures);
+    let mut arms = Arms { shield: facts.shield, field: Field::Plain(ground), band: None, charges: None, chief: None, bordure: None };
 
     let symbol = |lots: &mut Lots| -> Charge {
-        let weights = [6.0, 3.0, 2.0, 1.5, 1.0, 1.0, 1.0, 1.0];
-        let own: Vec<(Charge, f64)> = facts.symbols.iter().copied().zip(weights).collect();
-        if own.is_empty() { small(lots) } else { lots.of(&own) }
+        if facts.symbols.is_empty() { small(lots) } else { lots.of(&facts.symbols) }
     };
     let ink = other(&mut lots, ground, true, None);
     let count = |lots: &mut Lots| lots.of(&[(1u8, 62.0), (2, 4.0), (3, 26.0), (4, 2.0), (5, 3.0), (6, 3.0)]);
@@ -88,12 +73,8 @@ pub fn design(facts: &Facts, luck: u64) -> Arms {
         Parted,
         Pattern,
     }
-    // A vassal's chief takes much of the room.
-    let plans: &[(Plan, f64)] = match lord {
-        Some(_) => &[(Plan::Symbol, 60.0), (Plan::Band, 20.0), (Plan::Parted, 10.0), (Plan::Pattern, 10.0)],
-        None => &[(Plan::Symbol, 40.0), (Plan::BandBetween, 16.0), (Plan::BandWith, 9.0), (Plan::Band, 5.0), (Plan::ChiefWith, 11.0), (Plan::Parted, 12.0), (Plan::Pattern, 7.0)],
-    };
-    match lots.of(plans) {
+    let plans = [(Plan::Symbol, 40.0), (Plan::BandBetween, 16.0), (Plan::BandWith, 9.0), (Plan::Band, 5.0), (Plan::ChiefWith, 11.0), (Plan::Parted, 12.0), (Plan::Pattern, 7.0)];
+    match lots.of(&plans) {
         Plan::Symbol => arms.charges = Some(Charges { charge: symbol(&mut lots), count: count(&mut lots), tincture: ink }),
         Plan::BandBetween => {
             let o = ordinary(&mut lots);
@@ -133,7 +114,7 @@ pub fn design(facts: &Facts, luck: u64) -> Arms {
             let second = other(&mut lots, ground, true, None);
             let p = lots.of(&[(Partition::Barry, 5.0), (Partition::Paly, 4.0), (Partition::Chequy, 4.0), (Partition::Bendy, 3.0), (Partition::Lozengy, 2.0)]);
             arms.field = Field::Parted(p, ground, if second == Ermine { Argent } else { second });
-            if lord.is_none() && lots.next() < 0.6 {
+            if lots.next() < 0.6 {
                 let (metal, colour) = if ground.is_metal() { (ground, second) } else { (second, ground) };
                 let metal = if metal == Ermine { Argent } else { metal };
                 // Another colour with the metal on it.
@@ -149,6 +130,24 @@ pub fn design(facts: &Facts, luck: u64) -> Arms {
     arms
 }
 
+impl Arms {
+    /// The arms of a vassal: its own, with the overlord's colour and symbol in the chief.
+    pub fn under(&self, lord: &Arms) -> Arms {
+        let (Field::Plain(field) | Field::Parted(_, field, _)) = lord.field;
+        let band = lord.band.map(|b| b.tincture);
+        let sign = lord.charges.map(|c| (c.charge, c.tincture)).or(lord.band.and_then(|b| b.upon)).or(lord.chief.and_then(|c| c.upon));
+        let second = if let Field::Parted(_, _, t) = lord.field { Some(t) } else { None };
+        let other = [sign.map(|s| s.1), band, second].into_iter().flatten().find(|t| t.shows_on(field));
+        // Small things can't be made out on fur.
+        let plain = |t| if t == Ermine { Argent } else { t };
+        let (one, two) = (plain(field), plain(other.unwrap_or(if field.is_metal() { Gules } else { Or })));
+        // One of the two shows on the vassal's own field, and the other one on that.
+        let shows = Arms { chief: Some(Chief { tincture: one, upon: None }), charges: None, band: None, bordure: None, ..*self }.is_clear();
+        let (tincture, on) = if shows { (one, two) } else { (two, one) };
+        Arms { chief: Some(Chief { tincture, upon: sign.map(|s| (s.0, on)) }), ..*self }
+    }
+}
+
 /// Figures that say nothing about a place.
 fn small(lots: &mut Lots) -> Charge {
     lots.of(&[(Charge::Star, 10.0), (Charge::Roundel, 9.0), (Charge::Crescent, 5.0), (Charge::Lozenge, 4.0), (Charge::Annulet, 4.0), (Charge::Billet, 3.0), (Charge::FleurDeLis, 5.0), (Charge::Rose, 4.0), (Charge::Trefoil, 3.0), (Charge::Shell, 4.0)])
@@ -162,12 +161,10 @@ mod tests {
 
     fn many() -> impl Iterator<Item = Arms> {
         (0..10_000u64).map(|k| {
-            let symbols = (0..k % 5).map(|j| Charge::ALL[((k * 7 + j * 11) % 39) as usize]).collect();
-            let mut facts = Facts { shield: Shield::ALL[(k % 5) as usize], symbols, river: k % 3 == 0, forest: k % 7 == 0, overlord: None };
-            if k % 4 == 0 {
-                facts.overlord = Some(design(&facts, k + 1_000_000));
-            }
-            design(&facts, k)
+            let symbols = (0..k % 5).map(|j| (Charge::ALL[((k * 7 + j * 11) % 39) as usize], 1.0)).collect();
+            let facts = Facts { shield: Shield::ALL[(k % 5) as usize], symbols, river: k % 3 == 0, forest: k % 7 == 0 };
+            let own = design(&facts, k);
+            if k % 4 == 0 { own.under(&design(&facts, k + 1_000_000)) } else { own }
         })
     }
 
@@ -176,7 +173,6 @@ mod tests {
         let mut seen = BTreeSet::new();
         for a in many() {
             assert!(a.is_clear(), "{}", blazon(&a));
-            // At most three, but for a chief from the overlord.
             seen.insert(blazon(&a));
         }
         assert!(seen.len() > 7000, "only {} different ones", seen.len());

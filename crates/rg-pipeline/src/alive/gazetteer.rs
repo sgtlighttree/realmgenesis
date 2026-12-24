@@ -200,6 +200,12 @@ struct State {
     neighbours: Vec<String>,
     /// How it stands with those it knows, also over the sea; the worst first.
     relations: Vec<StateRelation>,
+    /// Its coat of arms in the words of heraldry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arms: Option<String>,
+    /// "Ship for its harbour": what the symbol on it stands for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arms_meaning: Option<String>,
     /// What the author of the world wrote about it.
     #[serde(skip_serializing_if = "Option::is_none")]
     note: Option<String>,
@@ -747,6 +753,8 @@ impl Writer<'_> {
             overlord: s.overlord.and_then(|o| r.states.get(o as usize)).map(|o| state_id(o.id.0)),
             neighbours: beside.into_iter().map(state_id).collect(),
             relations: self.a.relations_of(s.id).into_iter().map(|(other, r)| StateRelation { state: state_id(other.0), stance: r.stance.word(), reasons: r.reasons.iter().map(|x| self.a.reason_words(x)).collect(), by_hand: r.by_hand }).collect(),
+            arms: self.a.arms(s.id).map(|a| rg_arms::blazon(&a.shown)),
+            arms_meaning: self.a.arms(s.id).and_then(|a| a.meaning()),
             note: self.note(Kind::State, s.id.0),
         }
     }

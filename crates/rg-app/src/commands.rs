@@ -51,6 +51,12 @@ pub enum Command {
     WriteNote { thing: Thing, text: String },
     /// How two states (`StateId`) stand; `None`: as it is worked out.
     SetRelation { states: [u32; 2], stance: Option<rg_pipeline::alive::Stance> },
+    /// The coat of arms of a state (`StateId`); `None`: the one drawn for it.
+    SetArms { state: u32, arms: Option<rg_pipeline::alive::rg_arms::Arms> },
+    /// Another idea for it.
+    NewArms(u32),
+    /// Write it as SVG and PNG.
+    ExportArms(u32),
     /// Put a landmark on the map, or change one.
     EditLandmark(LandmarkEdit),
     /// Change borders, states, towns or roads by hand, then settle the people again.

@@ -50,6 +50,13 @@ pub struct PeopleView {
     pub towns: bool,
     pub landmarks: bool,
     pub names: bool,
+    /// Coats of arms beside the names of states.
+    pub arms: bool,
+    /// The parts of the arms on the card can be chosen.
+    pub edit_arms: bool,
+    /// Counts "New arms", so that each gives another idea.
+    pub arms_tried: u64,
+    pub shields: super::arms::Shields,
     /// Names of seas, lakes, mountains and rivers.
     pub nature: bool,
     /// The thing whose card is open.
@@ -75,7 +82,7 @@ pub struct PeopleView {
 
 impl Default for PeopleView {
     fn default() -> Self {
-        Self { shown: true, borders: true, provinces: true, roads: true, trade: false, journey: Vec::new(), towns: true, landmarks: true, names: true, nature: true, selected: None, card: None, waiting: Vec::new(), select_next: None, north_deg: 0.0, tool: None, hand: Hand::default(), select_at: None, marks: Marks::default(), written: Vec::new(), km_per_pt: 0.0 }
+        Self { shown: true, borders: true, provinces: true, roads: true, trade: false, journey: Vec::new(), towns: true, landmarks: true, names: true, arms: true, edit_arms: false, arms_tried: 0, shields: Default::default(), nature: true, selected: None, card: None, waiting: Vec::new(), select_next: None, north_deg: 0.0, tool: None, hand: Hand::default(), select_at: None, marks: Marks::default(), written: Vec::new(), km_per_pt: 0.0 }
     }
 }
 
@@ -525,6 +532,10 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         ViewMode::Map => app.map.width_rad * radius_km / rect.width() as f64,
     };
     app.people.written.clear();
+    let with_arms = app.people.shown && app.people.arms && kind_on(app.layer) == Kind::State;
+    if let Some(a) = app.world.as_ref().and_then(|w| w.alive.as_ref()).filter(|_| with_arms) {
+        app.people.shields.prepare(ui.ctx(), a);
+    }
     let v = &app.people;
     if !v.shown {
         return;
@@ -634,15 +645,23 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         if !names.put(&label, room * 3.6, &places) {
             continue;
         }
+        let at = names.written.last().copied();
         // Under the name: how it stands with the selected state.
         let stands = chosen.filter(|_| kind == Kind::State).and_then(|c| app.world.as_ref()?.alive.as_ref()?.relation(c, StateId(s.id)));
-        if let (Some(r), Some((_, above))) = (stands, names.written.last().copied()) {
+        if let (Some(r), Some((_, above))) = (stands, at) {
             let label = Label { thing, text: r.stance.word(), size: (size * 0.62).max(11.0), spacing: 0.0, ink: stance_ink(r.stance), strength };
             // The name keeps 3 points around it free, of this too.
             let gap = Vec2::new(0.0, 3.5);
             let (low, high) = (above.translate(gap), above.translate(-gap));
             let places = [(low.center_bottom(), Align2::CENTER_TOP), (low.left_bottom(), Align2::LEFT_TOP), (low.right_bottom(), Align2::RIGHT_TOP), (high.center_top(), Align2::CENTER_BOTTOM), (high.left_top(), Align2::LEFT_BOTTOM), (high.right_top(), Align2::RIGHT_BOTTOM)];
             names.put(&label, f32::INFINITY, &places);
+        }
+        let arms = || app.world.as_ref()?.alive.as_ref()?.arms(StateId(s.id));
+        let picture = arms().filter(|_| with_arms).and_then(|a| v.shields.on_map(ui.ctx(), &a.shown));
+        if let (Some((picture, size)), Some((_, name))) = (picture, at) {
+            let gap = Vec2::splat(3.5);
+            let places = [(name.center_top() - gap * Vec2::Y, Align2::CENTER_BOTTOM), (name.left_center() - gap * Vec2::X, Align2::RIGHT_CENTER), (name.right_center() + gap * Vec2::X, Align2::LEFT_CENTER), (name.center_bottom() + gap * Vec2::Y, Align2::CENTER_TOP)];
+            names.put_picture(thing, picture, size, strength, &places);
         }
     }
     for (t, p) in towns.iter().filter(|(t, _)| v.names && v.km_per_pt <= t.look.name_km) {
@@ -777,6 +796,18 @@ impl Names<'_> {
         size.x <= max_width && places.iter().any(|(p, align)| self.write(l, &galley, align.anchor_size(*p, size).center(), 0.0))
     }
 
+    /// A picture, at the first of `places` that is free.
+    fn put_picture(&mut self, thing: Thing, picture: egui::TextureId, size: Vec2, strength: f32, places: &[(Pos2, Align2)]) {
+        for (p, align) in places {
+            let at = align.anchor_size(*p, size);
+            if self.boxes.take(point_of(at.center()), DVec2::new(size.x as f64, size.y as f64), 0.0).is_some() {
+                self.painter.image(picture, at, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE.gamma_multiply(strength));
+                self.written.push((thing, at));
+                return;
+            }
+        }
+    }
+
     /// The same, but in the direction `along` (or against it: never upside down), and with the
     /// text's middle on the places.
     pub fn put_turned(&mut self, l: &Label, max_width: f32, along: Vec2, centres: &[Pos2]) -> bool {
@@ -882,6 +913,7 @@ pub fn switches(app: &mut RealmApp, ui: &mut egui::Ui) {
                     .on_hover_text("Squares are seats of states, dots are other towns. Zoom in for smaller ones.");
                 ui.checkbox(&mut app.people.names, "Names").on_hover_text("Of towns and states. More of them appear as you zoom in.");
             });
+            ui.checkbox(&mut app.people.arms, "Coats of arms").on_hover_text("Of the states, beside their names.");
             ui.checkbox(&mut app.people.landmarks, "Landmarks").on_hover_text("Volcanoes, waterfalls, gorges, passes, bridges, lighthouses, and what you add. They appear as you zoom in; each has a reason in the terrain, on its card.");
             ui.horizontal(|ui| {
                 ui.checkbox(&mut app.people.roads, "Roads and ships").on_hover_text("They appear as you zoom in: main roads and dashed sea routes first, then side roads, boats on rivers and dashed trails. A town's card tells how long journeys take.");

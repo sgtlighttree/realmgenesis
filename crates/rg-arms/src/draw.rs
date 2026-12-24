@@ -92,8 +92,9 @@ pub fn shapes(a: &Arms) -> Vec<Shape> {
             let wide = if a.bordure.is_some() { 0.84 } else { 1.0 } * small;
             // Halfway between the upper edge, where the shield is wide enough, and the line.
             let y = (top + high - 53.0 * small) * 0.5 + if matches!(a.shield, Shield::Heater | Shield::Banner) { 0.0 } else { 3.0 };
+            let narrow = if small < 1.0 { 0.84 } else { 1.0 };
             for x in [-29.0, 0.0, 29.0] {
-                charge(&mut out, k, t, dvec2(x * wide * if small < 1.0 { 0.84 } else { 1.0 }, y), 22.0 * wide, 0.0);
+                charge(&mut out, k, t, dvec2(x * wide * narrow, y), 22.0 * wide * narrow, 0.0);
             }
         }
     }

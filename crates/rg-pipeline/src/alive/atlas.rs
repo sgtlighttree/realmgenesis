@@ -104,6 +104,7 @@ pub fn areas(a: &Alive, notes: &Notes, kind: Kind, land: Arc<Vec<Region>>) -> Ma
             if let Some(o) = s.overlord.and_then(|o| r.states.get(o as usize)) {
                 props.push(("overlord".into(), json!(text(a, Kind::State, o.id.0))));
             }
+            props.extend(a.arms(s.id).map(|x| ("arms".to_string(), json!(rg_arms::blazon(&x.shown)))));
             add(&r.state_borders, k, s.id.0, colour, props);
         }
         "States"

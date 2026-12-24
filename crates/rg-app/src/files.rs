@@ -103,6 +103,22 @@ fn run(app: &mut RealmApp, c: &Command, rs: &egui_wgpu::RenderState) -> Result<S
             fs::write(&path, text).map_err(|e| format!("can't write {}: {e}", path.display()))?;
             Ok(format!("Wrote {}", path.display()))
         }
+        Command::ExportArms(state) => {
+            use rg_pipeline::alive::{rg_arms, rg_names::Kind, rg_realms::StateId};
+            let w = app.world.as_ref().ok_or("nothing to export yet")?;
+            let a = w.alive.as_ref().ok_or("nobody lives here")?;
+            let arms = a.arms(StateId(*state)).ok_or("this state has no arms yet")?.shown;
+            // The name for people, the number because two states may be called the same.
+            let name: String = a.name(Kind::State, *state).map_or("", |n| &n.ascii).chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+            let folder = dir.join(format!("export-{}", w.params.tectonics.seed)).join("arms");
+            fs::create_dir_all(&folder).map_err(|e| format!("can't create {}: {e}", folder.display()))?;
+            let path = folder.join(format!("{name}-{state}.svg"));
+            fs::write(&path, rg_arms::svg(&arms)).map_err(|e| format!("can't write {}: {e}", path.display()))?;
+            const WIDTH: usize = 1024;
+            let (height, rgba) = rg_arms::raster(&arms, WIDTH);
+            write_png_rgba(&path.with_extension("png"), WIDTH as u32, height as u32, &rgba)?;
+            Ok(format!("Wrote {} and .png", path.display()))
+        }
         _ => Ok(String::new()),
     }
 }
