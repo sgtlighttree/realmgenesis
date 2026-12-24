@@ -97,6 +97,25 @@ That is all. Faster cutting shortens the response, so high cold ground gets lowe
 - **Simplification:** G acts through the whole history (tens of Myr), while Earth's ice ages lasted about 2.6 Myr. The exact solution allows only one speed per link. So `glacier_cut` is a fitted number, not a measured erodibility.
 - **Fine presets** must use the same G (`refine_aged`, `rg-regional`): store it per canonical node in `AgedLand`, like `softness`. Otherwise Ultra cancels it.
 
+### Tried (throwaway patch, not in the repo)
+
+Normal preset, same climate for judging every version, |latitude| < 60° [M]:
+
+| | Earth | seed 1 | seed 3 | seed 50 |
+|---|---|---|---|---|
+| Above today's line, before | 0.06% | 0.55% | 0.43% | 1.17% |
+| G = 3 | | 0.51% | 0.27% | 0.66% |
+| **G = 4, hilltops sped up too** | | **0.41%** | **0.29%** | **0.45%** |
+| More than 1 km above it, before | 0.00% | 0.10% | 0.08% | 0.40% |
+| **G = 4, hilltops too** | | **0.02%** | **0.05%** | **0.08%** |
+
+- It works, but not completely: still 5-8 times Earth's share, so gate 1 (section 11) needs more than this patch. G = 6 hardly helps more than 3.
+- **One place does not react at all** (seed 50, 58° S 95° E: 6.2 km in every run). Something other than river speed holds it up, probably a plateau rule. Find out first.
+- **Hilltops need the same G** (`inside_yr / G`), or the cell mean stays high.
+- **Price:** mean height falls 16-29 m (3-4%). Land above 4 km in seed 1 falls from 1.9 to 0.8%. Using today's line instead of the average one keeps 1.5% there, but then more land stays above the line (0.92%).
+- Rivers elsewhere change course: about 120 m typical height change even on land far below the line. A world with ice ages is a *different* world, not the same one with lower peaks.
+- No measurable extra time.
+
 ### Summit heights
 
 One committed number per canonical cell, `summit_m`: how far its highest summit stands above the cell mean.
@@ -110,7 +129,7 @@ One committed number per canonical cell, `summit_m`: how far its highest summit 
 New step in `rg-regional::bake`, after the rounds and before the final agreement with the planet:
 
 1. Snow line per sample from the planet's climate field, at the average ice age.
-2. `ice_flux` down the window's own tree. Ice entering across the edge comes from the planet-scale flux of section 6, as river water does today.
+2. `ice_flux` down the window's own tree. Snow falls on whole cells, but melts only on the glacier's own strip, so a glacier ends at the same place on any grid. Ice entering across the edge comes from the planet-scale flux of section 6, as river water does today.
 3. `IceShape`: width 302 m × (flux in km²)^0.3, thickness ¼ of the width. Exponent from 52,000 glaciers (Prasicek et al. 2020, quoted in Hergarten 2021 [R]); the size is Hergarten's example. **Check:** 19 New Zealand fjords have depth/width 0.24 (middle), 0.17-0.28 for half of them [R, NIWA table; M]. So ¼ is right for troughs too. For the Sognefjord's 12,518 km² the formula gives 5.1 km wide and 1,280 m of ice. Real: 4-5 km wide, 1,303 m of water over some 200 m of mud (Nesje 2024 [R]). So size grows correctly over a factor of 100 in area; the biggest fjords come out some 20% too shallow.
 4. `widen`: the whole trough gets the flux of its middle line.
 5. `cut`, 40 steps of 25,000 years (1 Myr: the Sognefjord's estimated time under ice, with 0.4 mm/yr of erosion, Nesje 2024 [R]). Flux again every 10 steps.
@@ -123,7 +142,7 @@ New step in `rg-regional::bake`, after the rounds and before the final agreement
 
 **Lakes: targets.** Below ice sheets, hollows in valleys are typically 230-300 m deep, with 7-8% over 500 m; about 3.3 times longer than wide; the deepest point lies upstream of the middle (Patton et al. 2016 [R]). They cover only hollows over 40 m deep and 5 km long.
 
-**What the module proves** (8 tests):
+**What the module proves** (9 tests):
 
 | Test | Result |
 |---|---|
@@ -132,6 +151,7 @@ New step in `rg-regional::bake`, after the rounds and before the final agreement
 | Uplift doubled: rivers alone double in height, with glaciers less than 1.75 times | holds |
 | Ice cuts below the sea and never deeper than it floats; rivers never do | holds |
 | 60 long steps = 6,000 short ones | 1 part in a million |
+| A glacier's end on 200 m and on 10 km cells | within one coarse cell |
 
 **Left out:** quarrying as its own process, ice flowing over passes, ice frozen to the ground (polar ice hardly cuts), sediment. The full ice-flow method of Cordonnier et al. 2023 [R] does all but the last, and takes 9.8 minutes on a GPU for 1024². Ours should take seconds.
 
@@ -139,7 +159,7 @@ New step in `rg-regional::bake`, after the rounds and before the final agreement
 
 ## 6. Fjords
 
-Fjords are glacier troughs that the sea filled when the ice left. Rivers can't make them: they don't cut below the sea. Ice did it in less than a million years, a kilometre deep, by gathering in the passes of coastal ranges, and **deepest where the range is highest** (Kessler et al. 2008 [A]). On Earth nearly all lie poleward of 42-43° (Kuijpers & Andresen [A]; World Ocean Assessment III [R]). Norway's 1,190 (with Svalbard) and 42 longer than 18.5 km in British Columbia show how dense they stand.
+Fjords are glacier troughs that the sea filled when the ice left. Rivers can't make them: they don't cut below the sea. Ice did it in less than a million years, a kilometre deep, by gathering in the passes of coastal ranges, and **deepest where the range is highest** (Kessler et al. 2008 [A]). On Earth nearly all lie poleward of 42-43° (Kuijpers & Andresen [A]; World Ocean Assessment III [R]). Norway's roughly 1,190 (with Svalbard; Wikipedia's list) and 42 longer than 18.5 km in British Columbia show how dense they stand.
 
 ### On the planet: fjord lines
 
@@ -147,7 +167,7 @@ Fjords are 1-5 km wide, so no planet preset can hold one in its heights. But a c
 
 1. Coldest state (6 °C). Ice flux down the committed river tree (`flow_dir`), with each cell's own rain.
 2. A **mouth** is a coast cell where more than 100 km² worth of ice reaches the sea.
-3. From there upstream along the biggest glacier while the ground can lie below the sea: `valley floor < 0.89 · thickness` (ice floats at 89% of its thickness). Side glaciers give arms.
+3. From there upstream along the biggest glacier while the ground can lie below the sea: `valley floor < 0.89 · thickness` (ice floats at 89% of its thickness), with thickness at most 1,500 m. Side glaciers give arms.
 4. Valley floor = cell mean minus the hidden depth of the valley (the solution's river bed, `Transient::bed_m`, not the drawn cell average).
 5. Relief gate: at least 400 m between the floor and the cells beside it within 30 km. Flat cold coasts (Hudson Bay, western Siberia) get no fjords.
 6. Commit per point: position, width, depth, water level. Curves as in `river-lines.md`.
@@ -171,6 +191,23 @@ Even when on: a line never cuts an island off or joins two seas. It ends at leas
 ### Islands off fjord coasts
 
 Low skerries (strandflat) belong to such coasts too. Not planned here: it would add land.
+
+### Tried on three worlds
+
+Steps 1-3 and 5 with the module, on Ultra's 11 km rivers, coldest state [M]. Nothing was drawn. The valley floor was the plain cell mean, because worlds don't store the river bed.
+
+| | seed 1 | seed 3 | seed 50 |
+|---|---|---|---|
+| Glaciers of over 100 km² that reach the sea | 798 | 1,809 | 1,429 |
+| Of these, fjords (steep land, over 8 km long) | 33 | 76 | 73 |
+| Length, middle / top tenth, km | 21 / 52 | 32 / 107 | 27 / 164 |
+| Width, middle / top tenth, km | 1.7 / 3.0 | 2.3 / 4.8 | 2.1 / 5.5 |
+| Depth, middle / top tenth, m | 390 / 680 | 510 / 1,070 | 460 / 1,220 |
+| Nine in ten lie poleward of | 44° | 49° | 51° |
+
+- **Sizes look right**: New Zealand's middle fjord is 16 km long, 1.2 km wide and 320 m deep, the Sognefjord 205 km, 4-5 km and 1,300 m.
+- **Far too few.** Norway alone lists about 1,190. An 11 km cell mean stands high above its valley floor, so most valleys fail step 3. The river bed (step 4) must fix that. It wasn't tried.
+- **Two mistakes to rule out.** The longest in seed 50 is 494 km: cap the length at 250 km. Seeds 1 and 3 have a fjord near the equator, under ranges far above the snow line. The buzzsaw should lower those, but also require that the snow line of the coldest state lies below 1,500 m at the mouth.
 
 ## 7. Trough lakes on the planet
 
@@ -219,3 +256,61 @@ bake:  history rounds → ice (section 5) → landslides → lakes and fjords �
 | `fjords` | auto | off / auto / on | auto = section 6 table |
 
 In the app: one slider "Ice ages" (none, Earth, severe) that sets `ice_age_c` and `coldest_c`, and the fjord switch. The rest stays out of the UI.
+
+## 11. Build order
+
+| Step | Work | Gate |
+|---|---|---|
+| **1. Buzzsaw** | snow line per node, G in `solve_history`, same G in `refine_aged` and bakes, provinces open under ice | Land above the snow line below 60° at most 0.2%, over 1 km above it 0.02% (six seeds; the patch reached 0.3-0.45% and 0.02-0.08%); `score_land` within its present spread; Normal and Ultra agree; old worlds same bytes. *Matt compares two globes* |
+| **2. Fjord lines** | river bed stored, flux on the committed tree, mouths, relief gate, commit, draw | None below 40° latitude; none on flat coasts; half of the steep coasts beyond 55° have them; *Matt looks at one cold coast* |
+| **3. Ice in bakes** | section 5 | Glaciated valleys of more than 50 km² have 2-4 times the cross-section of river valleys (Montgomery 2002 [A]); lake depths near section 5's; every river still reaches its mouth. *Matt compares with a Norwegian tile* |
+| **4. Fjords in bakes** | lines as targets, edge band | water depth within 30% of the line; no wall at the edge |
+| **5. `summit_m`** | statistic, labels | 31 km surplus within 25% of section 1's table, by type of range |
+| **6. Ice sheets** | thickness, drawing | Greenland and Antarctica on Earth's relief: highest point within 20% |
+| **7. Trough lakes** | lines inland | |
+
+Step 2 needs only the river bed from the solver and shows most. Step 1 changes every new world, so it should come before anything is tuned on the present mountains.
+
+**Cost.** Snow lines and flux on the whole Ultra planet: 0.14 s [M, with the first version of the flux]. Buzzsaw: nothing extra [M]. In a bake: 40 passes of `cut` over 1 M cells, about 1-2 s; `widen` is the unknown, because every ice cell visits the cells within half a width (up to 300 at 250 m): estimated 1-5 s per call, 4 calls. Memory: one f32 per canonical cell each for G and `summit_m`; fjord lines a few 10 kB.
+
+**Tests** beyond the gates: same bytes twice; a planet with `ice_age_c = 0` equals `enabled: false`; an all-warm planet has no fjord; drawn coast keeps its sign at every node when fjords are off; file round trip.
+
+## 12. How things were measured
+
+- Earth heights: 0.1° grid used by `score_land`; summits: AWS terrain tiles (zoom 10), typical = middle value of the higher half of the cells in the region. Regions with broken pixels (Patagonia, Alaska) left out.
+- "Above the snow line": our climate, today, section 3's formula with the 1.6 °C shift, heights at 0.1°.
+- Balance heights: WGMS FoG 2023-09, glaciers with at least 8 years, line through balance against altitude, at zero.
+- Scripts are throwaway and not in the repo.
+
+## 13. Attack on this design
+
+What a hostile reviewer would say, and what changed.
+
+| Objection | Answer |
+|---|---|
+| "The premise is stale: peaks are fine now." | True. Measured first; the design now targets cold ranges and hidden summits. |
+| "Melting whole cells makes glaciers end sooner on coarse grids." | True, and it was in the first version of the module. Now melts only the strip under ice, with an exact solution per link. New test. |
+| "The snow-line check is circular: fitted shift, same climate." | Partly. The correlation (0.93) isn't fitted, the shift is. For the comparison with Earth both sides use the same formula and climate, so a wrong shift moves both. |
+| "Average heights of 11 km cells against Egholm's *summits*." | True: 1,500 m is about summits. Gate 1 therefore compares cell means with cell means of Earth, not with 1,500 m. |
+| "G for the whole history is wrong physics." | Yes. It is a fitted number and the document says so. A true last epoch needs time-dependent speeds, which the exact solution doesn't have. |
+| "The buzzsaw is disputed." | Fair. Some volcanoes outgrow it, and polar ice frozen to its bed hardly cuts (both Egholm et al.). G is a slider, and it should fade out where the mean yearly temperature is below about −15 °C (ice frozen to the ground; the number is a guess). |
+| "Glacier width from one author's example." | Checked against 19 New Zealand fjords and the Sognefjord, a factor of 100 in area. Not checked in between. |
+| "Fjords follow today's rivers, but ice crosses passes." | True, and Kessler's mechanism *is* the crossing of passes. Fjords from inland ice sheets through a coastal range will be missing. Accepted for step 2, since the river tree is all we have; to be judged by eye. |
+| "Ultra's thickness formula gives 3 km of ice for continental rivers." | Seen in the first run. Thickness is capped at 1,500 m. The relief gate and the length rule leave 33-76 of 800-1,800 glaciers. |
+| "Fjord lines and settlement harbours, exports, drawn coasts will disagree." | Real risk. Lines are committed once and everything reads them; strict coasts have them off. |
+
+**Not solved:** the place that ignores G; whether fjord lines look good (none has been drawn); sea level 120 m lower in ice ages (fjord mouths and shelves); land rising after ice (raised beaches); U-shape under `widen` has only been tested on a straight valley, never looked at.
+
+## 14. Decisions for Matt
+
+1. **May every new world change?** The buzzsaw reroutes rivers everywhere. Suggested: yes, for new worlds only, together with the next change that does so anyway.
+2. **How cold were the ice ages by default?** Earth-like (many fjords beyond 55-60°), or milder. Suggested: Earth-like.
+3. **Fjords on drawn coasts:** off with a switch (suggested), or on.
+4. **Ice sheets:** may they raise the drawn surface by up to 3 km (as Greenland's do), or stay flat white?
+5. **What first?** Suggested: fjord lines, because they show most and touch nothing else.
+
+## 15. Sources
+
+**Read (whole or the passages used):** Hergarten 2021 (10.5194/esurf-9-937-2021). Egholm et al. 2009 (10.1038/nature08263). Ohmura, Kasser & Funk 1992. Ohmura & Boettcher 2018. Patton et al. 2016 (10.1016/j.quascirev.2016.07.012). Prasicek et al. 2018 (10.1029/2017JF004559). Cordonnier et al. 2023, *Forming Terrains by Glacial Erosion*. Nesje 2024 (10.17850/njg104-1-4). NIWA Memoir 88, table 1. ETH *Physics of Glaciers* notes, ch. 2. World Ocean Assessment III, 5R.
+
+**Abstract only:** Deal & Prasicek 2021 (10.1029/2020GL089263; its exponent as quoted by Hergarten). Kessler et al. 2008 (10.1038/ngeo201). Mitchell & Montgomery 2006 (Cascades: peaks at most 600 m above the cirques). Montgomery 2002. Porter 1989. Hanson & Hooke 2011. Mark et al. 2005. Kuijpers & Andresen, *Fjords*.
