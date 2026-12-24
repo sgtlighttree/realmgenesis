@@ -15,8 +15,7 @@
 //!   between "land-like" and "ocean-like" behaviour: a deep ocean mixed layer answers slowly
 //!   (small, late seasonal swing) and thin land answers quickly (large swing).
 //!
-//! Tier A runs the model twice, once with ocean heat capacity and once with land heat
-//! capacity, and then blends the two per cell by continentality. The solver uses backward Euler
+//! [`crate::physics`] starts from this model's annual means. The solver uses backward Euler
 //! (unconditionally stable, so thin "land" layers are fine) and repeats the year until the
 //! monthly means stop changing.
 

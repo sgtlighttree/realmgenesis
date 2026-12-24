@@ -32,7 +32,7 @@ Status: **draft, 2026-11-02, revised after the advisor-stand-in review (s01).** 
 | `rg-gpu` | Device handle, compute and readback helpers, `Job` stepping, shared WGSL (plain `include_str!` concatenation; naga_oil only if that hurts) | wgpu |
 | `rg-noise` | Deterministic integer-hashed noise sampled on the unit sphere, with a matching WGSL implementation | rg-geo |
 | `rg-tectonics` | Plate snapshot → crust, boundaries, uplift (M2) | rg-geo, rg-noise |
-| `rg-climate` | Tier A rules, tier B one-shot solver, Köppen (M3–M4) | rg-geo, wgpu |
+| `rg-climate` | Physics climate on the CPU (heat, wind, currents, water), Köppen | rg-geo |
 | `rg-terrain` | Macro height composition, fine-detail amplification, erosion, hydrology (M2+) | rg-geo, rg-noise |
 | `rg-world` | World document **types and serialization only**: params, committed fields, edit layers, the command/edit log (undo/redo) | rg-geo |
 | `rg-pipeline` | Orchestration: drives the sims as `Job`s, writes results into `rg-world` | sims, rg-world, rg-gpu |
@@ -72,16 +72,17 @@ GPU readback is async on the web: `map_async` resolves only after yielding to th
 
 ## 6. Pipeline (user flow)
 
-1. **Generate (reroll loop, seconds):** seed + params → tectonic snapshot → macro heights → tier A climate preview. Hit Generate until it looks close.
+1. **Generate (reroll loop, seconds):** seed + params → tectonic snapshot → macro heights → climate. Hit Generate until it looks close.
 2. **Shape (hybrid):** paint land/sea intent and macro-sculpt at L4. Intent biases the crust field and re-runs macro terrain (lessons: `lineage/tcotg-v2-findings.md`).
-3. **Commit:** tier B climate → hydrology/erosion → biomes → procedural borders and settlements. Committed fields are frozen into the world file. **A macro edit after commit marks climate stale**, and the UI offers a re-commit. Local (L10) sculpts never touch climate.
+3. **Commit:** climate → hydrology/erosion → biomes → procedural borders and settlements. Committed fields are frozen into the world file. **A macro edit after commit marks climate stale**, and the UI offers a re-commit. Local (L10) sculpts never touch climate.
 4. **Explore and edit:** stream tiles; local sculpt; edit borders, labels and settlements (vector layer).
 
 ## 7. Climate (see `research/2026-11-02-climate-tier-b.md`)
 
-- **Tier A** (milliseconds): rules → monthly T/P → Köppen. Drives the reroll preview.
-- **Tier B** (one-shot, target < 60 s on the M1): insolation → seasonal energy balance → pressure belts and winds → Sverdrup/Stommel gyres → moisture advection with orographic rain-out → sea ice → iterate 2–3× → Köppen. Steps 2, 4 and 5 run as compute shaders.
-- **Display-time downscaling:** 1° misses ranges narrower than about 110 km. Temperature is downscaled via lapse rate from fine heights; precipitation via an orographic term (L3 slope · wind).
+One model since s10 (`design/climate-physics.md`): heat, wind, ocean currents and water take turns three times on a 360 × 180 grid, about 1.6 s on four cores. It replaced the rule-based "tier A"; there is no separate preview.
+
+- **Input:** cell heights plus crest heights from a grid six times finer, so ranges narrower than a cell still block moist air.
+- **Display-time downscaling:** 1° misses ranges narrower than about 110 km. Temperature follows fine heights at 4.9 °C/km, rain rises 34% per km where it is dry and not at all where it is wet (both measured on WorldClim).
 
 ## 8. Layers and views
 

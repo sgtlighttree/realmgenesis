@@ -1,4 +1,4 @@
-//! Input and output types shared by Tier A and (later) Tier B.
+//! What the climate model takes and gives.
 
 use crate::grid::LatLonGrid;
 

@@ -164,7 +164,7 @@ impl<'a> Ground<'a> {
     /// The satellite layer's colour. It has no hillshade; the renderer lights it separately.
     pub(crate) fn color(&self, lat: f64, lon: f64, height_m: f32, lake: bool) -> Rgb {
         if lake {
-            return layers::lake_color(Layer::Satellite);
+            return layers::satellite_lake(&ClimateSample::at(self.world, lat, lon, height_m));
         }
         // The satellite colours count exactly 0 m as land; the masks and heights as sea.
         let h = if height_m > 0.0 { height_m } else { height_m.min(-0.01) };
@@ -473,7 +473,8 @@ mod tests {
             assert!(lakes[k] == 0 || land[k] == 255, "lakes are on land");
             assert!(rivers[k] == 0 || (land[k] == 255 && lakes[k] == 0), "rivers are on dry land");
             if lakes[k] == 255 {
-                assert_eq!(color[k * 3..k * 3 + 3], lake_color);
+                // Water, or paler where it freezes.
+                assert!(color[k * 3..k * 3 + 3].iter().zip(lake_color).all(|(&c, water)| c >= water));
             }
         }
         assert!(lakes.contains(&255) && rivers.contains(&255), "both kinds of water are present");

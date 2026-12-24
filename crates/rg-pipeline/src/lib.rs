@@ -83,11 +83,11 @@ pub const CLIMATE_H: u32 = 180;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     Tectonics,
-    /// Tier A climate on the tectonic surface (feeds erosion's runoff and lakes).
+    /// Climate on the tectonic surface (feeds erosion's runoff and lakes).
     ClimatePre,
     /// The erosion solve, reported per implicit step.
     Erosion,
-    /// Tier A climate on the eroded surface.
+    /// Climate on the eroded surface.
     Climate,
     /// Detailing a finer world from the canonical one (`rg_erosion::refine`).
     Refine,
@@ -130,7 +130,7 @@ pub fn is_seed_scanner(params: &WorldParams) -> bool {
     canon > 0 && params.tectonics.res < canon
 }
 
-/// Generate a world: tectonics → fluvial erosion → tier A climate.
+/// Generate a world: tectonics → fluvial erosion → climate.
 pub fn generate(params: &WorldParams) -> World {
     generate_with_progress(params, &|_| true).expect("generation without a cancelling callback always finishes")
 }

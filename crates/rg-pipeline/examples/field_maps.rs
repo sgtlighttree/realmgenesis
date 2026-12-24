@@ -27,7 +27,7 @@ fn main() {
     // Erosion off (RG_EROSION=0): uplift and lake panels stay blank.
     let hy = w.hydrology.as_ref();
     let sampler = rg_pipeline::terrain_sampler(&w);
-    eprintln!("computing runoff (reruns tier A climate on the tectonic surface)");
+    eprintln!("computing runoff (reruns the climate on the tectonic surface)");
     let runoff = rg_pipeline::relative_runoff_for_probe(&w.params.planet, t);
 
     let m_per_px = 2.0 * half / PANEL as f64;

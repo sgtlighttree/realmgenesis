@@ -73,9 +73,9 @@ pub struct Equirect {
     pub height: u32,
     /// Metres above sea level, row 0 = north.
     pub heights: Vec<f32>,
-    /// Unit ice-edge noise per pixel (see `polar_noise`). It depends only on the position, so
-    /// it's computed once here instead of in every bake. Empty rows near the equator are zero.
-    polar: Vec<[f32; 2]>,
+    /// Unit ice-edge noise per pixel (see `ragged`). It depends only on the position, so it's
+    /// computed once here instead of in every bake.
+    ragged: Vec<f32>,
 }
 
 impl Equirect {
@@ -89,16 +89,14 @@ impl Equirect {
                 *v = world.tectonics.height_m.sample_drained(dir(lat, lon_of_col(x as u32, width))) as f32;
             }
         });
-        let mut polar = vec![[0f32; 2]; n];
-        par_rows(&mut polar, width as usize, |y, row| {
+        let mut noise = vec![0f32; n];
+        par_rows(&mut noise, width as usize, |y, row| {
             let lat = lat_of_row(y as u32, height);
-            if lat.abs() >= POLAR_MIN_LAT {
-                for (x, v) in row.iter_mut().enumerate() {
-                    *v = polar_unit(seed, dir(lat, lon_of_col(x as u32, width)));
-                }
+            for (x, v) in row.iter_mut().enumerate() {
+                *v = ragged(seed, dir(lat, lon_of_col(x as u32, width)));
             }
         });
-        Self { width, height, heights, polar }
+        Self { width, height, heights, ragged: noise }
     }
 
     /// Bake one layer to RGBA8 sRGB bytes.
@@ -118,7 +116,7 @@ impl Equirect {
                     Layer::Margins => margins_color(world, lat, lon, hf),
                     Layer::HeightBands => height_bands(&self.heights, w as usize, x, y),
                     _ => {
-                        let s = ClimateSample::at_with_noise(world, lat, lon, hf, self.polar[i]);
+                        let s = ClimateSample::at_with_noise(world, lat, lon, hf, self.ragged[i]);
                         match layer {
                             Layer::Satellite => satellite(&s, hf, lat),
                             Layer::Koppen => {
@@ -140,7 +138,13 @@ impl Equirect {
                 let rgb = match (&lakes, layer) {
                     (Some(lk), Layer::Satellite | Layer::Elevation | Layer::PrecipAnnual) if hf > 0.0 => {
                         let depth = lk.sample(dir(lat, lon));
-                        if depth > 2.0 { lake_color(layer) } else { rgb }
+                        if depth <= 2.0 {
+                            rgb
+                        } else if layer == Layer::Satellite {
+                            satellite_lake(&ClimateSample::at_with_noise(world, lat, lon, hf, self.ragged[i]))
+                        } else {
+                            lake_color(layer)
+                        }
                     }
                     _ => rgb,
                 };
@@ -268,30 +272,19 @@ pub struct ClimateSample {
     pub ice_fine: f32,
 }
 
-/// Noise stream for polar ice and snow edges (see `polar_noise`).
+/// Noise stream for ice and snow edges (see `ragged`).
 const STREAM_ICE: u32 = 0x1CE;
 
-/// Closer to the equator than this the ice-edge noise is never used.
-const POLAR_MIN_LAT: f64 = 30.0 * PI / 180.0;
-
-/// Tier A climate is almost zonal over open ocean, so the sea-ice and snow lines would be
-/// perfect latitude circles. This gives them a natural, deterministic wobble. It returns
-/// `[shift, fine]` in °C, before fading by temperature:
-/// * `shift` is a smooth, large-scale change to the temperature (several °C, like warm and
-///   cold currents bending the isotherms).
-/// * `fine` is smaller and much finer, for ragged edges.
-fn polar_unit(seed: u64, d: DVec3) -> [f32; 2] {
-    let s = salt(seed, STREAM_ICE);
-    // Wavelengths from ~10000 km down to ~1000 km.
-    const BROAD: Fbm = Fbm { octaves: 4, frequency: 4.0, lacunarity: 2.2, gain: 0.62 };
-    // Wavelengths ~400 km down to ~100 km.
+/// Fine noise for ragged ice and snow edges, °C, before fading by temperature: wavelengths
+/// ~400 km down to ~100 km. The climate's own currents bend the edges at larger scales.
+fn ragged(seed: u64, d: DVec3) -> f32 {
     const FINE: Fbm = Fbm { octaves: 3, frequency: 100.0, lacunarity: 2.0, gain: 0.6 };
-    [11.0 * BROAD.sample(d, s) as f32, 3.5 * FINE.sample(d, s.wrapping_add(0x100)) as f32]
+    3.5 * FINE.sample(d, salt(seed, STREAM_ICE).wrapping_add(0x100)) as f32
 }
 
 /// How much of the ice-edge noise applies at a place with this annual mean temperature:
 /// 1 below -5 °C, 0 above +10 °C. Warm places are never affected.
-fn polar_weight(mean_t: f32) -> f32 {
+fn cold_weight(mean_t: f32) -> f32 {
     let x = ((10.0 - mean_t) / 15.0).clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
 }
@@ -299,16 +292,12 @@ fn polar_weight(mean_t: f32) -> f32 {
 impl ClimateSample {
     pub fn at(world: &World, lat: f64, lon: f64, fine_h: f32) -> Self {
         // The same noise a baked pixel uses (hover readouts must agree with the map).
-        let unit = if lat.abs() >= POLAR_MIN_LAT {
-            polar_unit(world.params.tectonics.seed, dir(lat, lon))
-        } else {
-            [0.0; 2]
-        };
+        let unit = ragged(world.params.tectonics.seed, dir(lat, lon));
         Self::at_with_noise(world, lat, lon, fine_h, unit)
     }
 
     /// Like [`ClimateSample::at`], with the unit ice-edge noise already computed.
-    fn at_with_noise(world: &World, lat: f64, lon: f64, fine_h: f32, unit_noise: [f32; 2]) -> Self {
+    fn at_with_noise(world: &World, lat: f64, lon: f64, fine_h: f32, unit_noise: f32) -> Self {
         let c = &world.climate;
         let (w, h) = (c.width as i64, c.height as i64);
         // Cell-centred grid: row 0 centre at lat 90 - Δ/2, col 0 centre at lon -180 + Δ/2.
@@ -341,11 +330,7 @@ impl ClimateSample {
             }
         }
         let mean_t = t.iter().sum::<f32>() / 12.0;
-        let w = polar_weight(mean_t);
-        for v in &mut t {
-            *v += w * unit_noise[0];
-        }
-        Self { t, p, ice_fine: w * unit_noise[1] }
+        Self { t, p, ice_fine: cold_weight(mean_t) * unit_noise }
     }
 
     pub fn koppen(&self, lat: f64) -> Koppen {
@@ -417,18 +402,29 @@ fn ground_tone(s: &ClimateSample, lat: f64, coldest: f32, warmest: f32, mean_t: 
     c.map(|v| v.round() as u8)
 }
 
+const SEA_ICE: Rgb = [222, 230, 238];
+
+/// Share of the water's surface under ice, as drawn.
+fn ice_cover(s: &ClimateSample) -> f32 {
+    // The fine noise shifts the thresholds, which makes ragged floe edges.
+    let coldest = s.t.iter().copied().fold(f32::MAX, f32::min) + s.ice_fine;
+    let warmest = s.t.iter().copied().fold(f32::MIN, f32::max) + s.ice_fine;
+    // Seasonal ice fades in below about -2 °C in the coldest month; pack ice stays where even
+    // the warmest month is freezing. Over 1.5 °C, so its edge isn't cut out.
+    let seasonal = ((-coldest - 2.0) / 14.0).clamp(0.0, 0.55);
+    seasonal + (0.92 - seasonal) * ((-warmest - 0.25) / 1.5).clamp(0.0, 1.0)
+}
+
+/// A lake in the satellite layer: water, or the ice on it.
+pub(crate) fn satellite_lake(s: &ClimateSample) -> Rgb {
+    palette::mix(lake_color(Layer::Satellite), SEA_ICE, ice_cover(s))
+}
+
 /// Satellite-like albedo: ground and vegetation from the downscaled climate, nudged by
 /// rainfall, with snow, ice and bare rock.
 pub(crate) fn satellite(s: &ClimateSample, h: f32, lat: f64) -> Rgb {
     if h < 0.0 {
-        let water = palette::sat_ocean(h);
-        // The fine noise shifts the thresholds, which makes ragged floe edges.
-        let coldest = s.t.iter().copied().fold(f32::MAX, f32::min) + s.ice_fine;
-        // Seasonal sea ice fades in below about -2 °C coldest month; permanent pack ice
-        // when even the warmest month is freezing.
-        let warmest = s.t.iter().copied().fold(f32::MIN, f32::max) + s.ice_fine;
-        let ice = if warmest < -1.0 { 0.92 } else { ((-coldest - 2.0) / 14.0).clamp(0.0, 0.55) };
-        return palette::mix(water, [222, 230, 238], ice);
+        return palette::mix(palette::sat_ocean(h), SEA_ICE, ice_cover(s));
     }
     let annual_p: f32 = s.p.iter().sum();
     let warmest = s.t.iter().copied().fold(f32::MIN, f32::max);

@@ -550,7 +550,7 @@ impl<'a> Model<'a> {
         let mut stack = Stack::new(w, h);
         let mut means = vec![vec![0.0f32; w * h]; 12];
         for year in 0..years {
-            for step in 0..12 * STEPS {
+            for (step, sun) in sun.iter().enumerate() {
                 let m = step / STEPS;
                 let (b, dry, sweat, shade, wet, sinks) = &mut moved[m];
                 for i in 0..w * h {
@@ -563,7 +563,7 @@ impl<'a> Model<'a> {
                     // Ice keeps the sea's warmth in.
                     let sea_store = t.sea_store + (1.5 * t.land_store - t.sea_store) * ice;
                     let store = (share[i] * t.land_store + sea * sea_store) / dt;
-                    let gain = sun[step][y] * (1.0 - shine) - t.glow - t.shade * shade[i] + share[i] * t.land_warm
+                    let gain = sun[y] * (1.0 - shine) - t.glow - t.shade * shade[i] + share[i] * t.land_warm
                         - t.sweat * EVAPORATE_W * sweat[i]
                         + well[i] * (start[y] - 8.0)
                         + damp * 12.0

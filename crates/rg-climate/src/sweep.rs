@@ -1,7 +1,7 @@
 //! One solver for everything the climate carries around: heat, moisture and ocean currents.
 //!
-//! Each of them is a balance per cell, `diag * v = w*v_west + e*v_east + n*v_north + s*v_south
-//! + rhs`, with all four couplings positive and `diag` at least their sum. Sweeping whole rows,
+//! Each of them is a balance per cell,
+//! `diag * v = w*v_west + e*v_east + n*v_north + s*v_south + rhs`, with all four couplings positive and `diag` at least their sum. Sweeping whole rows,
 //! then whole columns, solves that quickly even where the wind crosses many cells.
 
 /// The couplings of every cell to its neighbours. Row 0 is the northernmost.

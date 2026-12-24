@@ -210,7 +210,7 @@ fn controls(app: &mut RealmApp, ui: &mut egui::Ui) {
             app.push(Command::RerunClimate);
         }
     });
-    ui.label(egui::RichText::new("Tier A (rule-based). The physics solver comes later.").small().color(theme::MUTED));
+    ui.label(egui::RichText::new("Sun, winds, currents and rain, fitted on Earth. Takes a few seconds.").small().color(theme::MUTED));
 
     // ---------------------------------------------------------------- view
     section(ui, "View");
