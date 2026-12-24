@@ -331,6 +331,8 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         mean[i] = if sea_m[i].is_finite() { under_water(sea_m[i] as f64 - depth[i] as f64, sea_m[i] as f64) } else { h[i] };
     }
 
+    // How far the river bed lies below the average of its cell.
+    let hidden: Vec<f32> = (0..n).map(|i| (mean[i] - h[i]).max(0.0) as f32).collect();
     drop((k, inside, start_m, late, bands));
 
     // The same world at every preset: what differs from Normal over ~3 of its cells goes.
@@ -405,7 +407,8 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     net.accumulate(&wet, &sink);
     let mut depth: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else { (level[i] - bed[i].max(h[i])).max(0.0) }).collect();
     crate::condition::add_map_lakes(&grid, import.and_then(|m| m.map_lake), valley.as_deref(), &ocean, &mut h, &mut depth);
-    Some(Refined::new(&grid, &h, &depth, &ocean, &net, p))
+    let bed_m = (0..n).map(|i| (h[i] - hidden[i] as f64) as f32).collect();
+    Some(Refined { bed_m: Some(bed_m), ..Refined::new(&grid, &h, &depth, &ocean, &net, p) })
 }
 
 #[cfg(test)]

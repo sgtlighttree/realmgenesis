@@ -7,6 +7,7 @@
 pub mod alive;
 pub mod export_raster;
 pub mod file;
+pub mod fjords;
 pub mod import;
 pub mod layers;
 pub mod legend;
@@ -62,6 +63,8 @@ pub struct Hydrology {
     /// Solved → committed height factor under linear calibration (k_sn = factor·U/K).
     pub height_scale: Option<f64>,
     pub rivers: Vec<RiverSegment>,
+    /// Drowned glacier valleys; empty in worlds from before 2026-12-25.
+    pub fjords: Vec<rg_erosion::fjords::FjordReach>,
     pub stats: ErosionStats,
 }
 
@@ -204,9 +207,11 @@ pub fn generate_with_progress(params: &WorldParams, on: &dyn Fn(Progress) -> boo
     let tectonics_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     let t1 = web_time::Instant::now();
-    let hydrology = if erode_now {
+    let mut bed_m = None;
+    let mut hydrology = if erode_now {
         let (r, _, _) = erode_canonical(&params, &tectonics, &plates, on)?;
         tectonics.height_m = r.height_m;
+        bed_m = r.bed_m;
         Some(Hydrology {
             drainage_km2: r.drainage_km2,
             flow_dir: r.flow_dir,
@@ -214,6 +219,7 @@ pub fn generate_with_progress(params: &WorldParams, on: &dyn Fn(Progress) -> boo
             uplift_mm_yr: Some(r.uplift_mm_yr),
             height_scale: r.height_scale,
             rivers: r.rivers,
+            fjords: Vec::new(),
             stats: r.stats,
         })
     } else {
@@ -225,6 +231,9 @@ pub fn generate_with_progress(params: &WorldParams, on: &dyn Fn(Progress) -> boo
         return None;
     }
     let (climate_heights, climate, climate_ms) = run_climate(&params.planet, &tectonics.height_m);
+    if let Some(h) = &mut hydrology {
+        h.fjords = fjords::of_world(&params, &tectonics.height_m, bed_m.as_deref(), h, &climate_heights, &climate);
+    }
     Some(World {
         params,
         tectonics,
@@ -326,21 +335,23 @@ fn generate_refined(params: WorldParams, canon: u32, on: &dyn Fn(Progress) -> bo
     for (k, d) in samples {
         uplift.data[k] = r.uplift_mm_yr.sample(d);
     }
-    let hydrology = Some(Hydrology {
+    let mut hydrology = Hydrology {
         drainage_km2: refined.drainage_km2,
         flow_dir: refined.flow_dir,
         lake_depth_m: refined.lake_depth_m,
         uplift_mm_yr: Some(uplift),
         height_scale: r.height_scale,
         rivers: refined.rivers,
+        fjords: Vec::new(),
         stats: r.stats.clone(),
-    });
+    };
     let erosion_ms = t1.elapsed().as_secs_f64() * 1000.0;
 
     if !stage(Stage::Climate) {
         return None;
     }
     let (climate_heights, climate, climate_ms) = run_climate(&params.planet, &fine.height_m);
+    hydrology.fjords = fjords::of_world(&params, &fine.height_m, refined.bed_m.as_deref(), &hydrology, &climate_heights, &climate);
     let (normal_heights, normal_climate, _) = run_climate(&params.planet, &r.height_m);
     let normal = Ground {
         height_m: r.height_m,
@@ -351,13 +362,14 @@ fn generate_refined(params: WorldParams, canon: u32, on: &dyn Fn(Progress) -> bo
             uplift_mm_yr: None, // people don't need it
             height_scale: None,
             rivers: r.rivers,
+            fjords: Vec::new(),
             stats: r.stats,
         },
         climate_heights: normal_heights,
         climate: normal_climate,
         plates: Some(PlateMap { plate_id: canon_tect.plate_id.clone(), crust: canon_tect.crust.clone(), boundary: canon_tect.boundary.clone() }),
     };
-    Some(World { params, tectonics: fine, hydrology, climate_heights, climate, normal: Some(Box::new(normal)), alive: None, timings: Timings { tectonics_ms, erosion_ms, climate_ms } })
+    Some(World { params, tectonics: fine, hydrology: Some(hydrology), climate_heights, climate, normal: Some(Box::new(normal)), alive: None, timings: Timings { tectonics_ms, erosion_ms, climate_ms } })
 }
 
 /// The displayed terrain surface of a world (the committed macro heights, smoothly

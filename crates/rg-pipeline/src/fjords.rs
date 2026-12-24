@@ -1,0 +1,134 @@
+//! Which valleys of a new world are fjords: the climate and rivers it has, handed to
+//! `rg_erosion::fjords`.
+
+use crate::layers::{sea_color, Layer};
+use crate::river_lines::{mesh_height, Courses, STEPS};
+use crate::{Hydrology, World};
+use glam::DVec3;
+use rg_climate::{ClimateFields, LatLonGrid};
+use rg_erosion::fjords::{find, FjordInput, FjordReach};
+use rg_erosion::RiverSegment;
+use rg_erosion::glacial::{equilibrium_line_m, warmest_quarter};
+use rg_geo::{CubeField, DetMath};
+use rg_tectonics::grid::Grid;
+use rg_tectonics::util::par_map;
+use rg_terrain::TerrainSampler;
+
+/// How fast it gets colder upwards in free air, °C/km. (Between ground stations it's 4.9.)
+const LAPSE: f64 = 6.5;
+/// Glaciers live lower than climate alone says: wind piles up snow and slopes shade it, °C.
+const LOCAL_C: f64 = 1.6;
+
+/// Height of the snow line when it was `colder_c` colder, m, on the climate's grid.
+pub fn snow_line(heights: &LatLonGrid<f32>, climate: &ClimateFields, colder_c: f64) -> LatLonGrid<f32> {
+    let line = |k: usize| {
+        let rain: f64 = climate.precip_mm[k].iter().map(|&p| p as f64).sum();
+        equilibrium_line_m(heights.data[k].max(0.0) as f64, warmest_quarter(&climate.temp_c[k]), rain, LAPSE, colder_c + LOCAL_C) as f32
+    };
+    LatLonGrid::from_vec(climate.width, climate.height, (0..climate.temp_c.len()).map(line).collect())
+}
+
+/// `bed_m`: height of the river bed per node of the height field's grid.
+pub fn of_world(params: &crate::WorldParams, height_m: &CubeField<f32>, bed_m: Option<&[f32]>, hydrology: &Hydrology, climate_heights: &LatLonGrid<f32>, climate: &ClimateFields) -> Vec<FjordReach> {
+    let p = &params.erosion.fjords;
+    let drawn = params.tectonics.conditioning.strict;
+    let Some(bed_m) = bed_m.filter(|_| p.enabled && (p.on_drawn_coasts || !drawn) && height_m.res == hydrology.flow_dir.res) else { return Vec::new() };
+    let grid = Grid::new(height_m.res);
+    let n = grid.n;
+    let of = |f: &CubeField<f32>| -> Vec<f32> { par_map(n, |i| f.data[grid.node_sample[i] as usize]) };
+    let height = of(height_m);
+    let receiver: Vec<u32> = par_map(n, |i| {
+        let way = DVec3::from(hydrology.flow_dir.data[grid.node_sample[i] as usize].map(f64::from));
+        if way == DVec3::ZERO {
+            return i as u32;
+        }
+        let along = |b: u32| {
+            let d = grid.dir[b as usize] - grid.dir[i];
+            (d - grid.dir[i] * d.dot(grid.dir[i])).normalize_or_zero().dot(way)
+        };
+        grid.neighbors(i).iter().copied().max_by(|&a, &b| along(a).total_cmp(&along(b))).unwrap_or(i as u32)
+    });
+    let line = snow_line(climate_heights, climate, p.colder_c);
+    let rain = LatLonGrid::from_vec(climate.width, climate.height, climate.precip_mm.iter().map(|m| m.iter().sum::<f32>()).collect());
+    let at = |g: &LatLonGrid<f32>, d: DVec3| g.sample(d.z.clamp(-1.0, 1.0).asin_det(), d.y.atan2_det(d.x));
+    let rain: Vec<f32> = par_map(n, |i| at(&rain, grid.dir[i]));
+    let (sum, area) = (0..n).filter(|&i| height[i] > 0.0).fold((0.0, 0.0), |(s, a), i| (s + rain[i] as f64 * grid.weight[i] as f64, a + grid.weight[i] as f64));
+    let mean = (sum / area.max(1e-12)).max(1.0) as f32;
+    find(&FjordInput {
+        grid: &grid,
+        radius_m: params.tectonics.radius_m,
+        receiver: &receiver,
+        ocean: &height.iter().map(|&h| h <= 0.0).collect::<Vec<_>>(),
+        height_m: &height,
+        bed_m,
+        snow_line_m: &par_map(n, |i| at(&line, grid.dir[i])),
+        snow_line_now_m: &par_map(n, |i| at(&line, grid.dir[i]) + (p.colder_c / LAPSE * 1000.0) as f32),
+        rain: &rain.iter().map(|r| r / mean).collect::<Vec<_>>(),
+    })
+}
+
+/// One point of a fjord as a line on the terrain.
+#[derive(Clone, Copy, Debug)]
+pub struct FjordPoint {
+    pub dir: DVec3,
+    /// Height of the terrain mesh there, m (see `river_lines::mesh_height`).
+    pub height_m: f64,
+    /// Half the width of the water, m.
+    pub half_m: f64,
+}
+
+/// The fjords as lines, about one per reach, each with the sea reach at its mouth (for the water's
+/// colour). They follow the curves the rivers are drawn along. As in `river_lines`, the first and
+/// last point of a line are guides: they only say which way it goes on.
+pub fn fjord_lines(hydrology: &Hydrology, surface: &TerrainSampler, tile_level: u8) -> Vec<(DVec3, Vec<FjordPoint>)> {
+    // Fjords in valleys too small for a river line are added to the rivers.
+    let same = |a: DVec3, b: DVec3| (a - b).length_squared() < 1.0e-12;
+    let mut rivers = hydrology.rivers.clone();
+    let mut sorted: Vec<usize> = (0..rivers.len()).collect();
+    sorted.sort_by(|&a, &b| rivers[a].from.x.total_cmp(&rivers[b].from.x));
+    let at: Vec<usize> = hydrology
+        .fjords
+        .iter()
+        .map(|f| {
+            let from = sorted.partition_point(|&k| rivers[k].from.x < f.from.x - 1.0e-6);
+            let known = sorted[from..].iter().copied().take_while(|&k| rivers[k].from.x <= f.from.x + 1.0e-6).find(|&k| same(rivers[k].from, f.from));
+            known.unwrap_or_else(|| {
+                rivers.push(RiverSegment { from: f.from, to: f.to, area_km2: 0.0 });
+                rivers.len() - 1
+            })
+        })
+        .collect();
+    let courses = Courses::new(&rivers);
+    let is_land = |d: DVec3| surface.macro_height(d) > 0.0;
+    let mut sea = DVec3::Z;
+    let mut out = Vec::new();
+    for (f, &i) in hydrology.fjords.iter().zip(&at) {
+        let reach = courses.reach(i);
+        let mouth = !is_land(f.to);
+        if mouth {
+            sea = f.to;
+        }
+        let head = !hydrology.fjords.iter().any(|g| same(g.to, f.from));
+        let step = 1.0 / STEPS as f64;
+        // The part in the sea isn't drawn, but the line runs a little way into it.
+        let last = if mouth { (1..=STEPS).find(|&k| !is_land(reach.at(k as f64 * step))).unwrap_or(STEPS) } else { STEPS };
+        let point = |dir: DVec3, t: f64| {
+            let width = f.width_m[0] as f64 + (f.width_m[1] - f.width_m[0]) as f64 * t;
+            // Narrow at the inner end, open towards the sea.
+            let shape = if head { (0.25 + 1.5 * t).min(1.0) } else { 1.0 } * if mouth { 1.0 + 0.5 * (t * STEPS as f64 / last as f64).powi_det(2) } else { 1.0 };
+            FjordPoint { dir, height_m: mesh_height(surface, tile_level, dir), half_m: 0.5 * width * shape }
+        };
+        let before = courses.donor(i).filter(|_| !head).map_or(reach.at(-step), |d| courses.reach(d).at(1.0 - step));
+        let after = courses.next(i).filter(|_| !mouth).map_or(reach.at((last + 1) as f64 * step), |j| courses.reach(j).at(step));
+        let mut line = vec![point(before, 0.0)];
+        line.extend((0..=last).map(|k| point(reach.at(k as f64 * step), k as f64 * step)));
+        line.push(point(after, last as f64 * step));
+        out.push((sea, line));
+    }
+    out
+}
+
+/// The water's colour in each line of [`fjord_lines`]; None on layers without water.
+pub fn colours(world: &World, layer: Layer, lines: &[(DVec3, Vec<FjordPoint>)]) -> Option<Vec<[u8; 3]>> {
+    lines.iter().map(|(sea, _)| sea_color(world, layer, *sea)).collect()
+}

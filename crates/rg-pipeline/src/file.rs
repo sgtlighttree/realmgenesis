@@ -127,6 +127,10 @@ fn hydrology_chunks(prefix: &str, h: &crate::Hydrology) -> Vec<Chunk> {
     let rivers = h.rivers.iter();
     let rivers = rivers.flat_map(|r| [r.from.x as f32, r.from.y as f32, r.from.z as f32, r.to.x as f32, r.to.y as f32, r.to.z as f32, r.area_km2]);
     out.push(floats("rivers", &rivers.collect::<Vec<f32>>()));
+    if !h.fjords.is_empty() {
+        let fjords = h.fjords.iter().flat_map(|r| [r.from.x as f32, r.from.y as f32, r.from.z as f32, r.to.x as f32, r.to.y as f32, r.to.z as f32, r.width_m[0], r.width_m[1], r.depth_m[0], r.depth_m[1]]);
+        out.push(floats("fjords", &fjords.collect::<Vec<f32>>()));
+    }
     out
 }
 
@@ -298,6 +302,11 @@ fn read_hydrology(f: &WorldFile, prefix: &str, res: u32) -> Result<crate::Hydrol
     let rivers = f.chunk(&name("rivers")).ok_or(format!("missing chunk {prefix}hydrology.rivers"))?.as_f32s().ok_or("rivers: wrong type")?;
     let v3 = |a: &[f32]| glam::DVec3::new(a[0] as f64, a[1] as f64, a[2] as f64);
     let river = |r: &[f32; 7]| rg_erosion::RiverSegment { from: v3(&r[0..3]), to: v3(&r[3..6]), area_km2: r[6] };
+    let fjords = match f.chunk(&name("fjords")) {
+        Some(c) => c.as_f32s().ok_or("fjords: wrong type")?,
+        None => Vec::new(), // none, or a file from before there were any
+    };
+    let fjord = |r: &[f32; 10]| rg_erosion::fjords::FjordReach { from: v3(&r[0..3]), to: v3(&r[3..6]), width_m: [r[6], r[7]], depth_m: [r[8], r[9]] };
     Ok(crate::Hydrology {
         drainage_km2: field("drainage_km2")?,
         flow_dir: CubeField { res, data: floats(f, &name("flow_dir"), samples * 3)?.as_chunks::<3>().0.to_vec() },
@@ -305,6 +314,7 @@ fn read_hydrology(f: &WorldFile, prefix: &str, res: u32) -> Result<crate::Hydrol
         uplift_mm_yr: if f.chunk(&name("uplift_mm_yr")).is_some() { Some(field("uplift_mm_yr")?) } else { None },
         height_scale: None,
         rivers: rivers.as_chunks::<7>().0.iter().map(river).collect(),
+        fjords: fjords.as_chunks::<10>().0.iter().map(fjord).collect(),
         stats: Default::default(),
     })
 }

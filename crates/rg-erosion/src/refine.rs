@@ -75,6 +75,8 @@ pub struct Refined {
     pub rivers: Vec<RiverSegment>,
     /// With imported land: the surface its rivers were carved on (see [`follow_course`]).
     pub course_m: Option<CubeField<f32>>,
+    /// As in [`crate::ErosionResult::bed_m`].
+    pub bed_m: Option<Vec<f32>>,
 }
 
 /// Below this canonical water depth (m) a node doesn't count as lake (interpolation fringe).
@@ -388,7 +390,7 @@ impl Refined {
             .filter(|&i| !ocean[i] && net.area[i] >= min_area)
             .map(|i| RiverSegment { from: grid.dir[i], to: grid.dir[net.receiver[i] as usize], area_km2: (net.area[i] * 1.0e-6) as f32 })
             .collect();
-        Refined { height_m, drainage_km2, flow_dir, lake_depth_m, rivers, course_m: None }
+        Refined { height_m, drainage_km2, flow_dir, lake_depth_m, rivers, course_m: None, bed_m: None }
     }
 }
 

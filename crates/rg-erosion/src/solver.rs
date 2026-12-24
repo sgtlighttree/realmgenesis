@@ -43,6 +43,7 @@ pub struct ErosionParams {
     pub ages: crate::transient::AgeParams,
     /// Run erosion at all.
     pub enabled: bool,
+    pub fjords: crate::fjords::FjordParams,
     /// The solve runs on a grid of at most this many cells per face edge; finer macro
     /// fields get the erosion *change* upsampled onto them (Schott 2023: blend changes,
     /// never two eroded surfaces).
@@ -153,6 +154,7 @@ impl Default for ErosionParams {
             land: LandModel::Ages,
             ages: Default::default(),
             enabled: true,
+            fjords: Default::default(),
             max_res: 2048,
             res: 0,
             duration_myr: 30.0,
@@ -222,6 +224,9 @@ pub struct ErosionResult {
     pub closed_lake: CubeField<u8>,
     /// With [`LandModel::Ages`]: what finer presets are made from.
     pub aged: Option<crate::refine_aged::AgedLand>,
+    /// With [`LandModel::Ages`]: height of the river bed in each cell, m, per node of the grid
+    /// (`height_m` is the cell's average). Not committed; fjords need it.
+    pub bed_m: Option<Vec<f32>>,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1137,6 +1142,7 @@ pub fn erode_climate_with_progress(
 
     let closed_f = to_field(&closed_nodes.iter().map(|&c| c as u8 as f64).collect::<Vec<_>>());
     let closed_lake = CubeField { res: closed_f.res, data: closed_f.data.iter().map(|&v| (v > 0.5) as u8).collect() };
+    let bed_m = aged.as_ref().map(|(t, _)| t.bed_m.iter().zip(&h).map(|(&bed, &mean)| bed.min(mean) as f32).collect());
     let aged = aged.map(|(t, hist)| {
         let f32s = |v: &[f64]| v.iter().map(|&v| v as f32).collect::<Vec<f32>>();
         let epochs = t.uplift.len();
@@ -1155,7 +1161,7 @@ pub fn erode_climate_with_progress(
             ocean,
         }
     });
-    Some(ErosionResult { height_m, drainage_km2, flow_dir, lake_depth_m, uplift_mm_yr, height_scale, rivers, stats, closed_lake, aged })
+    Some(ErosionResult { height_m, drainage_km2, flow_dir, lake_depth_m, uplift_mm_yr, height_scale, rivers, stats, closed_lake, aged, bed_m })
 }
 
 /// The drainage network: receivers, the topological stack and drainage areas.

@@ -7,6 +7,7 @@
 pub mod extract;
 pub mod geojson;
 pub mod project;
+pub mod fjords;
 pub mod rivers;
 
 pub(crate) use rivers::trace as trace_rivers;
@@ -182,11 +183,15 @@ pub fn ground_layers(world: &World, options: &VectorOptions) -> Vec<MapLayer> {
     out
 }
 
-/// All layers of a world in drawing order: land, contours, rivers, lakes.
+/// All layers of a world in drawing order: land, contours, rivers, fjords (if any), lakes.
 pub fn world_layers(world: &World, options: &VectorOptions) -> Vec<MapLayer> {
     let mut layers = ground_layers(world, options);
     // Under the lakes, so that a river stops at the shore of a lake it runs through.
     layers.insert(2, rivers::river_layer(world));
+    let fjords = fjords::fjord_layer(world, OCEAN);
+    if !fjords.features.is_empty() {
+        layers.insert(3, fjords);
+    }
     layers
 }
 
@@ -373,7 +378,7 @@ pub(crate) mod tests {
         let border = MapLayer::lines("State borders", Style::default(), [("A-B".to_string(), vec![DVec3::X, DVec3::new(0.99, 0.1, 0.0).normalize()])]);
         let files = export_vectors(eroded_world(), &options, &[border], &dir, "w", &|_| true).unwrap();
         let names: Vec<_> = files.iter().map(|f| f.file_name().unwrap().to_str().unwrap()).collect();
-        assert_eq!(names, ["w_map.svg", "w_coast.svg", "w_region.svg", "w_land.geojson", "w_contours.geojson", "w_rivers.geojson", "w_lakes.geojson", "w_state-borders.geojson"]);
+        assert_eq!(names, ["w_map.svg", "w_coast.svg", "w_region.svg", "w_land.geojson", "w_contours.geojson", "w_rivers.geojson", "w_fjords.geojson", "w_lakes.geojson", "w_state-borders.geojson"]);
         assert!(files.iter().all(|f| std::fs::metadata(f).unwrap().len() > 50));
         std::fs::remove_dir_all(&dir).unwrap();
         let too_big = VectorOptions { region: Some(RegionalMap { centre_deg: [0.0, 0.0], size_km: [30000.0, 2000.0] }), ..options };

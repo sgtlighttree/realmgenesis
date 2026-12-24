@@ -21,6 +21,9 @@ pub struct RiverPoint {
     pub height_m: f32,
     /// Half-width added to the thinnest line, in river-field texels.
     pub bonus: f32,
+    /// For water with a width of its own (fjords): half of it, m, and its colour, sRGB. The bonus
+    /// doesn't count then.
+    pub water: Option<(f32, [u8; 3])>,
 }
 
 /// Lines are grouped by the cube tile (of this level) they start in: a group is culled and
@@ -37,7 +40,11 @@ struct GpuPoint {
     height_m: f32,
     /// Size bonus; −1 marks a guide point (the first and last of each line).
     bonus: f32,
+    /// Half-width, m; 0 for rivers.
+    half_m: f32,
     group: u32,
+    /// sRGB, of water with a width.
+    colour: [u8; 4],
 }
 
 struct Group {
@@ -123,8 +130,8 @@ impl RiverLines {
         });
         // The same buffer in four slots, each reading one point further on (see `draw`).
         let before = wgpu::vertex_attr_array![0 => Float32x4];
-        let start = wgpu::vertex_attr_array![1 => Float32x4, 4 => Float32, 6 => Uint32];
-        let end = wgpu::vertex_attr_array![2 => Float32x4, 5 => Float32];
+        let start = wgpu::vertex_attr_array![1 => Float32x4, 4 => Float32, 7 => Float32, 6 => Uint32, 9 => Unorm8x4];
+        let end = wgpu::vertex_attr_array![2 => Float32x4, 5 => Float32, 8 => Float32];
         let after = wgpu::vertex_attr_array![3 => Float32x4];
         let slot = |attributes| {
             Some(wgpu::VertexBufferLayout {
@@ -209,6 +216,8 @@ impl RiverLines {
                         pos: rel.as_vec3().to_array(),
                         height_m: p.height_m,
                         bonus: if guide { -1.0 } else { p.bonus },
+                        half_m: p.water.map_or(0.0, |w| w.0.max(1.0)),
+                        colour: p.water.map_or([0; 4], |w| [w.1[0], w.1[1], w.1[2], 255]),
                         group: slot as u32,
                     });
                 }

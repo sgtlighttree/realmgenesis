@@ -62,7 +62,7 @@ fn scene(lon: f64) -> Option<Scene> {
     }
     let lines: Vec<Vec<RiverPoint>> = river_lines::river_lines(&rivers, &sampler, LEVEL, FIELD.0)
         .iter()
-        .map(|l| l.iter().map(|p| RiverPoint { dir: p.dir, height_m: p.height_m as f32, bonus: p.bonus as f32 }).collect())
+        .map(|l| l.iter().map(|p| RiverPoint { dir: p.dir, height_m: p.height_m as f32, bonus: p.bonus as f32, water: None }).collect())
         .collect();
     let mut r = PlanetRenderer::new(&device, &queue, &rg_terrain::tile_indices(), TILE_CELLS, 900);
     r.set_layer(&device, &queue, &LayerImage { width: 1, height: 1, rgba: vec![200, 200, 200, 255] });

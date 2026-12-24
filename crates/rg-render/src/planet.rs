@@ -173,6 +173,7 @@ pub struct PlanetRenderer {
     pub tiles: TileCache,
     /// Rivers as lines, for the near view.
     river_lines: RiverLines,
+    fjords: RiverLines,
     /// Split threshold (projected cell size, px) used by selection; geomorphing must use
     /// the same scale so a tile equals its parent exactly where the parent would be drawn.
     pub max_cell_px: f64,
@@ -320,6 +321,7 @@ impl PlanetRenderer {
         let bind_group = Self::make_bind_group(device, &bgl, &globals, &albedo, &sampler, &heights, &gradient, &clamp_sampler, &rivers);
         let tiles = TileCache::new(device, tile_indices, tile_cells, tile_capacity);
         let river_lines = RiverLines::new(device, &bgl, SAMPLES);
+        let fjords = RiverLines::new(device, &bgl, SAMPLES);
         let mut r = Self {
             tile_pipeline,
             map_pipeline,
@@ -334,6 +336,7 @@ impl PlanetRenderer {
             bind_group,
             tiles,
             river_lines,
+            fjords,
             max_cell_px: 6.0,
             targets: None,
         };
@@ -450,6 +453,11 @@ impl PlanetRenderer {
             self.rebind(device);
         }
         write_texture(queue, &self.rivers, img.width, img.height, 1, &img.field);
+    }
+
+    /// Replace the fjords: lines as in [`Self::set_river_lines`], whose points have `water`.
+    pub fn set_fjords(&mut self, device: &wgpu::Device, lines: &[Vec<RiverPoint>], radius_m: f64) {
+        self.fjords.set(device, lines, radius_m);
     }
 
     /// Replace the river lines (see `rivers.rs`): one list of points per line, whose first and
@@ -623,10 +631,11 @@ impl PlanetRenderer {
         // (A 1×1 field means this layer shows no rivers.)
         let has_lines = style.river_lines && field_rows > 1 && !self.river_lines.is_empty();
         let (field_on, lines_on) = if has_lines { handover(texels_per_px) } else { (1.0, 0.0) };
+        let view = LineView { mode, eye, view_proj: cam.view_proj_f64(aspect, clearance_m), exaggeration, map, aspect };
         if lines_on > 0.0 {
-            let view_proj = cam.view_proj_f64(aspect, clearance_m);
-            self.river_lines.prepare(queue, &LineView { mode, eye, view_proj, exaggeration, map, aspect });
+            self.river_lines.prepare(queue, &view);
         }
+        self.fjords.prepare(queue, &view);
         let g = Globals {
             view_proj: cam.view_proj(aspect, clearance_m).to_cols_array_2d(),
             sun_dir: [s.x as f32, s.y as f32, s.z as f32, style.sea_floor],
@@ -698,6 +707,8 @@ impl PlanetRenderer {
             if lines_on > 0.0 {
                 self.river_lines.draw(&mut pass, mode);
             }
+            // Over the rivers that run where the water is now.
+            self.fjords.draw(&mut pass, mode);
         }
         queue.submit([enc.finish()]);
     }

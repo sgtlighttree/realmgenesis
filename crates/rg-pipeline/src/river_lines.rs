@@ -100,6 +100,11 @@ impl<'a> Courses<'a> {
         (0..self.rivers.len()).filter(|&i| !self.hidden[i])
     }
 
+    /// The biggest segment flowing into `i`, drawn or not.
+    pub fn donor(&self, i: usize) -> Option<usize> {
+        self.donor[i]
+    }
+
     /// The segment `i` flows into.
     pub fn next(&self, i: usize) -> Option<usize> {
         self.next[i]

@@ -789,6 +789,7 @@ impl RealmApp {
                         dir: p.dir,
                         height_m: p.height_m as f32,
                         bonus: p.bonus as f32,
+                        water: None,
                     };
                     line.into_iter().map(point).collect()
                 })
@@ -883,6 +884,15 @@ impl RealmApp {
             _ => rg_render::RiverImage { width: 1, height: 1, field: vec![255] },
         };
         r.set_rivers(&rs.device, &rs.queue, &rivers);
+        // Fjords have the colour of the sea at their mouth, so they follow the layer.
+        if let (Some(hy), Some(terrain)) = (&world.hydrology, &self.terrain) {
+            let lines = rg_pipeline::fjords::fjord_lines(hy, terrain, self.max_tile_level);
+            let colours = rg_pipeline::fjords::colours(world, self.layer, &lines).unwrap_or_default();
+            let ribbon = |((_, line), rgb): (&(_, Vec<rg_pipeline::fjords::FjordPoint>), _)| -> Vec<rg_render::RiverPoint> {
+                line.iter().map(|p| rg_render::RiverPoint { dir: p.dir, height_m: p.height_m as f32, bonus: 0.0, water: Some((p.half_m as f32, rgb)) }).collect()
+            };
+            r.set_fjords(&rs.device, &lines.iter().zip(colours).map(ribbon).collect::<Vec<_>>(), terrain.radius_m);
+        }
         self.stats.bake_ms = t0.elapsed().as_secs_f64() * 1000.0;
         // Data layers read better without strong relief shading or glare.
         self.style.relief_shading = match self.layer {

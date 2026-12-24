@@ -553,6 +553,22 @@ pub fn dir(lat: f64, lon: f64) -> DVec3 {
     DVec3::new(cl * co, cl * so, sl)
 }
 
+/// Colour of the sea at `d`, for fjords, which are finer than the baked layer. None on layers that
+/// don't show water.
+pub fn sea_color(world: &World, layer: Layer, d: glam::DVec3) -> Option<Rgb> {
+    let (lat, lon) = (d.z.clamp(-1.0, 1.0).asin_det(), d.y.atan2_det(d.x));
+    // Never the pale colour of a beach.
+    let depth = (world.tectonics.height_m.sample_drained(d) as f32).min(-60.0);
+    let sample = || ClimateSample::at_with_noise(world, lat, lon, depth, ragged(world.params.tectonics.seed, d));
+    match layer {
+        Layer::Satellite => Some(satellite(&sample(), depth, lat)),
+        Layer::Elevation => Some(palette::elevation(depth)),
+        Layer::Koppen => Some(if sample().sea_ice() { KOPPEN_SEA_ICE } else { KOPPEN_OCEAN }),
+        _ if layer.is_people() => Some(PEOPLE_SEA),
+        _ => None,
+    }
+}
+
 pub(crate) fn lake_color(layer: Layer) -> Rgb {
     match layer {
         Layer::States | Layer::Cultures | Layer::Religions => [52, 74, 98],

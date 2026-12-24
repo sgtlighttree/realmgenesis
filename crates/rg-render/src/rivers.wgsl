@@ -22,6 +22,10 @@ struct RiverIn {
     @location(4) start_bonus: f32,
     @location(5) end_bonus: f32,
     @location(6) group: u32,
+    // Half-width in metres of water with a width of its own (fjords), 0 for rivers; its colour, sRGB.
+    @location(7) start_half_m: f32,
+    @location(8) end_half_m: f32,
+    @location(9) colour: vec4<f32>,
 };
 
 struct RiverOut {
@@ -35,6 +39,8 @@ struct RiverOut {
     @location(3) at: vec3<f32>,
     @location(4) up: vec3<f32>,
     @location(5) height_m: f32,
+    // Linear colour of the water; negative for rivers, which take the layer's river tint.
+    @location(6) @interpolate(flat) colour: vec3<f32>,
 };
 
 fn viewport_px() -> vec2<f32> {
@@ -45,6 +51,19 @@ fn viewport_px() -> vec2<f32> {
 // own width while a texel is smaller than a pixel, then constant.
 fn river_half_px(bonus: f32, tpp: f32) -> f32 {
     return 0.6 + max(bonus, 0.0) / max(tpp, 1.0);
+}
+
+// Water of a real width: at least as wide as the thinnest river, and fainter the more that adds.
+fn water_half_px(half_m: f32, m_per_px: f32) -> f32 {
+    return max(half_m / m_per_px, 0.6);
+}
+
+fn water_fade(half_m: f32, m_per_px: f32) -> f32 {
+    return clamp(half_m / m_per_px / 0.6, 0.0, 1.0);
+}
+
+fn water_colour(v: RiverIn) -> vec3<f32> {
+    return select(vec3<f32>(-1.0), pow(v.colour.rgb, vec3<f32>(2.2)), v.start_half_m > 0.0);
 }
 
 // The offset (px) from joint `b` to the ribbon's corner, between the pieces a–b and b–c. Both
@@ -125,7 +144,9 @@ fn vs_river(v: RiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
     let dist = max(length(p[k]), 1.0);
     let up = normalize(g.eye.xyz + p[k]);
     let tpp = dist / g.lod.x / g.river_lod.z;
-    let half_px = river_half_px(select(v.start_bonus, v.end_bonus, at_end), tpp);
+    let half_m = select(v.start_half_m, v.end_half_m, at_end);
+    let is_wide = v.start_half_m > 0.0;
+    let half_px = select(river_half_px(select(v.start_bonus, v.end_bonus, at_end), tpp), water_half_px(half_m, dist / g.lod.x), is_wide);
     // One extra pixel for the soft edge.
     let reach = half_px + 1.0;
     let off = river_corner(px[k - 1], px[k], px[k + 1], reach) * which.y;
@@ -139,7 +160,8 @@ fn vs_river(v: RiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
     o.clip.y += off.y / half_view.y * clip[k].w;
     o.across_px = reach * which.y;
     o.half_px = half_px;
-    o.fade = clamp(1.5 * slant / tpp, 0.35, 1.0);
+    o.fade = select(clamp(1.5 * slant / tpp, 0.35, 1.0) * g.river_lod.y, water_fade(half_m, dist / g.lod.x), is_wide);
+    o.colour = water_colour(v);
     o.at = p[k];
     o.up = up;
     o.height_m = select(v.start.w, v.end.w, at_end);
@@ -165,7 +187,7 @@ fn cube_face(d: vec3<f32>) -> vec3<f32> {
 }
 
 fn river_cover(i: RiverOut) -> f32 {
-    return clamp(i.half_px + 0.5 - abs(i.across_px), 0.0, 1.0) * i.fade * g.river_lod.y;
+    return clamp(i.half_px + 0.5 - abs(i.across_px), 0.0, 1.0) * i.fade;
 }
 
 @fragment
@@ -177,7 +199,9 @@ fn fs_river(i: RiverOut) -> @location(0) vec4<f32> {
     let grid = graticule(lon, lat);
     let on_face = cube_face(up);
     let normal = surface_normal(up, on_face.xy, u32(on_face.z + 0.5), g.params.w);
-    let lit = shade_ground(g.river.xyz, up, normal, max(i.height_m, 1.0), i.at, grid);
+    // Wide water is lit as the sea is: flat.
+    let is_wide = i.colour.x >= 0.0;
+    let lit = shade_ground(select(g.river.xyz, i.colour, is_wide), up, normal, select(max(i.height_m, 1.0), -1.0, is_wide), i.at, grid);
     return vec4<f32>(lit, river_cover(i));
 }
 
@@ -220,7 +244,10 @@ fn vs_river_map(v: RiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
     let at_end = which.x > 0.5;
     let k = select(1, 2, at_end);
     let tpp = g.river_lod.w;
-    let half_px = river_half_px(select(v.start_bonus, v.end_bonus, at_end), tpp);
+    let half_m = select(v.start_half_m, v.end_half_m, at_end);
+    let is_wide = v.start_half_m > 0.0;
+    let m_per_px = tpp * g.river_lod.z;
+    let half_px = select(river_half_px(select(v.start_bonus, v.end_bonus, at_end), tpp), water_half_px(half_m, m_per_px), is_wide);
     let reach = half_px + 1.0;
     let off = river_corner(px[k - 1], px[k], px[k + 1], reach) * which.y;
 
@@ -228,7 +255,8 @@ fn vs_river_map(v: RiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
     o.clip = vec4<f32>((px[k] + off) / half_view, 0.0, 1.0);
     o.across_px = reach * which.y;
     o.half_px = half_px;
-    o.fade = clamp(1.5 / tpp, 0.35, 1.0);
+    o.fade = select(clamp(1.5 / tpp, 0.35, 1.0) * g.river_lod.y, water_fade(half_m, m_per_px), is_wide);
+    o.colour = water_colour(v);
     o.at = vec3<f32>(ll[k], 0.0);
     o.up = vec3<f32>(0.0, 0.0, 1.0);
     o.height_m = select(v.start.w, v.end.w, at_end);
@@ -238,6 +266,6 @@ fn vs_river_map(v: RiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
 @fragment
 fn fs_river_map(i: RiverOut) -> @location(0) vec4<f32> {
     let grid = graticule(i.at.x, i.at.y);
-    let c = g.river.xyz * map_hillshade(lonlat_to_uv(i.at.x, i.at.y), i.at.y);
+    let c = select(g.river.xyz * map_hillshade(lonlat_to_uv(i.at.x, i.at.y), i.at.y), i.colour, i.colour.x >= 0.0);
     return vec4<f32>(mix(c, vec3<f32>(1.0), grid), river_cover(i));
 }

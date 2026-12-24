@@ -194,6 +194,17 @@ fn controls(app: &mut RealmApp, ui: &mut egui::Ui) {
                 .on_hover_text("Tablelands (southern Africa) and high plateaus without a river to the sea (Tibet, Altiplano). 0: none.");
             ui.add(egui::Slider::new(&mut e.river_min_area_km2, 2_000.0..=200_000.0).logarithmic(true).text("river km²"))
                 .on_hover_text("Smallest drainage area drawn as a river.");
+            let drawn = app.params.tectonics.conditioning.strict;
+            let f = &mut e.fjords;
+            ui.checkbox(&mut f.enabled, "Fjords")
+                .on_hover_text("Glaciers of the ice ages dug the valleys of cold, steep coasts below the sea, as in Norway, Greenland and Chile.");
+            ui.add_enabled_ui(f.enabled, |ui| {
+                ui.add(egui::Slider::new(&mut f.colder_c, 0.0..=12.0).text("ice age, °C colder"))
+                    .on_hover_text("How cold the coldest ice age was. Earth's was about 6 °C colder than today. More: more fjords, and nearer to the equator.");
+                if drawn {
+                    ui.checkbox(&mut f.on_drawn_coasts, "also on drawn coasts").on_hover_text("They cut into the coast you drew or imported.");
+                }
+            });
         });
         // The shown world no longer matches the edits (after an undo, a stroke, a toggle).
         let stale = app.world.is_some()
