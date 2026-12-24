@@ -18,6 +18,7 @@
 //! trench into that detail. On one fixed grid every discrete decision is identical at every
 //! resolution; the generation grid only samples the results.
 
+use rg_geo::DetMath;
 use crate::Params;
 use crate::crust::{self, Crust};
 use crate::grid::Grid;
@@ -154,7 +155,7 @@ impl Classification {
         };
         let r = p.radius_m;
         let n = grid.n;
-        let sphere_km2 = 4.0 * PI * (r / 1000.0).powi(2);
+        let sphere_km2 = 4.0 * PI * (r / 1000.0).powi_det(2);
 
         // --- 1. landmasses: crust components above the size floor (scan order is stable:
         // this grid never changes).
@@ -388,7 +389,7 @@ impl Classification {
                             continue;
                         }
                         let d = grid.dir[c];
-                        let score = split_seeds.iter().map(|s| s.dot(d).clamp(-1.0, 1.0).acos()).fold(PI, f64::min);
+                        let score = split_seeds.iter().map(|s| s.dot(d).clamp(-1.0, 1.0).acos_det()).fold(PI, f64::min);
                         if best.is_none_or(|b| score > b.0) {
                             best = Some((score, d));
                         }
@@ -470,7 +471,7 @@ fn painted_margin(p: &Params, d: DVec3) -> Option<u8> {
 fn segment_points(seed: u64, spacing: f64) -> Vec<DVec3> {
     let mut rng = Rng::new(seed, STREAM_COAST + 3);
     let target = (4.0 * PI / (spacing * spacing)).ceil() as usize;
-    let min_dot = (0.8 * spacing).cos();
+    let min_dot = (0.8 * spacing).cos_det();
     let mut pts: Vec<DVec3> = Vec::with_capacity(target);
     for _ in 0..target * 30 {
         if pts.len() >= target {

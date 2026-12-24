@@ -8,6 +8,7 @@
 //!
 //! Latitudes in this module are degrees, north positive.
 
+use rg_geo::DetMath;
 use crate::types::PlanetParams;
 
 /// Where the circulation cells end, in degrees of latitude (measured from the shifted equator).
@@ -27,7 +28,7 @@ impl Cells {
         let omega_rel = 24.0 / planet.rotation_hours.max(0.5);
         let radius_rel = planet.radius_m / 6_371_000.0;
         let spin = (omega_rel * radius_rel).clamp(0.2, 6.0);
-        let hadley = (30.0 * spin.powf(-0.7)).clamp(10.0, 55.0);
+        let hadley = (30.0 * spin.powf_det(-0.7)).clamp(10.0, 55.0);
         let ferrel = (2.0 * hadley).clamp(hadley + 10.0, 80.0);
         Self { hadley_deg: hadley, ferrel_deg: ferrel }
     }
@@ -42,7 +43,7 @@ pub fn piecewise_cos(x: f64, knots: &[(f64, f64)]) -> f64 {
         let ((x0, y0), (x1, y1)) = (pair[0], pair[1]);
         if x <= x1 {
             let t = (x - x0) / (x1 - x0).max(1e-9);
-            let s = 0.5 - 0.5 * (std::f64::consts::PI * t).cos();
+            let s = 0.5 - 0.5 * (std::f64::consts::PI * t).cos_det();
             return y0 + (y1 - y0) * s;
         }
     }

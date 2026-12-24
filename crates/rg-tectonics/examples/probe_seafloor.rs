@@ -6,6 +6,7 @@
 //! 0.9% of the sea floor lies at 6-7 km and 0.13% deeper (Costello et al. 2010).
 //! `MARK=1` tints the trench lines: coast red, open ocean under a continental plate yellow,
 //! ocean under ocean magenta.
+use rg_geo::DetMath;
 use glam::DVec3;
 use rg_tectonics::grid::Grid;
 use rg_tectonics::plates::Kind;
@@ -70,7 +71,7 @@ fn main() {
         for y in 0..1800 {
             for x in 0..3600 {
                 let (lon, lat) = ((x as f64 + 0.5) / 1800.0 * PI - PI, PI / 2.0 - (y as f64 + 0.5) / 1800.0 * PI);
-                let d = DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+                let d = DVec3::new(lat.cos_det() * lon.cos_det(), lat.cos_det() * lon.sin_det(), lat.sin_det());
                 raw.extend(snap.height_m.sample(d).to_le_bytes());
             }
         }
@@ -78,7 +79,7 @@ fn main() {
         let mut txt = String::new();
         for b in pm.bnodes.iter().filter(|b| b.kind == Kind::Ridge) {
             let d = g.dir[b.node as usize];
-            txt += &format!("{:.4} {:.4} {:.1}\n", d.y.atan2(d.x).to_degrees(), d.z.asin().to_degrees(), b.speed_mm_yr);
+            txt += &format!("{:.4} {:.4} {:.1}\n", d.y.atan2_det(d.x).to_degrees(), d.z.asin_det().to_degrees(), b.speed_mm_yr);
         }
         std::fs::write(format!("{stem}.ridge"), txt).unwrap();
     }
@@ -86,13 +87,13 @@ fn main() {
     let (w, hh) = (1800usize, 900usize);
     let dir = |x: f64, y: f64| {
         let (lon, lat) = ((x / w as f64 - 0.5) * 2.0 * PI, (0.5 - y / hh as f64) * PI);
-        DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin())
+        DVec3::new(lat.cos_det() * lon.cos_det(), lat.cos_det() * lon.sin_det(), lat.sin_det())
     };
     let cell = 2.0 * PI * p.radius_m / w as f64;
     let mark = std::env::var_os("MARK").is_some();
     let mut img = Vec::with_capacity(w * hh * 3);
     for y in 0..hh {
-        let across = cell * (PI * ((y as f64 + 0.5) / hh as f64 - 0.5)).cos().max(0.2);
+        let across = cell * (PI * ((y as f64 + 0.5) / hh as f64 - 0.5)).cos_det().max(0.2);
         for x in 0..w {
             let at = |dx: f64, dy: f64| snap.height_m.sample(dir((x as f64 + 0.5 + dx).rem_euclid(w as f64), (y as f64 + 0.5 + dy).clamp(0.5, hh as f64 - 0.5))) as f64;
             let (gx, gy) = ((at(1.0, 0.0) - at(-1.0, 0.0)) / (2.0 * across), (at(0.0, 1.0) - at(0.0, -1.0)) / (2.0 * cell));

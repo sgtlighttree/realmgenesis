@@ -8,6 +8,7 @@
 //! uses the steady solver; `K=`, `PLAIN=`, `BACK=` override `AgeParams`.
 #[path = "common/land_scores.rs"]
 mod land_scores;
+use rg_geo::DetMath;
 use glam::DVec3;
 use land_scores::{audit_scores, earth_cells, high_plateaus, read_earth, relief, Surface};
 use rg_tectonics::grid::Grid;
@@ -74,7 +75,7 @@ fn main() {
         // the averages don't have, so plateaus and plains came out too rare.
         let map: Vec<f32> = par_map(1800 * 3600, |p| {
             let (lat, lon) = ((90.0 - ((p / 3600) as f64 + 0.5) * 0.1).to_radians(), (((p % 3600) as f64 + 0.5) * 0.1 - 180.0).to_radians());
-            s.macro_height(DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin())) as f32
+            s.macro_height(DVec3::new(lat.cos_det() * lon.cos_det(), lat.cos_det() * lon.sin_det(), lat.sin_det())) as f32
         });
         let h = earth_cells(&g, &map, true).h;
         let hy = w.hydrology.as_ref().unwrap();

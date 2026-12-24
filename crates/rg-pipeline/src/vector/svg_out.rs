@@ -271,6 +271,7 @@ impl Ids {
 
 #[cfg(test)]
 mod tests {
+    use rg_geo::DetMath;
     use super::super::extract::Region;
     use super::super::{tests::eroded_world, tests::ground, tests::layer, Style};
     use super::*;
@@ -290,7 +291,7 @@ mod tests {
         let heights = crate::export_raster::RasterRows::new(world, w).unwrap().heights(0, h);
         let (mut wrong, mut land) = (0.0, 0.0);
         for (k, (&c, &height)) in cover.iter().zip(&heights).enumerate() {
-            let weight = crate::layers::lat_of_row(k as u32 / w, h).cos();
+            let weight = crate::layers::lat_of_row(k as u32 / w, h).cos_det();
             land += weight * (height > 0.0) as u32 as f64;
             wrong += weight * ((c > 0.5) != (height > 0.0)) as u32 as f64;
         }

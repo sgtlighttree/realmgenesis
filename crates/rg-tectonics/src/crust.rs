@@ -14,6 +14,7 @@
 //! 3. Choose the threshold so continental crust covers `land_fraction * 1.4` of the sphere
 //!    (on Earth continental crust, shelves included, is ~41% against ~29% land).
 
+use rg_geo::DetMath;
 use crate::Params;
 use crate::grid::Grid;
 use crate::rng::Rng;
@@ -38,9 +39,9 @@ pub struct Core {
 impl Core {
     fn new(a: DVec3, toward: DVec3, len: f64, strength: f64) -> Core {
         let t = (toward - a * toward.dot(a)).normalize();
-        let b = a * len.cos() + t * len.sin();
+        let b = a * len.cos_det() + t * len.sin_det();
         let axis = a.cross(t).normalize(); // normal of the arc's plane
-        let mid = (a * (len * 0.5).cos() + t * (len * 0.5).sin()).normalize();
+        let mid = (a * (len * 0.5).cos_det() + t * (len * 0.5).sin_det()).normalize();
         Core { a, b, axis, len, mid, strength }
     }
 
@@ -51,12 +52,12 @@ impl Core {
         let ql = q.length();
         if ql > 1e-9 {
             let q = q / ql;
-            let t = self.a.cross(q).dot(self.axis).atan2(self.a.dot(q));
+            let t = self.a.cross(q).dot(self.axis).atan2_det(self.a.dot(q));
             if (0.0..=self.len).contains(&t) {
-                return s.abs().asin();
+                return s.abs().asin_det();
             }
         }
-        p.dot(self.a).clamp(-1.0, 1.0).acos().min(p.dot(self.b).clamp(-1.0, 1.0).acos())
+        p.dot(self.a).clamp(-1.0, 1.0).acos_det().min(p.dot(self.b).clamp(-1.0, 1.0).acos_det())
     }
 }
 
@@ -98,7 +99,7 @@ fn make_cores(p: &Params) -> Vec<Core> {
                     .iter()
                     .map(|o| {
                         // Weighted: large existing cores repel more strongly.
-                        let d = c.mid.dot(o.mid).clamp(-1.0, 1.0).acos();
+                        let d = c.mid.dot(o.mid).clamp(-1.0, 1.0).acos_det();
                         d - 0.35 * o.strength - 0.5 * o.len
                     })
                     .fold(f64::MAX, f64::min);
@@ -175,7 +176,7 @@ pub fn continentalness(grid: &Grid, p: &Params) -> Vec<f32> {
         let mut best = -2.0f64;
         for c in &cores {
             let reach = c.len * 0.5 + 1.6;
-            if q.dot(c.mid) < reach.min(PI).cos() {
+            if q.dot(c.mid) < reach.min(PI).cos_det() {
                 continue;
             }
             let v = c.strength - c.distance(q) / R0;

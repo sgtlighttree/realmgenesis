@@ -576,6 +576,7 @@ pub fn conditioning_from_file(v: &Value, f: &WorldFile) -> Result<Conditioning, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rg_geo::DetMath;
 
     /// A tiny PNG in memory: white land square on black sea.
     pub fn test_png(w: u32, h: u32, land: impl Fn(u32, u32) -> bool) -> Vec<u8> {
@@ -855,11 +856,11 @@ mod tests {
             let data: Vec<u8> = (0..side * side)
                 .map(|k| {
                     let (x, y) = ((k % side) as f32 - c, (k / side) as f32 - c);
-                    let r = x.hypot(y) / (0.42 * side as f32);
+                    let r = x.hypot_det(y) / (0.42 * side as f32);
                     if r >= 1.0 {
                         return 25;
                     }
-                    let ridges = 0.08 * (rise / 0.65) * (6.0 * y.atan2(x)).cos() * r;
+                    let ridges = 0.08 * (rise / 0.65) * (6.0 * y.atan2_det(x)).cos_det() * r;
                     let block = (k % side) / 3 + (k / side) / 3 * 1000;
                     let dug = if (block.wrapping_mul(2654435761) >> 16).is_multiple_of(5) { pit } else { 0 };
                     ((0.3 + rise * (1.0 - r) + ridges).clamp(0.0, 1.0) * 255.0) as u8 - dug
@@ -1089,8 +1090,8 @@ mod tests {
             enc.set_depth(png::BitDepth::Sixteen);
             let grey = |i: usize| {
                 let (x, y) = ((i % 128) as f64 - 63.5, (i / 128) as f64 - 63.5);
-                let r = x.hypot(y);
-                if r > 50.0 { 0 } else if r < 8.0 { 25_000 } else { (30_000.0 + 400.0 * (50.0 - r) + 90.0 * (x * 0.9).sin() * (y * 1.1).cos()) as u16 }
+                let r = x.hypot_det(y);
+                if r > 50.0 { 0 } else if r < 8.0 { 25_000 } else { (30_000.0 + 400.0 * (50.0 - r) + 90.0 * (x * 0.9).sin_det() * (y * 1.1).cos_det()) as u16 }
             };
             let data: Vec<u8> = (0..128 * 128).flat_map(|i| grey(i).to_be_bytes()).collect();
             enc.write_header().unwrap().write_image_data(&data).unwrap();

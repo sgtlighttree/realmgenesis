@@ -2,6 +2,7 @@
 //! are private to that example) so `proto_ages` scores land exactly as the audit did: plateau
 //! share, parallel ranges ("fabric") and veins, plus Earth averaged onto our nodes.
 #![allow(dead_code)]
+use rg_geo::DetMath;
 use glam::DVec3;
 use rg_geo::CubeField;
 use rg_tectonics::grid::Grid;
@@ -93,7 +94,7 @@ fn fabric(grid: &Grid, h: &[f64], skip: &[bool], relief: &[f64]) -> f64 {
             }
         }
         if xx + yy > 0.0 {
-            sum += ((xx - yy).powi(2) + 4.0 * xy * xy).sqrt() / (xx + yy);
+            sum += ((xx - yy).powi_det(2) + 4.0 * xy * xy).sqrt() / (xx + yy);
             n += 1.0;
         }
     }
@@ -114,13 +115,13 @@ pub fn earth_cells(grid: &Grid, e: &[f32], mean: bool) -> Surface {
             let lat = (90.0 - (r as f64 + 0.5) * 0.1).to_radians();
             for c in 0..EW {
                 let lon = (-180.0 + (c as f64 + 0.5) * 0.1).to_radians();
-                let i = grid.nearest_node(DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()));
-                s[i] += e[r * EW + c] as f64 * lat.cos();
-                w[i] += lat.cos();
+                let i = grid.nearest_node(DVec3::new(lat.cos_det() * lon.cos_det(), lat.cos_det() * lon.sin_det(), lat.sin_det()));
+                s[i] += e[r * EW + c] as f64 * lat.cos_det();
+                w[i] += lat.cos_det();
             }
         }
     }
-    let ll = |i: usize| (grid.dir[i].z.asin().to_degrees(), grid.dir[i].y.atan2(grid.dir[i].x).to_degrees());
+    let ll = |i: usize| (grid.dir[i].z.asin_det().to_degrees(), grid.dir[i].y.atan2_det(grid.dir[i].x).to_degrees());
     let pixel = |i: usize| {
         let (lat, lon) = ll(i);
         let r = ((90.0 - lat) * 10.0).floor().clamp(0.0, EH as f64 - 1.0) as usize;

@@ -53,6 +53,29 @@ jobs:
         with:
           name: ${{ matrix.name }}
           path: target/release/${{ matrix.bin }}
+      # The same seed must give the same world on every system (crates/rg-geo/src/det.rs).
+      - name: Fingerprints of two small worlds
+        shell: bash
+        run: cargo run --release -p rg-pipeline --example world_hash -- --same > ${{ matrix.name }}.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: same-${{ matrix.name }}
+          path: ${{ matrix.name }}.txt
+
+  same-worlds:
+    needs: native
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: same-*
+          merge-multiple: true
+      - name: Compare macOS and Windows with Linux
+        run: |
+          wc -l *.txt
+          diff --strip-trailing-cr realmgenesis-linux-x64.txt realmgenesis-macos-arm64.txt && mac=same
+          diff --strip-trailing-cr realmgenesis-linux-x64.txt realmgenesis-windows-x64.txt && win=same
+          test "$mac$win" = samesame
 
   web:
     runs-on: ubuntu-latest

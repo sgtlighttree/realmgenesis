@@ -175,3 +175,5 @@ The town card uses the whole height of the window now and scrolls.
 10. Gazetteer: "road and boat" is summed up as "on foot and by ship".
 11. Religion card looks up capitals by `seat`, all else by cell: they can disagree on finer worlds.
 Also: `believe_again` misses a kept town whose generator town now stands in another cell (very rare).
+
+**Seeds are the same everywhere (built):** `rg-geo/src/det.rs`, about 700 calls in 96 files replaced, `clippy.toml`, `world_hash --same`, CI job `same-worlds`. Here: glibc 2.39 and 2.43 give 134 of 134 identical fingerprints (two worlds, people, SVG, GeoJSON, gazetteer). Time of a 128 world: 11.7 and 12.3 s against 11.9 and 11.4 s before. Mac and Windows: see that CI job.

@@ -4,6 +4,7 @@
 //! The reference is a frozen copy of the function as it was before the curves moved out
 //! (commit fda2114), rather than a stored hash, so the test holds on every platform's `sin`.
 
+use rg_geo::DetMath;
 use glam::DVec3;
 use rg_erosion::RiverSegment;
 use rg_pipeline::layers::{bake_rivers, dir, RIVER_FIELD_BIAS, RIVER_FIELD_SPAN};
@@ -38,8 +39,8 @@ fn network() -> Vec<RiverSegment> {
         let mut nodes = vec![dir(lat.to_radians(), lon.to_radians())];
         for _ in 0..n {
             let a = heading + (rnd() - 0.5) * 1.5;
-            lat += 0.3 * a.sin();
-            lon += 0.3 * a.cos() / lat.to_radians().cos();
+            lat += 0.3 * a.sin_det();
+            lon += 0.3 * a.cos_det() / lat.to_radians().cos_det();
             nodes.push(dir(lat.to_radians(), lon.to_radians()));
         }
         nodes
@@ -48,12 +49,12 @@ fn network() -> Vec<RiverSegment> {
         let (lat, lon) = (-85.0 + 170.0 * t as f64 / 59.0, 180.0 + 47.0 * t as f64);
         let trunk = course(lat, lon, 30);
         for k in 0..30 {
-            let area_km2 = 2.1e4 * (1.0 + k as f32).powf(1.0 + t as f32 / 40.0);
+            let area_km2 = 2.1e4 * (1.0 + k as f32).powf_det(1.0 + t as f32 / 40.0);
             out.push(RiverSegment { from: trunk[k], to: trunk[k + 1], area_km2 });
             if k % 4 == 3 {
                 // Reversed, so it flows into the trunk's node.
                 let p = trunk[k];
-                let mut side = course(p.z.asin().to_degrees(), p.y.atan2(p.x).to_degrees(), 1 + (k + t) % 5);
+                let mut side = course(p.z.asin_det().to_degrees(), p.y.atan2_det(p.x).to_degrees(), 1 + (k + t) % 5);
                 side[0] = p;
                 side.reverse();
                 for (m, w) in side.windows(2).enumerate() {
@@ -108,13 +109,13 @@ fn frozen_bake_rivers(w: u32, h: u32, rivers: &[RiverSegment]) -> Vec<u8> {
         }
     }
     let to_px = |d: DVec3| -> (f64, f64) {
-        let lat = d.z.clamp(-1.0, 1.0).asin();
-        let lon = d.y.atan2(d.x);
+        let lat = d.z.clamp(-1.0, 1.0).asin_det();
+        let lon = d.y.atan2_det(d.x);
         ((lon + PI) / (2.0 * PI) * w as f64, (PI / 2.0 - lat) / PI * h as f64)
     };
     // Size bonus in px of a 2048-wide image, from the drainage area: 0 at the threshold,
     // 0.5 from a hundred times that.
-    let width_of = |area_km2: f64| (0.25 * (area_km2 / 2.0e4).max(1.0).log10()).min(0.5);
+    let width_of = |area_km2: f64| (0.25 * (area_km2 / 2.0e4).max(1.0).log10_det()).min(0.5);
     // A value in −1..1 from a node's position (the same in every bake and resolution).
     let wander = |d: DVec3, salt: u64| -> f64 {
         let (x, y, z) = key(d);
@@ -172,7 +173,7 @@ fn frozen_bake_rivers(w: u32, h: u32, rivers: &[RiverSegment]) -> Vec<u8> {
             let (t2, t3) = (t * t, t * t * t);
             let c = 0.5 * ((2.0 * p1) + (p2 - p0) * t + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 + (3.0 * p1 - p0 - 3.0 * p2 + p3) * t3);
             // Sideways wander, zero (and flat) at both nodes so reaches join smoothly.
-            let (sp, s2p) = ((PI * t).sin(), (2.0 * PI * t).sin());
+            let (sp, s2p) = ((PI * t).sin_det(), (2.0 * PI * t).sin_det());
             (c + side * (0.22 * s1 * sp * sp + 0.12 * s2 * s2p * sp)).normalize()
         };
         let mut prev = at(0.0);

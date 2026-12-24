@@ -8,6 +8,7 @@
 //! The graph connects each node to its 8 surrounding nodes (including diagonals), also across
 //! face edges, with edge length = straight-line distance on the unit sphere.
 
+use rg_geo::DetMath;
 use glam::DVec3;
 use rg_geo::{CubeFace, CubeField};
 use crate::util::par_map;
@@ -105,8 +106,8 @@ impl Grid {
                 for i in 0..=res {
                     let u = -1.0 + 2.0 * i as f64 / res as f64;
                     let v = -1.0 + 2.0 * j as f64 / res as f64;
-                    let (x, y) = ((u * quarter_pi).tan(), (v * quarter_pi).tan());
-                    let w = (1.0 + x * x) * (1.0 + y * y) / (1.0 + x * x + y * y).powf(1.5);
+                    let (x, y) = ((u * quarter_pi).tan_det(), (v * quarter_pi).tan_det());
+                    let w = (1.0 + x * x) * (1.0 + y * y) / (1.0 + x * x + y * y).powf_det(1.5);
                     let tw = |k: u32| if k == 0 || k == res { 0.5 } else { 1.0 };
                     let idx = probe.index(face, i, j);
                     weight64[sample_node[idx] as usize] += w * tw(i) * tw(j);
@@ -390,7 +391,7 @@ impl Grid {
     /// `max_rad` from every source are left with `src = u32::MAX` and `dist = max_rad`.
     pub fn nearest_source(&self, sources: &[u32], max_rad: f32) -> Nearest {
         let max_chord2 = {
-            let c = 2.0 * (max_rad as f64 * 0.5).sin();
+            let c = 2.0 * (max_rad as f64 * 0.5).sin_det();
             (c * c * 1.0001 + 1e-6) as f32
         };
         let mut best = vec![f32::INFINITY; self.n]; // squared chord distance
@@ -425,7 +426,7 @@ impl Grid {
         }
         let dist_rad = best
             .iter()
-            .map(|&c2| if c2.is_finite() { 2.0 * (0.5 * c2.sqrt()).min(1.0).asin() } else { max_rad })
+            .map(|&c2| if c2.is_finite() { 2.0 * (0.5 * c2.sqrt()).min(1.0).asin_det() } else { max_rad })
             .collect();
         Nearest { dist_rad, src }
     }
@@ -540,7 +541,7 @@ mod tests {
         let s = 1234u32;
         let near = g.nearest_source(&[s], std::f32::consts::PI);
         for a in (0..g.n).step_by(97) {
-            let truth = g.dir[a].dot(g.dir[s as usize]).clamp(-1.0, 1.0).acos();
+            let truth = g.dir[a].dot(g.dir[s as usize]).clamp(-1.0, 1.0).acos_det();
             assert!((near.dist_rad[a] as f64 - truth).abs() < 2e-3, "{a}");
         }
     }

@@ -1,6 +1,7 @@
 //! Put people on a saved world again, as the app's "Update" does, and save it.
 //! `cargo run --release -p rg-pipeline --example resettle -- <world.rgworld> [<out.rgworld>]`
 
+use rg_geo::DetMath;
 use rg_pipeline::alive::settle_again;
 use rg_world::WorldFile;
 
@@ -28,7 +29,7 @@ fn main() {
         let Some(first) = mine.first() else { continue };
         println!("{} {:?}: {}", mine.len(), kind, first.why);
         for l in mine.iter().take(8) {
-            let (lat, lon) = (l.at.z.asin().to_degrees(), l.at.y.atan2(l.at.x).to_degrees());
+            let (lat, lon) = (l.at.z.asin_det().to_degrees(), l.at.y.atan2_det(l.at.x).to_degrees());
             println!("    {} ({:.1}, {:.1}) {:.0} m", a.landmark_title(l), lat, lon, w.tectonics.height_m.sample(l.at));
         }
     }

@@ -9,6 +9,7 @@
 //! Every panel samples its field at the nearest node, so cell edges show as they are.
 #[path = "common/mod.rs"]
 mod common;
+use rg_geo::DetMath;
 use glam::DVec3;
 use rg_geo::CubeField;
 
@@ -33,8 +34,8 @@ fn main() {
     let m_per_px = 2.0 * half / PANEL as f64;
     let at = |i: usize, j: usize| {
         let (x, y) = (-half + (i as f64 + 0.5) * m_per_px, half - (j as f64 + 0.5) * m_per_px);
-        let (la, lo) = (lat0 + y / r, lon0 + x / (r * lat0.cos()));
-        DVec3::new(la.cos() * lo.cos(), la.cos() * lo.sin(), la.sin())
+        let (la, lo) = (lat0 + y / r, lon0 + x / (r * lat0.cos_det()));
+        DVec3::new(la.cos_det() * lo.cos_det(), la.cos_det() * lo.sin_det(), la.sin_det())
     };
 
     let mut img = vec![0u8; 3 * PANEL * 2 * PANEL * 3];
@@ -68,8 +69,8 @@ fn main() {
             let h = sampler.macro_height(d);
             let e = 2.0 * m_per_px;
             let hx = |dx: f64, dy: f64| {
-                let (la, lo) = (d.z.asin() + dy / r, d.y.atan2(d.x) + dx / (r * lat0.cos()));
-                sampler.macro_height(DVec3::new(la.cos() * lo.cos(), la.cos() * lo.sin(), la.sin()))
+                let (la, lo) = (d.z.asin_det() + dy / r, d.y.atan2_det(d.x) + dx / (r * lat0.cos_det()));
+                sampler.macro_height(DVec3::new(la.cos_det() * lo.cos_det(), la.cos_det() * lo.sin_det(), la.sin_det()))
             };
             let gx = (hx(e, 0.0) - hx(-e, 0.0)) / (2.0 * e);
             let gy = (hx(0.0, e) - hx(0.0, -e)) / (2.0 * e);
@@ -96,7 +97,7 @@ fn main() {
             put(4, i, j, c);
             // 5: drainage area, log scale 10..10⁶ km² (black = no data / erosion off).
             let area = hy.map_or(0.0, |h| nearest(&h.drainage_km2, d) as f64);
-            put(5, i, j, if area > 0.0 { ramp(area.log10(), (1.0, 6.0)) } else { [0, 0, 0] });
+            put(5, i, j, if area > 0.0 { ramp(area.log10_det(), (1.0, 6.0)) } else { [0, 0, 0] });
         }
     }
     let file = std::fs::File::create(out).unwrap();

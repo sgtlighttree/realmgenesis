@@ -2,6 +2,7 @@
 //! apart from the generated result, and hold no cell numbers except the ids of their owners.
 //! So they survive a rerun, changed terrain and another grid resolution.
 
+use rg_geo::DetMath;
 use crate::flood::FREE;
 use crate::ground::Ground;
 use crate::{CultureId, ProvinceId, StateId, Town, NOBODY};
@@ -31,7 +32,7 @@ impl Shape {
                 let turn: f64 = (0..ring.len())
                     .map(|k| {
                         let (p, q) = (flat(ring[k]), flat(ring[(k + 1) % ring.len()]));
-                        p.cross(q).dot(d).atan2(p.dot(q))
+                        p.cross(q).dot(d).atan2_det(p.dot(q))
                     })
                     .sum();
                 turn.abs() > std::f64::consts::PI
@@ -126,7 +127,7 @@ impl Near {
         let centre = points.iter().sum::<DVec3>().normalize_or(DVec3::X);
         let reach = points.iter().map(|p| p.angle_between(centre)).fold(0.0, f64::max) + more;
         // Half a turn or more reaches everywhere. The small extra is for rounding.
-        Near { centre, cos: if reach < 3.0 { (reach + 1e-6).cos() } else { -2.0 } }
+        Near { centre, cos: if reach < 3.0 { (reach + 1e-6).cos_det() } else { -2.0 } }
     }
 
     fn has(&self, d: DVec3) -> bool {

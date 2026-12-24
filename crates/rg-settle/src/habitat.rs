@@ -1,5 +1,6 @@
 //! The ground on the society grid, and how good it is to live on.
 
+use rg_geo::DetMath;
 use crate::{SettleInput, SOCIETY_RES};
 use glam::DVec3;
 use rg_climate::water::{budyko_fu_runoff_mm, thornthwaite_pet_mm, FU_OMEGA};
@@ -43,7 +44,7 @@ fn points_in_cell(d: DVec3, spacing_rad: f64) -> impl Iterator<Item = DVec3> {
 /// Measure every society cell. `discharge` is per society node (from the river pass).
 pub fn cells(input: &SettleInput, grid: &Grid, discharge: &[f64]) -> Vec<Cell> {
     assert_eq!(grid.res, SOCIETY_RES);
-    let sphere_km2 = 4.0 * std::f64::consts::PI * (input.radius_m / 1000.0).powi(2);
+    let sphere_km2 = 4.0 * std::f64::consts::PI * (input.radius_m / 1000.0).powi_det(2);
     let ground = par_map(grid.n, |a| {
         let (mut land, mut lake, mut height) = (0.0, 0.0, 0.0);
         for p in points_in_cell(grid.dir[a], grid.spacing_rad()) {
@@ -100,7 +101,7 @@ pub struct Climate {
 impl Climate {
     pub fn at(input: &SettleInput, d: DVec3, height_m: f64) -> Climate {
         let c = input.climate;
-        let (lat, lon) = (d.z.clamp(-1.0, 1.0).asin(), d.y.atan2(d.x));
+        let (lat, lon) = (d.z.clamp(-1.0, 1.0).asin_det(), d.y.atan2_det(d.x));
         // Bilinear weights on the climate grid (cell-centred, longitude wraps).
         let (w, h) = (c.width as f64, c.height as f64);
         let fy = ((0.5 - lat / std::f64::consts::PI) * h - 0.5).clamp(0.0, h - 1.0);
@@ -144,9 +145,9 @@ impl Climate {
 ///
 /// The last three are our own numbers, not fits.
 pub fn habitability(c: &Cell, climate: &Climate, water: f64) -> f64 {
-    let warm = 1.0 / (1.0 + (0.0052 * (1334.0 - climate.gdd5)).exp());
-    let rainfed = 1.0 / (1.0 + (14.705 * (0.3295 - climate.moisture)).exp());
-    let steep = 1.0 / (1.0 + (c.slope / 0.012).powi(2));
+    let warm = 1.0 / (1.0 + (0.0052 * (1334.0 - climate.gdd5)).exp_det());
+    let rainfed = 1.0 / (1.0 + (14.705 * (0.3295 - climate.moisture)).exp_det());
+    let steep = 1.0 / (1.0 + (c.slope / 0.012).powi_det(2));
 
     // Each ~39 km stretch can lead about a hundredth of the river onto fields (the next stretch
     // needs water too), and fields need about a metre of water a year. A valley floor is at

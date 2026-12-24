@@ -2,6 +2,7 @@
 //! model can use without seeing a map (alive-world.md §8.1). Made from the world each time.
 //! Fixed sentence patterns, no AI; the same world gives the same bytes.
 
+use rg_geo::DetMath;
 use super::{Alive, Landmark, LandmarkKind, What, climate_words};
 use crate::World;
 use glam::DVec3;
@@ -266,7 +267,7 @@ struct Sight {
 }
 
 fn round(v: f64, digits: i32) -> f64 {
-    let f = 10f64.powi(digits);
+    let f = 10f64.powi_det(digits);
     (v * f).round() / f + 0.0
 }
 
@@ -524,7 +525,7 @@ impl Writer<'_> {
     fn land(&self, d: DVec3) -> &'static str {
         let (x, y) = d.any_orthonormal_pair();
         let heights = (0..24).map(|k| {
-            let ((s, c), r) = ((k as f64 * 0.785).sin_cos(), (1 + k / 8) as f64 * 8.0 / self.radius_km);
+            let ((s, c), r) = ((k as f64 * 0.785).sin_cos_det(), (1 + k / 8) as f64 * 8.0 / self.radius_km);
             self.w.tectonics.height_m.sample((d + (x * c + y * s) * r).normalize()).max(0.0)
         });
         let (low, high) = heights.fold((f32::INFINITY, 0.0f32), |(l, h), v| (l.min(v), h.max(v)));
@@ -787,14 +788,14 @@ fn thousands(n: u32) -> String {
 }
 
 fn degrees(d: DVec3) -> (f64, f64) {
-    (d.z.clamp(-1.0, 1.0).asin().to_degrees(), d.y.atan2(d.x).to_degrees())
+    (d.z.clamp(-1.0, 1.0).asin_det().to_degrees(), d.y.atan2_det(d.x).to_degrees())
 }
 
 /// Direction of the straight way from `p` to `q` at `p`, clockwise from true north.
 fn bearing_deg(p: DVec3, q: DVec3) -> f64 {
     let east = DVec3::Z.cross(p).normalize_or(DVec3::X);
     let north = p.cross(east);
-    q.dot(east).atan2(q.dot(north)).to_degrees().rem_euclid(360.0)
+    q.dot(east).atan2_det(q.dot(north)).to_degrees().rem_euclid(360.0)
 }
 
 fn direction(bearing: f64) -> &'static str {

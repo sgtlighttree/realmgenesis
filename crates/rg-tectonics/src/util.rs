@@ -1,5 +1,6 @@
 //! Small shared helpers: easing curves, noise wrappers and a bisection solver.
 
+use rg_geo::DetMath;
 use glam::DVec3;
 use rg_noise::Fbm;
 
@@ -13,7 +14,7 @@ pub fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
 #[inline]
 pub fn bell(x: f64, w: f64) -> f64 {
     let t = x / w;
-    (-t * t).exp()
+    (-t * t).exp_det()
 }
 
 #[inline]

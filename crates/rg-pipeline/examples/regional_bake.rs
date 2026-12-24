@@ -14,6 +14,7 @@
 //! (delete it after changing the generator).
 #[path = "common/mod.rs"]
 mod common;
+use rg_geo::DetMath;
 use common::env;
 use rg_erosion::refine_aged::AgedLand;
 use rg_geo::CubeField;
@@ -152,7 +153,7 @@ fn stats(b: &Bake, planet: &[f32]) -> serde_json::Value {
     let (n, cell) = (b.window.n, b.window.cell_m());
     let land: Vec<usize> = (0..n * n).filter(|&i| planet[i] > 0.0).collect();
     let mean = |f: &dyn Fn(usize) -> f64| land.iter().map(|&i| f(i)).sum::<f64>() / land.len().max(1) as f64;
-    let mut slopes: Vec<f64> = land.iter().filter(|&&i| b.from_band(i)).map(|&i| slope(&b.height_m, n, i, cell).atan().to_degrees()).collect();
+    let mut slopes: Vec<f64> = land.iter().filter(|&&i| b.from_band(i)).map(|&i| slope(&b.height_m, n, i, cell).atan_det().to_degrees()).collect();
     slopes.sort_by(f64::total_cmp);
     let share = |q: f64| slopes.get(((slopes.len() as f64 - 1.0) * q).max(0.0) as usize).copied().unwrap_or(0.0);
     // Highest minus lowest ground within 10 km squares: the usual measure of local relief.
@@ -191,7 +192,7 @@ fn stats(b: &Bake, planet: &[f32]) -> serde_json::Value {
     while let Some(i) = ready.pop() {
         let r = next(i);
         if (10.0..1000.0).contains(&b.drainage_km2[i]) && whole[i] && planet[i] > 0.0 {
-            points.push(((b.drainage_km2[i] as f64).ln(), length[i].max(cell).ln()));
+            points.push(((b.drainage_km2[i] as f64).ln_det(), length[i].max(cell).ln_det()));
         }
         if r != i {
             let step = if r.abs_diff(i) == 1 || r.abs_diff(i) == n { cell } else { cell * std::f64::consts::SQRT_2 };
@@ -205,7 +206,7 @@ fn stats(b: &Bake, planet: &[f32]) -> serde_json::Value {
     }
     let m = points.len().max(1) as f64;
     let (ax, ay) = points.iter().fold((0.0, 0.0), |s, p| (s.0 + p.0 / m, s.1 + p.1 / m));
-    let (xx, xy) = points.iter().fold((0.0, 0.0), |s, p| (s.0 + (p.0 - ax).powi(2), s.1 + (p.0 - ax) * (p.1 - ay)));
+    let (xx, xy) = points.iter().fold((0.0, 0.0), |s, p| (s.0 + (p.0 - ax).powi_det(2), s.1 + (p.0 - ax) * (p.1 - ay)));
 
     let mut scales: Vec<f32> = land.iter().map(|&i| b.scale[i]).collect();
     scales.sort_by(f32::total_cmp);
@@ -226,7 +227,7 @@ fn stats(b: &Bake, planet: &[f32]) -> serde_json::Value {
 /// Rise per metre at node `i`, one-sided on the edge.
 fn slope(h: &[f32], n: usize, i: usize, cell: f64) -> f64 {
     let (x, y) = gradient(h, n, i, cell);
-    x.hypot(y)
+    x.hypot_det(y)
 }
 
 fn gradient(h: &[f32], n: usize, i: usize, cell: f64) -> (f64, f64) {
@@ -259,7 +260,7 @@ fn write_shade(path: &str, b: &Bake, h: &[f32], rivers: bool) {
         } else if b.lake_level_m[i].is_finite() {
             c = [80.0, 120.0, 165.0];
         } else if rivers && river > 100.0 {
-            let strong = ((river as f64 / 100.0).log10() / 3.0).clamp(0.25, 1.0);
+            let strong = ((river as f64 / 100.0).log10_det() / 3.0).clamp(0.25, 1.0);
             c = std::array::from_fn(|k| c[k] + ([50.0, 95.0, 150.0][k] - c[k]) * strong);
         }
         rgb.extend(c.map(|v| v.round().clamp(0.0, 255.0) as u8));

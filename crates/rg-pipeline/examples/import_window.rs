@@ -15,6 +15,7 @@
 //! Writes `<out>.f32` (heights, m) and `<out>-lakes.f32` (lake depth, m) at the map's own pixels,
 //! and `<out>-rivers.txt` with one river reach per line: from lat lon, to lat lon, km² upstream
 //! (weighted by rain).
+use rg_geo::DetMath;
 use glam::DVec3;
 use rg_pipeline::{import, mask};
 use rg_tectonics::util::par_map;
@@ -66,7 +67,7 @@ fn main() {
     write(format!("{out}.f32"), par_map(n, |i| ground.macro_height(dir(i)) as f32));
     write(format!("{out}-lakes.f32"), par_map(n, |i| hydrology.lake_depth_m.sample(dir(i))));
 
-    let lat_lon = |d: DVec3| (d.z.asin().to_degrees(), d.y.atan2(d.x).to_degrees());
+    let lat_lon = |d: DVec3| (d.z.asin_det().to_degrees(), d.y.atan2_det(d.x).to_degrees());
     let mut rivers = String::new();
     for r in &hydrology.rivers {
         let ((la, lo), (lb, mb)) = (lat_lon(r.from), lat_lon(r.to));

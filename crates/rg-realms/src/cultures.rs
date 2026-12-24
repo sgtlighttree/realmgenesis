@@ -1,5 +1,6 @@
 //! Cultures: hearths, families, and how far each spreads.
 
+use rg_geo::DetMath;
 use crate::edits::{open_start, paint_locks, Edits};
 use crate::flood::{flood, Rules, Sail, FAR, FREE};
 use crate::ground::{Cell, Country, Ground, Step};
@@ -108,7 +109,7 @@ fn found(ground: &Ground, params: &RealmParams, edits: &Edits) -> (Vec<Culture>,
     let count = params.cultures.unwrap_or_else(|| (ground.cells.iter().map(good_land).sum::<f64>() / LAND_PER_CULTURE).round().max(1.0) as u32);
     let count = if params.generated { count as usize } else { 0 };
     let district = ground.smooth(good_land, 10);
-    let mut score: Vec<f64> = (0..grid.n).map(|a| if ground.cells[a].is_land { district[a] * (0.35 * ground.luck(grid.dir[a], 2)).exp() } else { 0.0 }).collect();
+    let mut score: Vec<f64> = (0..grid.n).map(|a| if ground.cells[a].is_land { district[a] * (0.35 * ground.luck(grid.dir[a], 2)).exp_det() } else { 0.0 }).collect();
 
     // Hearths wanted by an edit but not chosen by the generator come last, in order of id.
     let mut painted: Vec<u32> = edits.culture_paint.iter().filter_map(|p| p.to.owner()).map(|id| id.0).collect();
@@ -163,7 +164,7 @@ fn found(ground: &Ground, params: &RealmParams, edits: &Edits) -> (Vec<Culture>,
         for (s, &t) in score.iter_mut().zip(&way_out) {
             if t != FAR {
                 let near = t as f64 / 3600.0 / HEARTH_SPACING_H;
-                *s *= 1.0 - (-near * near).exp();
+                *s *= 1.0 - (-near * near).exp_det();
             }
         }
         reached.push(way_out);
@@ -172,7 +173,7 @@ fn found(ground: &Ground, params: &RealmParams, edits: &Edits) -> (Vec<Culture>,
             id,
             hearth,
             way: way_of_life(ground, cell),
-            expansion: (0.3 * ground.luck(hearth, 4)).exp(),
+            expansion: (0.3 * ground.luck(hearth, 4)).exp_det(),
             parent,
             family: family as u16,
             land_km2: 0.0,

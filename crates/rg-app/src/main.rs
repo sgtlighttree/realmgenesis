@@ -1,5 +1,9 @@
 //! RealmGenesis desktop + web entry points. All app logic lives in `app.rs`.
 
+// What is worked out here is only shown, never stored in a world, so it needn't be the same on
+// every computer (rg-geo/src/det.rs).
+#![allow(clippy::disallowed_methods)]
+
 mod app;
 mod commands;
 mod console;

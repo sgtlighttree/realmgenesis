@@ -14,6 +14,7 @@
 //! were fitted on Earth's own relief against measured rain and temperature; see
 //! `docs/design/climate-physics.md`.
 
+use rg_geo::DetMath;
 use crate::circulation::{Cells, band_wind, piecewise_cos};
 use crate::ebm::{HEAT_CAPACITY_OCEAN, solve_zonal_ebm};
 use crate::geography::{box_blur, land_mask};
@@ -464,7 +465,7 @@ impl<'a> Model<'a> {
         let high: Field = input.height_m.data.iter().map(|&e| (e / 1000.0).max(0.0)).collect();
         let lat: Vec<f64> = (0..h).map(|y| PI / 2.0 - (y as f64 + 0.5) * PI / h as f64).collect();
         let radius = planet.radius_m as f32;
-        let cos: Vec<f32> = lat.iter().map(|l| l.cos() as f32).collect();
+        let cos: Vec<f32> = lat.iter().map(|l| l.cos_det() as f32).collect();
         let omega = 2.0 * PI / (planet.rotation_hours.abs().max(0.5) * 3600.0);
         let tilt = planet.axial_tilt_deg.to_radians();
         let zonal = solve_zonal_ebm(planet, HEAT_CAPACITY_OCEAN);
@@ -495,7 +496,7 @@ impl<'a> Model<'a> {
                 .collect()
         };
         let sun = by_step(&|l, decl| daily_mean_insolation(l, decl, SOLAR_CONSTANT * planet.solar_constant_rel));
-        let low = by_step(&|l, decl| 1.0 - (daily_mean_sun_height(l, decl) / (PI / 4.0)).min(1.0).powi(2));
+        let low = by_step(&|l, decl| 1.0 - (daily_mean_sun_height(l, decl) / (PI / 4.0)).min(1.0).powi_det(2));
         let year: Vec<f32> = (0..h).map(|y| sun.iter().map(|s| s[y]).sum::<f32>()).collect();
         let low_sun = (0..h).map(|y| sun.iter().zip(&low).map(|(s, l)| s[y] * l[y]).sum::<f32>() / year[y].max(1e-6)).collect();
         let all = year.iter().zip(&cos).map(|(s, c)| s * c).sum::<f32>() / cos.iter().sum::<f32>();
@@ -515,9 +516,9 @@ impl<'a> Model<'a> {
             high,
             dx: cos.iter().map(|c| radius * c * (2.0 * PI / w as f64) as f32).collect(),
             dy: radius * (PI / h as f64) as f32,
-            cos_edge: (0..=h).map(|y| ((PI / 2.0 - y as f64 * PI / h as f64).cos() as f32).max(0.0)).collect(),
+            cos_edge: (0..=h).map(|y| ((PI / 2.0 - y as f64 * PI / h as f64).cos_det() as f32).max(0.0)).collect(),
             cos,
-            spin: lat.iter().map(|l| (2.0 * omega * l.sin()) as f32).collect(),
+            spin: lat.iter().map(|l| (2.0 * omega * l.sin_det()) as f32).collect(),
             start: lat.iter().map(|&l| zonal.at(l, 11) as f32).collect(),
             lat,
             sun,
@@ -654,7 +655,7 @@ impl<'a> Model<'a> {
                 let top = rows.iter().map(|&y| temp[y * w + x]).fold(f32::MIN, f32::max);
                 let (mut sum, mut all) = (0.0, 0.0);
                 for &y in &rows {
-                    let k = ((temp[y * w + x] - top) / 1.5).exp() as f64 * self.cos[y] as f64;
+                    let k = ((temp[y * w + x] - top) / 1.5).exp_det() as f64 * self.cos[y] as f64;
                     sum += k * self.lat[y].to_degrees();
                     all += k;
                 }
@@ -719,7 +720,7 @@ impl<'a> Model<'a> {
             let f = self.spin[y];
             let k = 1.0 / (drag * drag + f * f);
             let (mut u1, mut v1) = (k * (drag * gx + f * gy), k * (drag * gy - f * gx));
-            let calm = 12.0 / (12.0 + u1.hypot(v1));
+            let calm = 12.0 / (12.0 + u1.hypot_det(v1));
             u1 *= calm;
             v1 *= calm;
             out.u[i] = u0 + u1;
@@ -729,7 +730,7 @@ impl<'a> Model<'a> {
             out.heat_u[i] = out.carry_u[i] + (t.aloft_heat - t.aloft) * u1;
             out.heat_v[i] = out.carry_v[i] + (t.aloft_heat - t.aloft) * v1;
             let lat = self.lat[y].to_degrees();
-            let ridge = (-(((lat - shift[i % w]).abs() - self.cells.hadley_deg * 0.85) / (0.4 * self.cells.hadley_deg)).powi(2)).exp() as f32;
+            let ridge = (-(((lat - shift[i % w]).abs() - self.cells.hadley_deg * 0.85) / (0.4 * self.cells.hadley_deg)).powi_det(2)).exp_det() as f32;
             let away = out.v[i] * lat.signum() as f32;
             out.sinks[i] = t.sink_dry * ridge * (1.0 - t.east_wet.min(1.0) * self.east[i]) - t.poleward * away / (2.0 + away.abs()) * smooth(5.0, 20.0, lat.abs() as f32);
         }
@@ -747,7 +748,7 @@ impl<'a> Model<'a> {
         let (mut pull_x, mut pull_y) = (vec![0.0f32; n], vec![0.0f32; n]);
         for i in 0..n {
             let (u, v) = (mean(|m| &m.u, i), mean(|m| &m.v, i));
-            let k = 1.2 * 1.3e-3 * (u.hypot(v) + 3.0);
+            let k = 1.2 * 1.3e-3 * (u.hypot_det(v) + 3.0);
             (pull_x[i], pull_y[i]) = (k * u, k * v);
         }
         let mut b = Balance::new(w, h);
@@ -795,7 +796,7 @@ impl<'a> Model<'a> {
         let mut tongue = vec![0.0f32; n];
         for y in (0..h).filter(|&y| self.lat[y].to_degrees().abs() < 9.0) {
             let row = y * w;
-            let strength = self.t.tongue * (-(self.lat[y].to_degrees() / 3.5).powi(2)).exp() as f32;
+            let strength = self.t.tongue * (-(self.lat[y].to_degrees() / 3.5).powi_det(2)).exp_det() as f32;
             let Some(coast) = (0..w).find(|&x| self.land[row + x]) else { continue };
             // Go around once from a coast, basin by basin.
             let mut from = 1;
@@ -824,7 +825,7 @@ impl<'a> Model<'a> {
     /// Moisture the air can hold over a place, mm.
     fn room_for_water(temp: f32) -> f32 {
         // Saturation vapour pressure relative to 27 °C, where a column holds ~66 mm.
-        let sat = |t: f32| (17.27 * t / (t + 237.3)).exp();
+        let sat = |t: f32| (17.27 * t / (t + 237.3)).exp_det();
         66.0 * sat(temp.max(-60.0)) / sat(27.0)
     }
 
@@ -844,7 +845,7 @@ impl<'a> Model<'a> {
                 let [we, ea, no, so] = self.around(i);
                 let gx = (even[ea] - even[we]) / (2.0 * self.dx[y].max(self.dy * 0.3));
                 let gy = (even[no] - even[so]) / (2.0 * self.dy);
-                (gx.hypot(gy) * 111_000.0 * size / 0.7).min(2.0) * smooth(12.0, 28.0, self.lat[y].to_degrees().abs() as f32)
+                (gx.hypot_det(gy) * 111_000.0 * size / 0.7).min(2.0) * smooth(12.0, 28.0, self.lat[y].to_degrees().abs() as f32)
             })
             .collect();
         let reach = ((500_000.0 / self.dy).round() as usize).max(1);
@@ -865,12 +866,12 @@ impl<'a> Model<'a> {
             if self.land[i] {
                 // Sun on the ground makes the air rise by itself.
                 full[i] -= t.heat_rain * smooth(8.0, 28.0, ground);
-                let warm = (17.27 * ground.max(-40.0) / (ground.max(-40.0) + 237.3)).exp() * 25_000.0 / (ground.max(-40.0) + 237.3).powi(2) * 0.1;
+                let warm = (17.27 * ground.max(-40.0) / (ground.max(-40.0) + 237.3)).exp_det() * 25_000.0 / (ground.max(-40.0) + 237.3).powi_det(2) * 0.1;
                 let share = warm / (warm + 0.066);
                 evap[i] = s.wet[month][i] * t.land_evap * (0.75 * sun[y] - 40.0).max(0.0) * share / EVAPORATE_W;
             } else {
                 let ice = ((-temp[i] - 2.0) / 6.0).clamp(0.0, 1.0);
-                let speed = wind.u[i].hypot(wind.v[i]);
+                let speed = wind.u[i].hypot_det(wind.v[i]);
                 evap[i] = t.sea_evap * (1.0 - ice) * hold[i] / 66.0 * (speed + 4.0) / 10.0;
             }
             {
@@ -887,7 +888,7 @@ impl<'a> Model<'a> {
             // Only the air above the higher of the two, and above the crests, gets across.
             let over = |from: usize, to: usize| {
                 let climb = (self.high[to] - self.high[from]).max(0.0) + 0.5 * t.crests * (self.crest[from] + self.crest[to]);
-                (-climb / t.barrier).exp()
+                (-climb / t.barrier).exp_det()
             };
             let k = mix(ea) / (self.dx[y] * self.dx[y]);
             let u = 0.5 * (wind.carry_u[i] + wind.carry_u[ea]) / self.dx[y];
@@ -914,7 +915,7 @@ impl<'a> Model<'a> {
             water = hold.iter().map(|h| 0.3 * h).collect();
         }
         let mut stack = Stack::new(w, h);
-        let rain = |i: usize, v: f32| v / t.rain_days * (t.rain_sharp * (v / hold[i] - full[i])).min(5.0).exp();
+        let rain = |i: usize, v: f32| v / t.rain_days * (t.rain_sharp * (v / hold[i] - full[i])).min(5.0).exp_det();
         for _ in 0..WATER_STEPS {
             let before = water.clone();
             for i in 0..n {
@@ -993,11 +994,11 @@ impl Coarse {
     }
 
     fn cos(&self, y: usize) -> f32 {
-        ((y as f64 + 0.5) * PI / self.h as f64).sin() as f32
+        ((y as f64 + 0.5) * PI / self.h as f64).sin_det() as f32
     }
 
     fn cos_edge(&self, y: usize) -> f32 {
-        ((y as f64 * PI / self.h as f64).sin() as f32).max(0.0)
+        ((y as f64 * PI / self.h as f64).sin_det() as f32).max(0.0)
     }
 
     fn rows(&self, fine: &[f32]) -> Vec<f32> {

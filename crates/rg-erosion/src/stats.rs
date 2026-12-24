@@ -8,6 +8,7 @@
 //!   real landscapes (youthful high, old low).
 //! - **Every land node drains to the sea** (after filling): a hard invariant.
 
+use rg_geo::DetMath;
 use crate::solver::{ErosionParams, Network};
 use rg_tectonics::grid::Grid;
 
@@ -95,20 +96,20 @@ pub(crate) fn measure(
         }
         let a_km2 = net.area[i] * 1.0e-6;
         if lup[i] > 0.0 {
-            hx.push(a_km2.ln());
-            hy.push((lup[i] * 1.0e-3).ln());
+            hx.push(a_km2.ln_det());
+            hy.push((lup[i] * 1.0e-3).ln_det());
         }
         let r = net.receiver[i] as usize;
         let hr = if ocean[r] { 0.0 } else { h[r] };
         let l = (grid.dir[i] - grid.dir[r]).length() * radius_m;
         let s = (h[i] - hr) / l.max(1.0);
         if s > 1.0e-6 {
-            sx.push(a_km2.ln());
-            sy.push(s.ln());
+            sx.push(a_km2.ln_det());
+            sy.push(s.ln_det());
             if uplift[i] > 0.0 {
-                nx.push(a_km2.ln());
+                nx.push(a_km2.ln_det());
                 // Steady state: S = (U/K)·A^-m, so S·K/U isolates the A^-m scaling.
-                ny.push((s * erodibility[i] / uplift[i]).ln());
+                ny.push((s * erodibility[i] / uplift[i]).ln_det());
             }
         }
     }
@@ -171,7 +172,7 @@ pub(crate) fn measure(
     let _ = p;
     ErosionStats {
         hack_h,
-        hack_c: hack_ln_c.exp(),
+        hack_c: hack_ln_c.exp_det(),
         concavity: -slope_sa,
         concavity_normalised: -slope_norm,
         hypsometric_integral: hi_int,

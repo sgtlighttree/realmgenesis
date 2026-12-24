@@ -5,6 +5,7 @@
 //! cells. That is why outlines always close, over face edges, the 180° meridian and the poles
 //! alike, with no special cases. Cutting for flat maps happens later (`project.rs`).
 
+use rg_geo::DetMath;
 use crate::layers::par_rows;
 use glam::DVec3;
 use rg_geo::{CubeFace, CubeField};
@@ -31,7 +32,7 @@ fn cube_point(face: CubeFace, i: u32, j: u32, n: u32) -> DVec3 {
 
 /// The direction of a point on that cube: `CubeFace::uv_to_dir` without having to name a face.
 fn direction(p: DVec3, n: u32) -> DVec3 {
-    let warp = |c: f64| if c.abs() == n as f64 { c.signum() } else { (c / n as f64 * FRAC_PI_4).tan() };
+    let warp = |c: f64| if c.abs() == n as f64 { c.signum() } else { (c / n as f64 * FRAC_PI_4).tan_det() };
     DVec3::new(warp(p.x), warp(p.y), warp(p.z)).normalize()
 }
 
@@ -235,7 +236,7 @@ impl Region {
         let goal = (a + b).normalize();
         let plane = p.cross(goal).normalize_or_zero();
         let ahead = plane.cross(p);
-        let along = |x: DVec3| x.dot(ahead).atan2(x.dot(p));
+        let along = |x: DVec3| x.dot(ahead).atan2_det(x.dot(p));
         let far = along(goal) + 1e-9;
         let mut first = (f64::MAX, false);
         for (a, b) in self.rings.iter().flat_map(|r| pieces(r)) {
@@ -259,7 +260,7 @@ fn pieces(ring: &[DVec3]) -> impl Iterator<Item = (DVec3, DVec3)> + '_ {
 /// Signed area of a triangle on the unit sphere (Van Oosterom & Strackee), positive when
 /// counter-clockwise from above.
 fn triangle(a: DVec3, b: DVec3, c: DVec3) -> f64 {
-    2.0 * a.dot(b.cross(c)).atan2(1.0 + a.dot(b) + b.dot(c) + c.dot(a))
+    2.0 * a.dot(b.cross(c)).atan2_det(1.0 + a.dot(b) + b.dot(c) + c.dot(a))
 }
 
 #[cfg(test)]
@@ -281,7 +282,7 @@ mod tests {
     /// A cap of angular radius `r` around `c`: value > 0 inside.
     fn cap(c: DVec3, r: f64) -> impl Fn(DVec3) -> f64 {
         let c = c.normalize();
-        move |d| d.dot(c) - r.cos()
+        move |d| d.dot(c) - r.cos_det()
     }
 
     #[test]
@@ -292,7 +293,7 @@ mod tests {
                 let f = cap(c, r);
                 let found = regions(&sample_lattice(96, &f), &f, 0.0);
                 assert_eq!((found.len(), found[0].rings.len()), (1, 1), "{c} {r}");
-                let exact = 2.0 * PI * (1.0 - r.cos());
+                let exact = 2.0 * PI * (1.0 - r.cos_det());
                 // The lattice step is 0.016, so small caps lose a little to straight lines.
                 assert!((found[0].area() / exact - 1.0).abs() < 0.002 / r + 0.001, "{c} {r}: {} / {exact}", found[0].area());
                 assert!(found[0].contains(c.normalize()) && !found[0].contains(-c.normalize()), "{c} {r}");
@@ -304,12 +305,12 @@ mod tests {
     fn holes_belong_to_their_region_and_islands_in_them_do_not() {
         // A continent over the pole with a lake, and an island in the lake.
         let ground = |d: DVec3| {
-            let angle = d.z.acos();
+            let angle = d.z.acos_det();
             if angle < 0.1 { 0.1 - angle } else if angle < 0.4 { (0.1 - angle).max(angle - 0.4) } else { (angle - 0.4).min(0.9 - angle) }
         };
         let found = regions(&sample_lattice(96, ground), &ground, 0.0);
         assert_eq!(found.iter().map(|r| r.rings.len()).collect::<Vec<_>>(), [2, 1]);
-        let ring_area = 2.0 * PI * (0.4f64.cos() - 0.9f64.cos());
+        let ring_area = 2.0 * PI * (0.4f64.cos_det() - 0.9f64.cos_det());
         assert!((found[0].area() / ring_area - 1.0).abs() < 0.01);
         assert!(!found[0].contains(DVec3::Z) && found[1].contains(DVec3::Z));
         // The sea is the rest of the sphere.
@@ -321,7 +322,7 @@ mod tests {
     #[test]
     fn noisy_fields_close_too() {
         // A checkerboard-like field: saddles everywhere, exact zeros included.
-        let bumps = |d: DVec3| ((d.x * 40.0).sin() * (d.y * 37.0).sin() + (d.z * 31.0).cos() * 0.5).max(-0.2) * 4.0;
+        let bumps = |d: DVec3| ((d.x * 40.0).sin_det() * (d.y * 37.0).sin_det() + (d.z * 31.0).cos_det() * 0.5).max(-0.2) * 4.0;
         let f = sample_lattice(24, bumps);
         let found = regions(&f, &bumps, 0.0);
         assert!(found.len() > 20);

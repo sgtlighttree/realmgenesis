@@ -31,6 +31,7 @@
 //!   structure, not forgotten"
 #[path = "common/mod.rs"]
 mod common;
+use rg_geo::DetMath;
 use common::env;
 use glam::DVec3;
 use rg_erosion::{ErosionParams, Network, UpliftSource};
@@ -245,7 +246,7 @@ fn mini_solve(grid: &Grid, mut h: Vec<f64>, ocean: &[bool], u: &[f64], wet: &[f6
                 let r = net.receiver[i] as usize;
                 let hr = if ocean[r] { 0.0 } else { h[r] };
                 let l = (grid.dir[i] - grid.dir[r]).length() * R;
-                let f = p.k * dt * net.area[i].powf(p.m) / l.max(1.0);
+                let f = p.k * dt * net.area[i].powf_det(p.m) / l.max(1.0);
                 // The cell's own share of the flux is implicit; the upstream share is lagged.
                 let own = g * cell[i] / area[i];
                 let raised = start[i] + u[i] * dt;
@@ -275,7 +276,7 @@ fn subside_forelands(grid: &Grid, snap: &TectonicSnapshot, ocean: &[bool], u: &m
     let near = grid.nearest_source(&seeds, (900e3 / R) as f32);
     for i in (0..grid.n).filter(|&i| !ocean[i] && near.src[i] != u32::MAX) {
         let d = near.dist_rad[i] as f64 * R / 1000.0;
-        let w = (-((d - 480.0) / 130.0).powi(2)).exp();
+        let w = (-((d - 480.0) / 130.0).powi_det(2)).exp_det();
         u[i] = u[i] * (1.0 - w) - 0.05e-3 * w;
     }
 }
@@ -284,7 +285,7 @@ fn subside_forelands(grid: &Grid, snap: &TectonicSnapshot, ocean: &[bool], u: &m
 fn blur_land(grid: &Grid, v: &[f64], ocean: &[bool], sigma_km: f64) -> Vec<f64> {
     let cell_km = std::f64::consts::FRAC_PI_2 * R / 1000.0 / grid.res as f64;
     // One 3×3 box pass has σ² = 2/3 cell² per axis.
-    let passes = (1.5 * (sigma_km / cell_km).powi(2)).round().max(1.0) as usize;
+    let passes = (1.5 * (sigma_km / cell_km).powi_det(2)).round().max(1.0) as usize;
     let mut f = v.to_vec();
     for _ in 0..passes {
         f = par_map(grid.n, |i| {
@@ -325,13 +326,13 @@ fn earth_cells(grid: &Grid, e: &[f32], mean: bool) -> Surface {
             let lat = (90.0 - (r as f64 + 0.5) * 0.1).to_radians();
             for c in 0..EW {
                 let lon = (-180.0 + (c as f64 + 0.5) * 0.1).to_radians();
-                let i = grid.nearest_node(DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()));
-                s[i] += e[r * EW + c] as f64 * lat.cos();
-                w[i] += lat.cos();
+                let i = grid.nearest_node(DVec3::new(lat.cos_det() * lon.cos_det(), lat.cos_det() * lon.sin_det(), lat.sin_det()));
+                s[i] += e[r * EW + c] as f64 * lat.cos_det();
+                w[i] += lat.cos_det();
             }
         }
     }
-    let ll = |i: usize| (grid.dir[i].z.asin().to_degrees(), grid.dir[i].y.atan2(grid.dir[i].x).to_degrees());
+    let ll = |i: usize| (grid.dir[i].z.asin_det().to_degrees(), grid.dir[i].y.atan2_det(grid.dir[i].x).to_degrees());
     let pixel = |i: usize| {
         let (lat, lon) = ll(i);
         let r = ((90.0 - lat) * 10.0).floor().clamp(0.0, EH as f64 - 1.0) as usize;
@@ -364,8 +365,8 @@ fn correlation(a: &[f64], b: &[f64]) -> f64 {
     let (mut xy, mut xx, mut yy) = (0.0, 0.0, 0.0);
     for (x, y) in v {
         xy += (x - mx) * (y - my);
-        xx += (x - mx).powi(2);
-        yy += (y - my).powi(2);
+        xx += (x - mx).powi_det(2);
+        yy += (y - my).powi_det(2);
     }
     xy / (xx * yy).sqrt()
 }
@@ -466,10 +467,10 @@ impl Scores {
                 let d = grid.dir[i];
                 let east = DVec3::Z.cross(d).normalize_or(DVec3::X);
                 let az = std::f64::consts::TAU * hash01(k);
-                let t = east * az.cos() + d.cross(east) * az.sin();
-                let j = grid.nearest_node(d * (dist / R).cos() + t * (dist / R).sin());
+                let t = east * az.cos_det() + d.cross(east) * az.sin_det();
+                let j = grid.nearest_node(d * (dist / R).cos_det() + t * (dist / R).sin_det());
                 if j != i && h[j] > 0.0 && !s.skip[j] {
-                    sum += (h[i] - h[j]).powi(2);
+                    sum += (h[i] - h[j]).powi_det(2);
                     n += 1.0;
                 }
             }
@@ -560,7 +561,7 @@ fn fabric(grid: &Grid, h: &[f64], skip: &[bool], relief: &[f64]) -> f64 {
             }
         }
         if xx + yy > 0.0 {
-            sum += ((xx - yy).powi(2) + 4.0 * xy * xy).sqrt() / (xx + yy);
+            sum += ((xx - yy).powi_det(2) + 4.0 * xy * xy).sqrt() / (xx + yy);
             n += 1.0;
         }
     }
@@ -579,7 +580,7 @@ fn draw(grid: &Grid, h: &[f64], path: &std::path::Path) {
     let z: Vec<f64> = par_map(w * ht, |k| {
         let lat = lat_of(k / w);
         let lon = std::f64::consts::TAU * (((k % w) as f64 + 0.5) / w as f64 - 0.5);
-        let d = DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+        let d = DVec3::new(lat.cos_det() * lon.cos_det(), lat.cos_det() * lon.sin_det(), lat.sin_det());
         // As the app does: bicubic, but the bicubic overshoot may not move the coast.
         let (smooth, drained) = (f.sample_smooth(d), f.sample_drained(d));
         if (smooth > 0.0) == (drained > 0.0) { smooth } else { drained }
@@ -596,7 +597,7 @@ fn draw(grid: &Grid, h: &[f64], path: &std::path::Path) {
     let mut img = vec![0u8; w * ht * 3];
     for y in 0..ht {
         let dy = std::f64::consts::PI * R / ht as f64;
-        let dx = std::f64::consts::TAU * R * lat_of(y).cos().max(0.05) / w as f64;
+        let dx = std::f64::consts::TAU * R * lat_of(y).cos_det().max(0.05) / w as f64;
         for x in 0..w {
             let at = |xx: usize, yy: usize| z[yy * w + xx].max(0.0);
             let v = z[y * w + x];

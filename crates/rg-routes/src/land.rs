@@ -1,6 +1,7 @@
 //! The land as travellers find it: where a road can stand in each cell, and how many seconds
 //! each step takes. Whole seconds, so searches order their work the same on every machine.
 
+use rg_geo::DetMath;
 use crate::{RoutesInput, TownAt};
 use glam::DVec3;
 use rg_climate::Koppen;
@@ -65,7 +66,7 @@ impl<'a> Land<'a> {
         for t in towns.iter().rev() {
             land.at[grid.nearest_node(t.dir)] = Some(t.dir);
         }
-        land.luck = par_map(grid.n, |a| if land.at[a].is_some() { (1.3 * fbm(grid.dir[a], 0x4F0A_D5E1, 90.0, 3, 0.6)).exp() as f32 } else { 1.0 });
+        land.luck = par_map(grid.n, |a| if land.at[a].is_some() { (1.3 * fbm(grid.dir[a], 0x4F0A_D5E1, 90.0, 3, 0.6)).exp_det() as f32 } else { 1.0 });
         let steps = par_map(grid.n, |a| {
             // Every way once, from its lower cell.
             let step = |&b: &u32| {
@@ -113,7 +114,7 @@ impl<'a> Land<'a> {
             let (x, y) = ((k % SUB - SUB / 2) as f64 * step, (k / SUB - SUB / 2) as f64 * step);
             let p = (d + east * x + north * y).normalize();
             let Some(h) = self.dry_height(p) else { continue };
-            let score = h + 300.0 * x.hypot(y) / self.grid.spacing_rad();
+            let score = h + 300.0 * x.hypot_det(y) / self.grid.spacing_rad();
             if best.is_none_or(|b| score < b.0) {
                 best = Some((score, p));
             }
@@ -187,7 +188,7 @@ pub fn without_returns(met: Vec<Met>, apart: f64) -> Vec<Met> {
     let mut out: Vec<Met> = Vec::new();
     for m in met {
         match out.last() {
-            Some(l) if m.t - l.t <= apart && m.to_left != l.to_left && (m.discharge_m3s / l.discharge_m3s).ln().abs() < 0.15 => _ = out.pop(),
+            Some(l) if m.t - l.t <= apart && m.to_left != l.to_left && (m.discharge_m3s / l.discharge_m3s).ln_det().abs() < 0.15 => _ = out.pop(),
             _ => out.push(m),
         }
     }
@@ -227,7 +228,7 @@ pub fn walk_h(rise_m: f64, km: f64) -> f64 {
         return 0.0;
     }
     let slope = 2.0 * rise_m / (km * 1000.0);
-    let hours = |s: f64| km / (6.0 * (-3.5 * (s + 0.05).abs()).exp());
+    let hours = |s: f64| km / (6.0 * (-3.5 * (s + 0.05).abs()).exp_det());
     0.5 * (hours(slope) + hours(-slope))
 }
 
@@ -238,7 +239,7 @@ pub fn tangents(d: DVec3) -> (DVec3, DVec3) {
 
 /// Column and row of a place on a latitude/longitude grid.
 pub fn cell_of(width: u32, height: u32, d: DVec3) -> (u32, u32) {
-    let (lat, lon) = (d.z.clamp(-1.0, 1.0).asin(), d.y.atan2(d.x));
+    let (lat, lon) = (d.z.clamp(-1.0, 1.0).asin_det(), d.y.atan2_det(d.x));
     let x = ((lon / std::f64::consts::TAU + 0.5) * width as f64) as u32 % width;
     let y = (((0.5 - lat / std::f64::consts::PI) * height as f64) as u32).min(height - 1);
     (x, y)

@@ -1,6 +1,7 @@
 //! The solve: route the window's own rivers, give every cell the exact height at its place on
 //! its river, repeat until the rivers settle (`refine_aged` one level further down).
 
+use rg_geo::DetMath;
 use crate::planet::{roughness, Crossing, Planet};
 use crate::window::Window;
 use glam::DVec3;
@@ -138,7 +139,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
 
     // --- Rounds ---
     // How hard flat ground is to cross, 1/8 to 8: rivers wind through the easy parts.
-    let rough: Vec<f32> = par_map(n, |i| 8f64.powf(2.0 * roughness(grid.dir[i], radius, 12_000.0, 2.0 * cell, salt(seed, 79))) as f32);
+    let rough: Vec<f32> = par_map(n, |i| 8f64.powf_det(2.0 * roughness(grid.dir[i], radius, 12_000.0, 2.0 * cell, salt(seed, 79))) as f32);
     // Small unevenness, −1..1. On an even slope water would run in parallel threads that never
     // meet, and the slope would stay a smooth plane; real slopes gather it into valleys.
     let uneven_slope: Vec<f32> = par_map(n, |i| roughness(grid.dir[i], radius, GATHER_M, 2.0 * cell, salt(seed, 81)) as f32);
@@ -181,7 +182,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         net.build_stack();
         net.accumulate(&wet, &sea);
         let length = |i: usize| ((grid.dir[i] - grid.dir[net.receiver[i] as usize]).length() * radius).max(1.0);
-        let mut link: Vec<f64> = par_map(n, |i| if given[i] { 0.0 } else { length(i) / (k[i] * net.area[i].max(head).powf(m[i])) });
+        let mut link: Vec<f64> = par_map(n, |i| if given[i] { 0.0 } else { length(i) / (k[i] * net.area[i].max(head).powf_det(m[i])) });
         // Ground the sea's rivers reached only lately (see `solve_history`). The planet knows this
         // per 31 km cell; here the delay goes into the rivers, in proportion to their own travel
         // times, so the front runs up the valleys first instead of being one smooth ramp.
@@ -224,7 +225,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
             // Relief above the river's end, wanted against solved.
             let (solved, wanted) = (averaged(&|i| h[i] - foot[i]), averaged(&|i| surface[i] - foot[i]));
             for i in 0..n {
-                let ratio = (wanted[i].max(5.0) / solved[i].max(5.0)).powf(0.7).clamp(0.5, 2.0);
+                let ratio = (wanted[i].max(5.0) / solved[i].max(5.0)).powf_det(0.7).clamp(0.5, 2.0);
                 scale[i] = (scale[i] * ratio).clamp(0.05, 20.0);
             }
         }
@@ -403,12 +404,12 @@ fn guide(planet: &Planet, w: &Window, near: &[usize], surface: &[f64]) -> Vec<f6
     let mut out: Vec<f64> = par_map(surface.len(), |i| {
         let (x, y) = (i % n, i / n);
         let (l, r_, t, b) = (x.saturating_sub(1), (x + 1).min(n - 1), y.saturating_sub(1), (y + 1).min(n - 1));
-        let slope = (surface[y * n + r_] - surface[y * n + l]).hypot(surface[b * n + x] - surface[t * n + x]) / 2.0;
+        let slope = (surface[y * n + r_] - surface[y * n + l]).hypot_det(surface[b * n + x] - surface[t * n + x]) / 2.0;
         surface[i] + (10.0 + 0.6 * slope * reach) * roughness(w.dir(x as f64, y as f64), r, 2.0 * planet.cell_m(), 2.0 * cell, salt(seed, 80))
     });
     for &a in near {
         let Some(b) = planet.receiver(a) else { continue };
-        if planet.drainage_m2(a) < 3.0 * planet.cell_m().powi(2) {
+        if planet.drainage_m2(a) < 3.0 * planet.cell_m().powi_det(2) {
             continue;
         }
         let (Some(p), Some(q)) = (w.place(planet.rivers.dir[a]), w.place(planet.rivers.dir[b])) else { continue };
@@ -423,7 +424,7 @@ fn guide(planet: &Planet, w: &Window, near: &[usize], surface: &[f64]) -> Vec<f6
                 let i = y * w.n + x;
                 let (px, py) = (x as f64 + bend[i].0 - p.0, y as f64 + bend[i].1 - p.1);
                 let along = ((px * dx + py * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
-                let away = (px - along * dx).hypot(py - along * dy) / reach;
+                let away = (px - along * dx).hypot_det(py - along * dy) / reach;
                 if away < 1.0 {
                     let line = from + (to - from) * along;
                     let pull = (1.0 - away) * (1.0 - away);

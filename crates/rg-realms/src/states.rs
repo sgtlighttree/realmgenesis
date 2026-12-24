@@ -1,5 +1,6 @@
 //! States: seats, the land each can hold, vassals.
 
+use rg_geo::DetMath;
 use crate::edits::{add_claims, open_start, paint_locks, Edits};
 use crate::flood::{flood, Rules, Sail, FAR, FREE};
 use crate::ground::{Country, Ground, Step};
@@ -118,8 +119,8 @@ fn seats(ground: &Ground, towns: &[Town], culture_of: &[u16], params: &RealmPara
     sizes.sort_by(f64::total_cmp);
     let ordinary = sizes.get(sizes.len() / 2).copied().unwrap_or(1.0).max(1.0);
     let found = |id: u32, seat: DVec3, population: f64, great: bool| {
-        let size = (population.max(500.0) / ordinary).powf(0.25).clamp(0.4, 1.6);
-        let luck = (0.3 * ground.luck(grid.dir[node(id)], 5)).exp();
+        let size = (population.max(500.0) / ordinary).powf_det(0.25).clamp(0.4, 1.6);
+        let luck = (0.3 * ground.luck(grid.dir[node(id)], 5)).exp_det();
         State {
             id: StateId(id),
             moved_from: None,
@@ -155,7 +156,7 @@ fn seats(ground: &Ground, towns: &[Town], culture_of: &[u16], params: &RealmPara
         let mut rest: Vec<(f64, &Town)> = towns
             .iter()
             .filter(|t| !t.capital)
-            .filter_map(|t| Some((0.35 * (t.generated?.max(1) as f64).ln() + 0.7 * ground.luck(grid.dir[node(t.id)], 6), t)))
+            .filter_map(|t| Some((0.35 * (t.generated?.max(1) as f64).ln_det() + 0.7 * ground.luck(grid.dir[node(t.id)], 6), t)))
             .collect();
         for _ in 0..count {
             let score = |s: f64, t: &Town| {

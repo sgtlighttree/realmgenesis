@@ -1,6 +1,7 @@
 //! The land as an obstacle course: what each step over the realm grid costs, and where
 //! natural borders lie.
 
+use rg_geo::DetMath;
 use crate::edits::nearest_on;
 use crate::RealmsInput;
 use glam::DVec3;
@@ -131,7 +132,7 @@ impl<'a> Ground<'a> {
                 country: Country::of(koppen_at(input, d)),
                 people: input.people.data[sample] as f64,
                 habitability: input.habitability.data[sample] as f64,
-                wander: (2.2 * fbm(d, salt ^ 1, 14.0, 4, 0.6)).exp(),
+                wander: (2.2 * fbm(d, salt ^ 1, 14.0, 4, 0.6)).exp_det(),
                 crest: 0.0,
             }
         });
@@ -200,7 +201,7 @@ fn tangents(d: DVec3) -> (DVec3, DVec3) {
 
 fn koppen_at(input: &RealmsInput, d: DVec3) -> u8 {
     let k = input.koppen;
-    let (lat, lon) = (d.z.clamp(-1.0, 1.0).asin(), d.y.atan2(d.x));
+    let (lat, lon) = (d.z.clamp(-1.0, 1.0).asin_det(), d.y.atan2_det(d.x));
     let x = ((lon / std::f64::consts::TAU + 0.5) * k.width as f64) as u32 % k.width;
     let y = (((0.5 - lat / std::f64::consts::PI) * k.height as f64) as u32).min(k.height - 1);
     k.data[k.index(x, y)]
@@ -211,7 +212,7 @@ fn rivers(input: &RealmsInput, grid: &Grid) -> (Vec<f64>, BTreeMap<u32, Vec<[DVe
     let mut strength = vec![0.0f64; grid.n];
     let mut lines = BTreeMap::<u32, Vec<[DVec3; 2]>>::new();
     for r in input.rivers.iter().filter(|r| r.discharge_m3s as f64 >= BORDER_RIVER) {
-        let t = (r.discharge_m3s as f64 / BORDER_RIVER).ln() / (GREAT_RIVER / BORDER_RIVER).ln();
+        let t = (r.discharge_m3s as f64 / BORDER_RIVER).ln_det() / (GREAT_RIVER / BORDER_RIVER).ln_det();
         // Small steps, so that a river leaves no gap in its chain of cells.
         let steps = (8.0 * r.from.distance(r.to) / grid.spacing_rad()).ceil().max(1.0) as usize;
         for k in 0..=steps {
@@ -233,7 +234,7 @@ fn crest(grid: &Grid, cells: &[Cell], a: usize) -> f64 {
     let mut best = 0.0f64;
     for k in 0..4 {
         let angle = k as f64 * std::f64::consts::FRAC_PI_4;
-        let to = (east * angle.cos() + north * angle.sin()) * (2.5 * grid.spacing_rad());
+        let to = (east * angle.cos_det() + north * angle.sin_det()) * (2.5 * grid.spacing_rad());
         let drop = |p: DVec3| cells[a].height_m - cells[grid.nearest_node(p.normalize())].height_m;
         best = best.max(drop(d + to).min(drop(d - to)));
     }
@@ -258,7 +259,7 @@ fn step(grid: &Grid, cells: &[Cell], a: usize, b: usize, radius_km: f64) -> Step
     // of both directions. As in `rg-settle`, the slope between cell means is trebled for the
     // ups and downs it hides.
     let slope = 3.0 * (p.height_m - q.height_m).abs() / (km * 1000.0);
-    let hours = |s: f64| km / (6.0 * (-3.5 * (s + 0.05).abs()).exp());
+    let hours = |s: f64| km / (6.0 * (-3.5 * (s + 0.05).abs()).exp_det());
     Step {
         km: km as f32,
         // Rowing over a lake or walking round it.

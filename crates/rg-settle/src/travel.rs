@@ -1,6 +1,7 @@
 //! Travel over the society grid. Costs are whole seconds (integers), so searches order their
 //! work the same on every machine; ties go to the lower node.
 
+use rg_geo::DetMath;
 use crate::habitat::Cell;
 use crate::sites::TOWN_RIVER;
 use rg_climate::Koppen;
@@ -119,7 +120,7 @@ impl<'a> Travel<'a> {
 /// means hides the ups and downs on the way, so it is trebled (our estimate).
 fn walk_hours(a: &Cell, b: &Cell, km: f64) -> f64 {
     let slope = 3.0 * (a.height_m - b.height_m).abs() / (km * 1000.0);
-    let hours = |s: f64| km / (6.0 * (-3.5 * (s + 0.05).abs()).exp());
+    let hours = |s: f64| km / (6.0 * (-3.5 * (s + 0.05).abs()).exp_det());
     let rough = |c: &Cell| match Koppen::from_u8(c.koppen) {
         Some(Koppen::EF) => 4.0,
         Some(Koppen::BWh | Koppen::BWk | Koppen::ET | Koppen::Af) => 1.6,

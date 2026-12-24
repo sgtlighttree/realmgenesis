@@ -44,10 +44,11 @@ impl TerrainSampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rg_geo::DetMath;
 
     #[test]
     fn passes_through_samples_and_keeps_the_coast() {
-        let f = Arc::new(CubeField::from_fn(32, |d| ((d.x * 7.0).sin() * 2000.0 + d.z * 500.0) as f32));
+        let f = Arc::new(CubeField::from_fn(32, |d| ((d.x * 7.0).sin_det() * 2000.0 + d.z * 500.0) as f32));
         let s = TerrainSampler::new(f.clone(), 6_371_000.0);
         for (k, _, _, _, d) in f.iter_samples().step_by(13) {
             assert!((s.macro_height(d) - f.data[k] as f64).abs() < 1e-2);
@@ -55,7 +56,7 @@ mod tests {
         // Between samples, land/sea always agrees with the drained interpolant.
         for i in 0..2000 {
             let t = i as f64 * 0.7311;
-            let d = DVec3::new(t.sin(), (t * 1.3).cos(), (t * 0.7).sin()).normalize();
+            let d = DVec3::new(t.sin_det(), (t * 1.3).cos_det(), (t * 0.7).sin_det()).normalize();
             assert_eq!(s.macro_height(d) > 0.0, f.sample_drained(d) > 0.0);
         }
     }

@@ -12,6 +12,7 @@
 //! rebuild (the probe cache doesn't outlive one). Empty it when the terrain code changes.
 #[path = "common/mod.rs"]
 mod common;
+use rg_geo::DetMath;
 use glam::DVec3;
 use rg_geo::CubeField;
 use rg_pipeline::World;
@@ -117,7 +118,7 @@ fn main() {
 }
 
 fn lat_lon(d: DVec3) -> (f64, f64) {
-    (d.z.asin().to_degrees(), d.y.atan2(d.x).to_degrees())
+    (d.z.asin_det().to_degrees(), d.y.atan2_det(d.x).to_degrees())
 }
 
 fn length_km(b: &Border, r_km: f64) -> f64 {
@@ -278,7 +279,7 @@ fn draw(w: &World, s: &Society, r: &Realms, out: &str) {
         for o in 0..n as u16 {
             let inside = |y: usize, lon: f64| {
                 let (lat, lon) = ((b[1] - (y as f64 + 0.5) / h as f64 * (b[1] - b[0])).to_radians(), lon.to_radians());
-                let d = DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+                let d = DVec3::new(lat.cos_det() * lon.cos_det(), lat.cos_det() * lon.sin_det(), lat.sin_det());
                 fields[panel].data[grid.node_sample[grid.nearest_node(d)] as usize] == o
             };
             fill(&borders.rings(o), &b, W, h, o, inside, &mut owner[panel]);
@@ -288,7 +289,7 @@ fn draw(w: &World, s: &Society, r: &Realms, out: &str) {
         for x in 0..W {
             let lat = (b[1] - (y as f64 + 0.5) / h as f64 * (b[1] - b[0])).to_radians();
             let lon = (b[2] + (x as f64 + 0.5) / W as f64 * (b[3] - b[2])).to_radians();
-            let dir = |lat: f64, lon: f64| DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+            let dir = |lat: f64, lon: f64| DVec3::new(lat.cos_det() * lon.cos_det(), lat.cos_det() * lon.sin_det(), lat.sin_det());
             let d = dir(lat, lon);
             let z = hm.sample(d);
             let shade = 1.0 + ((z - hm.sample(dir(lat - 0.003, lon + 0.003))) as f64 / 900.0).clamp(-0.4, 0.4);
@@ -340,7 +341,7 @@ fn draw(w: &World, s: &Society, r: &Realms, out: &str) {
                 if (x1 - x0).abs() > W as f64 / 2.0 {
                     continue;
                 }
-                let len = (x1 - x0).hypot(y1 - y0);
+                let len = (x1 - x0).hypot_det(y1 - y0);
                 let n = (2.0 * len).ceil().max(1.0);
                 for k in 0..n as usize {
                     let t = k as f64 / n;

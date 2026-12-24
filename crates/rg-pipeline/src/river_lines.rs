@@ -5,6 +5,7 @@
 //! moving: the distance field for the far view (`layers::bake_rivers`) and the lines for the
 //! near view ([`river_lines`], drawn by `rg_render::rivers`).
 
+use rg_geo::DetMath;
 use crate::layers::{RIVER_FIELD_BIAS, RIVER_FIELD_SPAN};
 use glam::DVec3;
 use rg_erosion::RiverSegment;
@@ -33,7 +34,7 @@ fn wander(d: DVec3, salt: u64) -> f64 {
 /// Size bonus in px of a 2048-wide image, from the drainage area: 0 at the threshold,
 /// 0.5 from a hundred times that.
 fn width_of(area_km2: f64) -> f64 {
-    (0.25 * (area_km2 / 2.0e4).max(1.0).log10()).min(0.5)
+    (0.25 * (area_km2 / 2.0e4).max(1.0).log10_det()).min(0.5)
 }
 
 /// A size bonus (see `width_of`) in texels of a river field `field_width` texels wide. It must
@@ -149,7 +150,7 @@ impl Reach {
         let (t2, t3) = (t * t, t * t * t);
         let c = 0.5 * ((2.0 * p1) + (p2 - p0) * t + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 + (3.0 * p1 - p0 - 3.0 * p2 + p3) * t3);
         // Sideways wander, zero (and flat) at both nodes so reaches join smoothly.
-        let (sp, s2p) = ((PI * t).sin(), (2.0 * PI * t).sin());
+        let (sp, s2p) = ((PI * t).sin_det(), (2.0 * PI * t).sin_det());
         (c + self.side * (0.22 * self.wander.0 * sp * sp + 0.12 * self.wander.1 * s2p * sp)).normalize()
     }
 
@@ -286,13 +287,13 @@ mod tests {
 
     /// Land east of 0° longitude, sea west of it.
     fn surface() -> TerrainSampler {
-        let f = CubeField::from_fn(64, |d| (d.y * 3000.0 + 400.0 * (d.z * 40.0).sin() * d.y) as f32);
+        let f = CubeField::from_fn(64, |d| (d.y * 3000.0 + 400.0 * (d.z * 40.0).sin_det() * d.y) as f32);
         TerrainSampler::new(Arc::new(f), 6_371_000.0)
     }
 
     /// A river of ten hops flowing west along 10° N, ending in the sea at 1.5° W.
     fn river() -> Vec<RiverSegment> {
-        let node = |k: usize| at(10.0 + 0.2 * (k as f64 * 1.7).sin(), 8.5 - k as f64);
+        let node = |k: usize| at(10.0 + 0.2 * (k as f64 * 1.7).sin_det(), 8.5 - k as f64);
         (0..10).map(|k| RiverSegment { from: node(k), to: node(k + 1), area_km2: 2.5e4 * (k + 1) as f32 }).collect()
     }
 
@@ -327,7 +328,7 @@ mod tests {
             }
         }
         let mouth = lines[8][lines[8].len() - 2].dir;
-        assert!(mouth.y.atan2(mouth.x).to_degrees().abs() < 0.05, "the line ends at the shore");
+        assert!(mouth.y.atan2_det(mouth.x).to_degrees().abs() < 0.05, "the line ends at the shore");
         // At a joint both lines see the same three points, so their corners coincide.
         for w in lines.windows(2) {
             let (a, b) = (&w[0], &w[1]);
@@ -349,8 +350,8 @@ mod tests {
         let field = crate::layers::bake_rivers(w, h, &rivers);
         for l in river_lines(&rivers, &surface(), 3, w) {
             for p in &l[1..l.len() - 1] {
-                let x = (p.dir.y.atan2(p.dir.x) + PI) / (2.0 * PI) * w as f64;
-                let y = (PI / 2.0 - p.dir.z.asin()) / PI * h as f64;
+                let x = (p.dir.y.atan2_det(p.dir.x) + PI) / (2.0 * PI) * w as f64;
+                let y = (PI / 2.0 - p.dir.z.asin_det()) / PI * h as f64;
                 let v = field[(y as u32 * w + x as u32) as usize] as f64 / 255.0 * RIVER_FIELD_SPAN - RIVER_FIELD_BIAS;
                 // Up to half a texel's diagonal from the texel centre, plus the 8-bit rounding.
                 assert!(v + p.bonus < 0.75, "{} texels off the centre line", v + p.bonus);

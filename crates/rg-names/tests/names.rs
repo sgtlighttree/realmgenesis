@@ -283,6 +283,7 @@ fn presets_can_be_told_apart() {
     for culture in 0..7usize {
         for n in (200..203).flat_map(|seed| names(seed, culture as u32)) {
             let score = |(counts, total): &(std::collections::BTreeMap<(char, char), f64>, f64)| -> f64 {
+                #[allow(clippy::disallowed_methods)] // only a score for this test
                 pairs(&n).iter().map(|p| ((counts.get(p).unwrap_or(&0.0) + 0.5) / total).ln()).sum()
             };
             let best = (0..7).max_by(|&a, &b| score(&models[a]).total_cmp(&score(&models[b]))).expect("seven models");

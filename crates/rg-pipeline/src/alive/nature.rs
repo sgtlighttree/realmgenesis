@@ -1,6 +1,7 @@
 //! Seas, lakes, rivers and mountain ranges worth a name (alive-world.md §6.4). Like the people,
 //! they are found on Normal's ground, so they are the same at every preset.
 
+use rg_geo::DetMath;
 use super::{REACH_RAD, culture_of, rg_realms::{NOBODY, Realms}, rg_settle::SettlementId};
 use crate::river_lines::Courses;
 use crate::{Hydrology, vector::trace_rivers};
@@ -127,7 +128,7 @@ struct Finder<'a> {
 
 impl Finder<'_> {
     fn area_km2(&self, node: usize) -> f64 {
-        self.grid.weight[node] as f64 * 4.0 * std::f64::consts::PI * self.input.radius_km.powi(2)
+        self.grid.weight[node] as f64 * 4.0 * std::f64::consts::PI * self.input.radius_km.powi_det(2)
     }
 
     /// The culture that lives on most of these nodes (coastal waters belong to the coast's);
@@ -302,8 +303,8 @@ impl Finder<'_> {
         let (x, y) = at.any_orthonormal_pair();
         let flat: Vec<(f64, f64)> = group.iter().map(|&n| (self.grid.dir[n].dot(x), self.grid.dir[n].dot(y))).collect();
         let sum = |f: &dyn Fn(&(f64, f64)) -> f64| flat.iter().map(f).sum::<f64>();
-        let angle = 0.5 * (2.0 * sum(&|p| p.0 * p.1)).atan2(sum(&|p| p.0 * p.0) - sum(&|p| p.1 * p.1));
-        let along = x * angle.cos() + y * angle.sin();
+        let angle = 0.5 * (2.0 * sum(&|p| p.0 * p.1)).atan2_det(sum(&|p| p.0 * p.0) - sum(&|p| p.1 * p.1));
+        let along = x * angle.cos_det() + y * angle.sin_det();
         // Not to the outermost cell: a lone spur isn't the range.
         let mut t: Vec<f64> = group.iter().map(|&n| self.grid.dir[n].dot(along)).collect();
         t.sort_by(f64::total_cmp);
@@ -360,7 +361,7 @@ pub(super) fn onto_river(fine: &Hydrology, d: DVec3, least_km2: f64) -> DVec3 {
     let near = (0..=rings).find_map(|r| {
         let n = (6 * r).max(1);
         let ring = (0..n).map(|i| {
-            let (s, c) = (i as f64 / n as f64 * std::f64::consts::TAU).sin_cos();
+            let (s, c) = (i as f64 / n as f64 * std::f64::consts::TAU).sin_cos_det();
             flow.nearest_dir((d + (x * c + y * s) * r as f64 * step).normalize())
         });
         ring.max_by(|a, b| flow.nearest(*a).total_cmp(&flow.nearest(*b))).filter(|&d| flow.nearest(d) as f64 > least_km2)

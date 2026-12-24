@@ -14,6 +14,7 @@
 //! The heights averaged over about three of Normal's cells are kept, so every preset is the
 //! same world.
 
+use rg_geo::DetMath;
 use crate::refine::Refined;
 use crate::solver::{lithology, priority_flood_fill_to, ErosionParams, Network};
 use crate::transient::{corners, crust_holds, drain_along, hilltop_yr, landslides, plain_fall, under_water, uneven_ground, wear_rims, Given, Walk, STEEPEST_M};
@@ -162,7 +163,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         let soft = read(i, &|a| c.softness[a] as f64);
         let patch = crate::jitter::roughness_at(grid.dir[i], radius_m, 80_000.0, 2.0 * cell_m, salt(p.seed, 75));
         let soft = if soft > 0.0 { soft } else { 1.0 };
-        crate::transient::river_law(rock[i] * soft * (PATCH_K * patch - BAND_K * bands[i] as f64).exp(), soft, a)
+        crate::transient::river_law(rock[i] * soft * (PATCH_K * patch - BAND_K * bands[i] as f64).exp_det(), soft, a)
     })
     .into_iter()
     .unzip();
@@ -203,7 +204,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         *c &= grid.neighbors(i).iter().all(|&j| !ocean[j as usize]);
     }
     // As small as Normal keeps them.
-    let smallest = (crate::transient::SMALLEST_PATCH as f64 * (grid.res as f64 / c.res as f64).powi(2)) as usize;
+    let smallest = (crate::transient::SMALLEST_PATCH as f64 * (grid.res as f64 / c.res as f64).powi_det(2)) as usize;
     crate::transient::patches(&grid, &mut closed, smallest);
     // Inland seas: Normal's outlines, wandering within about one of its cells. (A lake of a single
     // Normal cell keeps its middle, so its basin never drains to the sea.)
@@ -231,7 +232,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     });
     // Ground in a province: Normal's, plus the ranges its cells are too coarse for.
     // Sediment lies level between them, so they rise out of flats.
-    let octaves = (RANGES_APART_M / (2.0 * cell_m)).log2().floor().clamp(1.0, 6.0) as u32 + 1;
+    let octaves = (RANGES_APART_M / (2.0 * cell_m)).log2_det().floor().clamp(1.0, 6.0) as u32 + 1;
     let ranges_m = |i: usize| {
         // Crests 0.7-1 over most of a range, 0.2-0.5 between them.
         // They run along the belt, like Tibet's: noise without a direction looked like a brain.
@@ -289,7 +290,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         net.build_stack();
         net.accumulate(&wet, &ocean);
         let length = |i: usize| ((grid.dir[i] - grid.dir[net.receiver[i] as usize]).length() * radius_m).max(1.0);
-        let mut link: Vec<f64> = par_map(n, |i| if fixed[i] { 0.0 } else { length(i) / (k[i] * net.area[i].powf(m[i])) });
+        let mut link: Vec<f64> = par_map(n, |i| if fixed[i] { 0.0 } else { length(i) / (k[i] * net.area[i].powf_det(m[i])) });
         // Rims of provinces the rivers reached only lately stand high (see `solve_history`).
         let mut reached = vec![0.0; n];
         for &i in &net.stack {

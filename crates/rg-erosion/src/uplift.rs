@@ -19,6 +19,7 @@
 //!
 //! A plateau far from convergent boundaries gets only `U_base`.
 
+use rg_geo::DetMath;
 use crate::solver::{ErosionParams, UpliftSource};
 use glam::DVec3;
 use rg_geo::{CubeFace, CubeField};
@@ -70,7 +71,7 @@ pub(crate) fn from_elevation(h0: &[f64], ocean: &[bool], p: &ErosionParams) -> V
                 return 0.0;
             }
             let w = (h0[i] / p95).clamp(0.0, 1.0);
-            (p.uplift_base_mm_yr + (p.uplift_max_mm_yr - p.uplift_base_mm_yr).max(0.0) * w.powf(p.uplift_exponent)) * mm
+            (p.uplift_base_mm_yr + (p.uplift_max_mm_yr - p.uplift_base_mm_yr).max(0.0) * w.powf_det(p.uplift_exponent)) * mm
         })
         .collect()
 }
@@ -172,7 +173,7 @@ fn from_boundaries(grid: &Grid, snap: &TectonicSnapshot, radius_m: f64, ocean: &
                     return 0.0;
                 }
                 let d = near.dist_rad[i] as f64 * radius_m;
-                let belt = if near.src[i] == u32::MAX { 0.0 } else { (-d / l_belt).exp() * conv[i] };
+                let belt = if near.src[i] == u32::MAX { 0.0 } else { (-d / l_belt).exp_det() * conv[i] };
                 let w_crust = if snap.crust.nearest(grid.dir[i]) == 1 { 1.0 } else { p.oceanic_crust_uplift };
                 (p.uplift_base_mm_yr + p.uplift_max_mm_yr * belt * w_crust) * mm
             })

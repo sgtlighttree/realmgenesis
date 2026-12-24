@@ -17,6 +17,7 @@
 //! seeds and solves the motion, so plates are identical at every resolution) and on the
 //! generation grid (which only re-draws the same plates with finer borders).
 
+use rg_geo::DetMath;
 use crate::arcs::{self, Arc};
 use crate::coast::{self, Classification, NONE, SeawayClass, margin};
 use crate::crust::Crust;
@@ -227,7 +228,7 @@ fn claims(grid: &Grid, geo: &Geometry, cls: &Classification, lay: &Layout, land:
 /// piece, then extra ones spread out until the plate-count target is met.
 fn ocean_seeds(grid: &Grid, p: &Params, geo: &Geometry, claimed: &[u16], n_cont: usize, rng: &mut Rng) -> Vec<DVec3> {
     let n = grid.n;
-    let sphere_km2 = 4.0 * PI * (p.radius_m / 1000.0).powi(2);
+    let sphere_km2 = 4.0 * PI * (p.radius_m / 1000.0).powi_det(2);
     let mut comp = vec![u32::MAX; n];
     let mut big = vec![false; n];
     let mut seeds: Vec<DVec3> = Vec::new();
@@ -273,7 +274,7 @@ fn ocean_seeds(grid: &Grid, p: &Params, geo: &Geometry, claimed: &[u16], n_cont:
                 continue;
             }
             let d = grid.dir[a];
-            let score = seeds.iter().map(|s| s.dot(d).clamp(-1.0, 1.0).acos()).fold(PI, f64::min) * rng.range(0.8, 1.2);
+            let score = seeds.iter().map(|s| s.dot(d).clamp(-1.0, 1.0).acos_det()).fold(PI, f64::min) * rng.range(0.8, 1.2);
             if best.is_none_or(|b| score > b.0) {
                 best = Some((score, d));
             }

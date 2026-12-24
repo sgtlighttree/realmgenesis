@@ -8,6 +8,7 @@
 //! rivers are short stubs.
 #[path = "common/mod.rs"]
 mod common;
+use rg_geo::DetMath;
 use glam::DVec3;
 use std::collections::HashMap;
 
@@ -49,7 +50,7 @@ fn main() {
         let north = s.from.cross(east);
         let ring = (0..8).any(|k| {
             let a = k as f64 * std::f64::consts::FRAC_PI_4;
-            let d = (s.from + (east * a.cos() + north * a.sin()) * (1.5 * cell_km / r_km)).normalize();
+            let d = (s.from + (east * a.cos_det() + north * a.sin_det()) * (1.5 * cell_km / r_km)).normalize();
             hm.sample(d) <= 0.0
         });
         if ring && !mouth {
@@ -152,7 +153,7 @@ fn main() {
         if let Some(j) = *n {
             turns += 1;
             fed_straight[j] |= same(i, j);
-            zigzag += (dir_of(&rivers[i]).dot(dir_of(&rivers[j])) < 85f64.to_radians().cos()) as usize;
+            zigzag += (dir_of(&rivers[i]).dot(dir_of(&rivers[j])) < 85f64.to_radians().cos_det()) as usize;
         }
     }
     let mut in_run = vec![false; rivers.len()];

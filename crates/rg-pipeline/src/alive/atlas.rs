@@ -1,5 +1,6 @@
 //! People, borders and names as layers for the vector export (alive-world.md §8).
 
+use rg_geo::DetMath;
 use super::labels::{self, Boxes, upright};
 use super::map::{culture_colours, religion_colours, state_colours};
 use super::{Alive, Landmark, Place, What, rg_names::Kind, symbols};
@@ -27,7 +28,7 @@ const LANDMARK_INK: Rgb = [96, 52, 88];
 
 fn degrees(d: DVec3) -> (f64, f64) {
     let round = |v: f64| (v.to_degrees() * 1000.0).round() / 1000.0;
-    (round(d.z.clamp(-1.0, 1.0).asin()), round(d.y.atan2(d.x)))
+    (round(d.z.clamp(-1.0, 1.0).asin_det()), round(d.y.atan2_det(d.x)))
 }
 
 fn text(a: &Alive, kind: Kind, id: u32) -> String {
@@ -419,7 +420,7 @@ pub fn river_names(world: &World, rivers: &[(DVec3, f64)]) -> Vec<Option<String>
     let reach = 120.0e3 / world.params.tectonics.radius_m;
     for p in a.nature.iter().filter(|p| p.what == What::River) {
         let mouth = p.line[p.line.len() - 1];
-        let unlike = |k: usize| rivers[k].0.angle_between(mouth) / reach + (rivers[k].1.max(1.0) / p.area_km2).ln().abs();
+        let unlike = |k: usize| rivers[k].0.angle_between(mouth) / reach + (rivers[k].1.max(1.0) / p.area_km2).ln_det().abs();
         let near = (0..rivers.len()).filter(|&k| out[k].is_none() && rivers[k].0.angle_between(mouth) < reach);
         if let Some(k) = near.min_by(|&i, &j| unlike(i).total_cmp(&unlike(j))).filter(|&k| unlike(k) < 1.5) {
             out[k] = Some(text(a, Kind::River, p.id));
@@ -543,9 +544,9 @@ mod tests {
         reader.next_frame(&mut bytes).unwrap();
         let mut pixels = vec![0.0f64; a.realms.states.len() + 1];
         for (k, v) in bytes.as_chunks::<2>().0.iter().enumerate() {
-            pixels[u16::from_be_bytes(*v) as usize] += crate::layers::lat_of_row((k / 1024) as u32, 512).cos();
+            pixels[u16::from_be_bytes(*v) as usize] += crate::layers::lat_of_row((k / 1024) as u32, 512).cos_det();
         }
-        let km2 = 2.0 * std::f64::consts::PI.powi(2) / (1024.0 * 512.0) * (w.params.tectonics.radius_m / 1000.0).powi(2);
+        let km2 = 2.0 * std::f64::consts::PI.powi_det(2) / (1024.0 * 512.0) * (w.params.tectonics.radius_m / 1000.0).powi_det(2);
         let world = crate::vector::world_layers(&w, &options);
         let land: Vec<Region> = world[0].features.iter().filter_map(|f| if let Shape::Area(r) = &f.shape { Some(r.clone()) } else { None }).collect();
         let layer = areas(a, Kind::State, Arc::new(land));
@@ -554,7 +555,7 @@ mod tests {
         for (k, f) in layer.features.iter().enumerate() {
             let Shape::Area(r) = &f.shape else { panic!() };
             let flat = within.cut(Projection::Equirect.region(r));
-            let vector = crate::vector::project::tests::area_on_sphere(&flat) * (w.params.tectonics.radius_m / 1000.0).powi(2);
+            let vector = crate::vector::project::tests::area_on_sphere(&flat) * (w.params.tectonics.radius_m / 1000.0).powi_det(2);
             let raster = pixels[k + 1] * km2;
             all += raster;
             off[0] += (vector - raster).abs();

@@ -25,6 +25,7 @@
 //! Fluxes are "catchment-size equivalents" in m²: the area whose whole rain would make that flux.
 //! So `Aᵢ ≤ A` and the erodibilities of ice and rivers have the same unit.
 
+use rg_geo::DetMath;
 /// Height at which a glacier would neither grow nor shrink, m.
 ///
 /// `ground_m` is the height the climate values belong to (a cell's mean height). `summer_c`: mean
@@ -85,8 +86,8 @@ pub fn ice_flux(s: &Snowfall, shape: &IceShape) -> Vec<f64> {
         } else if flux[i] > 0.0 {
             let q = 1.0 - shape.width_power;
             let melt = -s.share[i] * s.melt_ratio * s.rain[i];
-            let left = flux[i].powf(q) - q * melt * s.length_m[i] * shape.width_m(1.0);
-            flux[i] = left.max(0.0).powf(1.0 / q);
+            let left = flux[i].powf_det(q) - q * melt * s.length_m[i] * shape.width_m(1.0);
+            flux[i] = left.max(0.0).powf_det(1.0 / q);
         }
         let r = s.receiver[i] as usize;
         if r != i {
@@ -116,7 +117,7 @@ impl Default for IceShape {
 
 impl IceShape {
     pub fn width_m(&self, flux_m2: f64) -> f64 {
-        self.width_1km2_m * (flux_m2 / 1.0e6).powf(self.width_power)
+        self.width_1km2_m * (flux_m2 / 1.0e6).powf_det(self.width_power)
     }
 
     pub fn thickness_m(&self, flux_m2: f64) -> f64 {
@@ -150,7 +151,7 @@ pub fn widen<'a>(water_m2: &[f64], ice_m2: &[f64], shape: &IceShape, own_share: 
         }
     }
     (0..ice_m2.len())
-        .map(|i| if middle[i] > ice_m2[i] { water_m2[i].max(1.0).powf(own_share) * middle[i].powf(1.0 - own_share) } else { ice_m2[i] })
+        .map(|i| if middle[i] > ice_m2[i] { water_m2[i].max(1.0).powf_det(own_share) * middle[i].powf_det(1.0 - own_share) } else { ice_m2[i] })
         .collect()
 }
 
@@ -207,9 +208,9 @@ pub fn cut(v: &Valleys, bed_m: &mut [f64], ice_m2: &[f64], thickness_m: &[f64], 
         }
         let ice = ice_m2[i].max(0.0);
         let speed = if ice > 0.0 {
-            v.k[i] * (law.ice * ice.powf(law.m) + law.melt * (v.water_m2[i] - ice).max(0.0).powf(law.m))
+            v.k[i] * (law.ice * ice.powf_det(law.m) + law.melt * (v.water_m2[i] - ice).max(0.0).powf_det(law.m))
         } else {
-            v.k[i] * v.water_m2[i].powf(law.m)
+            v.k[i] * v.water_m2[i].powf_det(law.m)
         };
         let f = speed * dt_yr / v.length_m[i];
         // The receiver was solved first, so this uses its new height: stable at any time step.
@@ -247,7 +248,7 @@ mod tests {
     }
 
     fn line(n: usize, dx: f64, k: f64) -> Line {
-        let area = |i: usize| ((n - i) as f64 * dx).powf(1.0 / 0.6);
+        let area = |i: usize| ((n - i) as f64 * dx).powf_det(1.0 / 0.6);
         let water: Vec<f64> = (0..n).map(area).collect();
         Line {
             receiver: (0..n as u32).map(|i| i.saturating_sub(1)).collect(),
@@ -335,7 +336,7 @@ mod tests {
         let mut chi = 0.0;
         for i in 1..200 {
             assert!((ice[i] / l.water[i] - 1.0).abs() < 1e-9);
-            chi += l.length[i] / l.water[i].powf(law.m);
+            chi += l.length[i] / l.water[i].powf_det(law.m);
             let exact = U / (K * law.ice) * chi;
             assert!((bed[i] / exact - 1.0).abs() < 1e-6, "node {i}: {} against {exact}", bed[i]);
         }
@@ -355,7 +356,7 @@ mod tests {
         let (bed, ice) = l.settle(U, top * 8.0 / 16.0, top * 2.0 / 16.0, &river_law, 60_000, 2.0e3);
         assert!(ice[399] > 0.0 && ice[1] == 0.0, "a glacier that ends in the valley");
         assert!(bed[399] < river[399]);
-        let slope = |i: usize| (bed[i] - bed[i - 1]) / (l.length[i] / l.water[i].powf(river_law.m)) / (U / K);
+        let slope = |i: usize| (bed[i] - bed[i - 1]) / (l.length[i] / l.water[i].powf_det(river_law.m)) / (U / K);
         for i in 1..400 {
             assert!(bed[i] <= river[i] * (1.0 + 1e-6), "above the river profile at {i}");
             if ice[i] == 0.0 {

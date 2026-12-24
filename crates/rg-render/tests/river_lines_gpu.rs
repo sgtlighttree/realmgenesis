@@ -2,6 +2,7 @@
 //! their course the terrain covers. Skipped where there's no GPU (or software Vulkan).
 //!
 //! `RG_TEST_OUT=<dir>` also writes the pictures (as .ppm).
+#![allow(clippy::disallowed_methods)] // see rg-render/src/lib.rs
 
 use glam::DVec3;
 use rg_erosion::RiverSegment;

@@ -11,6 +11,7 @@
 //! from the result ([`names`]).
 #[path = "common/mod.rs"]
 mod common;
+use rg_geo::DetMath;
 use glam::DVec3;
 use rg_climate::Koppen;
 use rg_pipeline::World;
@@ -94,7 +95,7 @@ fn report(seed: u64, w: &World, s: &Society) {
         cells.push((rural / km2, km2));
         let class = w.climate.koppen.data[{
             let d = grid.dir[grid.sample_node[k] as usize];
-            let (x, y) = (((d.y.atan2(d.x) / std::f64::consts::TAU + 0.5) * 360.0) as u32 % 360, (((0.5 - d.z.asin() / std::f64::consts::PI) * 180.0) as u32).min(179));
+            let (x, y) = (((d.y.atan2_det(d.x) / std::f64::consts::TAU + 0.5) * 360.0) as u32 % 360, (((0.5 - d.z.asin_det() / std::f64::consts::PI) * 180.0) as u32).min(179));
             w.climate.koppen.index(x, y)
         }];
         let e = groups.entry(Koppen::from_u8(class).map_or("sea", |k| k.code())).or_default();
@@ -145,7 +146,7 @@ fn report(seed: u64, w: &World, s: &Society) {
     let (all, caps) = (median_gap(&towns.iter().collect::<Vec<_>>()), median_gap(&towns.iter().filter(|t| t.capital).collect::<Vec<_>>()));
     println!("  nearest neighbour, km (least, median): all {:.0}, {:.0} · capitals {:.0}, {:.0}", all.0, all.1, caps.0, caps.1);
     for (t, name) in towns.iter().zip(names(seed, towns)).take(10) {
-        let (lat, lon) = (t.dir.z.asin().to_degrees(), t.dir.y.atan2(t.dir.x).to_degrees());
+        let (lat, lon) = (t.dir.z.asin_det().to_degrees(), t.dir.y.atan2_det(t.dir.x).to_degrees());
         println!("  {:>2}. {name:<13} {:>7} {:?}{} · {lat:.1}, {lon:.1} · {} · river {:.0} m³/s · harbour {:.2}", t.rank, t.population, t.site, if t.capital { ", capital" } else { "" },
             Koppen::from_u8(t.koppen).map_or("-", |k| k.code()), t.discharge_m3s, t.harbour);
     }
@@ -167,7 +168,7 @@ fn compare(seed: u64, ra: u32, rb: u32) {
         let n = v.len() as f64;
         let (mx, my) = (v.iter().map(|p| p.0).sum::<f64>() / n, v.iter().map(|p| p.1).sum::<f64>() / n);
         let c = |f: &dyn Fn(&(f64, f64)) -> f64| v.iter().map(f).sum::<f64>();
-        c(&|p| (p.0 - mx) * (p.1 - my)) / (c(&|p| (p.0 - mx).powi(2)) * c(&|p| (p.1 - my).powi(2))).sqrt()
+        c(&|p| (p.0 - mx) * (p.1 - my)) / (c(&|p| (p.0 - mx).powi_det(2)) * c(&|p| (p.1 - my).powi_det(2))).sqrt()
     };
     println!("  fields: habitability r {:.3} · rural density r {:.3} · people {:.0} vs {:.0} M", corr(&sa.habitability.data, &sb.habitability.data), corr(&sa.rural_per_km2.data, &sb.rural_per_km2.data), sa.total_population / 1e6, sb.total_population / 1e6);
     let (a, b) = (sa.settlements, sb.settlements);
@@ -196,7 +197,7 @@ fn draw(w: &World, s: &Society, out: &str) {
         for x in 0..W {
             let lat = (b[1] - (y as f64 + 0.5) / h as f64 * (b[1] - b[0])).to_radians();
             let lon = (b[2] + (x as f64 + 0.5) / W as f64 * (b[3] - b[2])).to_radians();
-            let dir = |lat: f64, lon: f64| DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+            let dir = |lat: f64, lon: f64| DVec3::new(lat.cos_det() * lon.cos_det(), lat.cos_det() * lon.sin_det(), lat.sin_det());
             let d = dir(lat, lon);
             let z = hm.sample(d);
             let mut c = [[20.0, 32.0, 48.0]; 2];
@@ -208,7 +209,7 @@ fn draw(w: &World, s: &Society, out: &str) {
                 let people = (s.rural_per_km2.sample(d) as f64).max(1e-3);
                 c[0] = mix([196.0, 180.0, 150.0], [30.0, 110.0, 45.0], hab / 0.9).map(|v| v * shade);
                 // 0.1 to 60 per km², light to dark red.
-                let t = (people / 0.1).ln() / 600f64.ln();
+                let t = (people / 0.1).ln_det() / 600f64.ln_det();
                 c[1] = mix(mix([225.0, 222.0, 210.0], [235.0, 150.0, 70.0], t * 2.0), [120.0, 10.0, 40.0], t * 2.0 - 1.0);
             }
             for (panel, c) in c.iter().enumerate() {
@@ -220,7 +221,7 @@ fn draw(w: &World, s: &Society, out: &str) {
         }
     }
     let px = |d: DVec3| {
-        let (lat, lon) = (d.z.asin().to_degrees(), d.y.atan2(d.x).to_degrees());
+        let (lat, lon) = (d.z.asin_det().to_degrees(), d.y.atan2_det(d.x).to_degrees());
         ((lon - b[2]) / (b[3] - b[2]) * W as f64, (b[1] - lat) / (b[1] - b[0]) * h as f64)
     };
     let mut dot = |panel: usize, x: f64, y: f64, r: f64, square: bool, c: [u8; 3]| {

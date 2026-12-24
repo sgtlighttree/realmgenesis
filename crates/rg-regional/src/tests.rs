@@ -1,5 +1,6 @@
 //! A made-up planet with one continent and a closed lake, small enough to bake in a second.
 
+use rg_geo::DetMath;
 use crate::planet::Crossing;
 use crate::{bake, Bake, BakeParams, Planet, PlanetInput, Window};
 use glam::DVec3;
@@ -37,7 +38,7 @@ fn world() -> World {
         .collect();
     let ocean: Vec<bool> = h.iter().map(|&h| h <= 0.0).collect();
     // A closed lake 200 m deep at 12° N, 12° E.
-    let at = DVec3::new(12f64.to_radians().cos().powi(2), 12f64.to_radians().cos() * 12f64.to_radians().sin(), 12f64.to_radians().sin());
+    let at = DVec3::new(12f64.to_radians().cos_det().powi_det(2), 12f64.to_radians().cos_det() * 12f64.to_radians().sin_det(), 12f64.to_radians().sin_det());
     let lake: Vec<bool> = (0..n).map(|i| !ocean[i] && g.dir[i].angle_between(at) < 0.045).collect();
     assert!(lake.iter().filter(|&&l| l).count() >= 4);
     let level = (0..n).filter(|&i| lake[i]).map(|i| h[i]).fold(f64::MAX, f64::min) - 50.0;
@@ -120,8 +121,8 @@ fn places_and_directions_are_inverse() {
             assert!((a - x).abs() < 1e-6 && (b - y).abs() < 1e-6, "{a} {b}");
         }
         let g = w.grid();
-        let area: f64 = g.weight.iter().map(|&w| w as f64).sum::<f64>() * 4.0 * std::f64::consts::PI * 6_371.0f64.powi(2);
-        assert!((area / 303.0f64.powi(2) - 1.0).abs() < 2e-3, "{area}"); // samples cover n cells
+        let area: f64 = g.weight.iter().map(|&w| w as f64).sum::<f64>() * 4.0 * std::f64::consts::PI * 6_371.0f64.powi_det(2);
+        assert!((area / 303.0f64.powi_det(2) - 1.0).abs() < 2e-3, "{area}"); // samples cover n cells
         // North is up.
         assert!(w.dir(50.0, 0.0).z > w.dir(50.0, 100.0).z);
     }
@@ -180,7 +181,7 @@ fn rivers_carry_their_water_across_the_edge() {
         assert!(b.drainage_km2[c.at] as f64 >= 0.999 * c.drainage_m2 * 1e-6, "a river lost its water at the edge");
     }
     // What comes in and what falls inside leaves again.
-    let own = w.grid().weight.iter().map(|&v| v as f64).sum::<f64>() * 4.0 * std::f64::consts::PI * (RADIUS_M * 1e-3).powi(2);
+    let own = w.grid().weight.iter().map(|&v| v as f64).sum::<f64>() * 4.0 * std::f64::consts::PI * (RADIUS_M * 1e-3).powi_det(2);
     let inflow = entering.iter().map(|c| c.drainage_m2 * 1e-6).sum::<f64>();
     let out: f64 = (0..w.n * w.n).filter(|&i| b.receiver[i] as usize == i).map(|i| b.drainage_km2[i] as f64).sum();
     assert!((out / (own + inflow) - 1.0).abs() < 1e-3, "{out} km² leave, {own} + {inflow} arrive");

@@ -16,6 +16,7 @@ mod palette;
 pub mod svg;
 pub mod vector;
 /// The coast mask types (R3), re-exported for the app.
+use rg_geo::DetMath;
 pub use rg_tectonics::mask;
 
 use rg_climate::{ClimateFields, ClimateInput, LatLonGrid, PlanetParams};
@@ -395,7 +396,7 @@ pub fn water_balance(planet: &PlanetParams, climate: &ClimateFields, height: &Cu
     }
     let to_cube = |v: Vec<f32>| {
         let g = LatLonGrid::from_vec(w, h, v);
-        CubeField::<f32>::from_fn(128, |d| g.sample(d.z.clamp(-1.0, 1.0).asin(), d.y.atan2(d.x)))
+        CubeField::<f32>::from_fn(128, |d| g.sample(d.z.clamp(-1.0, 1.0).asin_det(), d.y.atan2_det(d.x)))
     };
     let (precip_mm, pet_mm, runoff_mm) = (to_cube(pr), to_cube(pe), to_cube(ro));
     // Land mean (sample density on the cube is uneven; the tangent warp keeps it within
@@ -563,7 +564,7 @@ mod coherence_tests {
             ys.push(mean);
         }
         let n = xs.len() as f64;
-        let rms = (xs.iter().zip(&ys).map(|(a, b)| (a - b).powi(2)).sum::<f64>() / n).sqrt();
+        let rms = (xs.iter().zip(&ys).map(|(a, b)| (a - b).powi_det(2)).sum::<f64>() / n).sqrt();
         let q = |v: &mut Vec<f64>, f: f64| {
             v.sort_by(f64::total_cmp);
             v[((v.len() - 1) as f64 * f) as usize]

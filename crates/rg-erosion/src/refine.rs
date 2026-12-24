@@ -29,6 +29,7 @@
 //!
 //! Deterministic like the solver (no hash maps, no clock; threads only change speed).
 
+use rg_geo::DetMath;
 use crate::solver::{implicit_step_based, lithology, GUIDED_TOLERANCE, GUIDED_TOLERANCE_MIN_M, priority_flood_fill_to, Column, ErosionParams, Network, RiverSegment};
 use rg_geo::CubeField;
 use rg_tectonics::grid::Grid;
@@ -145,7 +146,7 @@ pub fn refine(inp: &RefineInput, radius_m: f64, p: &ErosionParams) -> Refined {
     let small_cell: Vec<bool> = {
         let mut comp_small = vec![false; cg.n];
         let mut seen = vec![false; cg.n];
-        let cell_km2 = |c: usize| cg.weight[c] as f64 * 4.0 * std::f64::consts::PI * (radius_m * 1e-3).powi(2);
+        let cell_km2 = |c: usize| cg.weight[c] as f64 * 4.0 * std::f64::consts::PI * (radius_m * 1e-3).powi_det(2);
         for start in 0..cg.n {
             if seen[start] || !canon_level[start].is_finite() {
                 continue;

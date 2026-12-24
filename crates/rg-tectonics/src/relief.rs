@@ -18,6 +18,7 @@
 //! 6. **Detail**: fBm everywhere, plus sharp ridged noise where the tectonic uplift is high.
 //!    Amplitude follows context: rough in mountains, smooth on cratons and abyssal plains.
 
+use rg_geo::DetMath;
 use crate::Params;
 use crate::crust::Crust;
 use crate::grid::Grid;
@@ -32,7 +33,7 @@ pub const STREAM_RELIEF: u32 = 40;
 
 /// GDH1 seafloor depth (metres, positive down) at age `t` Myr.
 pub fn gdh1_depth(t: f64) -> f64 {
-    if t < 20.0 { 2500.0 + 350.0 * t.sqrt() } else { 5651.0 - 2473.0 * (-0.0278 * t).exp() }
+    if t < 20.0 { 2500.0 + 350.0 * t.sqrt() } else { 5651.0 - 2473.0 * (-0.0278 * t).exp_det() }
 }
 
 /// Standard deviation of residual ocean depth (depth minus the age–depth law), m: mantle
@@ -97,8 +98,8 @@ pub const SEDIMENT_LIFT: f64 = (3300.0 - 2200.0) / (3300.0 - 1030.0);
 /// - Wedge: `A·exp(−x/L)` with L = 100 km; its 0–200 km mean is `0.432·A`, so A = 4,700 m
 ///   at the boundary.
 pub fn sediment_m(age_myr: f64, offshore_m: f64) -> f64 {
-    let pelagic = 680.0 * (1.0 - (-age_myr / 50.0).exp());
-    let wedge = 4700.0 * (-offshore_m.max(0.0) / 100_000.0).exp();
+    let pelagic = 680.0 * (1.0 - (-age_myr / 50.0).exp_det());
+    let wedge = 4700.0 * (-offshore_m.max(0.0) / 100_000.0).exp_det();
     pelagic + wedge
 }
 
@@ -195,7 +196,7 @@ pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Compo
     let s_rid = salt(p.seed, STREAM_RELIEF + 2);
     let s_abyss = salt(p.seed, STREAM_RELIEF + 3);
     let s_arc = salt(p.seed, STREAM_RELIEF + 4);
-    let oct = ((grid.res as f64).log2().floor() as i32 - 3).clamp(3, 6) as u32;
+    let oct = ((grid.res as f64).log2_det().floor() as i32 - 3).clamp(3, 6) as u32;
 
     let half_pi = 0.0;
     let _ = half_pi;
@@ -390,7 +391,7 @@ pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Compo
 fn raise_sea_floor(depth: f64, rise: f64) -> f64 {
     let most = depth * lerp(0.6, 0.97, smoothstep(300.0, 1500.0, depth));
     let knee = 0.5 * most;
-    let rise = if rise > knee { most - (most - knee) * (-(rise - knee) / (most - knee)).exp() } else { rise };
+    let rise = if rise > knee { most - (most - knee) * (-(rise - knee) / (most - knee)).exp_det() } else { rise };
     rise - depth
 }
 
@@ -503,7 +504,7 @@ impl InlandSeas {
 /// Point `k` of `n` spread evenly over the sphere (golden-angle spiral).
 fn spiral_point(k: usize, n: usize) -> DVec3 {
     let z = 1.0 - (2 * k + 1) as f64 / n as f64;
-    let (s, c) = (k as f64 * PI * (3.0 - 5f64.sqrt())).sin_cos();
+    let (s, c) = (k as f64 * PI * (3.0 - 5f64.sqrt())).sin_cos_det();
     let r = (1.0 - z * z).sqrt();
     DVec3::new(r * c, r * s, z)
 }
@@ -585,16 +586,16 @@ pub fn finish(grid: &Grid, p: &Params, crust: &Crust, c: &Composed, offset: f32,
             let var = 0.7 + 0.6 * c.margin_w[a] as f64;
             // Mean widths on Earth: 88 km on passive margins, 31 km on active ones (Harris et al. 2014).
             // They differ a lot from place to place (0 to 1,000 km), so this isn't one even rim.
-            let shelf_w = lerp(88_000.0, 31_000.0, act) * 0.75 * (2.6 * (c.margin_w[a] as f64 - 0.5)).exp() * if cont_src { 1.0 } else { 0.25 };
+            let shelf_w = lerp(88_000.0, 31_000.0, act) * 0.75 * (2.6 * (c.margin_w[a] as f64 - 0.5)).exp_det() * if cont_src { 1.0 } else { 0.25 };
             let slope_w = lerp(260_000.0, 100_000.0, act) * var * if cont_src { 1.0 } else { 0.5 };
             // Seas on continental crust stay shallow (Hudson Bay, the Baltic).
             let on_land = if crust.cont[a] && !strict { smoothstep(300_000.0, 600_000.0, crust.edge_m[a] as f64) } else { 0.0 };
             let basin_depth = lerp((-(c.basin[a] as f64)).max(330.0), 200.0, on_land);
             let depth = if dc < shelf_w {
-                8.0 + 122.0 * (dc / shelf_w).powf(1.3)
+                8.0 + 122.0 * (dc / shelf_w).powf_det(1.3)
             } else {
                 let t = smoothstep(shelf_w, shelf_w + slope_w, dc);
-                lerp(130.0, basin_depth, t.powf(0.9))
+                lerp(130.0, basin_depth, t.powf_det(0.9))
             };
             let det = if crust.cont[a] {
                 0.3 * c.parts[a][1] as f64
@@ -605,10 +606,10 @@ pub fn finish(grid: &Grid, p: &Params, crust: &Crust, c: &Composed, offset: f32,
         }
         // Soft limits so extremes stay Earth-like (peaks <~ 8.8 km, trenches >~ -11 km).
         if h > 3800.0 {
-            h = 3800.0 + 5000.0 * ((h - 3800.0) / 5000.0).tanh();
+            h = 3800.0 + 5000.0 * ((h - 3800.0) / 5000.0).tanh_det();
         }
         if h < -7000.0 {
-            h = -7000.0 - 4000.0 * ((-7000.0 - h) / 4000.0).tanh();
+            h = -7000.0 - 4000.0 * ((-7000.0 - h) / 4000.0).tanh_det();
         }
         if let Some(im) = imported.filter(|im| im.pin[a] > 0.0) {
             let (w, ih) = (im.pin[a] as f64, im.h[a] as f64);

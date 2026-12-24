@@ -2,6 +2,7 @@
 //! (`docs/design/alive-world-roads-and-provinces.md` §7). Not an economy: towns don't grow or
 //! shrink by it, and nothing that comes earlier depends on it.
 
+use rg_geo::DetMath;
 use super::rg_routes::travel::{HARBOUR_DAYS, QUAY_DAYS};
 use super::rg_routes::{RoadClass, Routes};
 use super::rg_settle::{Settlement, Society};
@@ -292,7 +293,7 @@ fn yields(input: &Input, grid: &Grid, salt: u32, a: usize) -> [f64; COUNT] {
     let height = input.height_m.sample(d) as f64;
     let around: Vec<f64> = grid.neighbors(a).iter().map(|&b| input.height_m.sample(grid.dir[b as usize]) as f64).collect();
     let c = input.climate;
-    let (lat, lon) = (d.z.clamp(-1.0, 1.0).asin(), d.y.atan2(d.x));
+    let (lat, lon) = (d.z.clamp(-1.0, 1.0).asin_det(), d.y.atan2_det(d.x));
     let x = ((lon / std::f64::consts::TAU + 0.5) * c.width as f64) as u32 % c.width;
     let y = (((0.5 - lat / std::f64::consts::PI) * c.height as f64) as u32).min(c.height - 1);
     let mut out = [0.0; COUNT];
@@ -430,7 +431,7 @@ impl Net {
                 let at = knots[s]?;
                 let (_, cost, days) = best[at]?;
                 let far = 1.0 + cost / facts.price + days / PATIENCE_DAYS;
-                (at != knot).then(|| (s, at, much / far.powi(3)))
+                (at != knot).then(|| (s, at, much / far.powi_det(3)))
             }).collect();
             // A little of everything can be done without: far from all sellers people do.
             let all = pulls.iter().map(|p| p.2).sum::<f64>() + ENOUGH;
@@ -505,7 +506,7 @@ mod tests {
         }
         let near_water = |t: &Settlement| {
             let (x, y) = t.dir.any_orthonormal_pair();
-            let far = (0..64).map(|k| ((k as f64 * 0.785).sin_cos(), (1 + k / 8) as f64 * 14.0 / 6371.0));
+            let far = (0..64).map(|k| ((k as f64 * 0.785).sin_cos_det(), (1 + k / 8) as f64 * 14.0 / 6371.0));
             far.map(|((s, c), r)| (t.dir + (x * c + y * s) * r).normalize()).any(|d| w.tectonics.height_m.sample(d) <= 0.0 || w.hydrology.as_ref().unwrap().lake_depth_m.nearest(d) > 0.0)
         };
         assert!(sellers(Good::Fish).count() > 10 && sellers(Good::Fish).all(near_water));

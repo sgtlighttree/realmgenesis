@@ -1,3 +1,4 @@
+use rg_geo::DetMath;
 use super::*;
 use glam::DVec3;
 use rg_climate::{Koppen, LatLonGrid};
@@ -20,7 +21,7 @@ impl Planet {
     fn new(res: u32, height: impl Fn(DVec3) -> f64) -> Planet {
         let height = CubeField::from_fn(res, |d| height(d) as f32);
         let habitability = CubeField::from_fn(res, |d| if height.sample(d) > 0.0 { (1.0 - d.z * d.z) as f32 } else { 0.0 });
-        let cell_km2 = 4.0 * std::f64::consts::PI * 6371.0f64.powi(2) / (6 * res * res) as f64;
+        let cell_km2 = 4.0 * std::f64::consts::PI * 6371.0f64.powi_det(2) / (6 * res * res) as f64;
         let people = CubeField { res, data: habitability.data.iter().map(|h| h * 6.0 * cell_km2 as f32).collect() };
         let koppen = LatLonGrid::from_fn(90, 45, |lat, _| if lat.abs() > 1.1 { Koppen::Dfc as u8 } else { Koppen::Cfb as u8 });
         Planet { height, people, habitability, koppen, rivers: Vec::new(), towns: Vec::new() }
@@ -52,7 +53,7 @@ impl Planet {
         // Spread evenly by the golden angle; every ninth is a capital.
         for k in 0..600 {
             let z = 1.0 - (2.0 * k as f64 + 1.0) / 600.0;
-            let (s, c) = (k as f64 * 2.399963).sin_cos();
+            let (s, c) = (k as f64 * 2.399963).sin_cos_det();
             let d = DVec3::new(c * (1.0 - z * z).sqrt(), s * (1.0 - z * z).sqrt(), z);
             let t = p.town(d, 3000 + 700 * (k * 37 % 101), k % 9 == 0);
             if p.height.sample(t.dir) > 0.0 {
@@ -179,10 +180,10 @@ fn borders_are_shared_and_close() {
         let pivot = r.states[o].seat;
         let ring_area: f64 = rings.iter().flat_map(|ring| (0..ring.len()).map(move |k| (ring[k], ring[(k + 1) % ring.len()]))).map(|(p, q)| {
             // Van Oosterom & Strackee 1983: solid angle of a triangle.
-            2.0 * pivot.dot(p.cross(q)).atan2(1.0 + pivot.dot(p) + p.dot(q) + q.dot(pivot))
+            2.0 * pivot.dot(p.cross(q)).atan2_det(1.0 + pivot.dot(p) + p.dot(q) + q.dot(pivot))
         }).sum();
         // Smoothing rounds corners off, which matters for tiny states only.
-        let slack = 0.05 * cells + 6.0 * grid.spacing_rad().powi(2);
+        let slack = 0.05 * cells + 6.0 * grid.spacing_rad().powi_det(2);
         assert!((ring_area - cells).abs() < slack, "state {o}: rings {ring_area:.5}, cells {cells:.5}");
     }
 }
@@ -191,18 +192,18 @@ fn borders_are_shared_and_close() {
 /// river three cells (about 115 km) to one side pulls the border onto itself.
 #[test]
 fn a_border_settles_on_a_river() {
-    let at = |lon: f64| DVec3::new(lon.cos(), lon.sin(), 0.0);
+    let at = |lon: f64| DVec3::new(lon.cos_det(), lon.sin_det(), 0.0);
     // Mean longitude of the border, and its mean distance from `line`.
     let border = |river: Option<f64>, line: f64| {
         let mut p = Planet::new(256, |d| if d.x > 0.0 && d.z.abs() < 0.12 && d.y.abs() < 0.25 { 100.0 } else { -3000.0 });
         if let Some(river) = river {
             // Due south, with a gentle bend, in stretches of about 30 km.
-            let point = |k: i32| DVec3::new((river + 0.002 * (k as f64 * 0.4).sin()).cos(), (river + 0.002 * (k as f64 * 0.4).sin()).sin(), 0.13 - 0.005 * k as f64).normalize();
+            let point = |k: i32| DVec3::new((river + 0.002 * (k as f64 * 0.4).sin_det()).cos_det(), (river + 0.002 * (k as f64 * 0.4).sin_det()).sin_det(), 0.13 - 0.005 * k as f64).normalize();
             p.rivers = (0..52).map(|k| RiverStretch { from: point(k), to: point(k + 1), discharge_m3s: 20_000.0 }).collect();
         }
         p.towns = vec![p.town(at(-0.15), 100_000, true), p.town(at(0.15), 100_000, true)];
         let r = realms(&p.input(), &RealmParams { lesser_states: 0.0, cultures: Some(1), ..Default::default() }, &Edits::default());
-        let lon: Vec<f64> = r.state_borders.lines.iter().filter(|b| b.kind == BorderKind::Land).flat_map(|b| &b.line).map(|p| p.y.atan2(p.x)).collect();
+        let lon: Vec<f64> = r.state_borders.lines.iter().filter(|b| b.kind == BorderKind::Land).flat_map(|b| &b.line).map(|p| p.y.atan2_det(p.x)).collect();
         assert!(!lon.is_empty());
         let mean = |f: &dyn Fn(f64) -> f64| lon.iter().map(|&l| f(l)).sum::<f64>() / lon.len() as f64;
         (mean(&|l| l), mean(&|l| (l - line).abs()))

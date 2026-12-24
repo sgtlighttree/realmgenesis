@@ -5,6 +5,7 @@
 //! A landmark is a claim about the terrain, so each one needs a reason in the terrain, and keeps
 //! it as a sentence.
 
+use rg_geo::DetMath;
 use super::{HandLandmark, What};
 use glam::DVec3;
 use rg_geo::CubeField;
@@ -223,7 +224,7 @@ impl Finder<'_> {
         (0..=rings).flat_map(move |r| {
             let n = (6 * r).max(1);
             (0..n).map(move |i| {
-                let (s, c) = (i as f64 / n as f64 * std::f64::consts::TAU).sin_cos();
+                let (s, c) = (i as f64 / n as f64 * std::f64::consts::TAU).sin_cos_det();
                 (d + (x * c + y * s) * (r as f64 / rings as f64 * km / radius_km)).normalize()
             })
         })
@@ -342,7 +343,7 @@ impl Finder<'_> {
         }
         let drop: Vec<f64> = par_map(rivers.len(), |k| (self.height(rivers[k].from).max(0.0) - self.height(rivers[k].to).max(0.0)) as f64);
         // How steep, compared with what a river of its size would be: slope × area^0.45.
-        let steep = |k: usize| drop[k].max(1.0) / self.km(rivers[k].from, rivers[k].to).max(0.1) * (rivers[k].discharge_m3s as f64).powf(0.45);
+        let steep = |k: usize| drop[k].max(1.0) / self.km(rivers[k].from, rivers[k].to).max(0.1) * (rivers[k].discharge_m3s as f64).powf_det(0.45);
         let median = |next: &dyn Fn(usize) -> Option<usize>, start: usize| -> Option<f64> {
             let mut three = Vec::new();
             let mut at = start;
@@ -443,7 +444,7 @@ impl Finder<'_> {
 }
 
 fn two_figures(n: f64) -> String {
-    let step = 10f64.powf(n.max(1.0).log10().floor() - 1.0).max(1.0);
+    let step = 10f64.powf_det(n.max(1.0).log10_det().floor() - 1.0).max(1.0);
     format!("{:.0}", (n / step).round() * step)
 }
 
@@ -496,7 +497,7 @@ pub(super) fn follow_finer(all: &mut [Landmark], were: &[DVec3], are: &[DVec3], 
             (0..=rings).flat_map(move |r| {
                 let n = (6 * r).max(1);
                 (0..n).map(move |i| {
-                    let (s, c) = (i as f64 / n as f64 * std::f64::consts::TAU).sin_cos();
+                    let (s, c) = (i as f64 / n as f64 * std::f64::consts::TAU).sin_cos_det();
                     (from + (x * c + y * s) * (r as f64 * step)).normalize()
                 })
             })

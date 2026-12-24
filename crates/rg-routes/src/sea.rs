@@ -1,5 +1,6 @@
 //! Ships: how the wind speeds or slows each step over the water, and which ports are joined.
 
+use rg_geo::DetMath;
 use crate::land::{cell_of, mirror, tangents};
 use crate::lines::{length_km, pulled, rounded};
 use crate::roads::without_longest;
@@ -50,7 +51,7 @@ pub fn knots(wind: f64, off: f64) -> f64 {
     }
     let off = off.to_degrees();
     // 5 with the wind, 3.5 from the side, 1.75 against it, without steps in between.
-    if off < 90.0 { 5.0 - 1.5 * (off / 90.0).powi(2) } else { 3.5 - 1.75 * ((off - 90.0) / 90.0).powf(0.7) }
+    if off < 90.0 { 5.0 - 1.5 * (off / 90.0).powi_det(2) } else { 3.5 - 1.75 * ((off - 90.0) / 90.0).powf_det(0.7) }
 }
 
 impl<'a> Sea<'a> {

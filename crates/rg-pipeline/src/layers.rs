@@ -6,6 +6,7 @@
 //! the height the climate model saw, and Köppen is re-classified per pixel. That's what
 //! gives sharp climate edges along coasts and mountain ranges.
 
+use rg_geo::DetMath;
 use crate::alive::Areas;
 use crate::palette::{self, Rgb};
 use crate::World;
@@ -344,7 +345,7 @@ impl ClimateSample {
             *v -= LAPSE * up;
         }
         let dry = (1.0 - p.iter().sum::<f32>() / WET_MM).max(0.0);
-        let more = (RAIN_WITH_HEIGHT * dry * up.clamp(-2000.0, 2000.0)).exp();
+        let more = (RAIN_WITH_HEIGHT * dry * up.clamp(-2000.0, 2000.0)).exp_det();
         for v in &mut p {
             *v *= more;
         }
@@ -547,8 +548,8 @@ pub fn lon_of_col(x: u32, w: u32) -> f64 {
 }
 
 pub fn dir(lat: f64, lon: f64) -> DVec3 {
-    let (sl, cl) = lat.sin_cos();
-    let (so, co) = lon.sin_cos();
+    let (sl, cl) = lat.sin_cos_det();
+    let (so, co) = lon.sin_cos_det();
     DVec3::new(cl * co, cl * so, sl)
 }
 
@@ -600,8 +601,8 @@ pub fn bake_rivers(w: u32, h: u32, rivers: &[rg_erosion::RiverSegment]) -> Vec<u
     use crate::river_lines::{bonus_texels, Courses, FIELD_REACH as REACH, STEPS};
     let mut img = vec![255u8; (w * h) as usize];
     let to_px = |d: DVec3| -> (f64, f64) {
-        let lat = d.z.clamp(-1.0, 1.0).asin();
-        let lon = d.y.atan2(d.x);
+        let lat = d.z.clamp(-1.0, 1.0).asin_det();
+        let lon = d.y.atan2_det(d.x);
         ((lon + PI) / (2.0 * PI) * w as f64, (PI / 2.0 - lat) / PI * h as f64)
     };
     let mut line = |a: DVec3, b: DVec3, bonus: f64| {

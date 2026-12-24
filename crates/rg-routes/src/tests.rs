@@ -1,3 +1,4 @@
+use rg_geo::DetMath;
 use crate::*;
 use glam::DVec3;
 use rg_climate::{ClimateFields, LatLonGrid};
@@ -9,7 +10,7 @@ const RADIUS_M: f64 = 6_371_000.0;
 
 fn dir(lat: f64, lon: f64) -> DVec3 {
     let (lat, lon) = (lat.to_radians(), lon.to_radians());
-    DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin())
+    DVec3::new(lat.cos_det() * lon.cos_det(), lat.cos_det() * lon.sin_det(), lat.sin_det())
 }
 
 /// A planet made for the test: a height for every place, a steady wind, mild everywhere.
@@ -64,7 +65,7 @@ impl Made {
 
 /// Land between 20° south and 20° north, 0° to 60° east.
 fn block(d: DVec3) -> f64 {
-    let (lat, lon) = (d.z.asin().to_degrees(), d.y.atan2(d.x).to_degrees());
+    let (lat, lon) = (d.z.asin_det().to_degrees(), d.y.atan2_det(d.x).to_degrees());
     if lat.abs() < 20.0 && (0.0..60.0).contains(&lon) { 200.0 } else { -3000.0 }
 }
 
@@ -135,7 +136,7 @@ fn no_crossing_is_missed() {
     let courses: Vec<Vec<DVec3>> = (0..count)
         .map(|k| {
             let lon = 4.0 + 2.4 * k as f64;
-            let wavy = |s: usize| dir(20.0 - 0.1 * s as f64, lon + 0.6 * (0.09 * s as f64).sin());
+            let wavy = |s: usize| dir(20.0 - 0.1 * s as f64, lon + 0.6 * (0.09 * s as f64).sin_det());
             let mut line: Vec<DVec3> = (0..=400).map(wavy).collect();
             if k % 2 == 0 {
                 // A column of the grid here is a meridian.
@@ -145,12 +146,12 @@ fn no_crossing_is_missed() {
             line
         })
         .collect();
-    let flow = |k: usize| 60.0 * 1.6f32.powi(k as i32);
+    let flow = |k: usize| 60.0 * 1.6f32.powi_det(k as i32);
     for (k, line) in courses.iter().enumerate() {
         m.rivers.extend(line.windows(2).map(|w| RiverStretch { from: w[0], to: w[1], discharge_m3s: flow(k) }));
     }
     let r = m.routes();
-    let place = |d: DVec3| (d.z.asin().to_degrees(), d.y.atan2(d.x).to_degrees());
+    let place = |d: DVec3| (d.z.asin_det().to_degrees(), d.y.atan2_det(d.x).to_degrees());
     // Degrees east of the river, at the same latitude.
     let east_of = |line: &[DVec3], d: DVec3| {
         let (lat, lon) = place(d);
@@ -193,9 +194,9 @@ fn only_real_returns_cancel() {
 fn seam_and_pole_are_like_everywhere() {
     for middle in [dir(0.0, 180.0), DVec3::Z] {
         let (x, y) = middle.any_orthonormal_pair();
-        let mut m = Made::new(move |d| if d.dot(middle) > 16f64.to_radians().cos() { 200.0 } else { -3000.0 }, [5.0, 0.0]);
+        let mut m = Made::new(move |d| if d.dot(middle) > 16f64.to_radians().cos_det() { 200.0 } else { -3000.0 }, [5.0, 0.0]);
         for k in 0..24 {
-            let ((s, c), far) = ((k as f64 * 2.399).sin_cos(), (k as f64 / 24.0).sqrt() * 0.24);
+            let ((s, c), far) = ((k as f64 * 2.399).sin_cos_det(), (k as f64 / 24.0).sqrt() * 0.24);
             let at = (middle + (x * c + y * s) * far).normalize();
             m.towns.push(TownAt { id: k + 1, dir: at, population: 5000 + k, seat: k % 8 == 0, harbour: None, only_trails: false });
         }
@@ -216,7 +217,7 @@ fn seam_and_pole_are_like_everywhere() {
 /// Towns that move take their roads, bridges and ships along.
 #[test]
 fn routes_follow_their_towns() {
-    let island = |d: DVec3| if d.dot(dir(0.0, 10.0)).max(d.dot(dir(0.0, 25.0))) > 4f64.to_radians().cos() { 200.0 } else { -3000.0 };
+    let island = |d: DVec3| if d.dot(dir(0.0, 10.0)).max(d.dot(dir(0.0, 25.0))) > 4f64.to_radians().cos_det() { 200.0 } else { -3000.0 };
     let mut m = Made::new(island, [8.0, 0.0]);
     m.town(0.0, 8.0, 60_000, true);
     m.town(0.5, 13.5, 60_000, true);
@@ -250,7 +251,7 @@ fn routes_follow_their_towns() {
 fn roads_look_for_the_gap() {
     let wall = |gap: bool| {
         move |d: DVec3| {
-            let (lat, lon) = (d.z.asin().to_degrees(), d.y.atan2(d.x).to_degrees());
+            let (lat, lon) = (d.z.asin_det().to_degrees(), d.y.atan2_det(d.x).to_degrees());
             let ridge = 3500.0 * (1.0 - ((lon - 30.0) / 0.4).abs()).max(0.0);
             block(d) + if gap && (0.5..2.5).contains(&lat) || block(d) < 0.0 { 0.0 } else { ridge }
         }
@@ -266,14 +267,14 @@ fn roads_look_for_the_gap() {
     assert_eq!(across.passes.len(), 1);
     assert!(across.passes[0].height_m > 2500.0, "{}", across.passes[0].height_m);
     // Where the wall stands, the road is in the gap.
-    let at_wall: Vec<f64> = through.roads.iter().flat_map(|r| &r.line).filter(|d| (d.y.atan2(d.x).to_degrees() - 30.0).abs() < 0.3).map(|d| d.z.asin().to_degrees()).collect();
+    let at_wall: Vec<f64> = through.roads.iter().flat_map(|r| &r.line).filter(|d| (d.y.atan2_det(d.x).to_degrees() - 30.0).abs() < 0.3).map(|d| d.z.asin_det().to_degrees()).collect();
     assert!(at_wall.len() > 5 && at_wall.iter().all(|lat| (0.5..2.5).contains(lat)), "{at_wall:?}");
 }
 
 /// Two islands, a steady wind from the west.
 #[test]
 fn ships_are_faster_with_the_wind() {
-    let islands = |d: DVec3| if d.dot(dir(0.0, 10.0)).max(d.dot(dir(0.0, 25.0))) > 2f64.to_radians().cos() { 200.0 } else { -3000.0 };
+    let islands = |d: DVec3| if d.dot(dir(0.0, 10.0)).max(d.dot(dir(0.0, 25.0))) > 2f64.to_radians().cos_det() { 200.0 } else { -3000.0 };
     let mut m = Made::new(islands, [8.0, 0.0]);
     m.town(0.0, 11.5, 60_000, true);
     m.town(0.0, 23.5, 60_000, true);
@@ -294,7 +295,7 @@ fn ships_are_faster_with_the_wind() {
 /// Four towns on a river that runs west along the equator; the lowest step is a rapid.
 #[test]
 fn boats_go_from_town_to_town_but_not_over_rapids() {
-    let height = |d: DVec3| if block(d) > 0.0 { let lon = d.y.atan2(d.x).to_degrees(); 100.0 + 2.0 * lon + if lon > 10.0 { 500.0 } else { 0.0 } } else { -3000.0 };
+    let height = |d: DVec3| if block(d) > 0.0 { let lon = d.y.atan2_det(d.x).to_degrees(); 100.0 + 2.0 * lon + if lon > 10.0 { 500.0 } else { 0.0 } } else { -3000.0 };
     let mut m = Made::new(height, [0.0, 0.0]);
     let at = |lon: f64| dir(0.0, lon).as_vec3().as_dvec3();
     m.rivers = (0..160).map(|k| RiverStretch { from: at(42.0 - k as f64 * 0.25), to: at(41.75 - k as f64 * 0.25), discharge_m3s: 400.0 }).collect();

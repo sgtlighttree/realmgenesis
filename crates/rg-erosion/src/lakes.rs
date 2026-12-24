@@ -330,6 +330,7 @@ pub fn compute(grid: &Grid, h: &[f64], ocean: &[bool], runoff: &[f64], net_evap:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rg_geo::DetMath;
 
     /// A bowl on land, far from the sea: dry → a small closed lake; wet → it fills and spills
     /// to the sea (no endorheic land).
@@ -346,7 +347,7 @@ mod tests {
                     -1000.0
                 } else {
                     let a = d.angle_between(centre);
-                    if a < 0.5 { 500.0 + 1500.0 * (a / 0.5).powi(2) } else { 2000.0 - 1000.0 * ((a - 0.5) / 0.9).min(1.0) }
+                    if a < 0.5 { 500.0 + 1500.0 * (a / 0.5).powi_det(2) } else { 2000.0 - 1000.0 * ((a - 0.5) / 0.9).min(1.0) }
                 }
             })
             .collect();

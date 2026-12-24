@@ -8,6 +8,7 @@
 //! follows. Crust on the two sides of a step differs in age and so in depth, all the way out to the
 //! coast: a fracture zone.
 
+use rg_geo::DetMath;
 use crate::Params;
 use crate::grid::Grid;
 use crate::crust::Crust;
@@ -59,7 +60,7 @@ struct Stretch {
 impl Stretch {
     /// (along, across) of a place, radians.
     fn place(&self, d: DVec3) -> (f64, f64) {
-        (d.dot(self.pole).clamp(-1.0, 1.0).asin(), d.dot(self.side).atan2(d.dot(self.mid)))
+        (d.dot(self.pole).clamp(-1.0, 1.0).asin_det(), d.dot(self.side).atan2_det(d.dot(self.mid)))
     }
 
     /// The same, but wavering by some km: nothing on a real sea floor is ruled with a pen.
@@ -108,8 +109,8 @@ fn shape(points: &[(DVec3, f64)]) -> (DVec3, DVec3, DVec3, f64, f64) {
         let v = DVec2::new(d.dot(x), d.dot(y));
         (xx, xy, yy) = (xx + v.x * v.x, xy + v.x * v.y, yy + v.y * v.y);
     }
-    let turn = 0.5 * (2.0 * xy).atan2(xx - yy);
-    let long = x * turn.cos() + y * turn.sin();
+    let turn = 0.5 * (2.0 * xy).atan2_det(xx - yy);
+    let long = x * turn.cos_det() + y * turn.sin_det();
     let short = long.cross(mid); // so that (mid, short, long) is right-handed
     let n = points.len() as f64;
     let half = (0.25 * (xx - yy) * (xx - yy) + xy * xy).sqrt();
@@ -249,7 +250,7 @@ impl Ridges {
         // Cuts, then halve the pieces on either side of a step that's too long.
         let mut cuts = vec![lo];
         loop {
-            let next = cuts[cuts.len() - 1] + SEGMENT_M / p.radius_m * (0.55 * rng.gauss()).exp().clamp(0.35, 2.4);
+            let next = cuts[cuts.len() - 1] + SEGMENT_M / p.radius_m * (0.55 * rng.gauss()).exp_det().clamp(0.35, 2.4);
             if next > hi - 0.4 * SEGMENT_M / p.radius_m {
                 break;
             }
@@ -342,7 +343,7 @@ impl Ridges {
                 }
                 // The line between two of them wanders, the more so far from the ridges.
                 let wander = 0.35 * fbm(d + DVec3::splat(3.0 * i as f64), s_seam, 7.0, 4, 0.6);
-                let mut x = (i as u16, (-(x + wander * wide - wide) / soft).exp() as f32);
+                let mut x = (i as u16, (-(x + wander * wide - wide) / soft).exp_det() as f32);
                 for slot in most.iter_mut() {
                     if x.1 > slot.1 {
                         std::mem::swap(slot, &mut x);
@@ -384,11 +385,11 @@ impl Ridges {
             let (s, w) = (&self.stretches[i as usize], w as f64);
             sum += w * self.grain_of(s, grid, p, d, age, sediment);
             squares += w * w;
-            askew += w * (1.0 - way(s).dot(way(first)).powi(2));
+            askew += w * (1.0 - way(s).dot(way(first)).powi_det(2));
         }
         // Where the directions disagree, and on old floor, there is less grain and more plain
         // roughness of about the same height.
-        let striped = (1.0 - 2.5 * askew).max(0.0) * (0.45 + 0.55 * (-age / 60.0).exp());
+        let striped = (1.0 - 2.5 * askew).max(0.0) * (0.45 + 0.55 * (-age / 60.0).exp_det());
         let cell = grid.spacing_rad() * p.radius_m;
         let s_plain = salt(p.seed, STREAM_SEAFLOOR + 4);
         let plain: f64 = [(140_000.0, 1.0), (62_000.0, 0.9), (29_000.0, 0.7)]
@@ -424,7 +425,7 @@ impl Ridges {
                 continue;
             }
             let from = y - seg.from * r;
-            let strong = patchy * (seg.step_m / 90_000.0).min(1.0) * (0.35 + 0.65 * (-age / 35.0).exp());
+            let strong = patchy * (seg.step_m / 90_000.0).min(1.0) * (0.35 + 0.65 * (-age / 35.0).exp_det());
             let lip = if (seg.from * 1.0e6) as i64 % 2 == 0 { 1.0 } else { -1.0 };
             zones += strong * (-430.0 * bump(from, 14_000.0) + 330.0 * bump(from - lip * 30_000.0, 15_000.0));
         }
@@ -450,7 +451,7 @@ fn roughness_m(rate: f64) -> f64 {
 
 /// How much of the floor's relief sticks out of this much sediment.
 fn bare(sediment: f64) -> f64 {
-    1.0 / (1.0 + (sediment / 900.0).powi(2))
+    1.0 / (1.0 + (sediment / 900.0).powi_det(2))
 }
 
 /// Seamounts taller than 1 km, away from hotspot tracks (8,458 found by Kim & Wessel 2011).
@@ -472,7 +473,7 @@ impl Stamps<'_> {
     fn add(&mut self, at: DVec3, height: f64, width: f64) {
         self.count += 1;
         let w = width.max(0.9 * self.grid.spacing_rad() * self.radius_m);
-        let height = height * (width / w).powi(2);
+        let height = height * (width / w).powi_det(2);
         let start = self.grid.nearest_node(at) as u32;
         self.seen[start as usize] = self.count;
         let mut found = vec![start];
@@ -535,11 +536,11 @@ pub fn volcanoes(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel, floor_
             let left = 1.0 - age / life;
             let crossways = at.cross(plate.euler_pole).normalize_or_zero();
             let place = (at + (crossways * rng.gauss() + at.cross(crossways) * rng.gauss()) * 28_000.0 / p.radius_m).normalize();
-            let height = 5300.0 * power * left.powf(0.5) * (0.45 * rng.gauss() - 0.25).exp().min(1.25);
+            let height = 5300.0 * power * left.powf_det(0.5) * (0.45 * rng.gauss() - 0.25).exp_det().min(1.25);
             stamps.add(place, height, height * 9.5);
             let step = rng.range(0.5, 1.9); // Myr
             // The hot mantle lifts a broad swell under the young end (Hawaii: 1 km).
-            stamps.add(at, 170.0 * step * power * left.powi(2), 330_000.0);
+            stamps.add(at, 170.0 * step * power * left.powi_det(2), 330_000.0);
             let pole = if age < bend_at { plate.euler_pole * plate.omega.signum() } else { old_pole * plate.omega.signum() };
             at = (at + pole.cross(at) * step * speed * 1.0e6 / p.radius_m).normalize();
             age += step;
@@ -550,7 +551,7 @@ pub fn volcanoes(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel, floor_
     let cluster = salt(p.seed, STREAM_SEAFLOOR + 2);
     for _ in 0..SEAMOUNTS * 3 {
         let (at, dice) = (rng.unit_vec(), rng.f64());
-        let height = 900.0 - 650.0 * (1.0 - rng.f64()).ln();
+        let height = 900.0 - 650.0 * (1.0 - rng.f64()).ln_det();
         let chance = smoothstep(-0.15, 0.4, fbm(at, cluster, 3.5, 3, 0.5));
         let a = grid.nearest_node(at);
         if deep(a) && dice < chance {

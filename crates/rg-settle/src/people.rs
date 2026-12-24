@@ -1,5 +1,6 @@
 //! How many people the land feeds, and where the planet's population lives.
 
+use rg_geo::DetMath;
 use crate::habitat::Cell;
 use crate::{tech, SettleParams};
 use rg_tectonics::grid::Grid;
@@ -36,19 +37,19 @@ pub fn density(grid: &Grid, cells: &[Cell], capacity: &[f64], params: &SettlePar
     let mean: f64 = sum / n;
     let sd = (sq / n - mean * mean).max(1e-12).sqrt();
     let appeal: Vec<f64> = (0..grid.n)
-        .map(|a| if capacity[a] > 0.0 { cells[a].habitability.powi(2) * (HISTORY_SPREAD * (noise[a] - mean) / sd).exp() } else { 0.0 })
+        .map(|a| if capacity[a] > 0.0 { cells[a].habitability.powi_det(2) * (HISTORY_SPREAD * (noise[a] - mean) / sd).exp_det() } else { 0.0 })
         .collect();
 
     // density = capacity · (1 − e^(−x·appeal)); find the x that gives the total (bisection on
     // log x: the total only grows with x).
-    let at = |x: f64, a: usize| capacity[a] * (1.0 - (-x * appeal[a]).exp());
+    let at = |x: f64, a: usize| capacity[a] * (1.0 - (-x * appeal[a]).exp_det());
     let sum_at = |x: f64| (0..grid.n).map(|a| at(x, a) * land_km2(a)).sum::<f64>();
     let (mut lo, mut hi) = (-30.0f64, 30.0f64);
     for _ in 0..60 {
         let mid = 0.5 * (lo + hi);
-        if sum_at(mid.exp()) < total { lo = mid } else { hi = mid }
+        if sum_at(mid.exp_det()) < total { lo = mid } else { hi = mid }
     }
-    let x = (0.5 * (lo + hi)).exp();
+    let x = (0.5 * (lo + hi)).exp_det();
     // What the bisection leaves over (tiny, or more if almost full) is shared out evenly.
     let fix = total / sum_at(x).max(1e-300);
     ((0..grid.n).map(|a| at(x, a) * fix).collect(), total)

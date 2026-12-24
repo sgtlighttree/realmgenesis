@@ -2,6 +2,7 @@
 //! `cargo run -p rg-pipeline --release --example probe_lakes -- <seed> [surface]`
 //! surface: `tectonic` (raw, before erosion) or `final` (the committed macro). Earth: ~20%
 //! of ice-free land drains internally, mostly in dry (Köppen B) climates.
+use rg_geo::DetMath;
 use rg_pipeline::{generate, WorldParams};
 
 fn main() {
@@ -30,7 +31,7 @@ fn main() {
     // Where is it? Köppen B (arid, codes 4–7) share.
     let is_b = |i: usize| {
         let d = grid.dir[i];
-        let (lat, lon) = (d.z.clamp(-1.0, 1.0).asin(), d.y.atan2(d.x));
+        let (lat, lon) = (d.z.clamp(-1.0, 1.0).asin_det(), d.y.atan2_det(d.x));
         let (x, y) = (
             (((lon + std::f64::consts::PI) / std::f64::consts::TAU * w.climate.width as f64) as u32).min(w.climate.width - 1),
             (((std::f64::consts::FRAC_PI_2 - lat) / std::f64::consts::PI * w.climate.height as f64) as u32).min(w.climate.height - 1),

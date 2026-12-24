@@ -3,6 +3,7 @@
 //! In this projection every great circle is a straight line, and cells stay square to 0.5% at
 //! 600 km. It doesn't know about cube faces, so a window can lie anywhere.
 
+use rg_geo::DetMath;
 use glam::DVec3;
 use rg_tectonics::grid::Grid;
 use rg_tectonics::util::par_map;
@@ -21,7 +22,7 @@ pub struct Window {
 impl Window {
     pub fn new(lat_deg: f64, lon_deg: f64, size_m: f64, n: usize, radius_m: f64) -> Self {
         assert!(n >= 16 && size_m > 0.0 && size_m < radius_m, "a window needs at least 16 samples a side and must be smaller than the planet's radius");
-        let ((slat, clat), (slon, clon)) = (lat_deg.to_radians().sin_cos(), lon_deg.to_radians().sin_cos());
+        let ((slat, clat), (slon, clon)) = (lat_deg.to_radians().sin_cos_det(), lon_deg.to_radians().sin_cos_det());
         Self { centre: DVec3::new(clat * clon, clat * slon, slat), size_m, n, radius_m }
     }
 
@@ -70,7 +71,7 @@ impl Window {
         let dir: Vec<DVec3> = par_map(n * n, |i| self.dir((i % n) as f64, (i / n) as f64));
         let step = self.cell_m() / self.radius_m;
         // A gnomonic cell covers step² · cos³ of the angle from the centre.
-        let weight = dir.iter().map(|d| (step * step * d.dot(self.centre).powi(3) / (4.0 * std::f64::consts::PI)) as f32).collect();
+        let weight = dir.iter().map(|d| (step * step * d.dot(self.centre).powi_det(3) / (4.0 * std::f64::consts::PI)) as f32).collect();
         let mut adj_start = Vec::with_capacity(n * n + 1);
         let mut adj = Vec::with_capacity(8 * n * n);
         adj_start.push(0);

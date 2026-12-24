@@ -1,6 +1,7 @@
 //! What each spot offers a town: rivers, meetings of rivers, lake outlets, coasts and
 //! harbours. Works on the world's own (finer) grid, so towns stand on the real river and coast.
 
+use rg_geo::DetMath;
 use crate::{Port, PortKind, SettleInput, Site};
 use glam::DVec3;
 use rg_geo::CubeField;
@@ -97,7 +98,7 @@ pub fn find(input: &SettleInput, society: &Grid) -> Sites {
         let on_lake = near.iter().copied().find(|&b| lake[b as usize]);
         let q = flow[a];
         // 0 below a town river, 1 at a hundred times that.
-        let river = if q < TOWN_RIVER { 0.0 } else { 0.3 + 0.7 * ((q / TOWN_RIVER).log10() / 2.0).min(1.0) };
+        let river = if q < TOWN_RIVER { 0.0 } else { 0.3 + 0.7 * ((q / TOWN_RIVER).log10_det() / 2.0).min(1.0) };
         let donors = |b: u32| receiver[b as usize] == a as u32;
         // The largest and second-largest river arriving here.
         let (main_river, side_river) = {
@@ -191,7 +192,7 @@ fn seas(grid: &Grid, height: &[f64], radius_m: f64) -> Vec<u32> {
                 }
             }
         }
-        areas.push(area * 4.0 * std::f64::consts::PI * (radius_m / 1000.0).powi(2));
+        areas.push(area * 4.0 * std::f64::consts::PI * (radius_m / 1000.0).powi_det(2));
     }
     let mut order: Vec<u32> = (0..areas.len() as u32).collect();
     order.sort_by(|&p, &q| areas[q as usize].total_cmp(&areas[p as usize]).then(p.cmp(&q)));
@@ -215,10 +216,10 @@ pub(crate) fn shelter(input: &SettleInput, p: DVec3) -> f64 {
     let steps = (FETCH_M / FETCH_STEP_M) as usize;
     let mut open = 0.0;
     for r in 0..RAYS {
-        let (s, c) = (std::f64::consts::TAU * r as f64 / RAYS as f64).sin_cos();
+        let (s, c) = (std::f64::consts::TAU * r as f64 / RAYS as f64).sin_cos_det();
         let heading = east * c + north * s;
         let blocked = (1..=steps).find(|&k| {
-            let (s, c) = (k as f64 * FETCH_STEP_M / input.radius_m).sin_cos();
+            let (s, c) = (k as f64 * FETCH_STEP_M / input.radius_m).sin_cos_det();
             input.height_m.sample(p * c + heading * s) > 0.0
         });
         open += blocked.unwrap_or(steps) as f64 / steps as f64;

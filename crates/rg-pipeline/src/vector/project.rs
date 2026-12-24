@@ -5,6 +5,7 @@
 //! inside is on the left of every piece, so the joint always runs **counter-clockwise** along the
 //! edge, from where a piece leaves to where the next one enters. Poles need no extra rule.
 
+use rg_geo::DetMath;
 use super::extract::Region;
 use super::MapLayer;
 use glam::{DVec2, DVec3};
@@ -39,7 +40,7 @@ impl Projection {
     pub fn check(&self) -> Result<(), String> {
         if let Projection::Regional { size_km: [w, h], radius_km, .. } = *self {
             let positive = w > 0.0 && h > 0.0 && radius_km > 0.0;
-            if !positive || w.hypot(h) / 2.0 > 1.6 * radius_km {
+            if !positive || w.hypot_det(h) / 2.0 > 1.6 * radius_km {
                 return Err(format!("a regional map of {w} x {h} km doesn't fit a planet of radius {radius_km} km"));
             }
         }
@@ -61,11 +62,11 @@ impl Projection {
         match *self {
             Projection::Equirect => {
                 let y = if d.y == 0.0 { 0.0 } else { d.y }; // −0 would turn 180° E into W
-                Some(DVec2::new(y.atan2(d.x), d.z.atan2(d.x.hypot(d.y))) * 180.0 / std::f64::consts::PI)
+                Some(DVec2::new(y.atan2_det(d.x), d.z.atan2_det(d.x.hypot_det(d.y))) * 180.0 / std::f64::consts::PI)
             }
             Projection::Regional { centre_deg: [lat, lon], radius_km, .. } => {
-                let (slat, clat) = lat.to_radians().sin_cos();
-                let (slon, clon) = lon.to_radians().sin_cos();
+                let (slat, clat) = lat.to_radians().sin_cos_det();
+                let (slon, clon) = lon.to_radians().sin_cos_det();
                 let up = DVec3::new(clat * clon, clat * slon, slat);
                 let east = DVec3::new(-slon, clon, 0.0);
                 let cos = d.dot(up);
@@ -134,7 +135,7 @@ impl Projection {
             Projection::Equirect => crate::layers::dir(p.y.to_radians(), p.x.to_radians()),
             Projection::Regional { centre_deg: [lat, lon], radius_km, .. } => {
                 let up = crate::layers::dir(lat.to_radians(), lon.to_radians());
-                let east = DVec3::new(-lon.to_radians().sin(), lon.to_radians().cos(), 0.0);
+                let east = DVec3::new(-lon.to_radians().sin_det(), lon.to_radians().cos_det(), 0.0);
                 let q = p / radius_km;
                 let cos = 1.0 - q.length_squared() / 2.0;
                 let scale = ((1.0 + cos) / 2.0).sqrt();
@@ -199,7 +200,7 @@ impl Cutter {
             let t = a.y / (a.y - b.y);
             let at = if a.y == 0.0 { a } else if b.y == 0.0 { b } else { a.lerp(b, t) };
             if at.x < 0.0 {
-                let lat = at.z.atan2(-at.x).to_degrees();
+                let lat = at.z.atan2_det(-at.x).to_degrees();
                 let side = if is_east(a) { 180.0 } else { -180.0 };
                 self.current.push(DVec2::new(side, lat));
                 self.cut();
@@ -416,7 +417,7 @@ pub(crate) mod tests {
                 .map(|k| {
                     let (a, b) = (r[k] * PI / 180.0, r[(k + 1) % r.len()] * PI / 180.0);
                     let dy = b.y - a.y;
-                    let mean_sin = if dy.abs() < 1e-9 { ((a.y + b.y) / 2.0).sin() } else { (a.y.cos() - b.y.cos()) / dy };
+                    let mean_sin = if dy.abs() < 1e-9 { ((a.y + b.y) / 2.0).sin_det() } else { (a.y.cos_det() - b.y.cos_det()) / dy };
                     -(b.x - a.x) * mean_sin
                 })
                 .sum()
@@ -430,7 +431,7 @@ pub(crate) mod tests {
 
     fn cap(c: DVec3, r: f64) -> Region {
         let c = c.normalize();
-        let f = |d: DVec3| d.dot(c) - r.cos();
+        let f = |d: DVec3| d.dot(c) - r.cos_det();
         regions(&sample_lattice(64, f), &f, 0.0).remove(0)
     }
 

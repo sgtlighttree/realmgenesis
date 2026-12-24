@@ -1,3 +1,4 @@
+use rg_geo::DetMath;
 use super::*;
 use glam::DVec3;
 use rg_climate::{ClimateFields, ClimateInput, LatLonGrid, PlanetParams};
@@ -143,7 +144,7 @@ fn sizes_follow_rank() {
     let s = &Planet::settled().settlements;
     assert!(s.windows(2).all(|w| w[0].population >= w[1].population && w[0].rank + 1 == w[1].rank));
     let ratio = s[0].population as f64 / s[99].population as f64;
-    assert!((ratio / 100f64.powf(RANK_SIZE_SLOPE) - 1.0).abs() < 0.01);
+    assert!((ratio / 100f64.powf_det(RANK_SIZE_SLOPE) - 1.0).abs() < 0.01);
     assert!(s.last().unwrap().population as f64 >= MIN_POPULATION - 1.0);
 }
 
@@ -174,7 +175,7 @@ fn harbours_need_shelter() {
         // A wedge of sea `wide_deg` wide, opening north from (0, 0); the point is 40 km inside.
         let height = CubeField::from_fn(320, |d: DVec3| {
             let (x, y) = (d.y, d.z);
-            let off_axis = x.atan2(y).to_degrees().abs();
+            let off_axis = x.atan2_det(y).to_degrees().abs();
             if d.x > 0.5 && off_axis < 0.5 * wide_deg { -100.0 } else { 100.0 }
         });
         let p = Planet::get();

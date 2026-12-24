@@ -1,5 +1,6 @@
 //! The whole model on a crude Earth and on odd planets.
 
+use rg_geo::DetMath;
 use crate::physics::{Tune, climate, climate_to};
 use crate::{ClimateFields, ClimateInput, Koppen, LatLonGrid, PlanetParams};
 use crate::synthetic::earth_like_height;
@@ -234,11 +235,11 @@ fn all_land_planet_does_not_break() {
 fn change(a: &ClimateFields, b: &ClimateFields) -> (f32, f32, f32) {
     let (mut mean, mut much, mut rain, mut all) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
     for i in 0..a.temp_c.len() {
-        let area = (((i / a.width as usize) as f32 + 0.5) / a.height as f32 * std::f32::consts::PI).sin();
+        let area = (((i / a.width as usize) as f32 + 0.5) / a.height as f32 * std::f32::consts::PI).sin_det();
         let warmer = (0..12).map(|m| (a.temp_c[i][m] - b.temp_c[i][m]).abs()).fold(0.0, f32::max);
         much += if warmer > 2.0 { area } else { 0.0 };
         mean += area * warmer;
-        rain += area * (annual_p(a, i) - annual_p(b, i)).powi(2);
+        rain += area * (annual_p(a, i) - annual_p(b, i)).powi_det(2);
         all += area;
     }
     (mean / all, much / all, (rain / all).sqrt())

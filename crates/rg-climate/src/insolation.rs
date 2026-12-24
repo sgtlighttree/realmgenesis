@@ -5,6 +5,7 @@
 //! Berger (1978) / Hartmann, "Global Physical Climatology" (1994) section 2.3, and are the same
 //! maths used by climlab's `DailyInsolation`.
 
+use rg_geo::DetMath;
 use std::f64::consts::PI;
 
 /// Earth's mean solar constant, W/m2.
@@ -24,7 +25,7 @@ pub fn month_mid_day(m: usize) -> f64 {
 /// With a circular orbit, `sin(delta) = sin(obliquity) * sin(orbital longitude)`.
 pub fn declination(day: f64, obliquity_rad: f64) -> f64 {
     let orbital_longitude = 2.0 * PI * (day - EQUINOX_DAY) / DAYS_PER_YEAR;
-    (obliquity_rad.sin() * orbital_longitude.sin()).clamp(-1.0, 1.0).asin()
+    (obliquity_rad.sin_det() * orbital_longitude.sin_det()).clamp(-1.0, 1.0).asin_det()
 }
 
 /// Daily-mean top-of-atmosphere insolation in W/m2 at latitude `lat_rad` when the sun is at
@@ -35,20 +36,20 @@ pub fn declination(day: f64, obliquity_rad: f64) -> f64 {
 /// `h0 = 0`.
 pub fn daily_mean_insolation(lat_rad: f64, decl_rad: f64, s0: f64) -> f64 {
     let (lat, h0) = sunset(lat_rad, decl_rad);
-    let q = s0 / PI * (h0 * lat.sin() * decl_rad.sin() + lat.cos() * decl_rad.cos() * h0.sin());
+    let q = s0 / PI * (h0 * lat.sin_det() * decl_rad.sin_det() + lat.cos_det() * decl_rad.cos_det() * h0.sin_det());
     q.max(0.0)
 }
 
 /// The latitude, kept off the exact poles, and the hour angle of sunset there.
 fn sunset(lat_rad: f64, decl_rad: f64) -> (f64, f64) {
     let lat = lat_rad.clamp(-PI / 2.0 + 1e-6, PI / 2.0 - 1e-6);
-    let cos_h0 = -lat.tan() * decl_rad.tan();
+    let cos_h0 = -lat.tan_det() * decl_rad.tan_det();
     let h0 = if cos_h0 >= 1.0 {
         0.0
     } else if cos_h0 <= -1.0 {
         PI
     } else {
-        cos_h0.acos()
+        cos_h0.acos_det()
     };
     (lat, h0)
 }
@@ -57,12 +58,12 @@ fn sunset(lat_rad: f64, decl_rad: f64) -> (f64, f64) {
 /// light it brings). On the equator at the equinox pi/4; 0 in polar night.
 pub fn daily_mean_sun_height(lat_rad: f64, decl_rad: f64) -> f64 {
     let (lat, h0) = sunset(lat_rad, decl_rad);
-    let (a, b) = (lat.sin() * decl_rad.sin(), lat.cos() * decl_rad.cos());
-    let light = a * h0 + b * h0.sin();
+    let (a, b) = (lat.sin_det() * decl_rad.sin_det(), lat.cos_det() * decl_rad.cos_det());
+    let light = a * h0 + b * h0.sin_det();
     if light <= 1e-9 {
         return 0.0;
     }
-    (a * a * h0 + 2.0 * a * b * h0.sin() + b * b * (h0 / 2.0 + (2.0 * h0).sin() / 4.0)) / light
+    (a * a * h0 + 2.0 * a * b * h0.sin_det() + b * b * (h0 / 2.0 + (2.0 * h0).sin_det() / 4.0)) / light
 }
 
 #[cfg(test)]
@@ -75,7 +76,7 @@ mod tests {
             let (mut light, mut height) = (0.0f64, 0.0);
             for k in 0..100_000 {
                 let hour = (k as f64 + 0.5) / 100_000.0 * 2.0 * PI;
-                let z: f64 = (f64::sin(lat) * f64::sin(decl) + f64::cos(lat) * f64::cos(decl) * hour.cos()).max(0.0);
+                let z: f64 = (f64::sin_det(lat) * f64::sin_det(decl) + f64::cos_det(lat) * f64::cos_det(decl) * hour.cos_det()).max(0.0);
                 light += z;
                 height += z * z;
             }
@@ -100,7 +101,7 @@ mod tests {
         let equator = daily_mean_insolation(0.0, decl, SOLAR_CONSTANT);
         assert!(pole > equator, "pole {pole} should exceed equator {equator}");
         // Polar value is S0 sin(decl) ~ 541 W/m2.
-        assert!((pole - SOLAR_CONSTANT * tilt.sin()).abs() < 2.0);
+        assert!((pole - SOLAR_CONSTANT * tilt.sin_det()).abs() < 2.0);
         // And the opposite pole is in darkness.
         assert!(daily_mean_insolation(-PI / 2.0 + 0.001, decl, SOLAR_CONSTANT) < 1e-6);
     }

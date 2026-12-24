@@ -9,6 +9,7 @@
 //! field, distance to a stroke), never rasterised at one fixed resolution, so coasts agree
 //! between resolutions (the s03 lesson).
 
+use rg_geo::DetMath;
 use crate::Params;
 use crate::grid::Grid;
 use crate::util::{par_map, solve_threshold};
@@ -155,7 +156,7 @@ impl Elevation {
             let t = ((g - g_sea) / (1.0 - g_sea).max(1e-6)).clamp(0.0, 1.0);
             let s = ((t - 0.5) / 0.5).clamp(0.0, 1.0);
             let boost = 1.0 + (self.peak_boost.max(1.0) - 1.0) * s * s * (3.0 - 2.0 * s);
-            Some((self.max_m * t.powf(self.gamma.max(0.05)) * boost).max(1.0))
+            Some((self.max_m * t.powf_det(self.gamma.max(0.05)) * boost).max(1.0))
         } else if self.sea_floor {
             let t = ((g_sea - g) / g_sea.max(1e-6)).clamp(0.0, 1.0);
             Some((-self.sea_depth_m * t).min(-1.0))
@@ -242,7 +243,7 @@ impl Stroke {
     pub fn distance_rad(&self, d: DVec3) -> f64 {
         let mut best = PI;
         for (i, &a) in self.path.iter().enumerate() {
-            best = best.min(a.dot(d).clamp(-1.0, 1.0).acos());
+            best = best.min(a.dot(d).clamp(-1.0, 1.0).acos_det());
             if let Some(&b) = self.path.get(i + 1) {
                 let axis = a.cross(b);
                 let l = axis.length();
@@ -258,7 +259,7 @@ impl Stroke {
                 let q = q.normalize();
                 // q lies on the arc between a and b?
                 if a.cross(q).dot(axis) >= 0.0 && q.cross(b).dot(axis) >= 0.0 {
-                    best = best.min(s.abs().clamp(-1.0, 1.0).asin());
+                    best = best.min(s.abs().clamp(-1.0, 1.0).asin_det());
                 }
             }
         }
@@ -307,8 +308,8 @@ impl Default for Conditioning {
 }
 
 pub fn dir_of(lat_deg: f64, lon_deg: f64) -> DVec3 {
-    let (sl, cl) = lat_deg.to_radians().sin_cos();
-    let (so, co) = lon_deg.to_radians().sin_cos();
+    let (sl, cl) = lat_deg.to_radians().sin_cos_det();
+    let (so, co) = lon_deg.to_radians().sin_cos_det();
     DVec3::new(cl * co, cl * so, sl)
 }
 
@@ -318,8 +319,8 @@ impl RasterMask {
         let (w, h) = (self.w as f64, self.h as f64);
         match self.place {
             Placement::WorldEquirect => {
-                let lat = d.z.clamp(-1.0, 1.0).asin();
-                let lon = d.y.atan2(d.x);
+                let lat = d.z.clamp(-1.0, 1.0).asin_det();
+                let lon = d.y.atan2_det(d.x);
                 Some(((lon + PI) / (2.0 * PI) * w - 0.5, (PI / 2.0 - lat) / PI * h - 0.5))
             }
             Placement::Patch { center_deg, km_per_px, rotation_deg, projection: Projection::Equirect } => {
@@ -327,10 +328,10 @@ impl RasterMask {
                 // longitude counts the same as a degree of latitude), then turned into the
                 // image's axes.
                 let r_km = radius_m / 1000.0;
-                let lat = d.z.clamp(-1.0, 1.0).asin();
-                let dlon = (d.y.atan2(d.x) - center_deg[1].to_radians() + PI).rem_euclid(2.0 * PI) - PI;
+                let lat = d.z.clamp(-1.0, 1.0).asin_det();
+                let dlon = (d.y.atan2_det(d.x) - center_deg[1].to_radians() + PI).rem_euclid(2.0 * PI) - PI;
                 let (u_km, v_km) = (dlon * r_km, (lat - center_deg[0].to_radians()) * r_km);
-                let (sr, cr) = rotation_deg.to_radians().sin_cos();
+                let (sr, cr) = rotation_deg.to_radians().sin_cos_det();
                 let (x_km, y_km) = (u_km * cr - v_km * sr, u_km * sr + v_km * cr);
                 let px = w * 0.5 + x_km / km_per_px.max(1e-9) - 0.5;
                 let py = h * 0.5 - y_km / km_per_px.max(1e-9) - 0.5;
@@ -339,16 +340,16 @@ impl RasterMask {
             }
             Placement::Patch { center_deg, km_per_px, rotation_deg, projection: Projection::Azimuthal } => {
                 let c = dir_of(center_deg[0], center_deg[1]);
-                let (sp, cp) = center_deg[0].to_radians().sin_cos();
-                let (sl, cl) = center_deg[1].to_radians().sin_cos();
+                let (sp, cp) = center_deg[0].to_radians().sin_cos_det();
+                let (sl, cl) = center_deg[1].to_radians().sin_cos_det();
                 let north = DVec3::new(-sp * cl, -sp * sl, cp);
                 let east = DVec3::new(-sl, cl, 0.0);
-                let theta = c.dot(d).clamp(-1.0, 1.0).acos();
+                let theta = c.dot(d).clamp(-1.0, 1.0).acos_det();
                 let t = d - c * c.dot(d);
-                let az = if t.length() < 1e-12 { 0.0 } else { t.dot(east).atan2(t.dot(north)) };
+                let az = if t.length() < 1e-12 { 0.0 } else { t.dot(east).atan2_det(t.dot(north)) };
                 let dist_km = theta * radius_m / 1000.0;
                 let a = az - rotation_deg.to_radians();
-                let (x_km, y_km) = (dist_km * a.sin(), dist_km * a.cos());
+                let (x_km, y_km) = (dist_km * a.sin_det(), dist_km * a.cos_det());
                 let px = w * 0.5 + x_km / km_per_px.max(1e-9) - 0.5;
                 let py = h * 0.5 - y_km / km_per_px.max(1e-9) - 0.5;
                 let inside = (-0.5..=w - 0.5).contains(&px) && (-0.5..=h - 0.5).contains(&py) && theta < PI * 0.95;
@@ -494,7 +495,7 @@ impl RasterMask {
             return None;
         }
         // At most ~32 samples a side, from a coarser level where the cell holds more pixels.
-        let level = ((half / 16.0).max(1.0).log2().ceil() as usize).min(pyr.levels.len() - 1);
+        let level = ((half / 16.0).max(1.0).log2_det().ceil() as usize).min(pyr.levels.len() - 1);
         let (data, w, h) = &pyr.levels[level];
         let (w, h, f) = (*w as i64, *h as i64, (1u64 << level) as f64);
         let span = |p: f64| (((p - half + 0.5) / f).floor() as i64, ((p + half + 0.5) / f).floor() as i64);
@@ -523,30 +524,30 @@ impl RasterMask {
             Placement::WorldEquirect => {
                 let lon = (px + 0.5) / w * (2.0 * PI) - PI;
                 let lat = PI / 2.0 - (py + 0.5) / h * PI;
-                DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin())
+                DVec3::new(lat.cos_det() * lon.cos_det(), lat.cos_det() * lon.sin_det(), lat.sin_det())
             }
             Placement::Patch { center_deg, km_per_px, rotation_deg, projection: Projection::Equirect } => {
                 let r_km = radius_m / 1000.0;
                 let x_km = (px + 0.5 - w * 0.5) * km_per_px;
                 let y_km = (h * 0.5 - py - 0.5) * km_per_px;
-                let (sr, cr) = rotation_deg.to_radians().sin_cos();
+                let (sr, cr) = rotation_deg.to_radians().sin_cos_det();
                 let (u_km, v_km) = (x_km * cr + y_km * sr, -x_km * sr + y_km * cr);
                 // Rows past a pole stop at the pole (the overlay and the handles ask for them).
                 let lat = (center_deg[0].to_radians() + v_km / r_km).clamp(-PI / 2.0, PI / 2.0);
                 let lon = center_deg[1].to_radians() + u_km / r_km;
-                DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin())
+                DVec3::new(lat.cos_det() * lon.cos_det(), lat.cos_det() * lon.sin_det(), lat.sin_det())
             }
             Placement::Patch { center_deg, km_per_px, rotation_deg, projection: Projection::Azimuthal } => {
                 let c = dir_of(center_deg[0], center_deg[1]);
-                let (sp, cp) = center_deg[0].to_radians().sin_cos();
-                let (sl, cl) = center_deg[1].to_radians().sin_cos();
+                let (sp, cp) = center_deg[0].to_radians().sin_cos_det();
+                let (sl, cl) = center_deg[1].to_radians().sin_cos_det();
                 let north = DVec3::new(-sp * cl, -sp * sl, cp);
                 let east = DVec3::new(-sl, cl, 0.0);
                 let x_km = (px + 0.5 - w * 0.5) * km_per_px;
                 let y_km = (h * 0.5 - py - 0.5) * km_per_px;
-                let theta = x_km.hypot(y_km) * 1000.0 / radius_m;
-                let az = x_km.atan2(y_km) + rotation_deg.to_radians();
-                c * theta.cos() + (north * az.cos() + east * az.sin()) * theta.sin()
+                let theta = x_km.hypot_det(y_km) * 1000.0 / radius_m;
+                let az = x_km.atan2_det(y_km) + rotation_deg.to_radians();
+                c * theta.cos_det() + (north * az.cos_det() + east * az.sin_det()) * theta.sin_det()
             }
         }
     }
@@ -556,7 +557,7 @@ impl RasterMask {
 /// Sequential, so deterministic.
 pub fn gaussian_blur(data: &[f32], w: usize, h: usize, sigma: f64, wrap: bool) -> Vec<f32> {
     let r = (3.0 * sigma).ceil().max(1.0) as i64;
-    let k: Vec<f64> = (-r..=r).map(|i| (-(i * i) as f64 / (2.0 * sigma * sigma)).exp()).collect();
+    let k: Vec<f64> = (-r..=r).map(|i| (-(i * i) as f64 / (2.0 * sigma * sigma)).exp_det()).collect();
     let ks: f64 = k.iter().sum();
     let (wi, hi) = (w as i64, h as i64);
     let mut tmp = vec![0.0f32; w * h];
@@ -655,7 +656,7 @@ impl Pyramid {
     /// level-0 pixels wide: bilinear on the two levels around log2(footprint), blended.
     pub fn sample(&self, px: f64, py: f64, footprint_px: f64, wrap: bool) -> f32 {
         let top = self.levels.len() - 1;
-        let lf = footprint_px.max(1.0).log2().min(top as f64);
+        let lf = footprint_px.max(1.0).log2_det().min(top as f64);
         let l0 = lf.floor() as usize;
         let t = (lf - l0 as f64) as f32;
         let a = self.bilinear(l0, px, py, wrap);
@@ -791,8 +792,8 @@ pub fn land_cover(grid: &Grid, p: &Params, value: &[f32]) -> Vec<f32> {
         }
         // Cheap reject: a cap around the stroke's points.
         let centre = st.path.iter().copied().sum::<DVec3>().normalize_or_zero();
-        let extent = st.path.iter().map(|q| q.dot(centre).clamp(-1.0, 1.0).acos()).fold(0.0, f64::max);
-        let cap = (extent + st.radius_km * 1000.0 / r).min(PI).cos();
+        let extent = st.path.iter().map(|q| q.dot(centre).clamp(-1.0, 1.0).acos_det()).fold(0.0, f64::max);
+        let cap = (extent + st.radius_km * 1000.0 / r).min(PI).cos_det();
         let w: Vec<f32> = par_map(grid.n, |a| {
             let d = grid.dir[a];
             if centre != DVec3::ZERO && d.dot(centre) < cap { 0.0 } else { st.weight(d, r) as f32 }

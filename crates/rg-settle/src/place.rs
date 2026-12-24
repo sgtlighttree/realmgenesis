@@ -1,5 +1,6 @@
 //! Which spots become settlements, and how large they grow.
 
+use rg_geo::DetMath;
 use crate::habitat::Cell;
 use crate::sites::Sites;
 use crate::travel::{Travel, FAR, HOUR};
@@ -50,15 +51,15 @@ fn plan(cells: &[Cell], total: f64, params: &SettleParams) -> Plan {
     // or removes small towns and leaves the large ones as they are.
     let urban = params.tech.urban_share() * total;
     let mut usual = ((area * TOWNS_PER_MKM2).round() as usize).max(capitals);
-    let size_of_first = |n: usize| urban / (1..=n).map(|r| (r as f64).powf(-RANK_SIZE_SLOPE)).sum::<f64>();
-    while usual > 1 && size_of_first(usual) * (usual as f64).powf(-RANK_SIZE_SLOPE) < MIN_POPULATION {
+    let size_of_first = |n: usize| urban / (1..=n).map(|r| (r as f64).powf_det(-RANK_SIZE_SLOPE)).sum::<f64>();
+    while usual > 1 && size_of_first(usual) * (usual as f64).powf_det(-RANK_SIZE_SLOPE) < MIN_POPULATION {
         usual = usual * 95 / 100;
     }
     let largest = size_of_first(usual);
     let capitals = capitals.min(usual.max(1));
     let density = if params.settlement_density.is_finite() { params.settlement_density.max(0.0) } else { 1.0 };
     let wanted = capitals + ((usual - capitals.min(usual)) as f64 * density).round() as usize;
-    let supported = (largest / MIN_POPULATION).max(1.0).powf(1.0 / RANK_SIZE_SLOPE) as usize;
+    let supported = (largest / MIN_POPULATION).max(1.0).powf_det(1.0 / RANK_SIZE_SLOPE) as usize;
     Plan { capitals, count: wanted.min(supported.max(capitals)), largest }
 }
 
@@ -108,7 +109,7 @@ pub fn settlements(grid: &Grid, cells: &[Cell], sites: &Sites, travel: &Travel, 
     // none and a few have a lot (a Pareto tail). The luck belongs to the place, so it is the
     // same at every resolution, and clear winners make the choice robust: with near-ties, the
     // small differences between two resolutions would move every town (measured, design doc §5).
-    let luck = |a: usize| (1.0 - chance(params.seed, id(a))).powf(-LUCK);
+    let luck = |a: usize| (1.0 - chance(params.seed, id(a))).powf_det(-LUCK);
 
     // What a market here could draw on: people per km² of land in the country around. Divided by
     // the land there, so a coast isn't marked down for its sea; but land that is under `least` of
@@ -160,7 +161,7 @@ pub fn settlements(grid: &Grid, cells: &[Cell], sites: &Sites, travel: &Travel, 
         // The higher power keeps capitals and cities more evenly spread than towns.
         let power = if round < 2 { 4 } else { 2 };
         let value = |score: f64, dist: u32| {
-            if dist == FAR { score } else { score * (1.0 - (-(dist as f64 / (hours * HOUR)).powi(power)).exp()) }
+            if dist == FAR { score } else { score * (1.0 - (-(dist as f64 / (hours * HOUR)).powi_det(power)).exp_det()) }
         };
         let candidates = if round == 0 { &seats } else { &ranked };
         // Values only fall as places are added, so an entry that is still up to date when it
@@ -206,7 +207,7 @@ pub fn settlements(grid: &Grid, cells: &[Cell], sites: &Sites, travel: &Travel, 
         .map(|(k, &i)| {
             let a = places[i];
             let spot = &sites.best[a];
-            let population = (plan.largest * ((k + 1) as f64).powf(-RANK_SIZE_SLOPE)).round().max(1.0) as u32;
+            let population = (plan.largest * ((k + 1) as f64).powf_det(-RANK_SIZE_SLOPE)).round().max(1.0) as u32;
             Settlement {
                 id: id(a),
                 dir: spot.dir,

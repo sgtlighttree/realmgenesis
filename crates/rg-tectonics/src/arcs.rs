@@ -6,6 +6,7 @@
 //! On Earth such arcs are bent towards the ocean they consume, a few hundred to about 2000 km
 //! in radius. The numbers below stay inside that range; how many a world gets is our choice.
 
+use rg_geo::DetMath;
 use crate::grid::{Grid, Nearest};
 use crate::rng::Rng;
 use crate::util::{fbm, smoothstep};
@@ -48,18 +49,18 @@ struct Place {
 
 impl Arc {
     fn place(&self, d: DVec3) -> Place {
-        let from = d.dot(self.centre).clamp(-1.0, 1.0).acos();
+        let from = d.dot(self.centre).clamp(-1.0, 1.0).acos_det();
         let t = d - self.centre * d.dot(self.centre);
         let (x, y) = (t.dot(self.out), t.dot(self.side));
-        let turn = y.atan2(x);
+        let turn = y.atan2_det(x);
         // A gently uneven line; a perfect circle would look drawn with a compass.
         let radius = self.radius * (1.0 + 0.12 * fbm(d, self.salt, 5.0, 3, 0.5));
-        Place { past_rim: from - radius, past_chord: from * turn.cos() - self.radius * self.half.cos(), along: turn.abs() / self.half }
+        Place { past_rim: from - radius, past_chord: from * turn.cos_det() - self.radius * self.half.cos_det(), along: turn.abs() / self.half }
     }
 
     pub fn contains(&self, d: DVec3) -> bool {
         // The dot product is a cheap test that settles nearly every point.
-        if d.dot(self.centre) < (self.radius * 1.3).cos() {
+        if d.dot(self.centre) < (self.radius * 1.3).cos_det() {
             return false;
         }
         let p = self.place(d);
@@ -81,8 +82,8 @@ impl Arc {
 
     /// Points around the arc that must lie in free open ocean.
     fn outline(&self) -> Vec<DVec3> {
-        let at = |r: f64, turn: f64| self.centre * r.cos() + (self.out * turn.cos() + self.side * turn.sin()) * r.sin();
-        (-4..=4).map(|k| at(self.radius * 1.12, self.half * k as f64 / 4.0)).chain((-2..=2).map(|k| at(self.radius * self.half.cos(), 0.0) + self.side * (self.radius * self.half.sin() * k as f64 / 2.0)).map(|p| p.normalize())).collect()
+        let at = |r: f64, turn: f64| self.centre * r.cos_det() + (self.out * turn.cos_det() + self.side * turn.sin_det()) * r.sin_det();
+        (-4..=4).map(|k| at(self.radius * 1.12, self.half * k as f64 / 4.0)).chain((-2..=2).map(|k| at(self.radius * self.half.cos_det(), 0.0) + self.side * (self.radius * self.half.sin_det() * k as f64 / 2.0)).map(|p| p.normalize())).collect()
     }
 }
 
@@ -108,7 +109,7 @@ pub fn choose(grid: &Grid, radius_m: f64, seed: u64, active_share: f64, plate_of
         let radius = rng.range(1_100_000.0, 2_300_000.0) * shrink / radius_m;
         let radius = radius.min(MAX_RADIUS);
         let widest = 78f64.to_radians();
-        let narrowest = (1.0 - MIN_WIDTH_M / (radius * radius_m)).clamp(-1.0, 1.0).acos().clamp(42f64.to_radians(), widest);
+        let narrowest = (1.0 - MIN_WIDTH_M / (radius * radius_m)).clamp(-1.0, 1.0).acos_det().clamp(42f64.to_radians(), widest);
         let half = rng.range(narrowest, widest);
         let bend = rng.range(-0.9, 0.9);
         let node = grid.nearest_node(centre);
@@ -121,7 +122,7 @@ pub fn choose(grid: &Grid, radius_m: f64, seed: u64, active_share: f64, plate_of
             continue;
         }
         let s = centre.cross(t);
-        let out = t * f64::cos(bend) + s * f64::sin(bend);
+        let out = t * f64::cos_det(bend) + s * f64::sin_det(bend);
         let arc = Arc { centre, out, side: centre.cross(out), radius, half, salt: rg_noise::salt(seed, STREAM_ARCS as u32 + arcs.len() as u32) };
         let home = plate_of[grid.nearest_node(arc.outline()[4])];
         let clear = |a: usize| {
@@ -144,13 +145,13 @@ mod tests {
     #[test]
     fn a_crescent_with_a_trench_on_its_round_side() {
         let arc = Arc { centre: DVec3::Z, out: DVec3::X, side: DVec3::Y, radius: 0.2, half: 1.0, salt: 1 };
-        let at = |r: f64, turn: f64| DVec3::new(r.sin() * turn.cos(), r.sin() * turn.sin(), r.cos());
+        let at = |r: f64, turn: f64| DVec3::new(r.sin_det() * turn.cos_det(), r.sin_det() * turn.sin_det(), r.cos_det());
         assert!(arc.contains(at(0.16, 0.0)));
         assert!(!arc.contains(at(0.24, 0.0)), "outside the trench");
         assert!(!arc.contains(at(0.05, 0.0)) && !arc.contains(at(0.15, 3.0)), "behind the straight side");
         assert!(arc.past_chord(at(0.2, 0.0)) > 0.05 && arc.past_chord(at(0.05, 0.0)) < 0.0);
         assert!(arc.trench(at(0.2, 0.0)).unwrap() > 0.99);
         assert!(arc.trench(at(0.2, 0.8)).unwrap() < 0.6, "fades towards the tips");
-        assert!(arc.trench(at(0.2 * 1f64.cos(), 0.0)).is_none(), "no trench on the straight side");
+        assert!(arc.trench(at(0.2 * 1f64.cos_det(), 0.0)).is_none(), "no trench on the straight side");
     }
 }

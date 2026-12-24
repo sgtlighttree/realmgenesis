@@ -299,6 +299,7 @@ pub fn export_vectors(world: &World, options: &VectorOptions, extra: &[MapLayer]
 pub(crate) mod tests {
     use super::project::tests::{all_rings, area_on_sphere, crossings};
     use super::*;
+    use rg_geo::DetMath;
     use crate::export_raster::RasterRows;
     use crate::{generate, WorldParams};
     use std::sync::OnceLock;
@@ -338,7 +339,7 @@ pub(crate) mod tests {
         // Share of the sphere's area, pixel by pixel.
         let share = |on: &dyn Fn(usize) -> bool| -> f64 {
             let cell = (std::f64::consts::TAU / rows.width as f64) * (std::f64::consts::PI / rows.height as f64);
-            (0..heights.len()).filter(|&k| on(k)).map(|k| crate::layers::lat_of_row(k as u32 / rows.width, rows.height).cos() * cell).sum()
+            (0..heights.len()).filter(|&k| on(k)).map(|k| crate::layers::lat_of_row(k as u32 / rows.width, rows.height).cos_det() * cell).sum()
         };
         let (land, lake) = (share(&|k| heights[k] > 0.0), share(&|k| lakes[k]));
         assert!(lake > 0.0, "the test world needs a lake");

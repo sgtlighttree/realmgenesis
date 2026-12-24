@@ -6,6 +6,7 @@
 //!   `RG_BOX=lat0,lat1,lon0,lon1` (degrees) zooms in. `RG_SETTLE=1` settles the world anew first.
 #[path = "common/mod.rs"]
 mod common;
+use rg_geo::DetMath;
 use glam::DVec3;
 use rg_pipeline::alive::rg_realms::NOBODY;
 use rg_pipeline::alive::rg_routes::{CrossingKind, RoadClass, Routes, travel::{By, Travel}};
@@ -76,7 +77,7 @@ fn report(w: &World, r: &Routes) {
 }
 
 fn lat_lon(d: DVec3) -> (f64, f64) {
-    (d.z.asin().to_degrees(), d.y.atan2(d.x).to_degrees())
+    (d.z.asin_det().to_degrees(), d.y.atan2_det(d.x).to_degrees())
 }
 
 fn draw(w: &World, r: &Routes, out: &str) {
@@ -86,7 +87,7 @@ fn draw(w: &World, r: &Routes, out: &str) {
     let zoom = (360.0 / (b[3] - b[2])).sqrt();
     let height = &w.tectonics.height_m;
     let lake = w.hydrology.as_ref().map(|x| &x.lake_depth_m);
-    let dir = |lat: f64, lon: f64| DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+    let dir = |lat: f64, lon: f64| DVec3::new(lat.cos_det() * lon.cos_det(), lat.cos_det() * lon.sin_det(), lat.sin_det());
     let mut img = vec![0u8; W * h * 3];
     for y in 0..h {
         for x in 0..W {
@@ -117,7 +118,7 @@ fn draw(w: &World, r: &Routes, out: &str) {
         let n = r.ceil() as i64;
         for (i, j) in (-n..=n).flat_map(|i| (-n..=n).map(move |j| (i, j))) {
             let (u, v) = ((x + i as f64).floor(), (y + j as f64).floor());
-            if (u + 0.5 - x).hypot(v + 0.5 - y) <= r.max(0.71) && u >= 0.0 && v >= 0.0 && (u as usize) < W && (v as usize) < h {
+            if (u + 0.5 - x).hypot_det(v + 0.5 - y) <= r.max(0.71) && u >= 0.0 && v >= 0.0 && (u as usize) < W && (v as usize) < h {
                 let k = (v as usize * W + u as usize) * 3;
                 img[k..k + 3].copy_from_slice(&c);
             }
@@ -127,7 +128,7 @@ fn draw(w: &World, r: &Routes, out: &str) {
         let mut s = 0.0;
         for l in line.windows(2) {
             let (p, q) = (px(l[0]), px(l[1]));
-            let len = (p.0 - q.0).hypot(p.1 - q.1);
+            let len = (p.0 - q.0).hypot_det(p.1 - q.1);
             if len > W as f64 / 2.0 {
                 continue;
             }

@@ -125,6 +125,7 @@ impl Fbm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rg_geo::DetMath;
 
     #[test]
     fn deterministic_and_seed_sensitive() {
@@ -142,7 +143,7 @@ mod tests {
         let (mut lo, mut hi) = (f64::MAX, f64::MIN);
         for i in 0..2000 {
             let t = i as f64 * 0.37;
-            let d = DVec3::new(t.sin(), (t * 1.3).cos(), (t * 0.7).sin()).normalize();
+            let d = DVec3::new(t.sin_det(), (t * 1.3).cos_det(), (t * 0.7).sin_det()).normalize();
             let v = f.sample(d, s);
             lo = lo.min(v);
             hi = hi.max(v);

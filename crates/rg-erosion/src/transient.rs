@@ -34,6 +34,7 @@
 //! (ground that would sink below its river is filled to a river plain's slope), and any change
 //! of the river network over time (today's network is used for the whole history).
 
+use rg_geo::DetMath;
 use crate::solver::{lithology, priority_flood_fill_to, ErosionParams, Network};
 use crate::uplift::smooth_on_sphere;
 use glam::DVec3;
@@ -244,7 +245,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
         let id = patches(grid, &mut land, 1);
         let mut km2 = vec![0.0; id.iter().max().map_or(0, |&m| m as usize) + 1];
         for a in 0..n {
-            km2[id[a] as usize] += grid.weight[a] as f64 * 4.0 * std::f64::consts::PI * (r / 1000.0).powi(2);
+            km2[id[a] as usize] += grid.weight[a] as f64 * 4.0 * std::f64::consts::PI * (r / 1000.0).powi_det(2);
         }
         move |a: usize| 1.0 - smoothstep(120_000.0, 450_000.0, km2[id[a] as usize])
     };
@@ -255,7 +256,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
     // relief.rs's smooth fields, same streams and frequencies.
     let s_reg = salt(tp.seed, 40);
     let (s_det, s_rid) = (salt(tp.seed, 41), salt(tp.seed, 42));
-    let oct = ((grid.res as f64).log2().floor() as i32 - 3).clamp(3, 6) as u32;
+    let oct = ((grid.res as f64).log2_det().floor() as i32 - 3).clamp(3, 6) as u32;
     let regional = grid.coarse(64, |d| fbm(d, s_reg, 2.0, 3, 0.5) as f32);
     let belts = grid.coarse(64, |d| ridged(d + warp3(d, s_reg.wrapping_add(9), 1.6, 2) * 0.25, s_reg.wrapping_add(1), 2.3, 3, 0.5) as f32);
     let band_warp = grid.coarse(64, |d| fbm01(d, s_reg.wrapping_add(2), 5.0, 2) as f32);
@@ -380,7 +381,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
             let from_sea = if near_sea.src[a] == u32::MAX { 1.0 } else { smoothstep(0.0, 70_000.0, near_sea.dist_rad[a] as f64 * r) };
             let some_higher = 0.7 + 0.7 * smoothstep(0.2, 0.8, fbm01(d, s_isle, 8.0, 2));
             // Waves of ~300 km: with longer ones, whole islands fell into a gap and stayed flat.
-            let ranges = 0.6 + 1.8 * ridged(d, s_isle.wrapping_add(1), 20.0, 3, 0.5).powi(2);
+            let ranges = 0.6 + 1.8 * ridged(d, s_isle.wrapping_add(1), 20.0, 3, 0.5).powi_det(2);
             o.isle = isle * ISLAND_M * mscale * some_higher * ranges * (0.2 + 0.8 * from_sea) * (1.0 - young_w);
         }
         let ease = smoothstep(0.0, 300_000.0, e);
@@ -420,7 +421,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
         .collect();
     let col = |f: fn(&Shape) -> f64| shapes.iter().map(f).collect::<Vec<f64>>();
     // 1 in belts and islands, `craton_k` on quiet land, blended evenly in log K.
-    let softness = shapes.iter().map(|s| p.craton_k.powf(1.0 - (s.young / 1500.0).max(s.old).max(s.island).max(s.isle / 1000.0).clamp(0.0, 1.0))).collect();
+    let softness = shapes.iter().map(|s| p.craton_k.powf_det(1.0 - (s.young / 1500.0).max(s.old).max(s.island).max(s.isle / 1000.0).clamp(0.0, 1.0))).collect();
     (
         History { edges_yr, uplift, start_m: col(|s| s.start_m), softness, grain: shapes.iter().map(|s| s.grain).collect() },
         Provinces {
@@ -481,15 +482,15 @@ pub fn bends(grid: &Grid, base: &[bool], radius_m: f64, cell_m: f64, seed: u64) 
 /// includes it). With one m everywhere, all high ground was cut up: land at 500-1000 m had 500 m of
 /// relief within 55 km, where Earth has 260. See [`AgeParams::quiet_m_less`].
 pub fn river_law(k: f64, softness: f64, p: &AgeParams) -> (f64, f64) {
-    let quiet = if p.craton_k < 1.0 { (softness.ln() / p.craton_k.ln()).clamp(0.0, 1.0) } else { 0.0 };
+    let quiet = if p.craton_k < 1.0 { (softness.ln_det() / p.craton_k.ln_det()).clamp(0.0, 1.0) } else { 0.0 };
     let less = p.quiet_m_less * quiet;
-    (k * SAME_SPEED_M2.powf(less), p.m - less)
+    (k * SAME_SPEED_M2.powf_det(less), p.m - less)
 }
 
 pub fn hilltop_yr(area: f64, wet: f64, k: f64, m: f64, stream_head_km2: f64) -> f64 {
     let e = 1.0 - m / 0.55;
-    let factor = (1.0 - (stream_head_km2 * 1.0e6 / area).min(1.0).powf(0.55 * e)) / e;
-    factor * area.sqrt() / (k * wet.powf(m))
+    let factor = (1.0 - (stream_head_km2 * 1.0e6 / area).min(1.0).powf_det(0.55 * e)) / e;
+    factor * area.sqrt() / (k * wet.powf_det(m))
 }
 
 /// Rivers this large (m², weighted by runoff) are as fast on quiet land as the usual m makes them.
@@ -497,7 +498,7 @@ const SAME_SPEED_M2: f64 = 3.0e10;
 
 /// Slope of a river plain (see [`AgeParams::plain_slope`]); `area` weighted by runoff, m².
 pub fn plain_fall(slope: f64, area: f64) -> f64 {
-    (slope * (area / 1.0e9).max(0.5).powf(-0.4)).max(1.0e-5)
+    (slope * (area / 1.0e9).max(0.5).powf_det(-0.4)).max(1.0e-5)
 }
 
 /// Inland seas that stand above their own shore, because the ground around them found a lower way
@@ -613,7 +614,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         if let Some(pv) = &provinces {
             // Years per metre for a river with only the cell's own rain.
             // Some valleys eat into a plateau much faster than others.
-            let own_yr = |i: usize| (UNEVEN_CUT * front[i] as f64).exp() / (k[i] * wet[i].powf(m[i]));
+            let own_yr = |i: usize| (UNEVEN_CUT * front[i] as f64).exp_det() / (k[i] * wet[i].powf_det(m[i]));
             // The first round has no response times yet: every river reaches the sea.
             let arrives = if round == 0 { vec![0.0; n] } else { pv.cut_arrives(grid, &|i| pv.inside[i] && !wet_out[i], &river_yr, &own_yr, radius_m) };
             for i in 0..n {
@@ -627,7 +628,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         // Rivers have only just reached these edges of provinces, so they may stand as cliffs.
         let fresh: Vec<bool> = (0..n).map(|i| newly_cut[i] > 0.0 || provinces.as_ref().is_some_and(|pv| pv.inside[i])).collect();
         // Years a stream with only the cell's own rain takes over one cell.
-        let own_yr = |i: usize| cell_m / (k[i] * wet[i].powf(m[i]));
+        let own_yr = |i: usize| cell_m / (k[i] * wet[i].powf_det(m[i]));
         // What a stream there stands above one whose slopes answer after `t` years, m.
         let most_rise = |i: usize, t: f64, yr: f64| {
             let raised: f64 = (0..epochs).map(|e| total[e][i].max(0.0) as f64 * ((t + yr).min(hist.edges_yr[e + 1]) - t.max(hist.edges_yr[e])).max(0.0)).sum();
@@ -682,7 +683,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             }
         };
         let length: Vec<f64> = (0..n).map(|i| ((grid.dir[i] - grid.dir[net.receiver[i] as usize]).length() * radius_m).max(1.0)).collect();
-        let mut link: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else { length[i] / (k[i] * net.area[i].powf(m[i])) }).collect();
+        let mut link: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else { length[i] / (k[i] * net.area[i].powf_det(m[i])) }).collect();
         // Ground the sea's rivers reached only lately still stands about as high as if they had
         // not (uplift at a steady rate began twice its mean age ago). So a province's edge climbs
         // to its rim instead of ending in a cliff.
@@ -963,7 +964,7 @@ const ISLAND_M: f64 = 3200.0;
 pub fn crust_holds(h: f64) -> f64 {
     const FREE_M: f64 = 5000.0;
     const ROOM_M: f64 = 1500.0;
-    if h <= FREE_M { h } else { FREE_M + ROOM_M * (1.0 - (-(h - FREE_M) / ROOM_M).exp()) }
+    if h <= FREE_M { h } else { FREE_M + ROOM_M * (1.0 - (-(h - FREE_M) / ROOM_M).exp_det()) }
 }
 
 /// No range stands higher than this above its province, m (as the average of a cell).
@@ -1083,7 +1084,7 @@ impl Leveller<'_> {
         let (region, local) = (mean(&self.region), mean(&self.ranges));
         let relief = |k: usize| {
             let up = raised[k] - local[k];
-            if up > 0.0 { RANGES_M * (1.0 - (-up * self.p.closed_relief / RANGES_M).exp()) } else { up * self.p.closed_basins }
+            if up > 0.0 { RANGES_M * (1.0 - (-up * self.p.closed_relief / RANGES_M).exp_det()) } else { up * self.p.closed_basins }
         };
         let count = self.patch.iter().max().map_or(0, |&m| m) + 1;
         let (mut off, mut size) = (vec![0.0; count], vec![0.0; count]);
@@ -1095,7 +1096,7 @@ impl Leveller<'_> {
             .map(|k| {
                 let base = region[k] + off[self.patch[k]] / size[self.patch[k]];
                 let over = (base - self.p.closed_soft_m).max(0.0);
-                base - over + 1000.0 * (1.0 - (-over / 1000.0).exp()) + relief(k)
+                base - over + 1000.0 * (1.0 - (-over / 1000.0).exp_det()) + relief(k)
             })
             .collect()
     }
@@ -1170,7 +1171,7 @@ pub const STEEPEST_M: f64 = 1300.0;
 pub fn landslides(grid: &Grid, h: &mut [f64], keep: &[bool], radius_m: f64, most_m: f64) {
     let most_above = |i: usize, j: usize| {
         let far = (grid.dir[i] - grid.dir[j]).length() * radius_m;
-        most_m * (far / 11_000.0).powf(0.6)
+        most_m * (far / 11_000.0).powf_det(0.6)
     };
     let ground = |h: &[f64], i: usize| h[i].max(0.0); // sea cliffs count from the water
     let mut heap: BinaryHeap<Reverse<(u64, u32)>> = (0..grid.n)
@@ -1565,7 +1566,7 @@ mod tests {
         let (receiver, base, area, edges, uplift, start) = river(24);
         let (k, m, len) = (1.0e-6, 0.45, 30_000.0);
         let n = receiver.len();
-        let link: Vec<f64> = (0..n).map(|i| if base[i] { 0.0 } else { len / (k * area[i].powf(m)) }).collect();
+        let link: Vec<f64> = (0..n).map(|i| if base[i] { 0.0 } else { len / (k * area[i].powf_det(m)) }).collect();
         let (none, floors) = (vec![0.0; n], vec![Vec::new(); n]);
         let floor = |i: usize, out: &mut Vec<f64>| out.extend_from_slice(&floors[i]);
         let at = |i: usize, out: &mut [f64]| out.iter_mut().zip(&uplift).for_each(|(o, u)| *o = u[i] as f64);
@@ -1633,7 +1634,7 @@ mod tests {
     #[test]
     fn inland_seas_keep_their_water() {
         let g = Grid::new(48);
-        let from = |i: usize| g.dir[i].z.clamp(-1.0, 1.0).acos();
+        let from = |i: usize| g.dir[i].z.clamp(-1.0, 1.0).acos_det();
         let ocean: Vec<bool> = (0..g.n).map(|i| from(i) > 1.0).collect();
         let sea = |i: usize| from(i) < 0.25;
         let level = 60.0;
@@ -1666,7 +1667,7 @@ mod tests {
             assert!(g.dir[i].x < 0.05 || h[i] == 5500.0, "land 300 km behind the wall moved");
             for &j in g.neighbors(i) {
                 let far = (g.dir[i] - g.dir[j as usize]).length() * radius;
-                steepest = steepest.max((h[i] - h[j as usize]) / (far / 11_000.0).powf(0.6));
+                steepest = steepest.max((h[i] - h[j as usize]) / (far / 11_000.0).powf_det(0.6));
             }
         }
         assert!((STEEPEST_M - 100.0..STEEPEST_M + 1.0).contains(&steepest), "steepest {steepest:.0} m over 11 km");
@@ -1695,7 +1696,7 @@ mod tests {
     fn rims_wear_back_to_a_slope() {
         let g = Grid::new(64);
         let radius = 6.371e6;
-        let from = |i: usize| g.dir[i].z.clamp(-1.0, 1.0).acos() * radius;
+        let from = |i: usize| g.dir[i].z.clamp(-1.0, 1.0).acos_det() * radius;
         let closed: Vec<bool> = (0..g.n).map(|i| from(i) < 1.5e6).collect();
         let mut h: Vec<f64> = closed.iter().map(|&c| if c { 5000.0 } else { 200.0 }).collect();
         wear_rims(&g, &mut h, &closed, &vec![false; g.n], 0.01 * radius);
@@ -1720,7 +1721,7 @@ mod tests {
         let p = AgeParams::default();
         let pv = Provinced::new(&g, &vec![false; g.n], &hist, &[10.0e6], &p, radius, &vec![0.0; g.n]);
         // Ranges 500 m high, about 400 km apart.
-        let raised: Vec<f64> = g.dir.iter().map(|d| 7000.0 + 500.0 * (d.x * 100.0).sin()).collect();
+        let raised: Vec<f64> = g.dir.iter().map(|d| 7000.0 + 500.0 * (d.x * 100.0).sin_det()).collect();
         let level = pv.leveller(&g, &vec![true; g.n], &vec![0; g.n], &vec![1.0; g.n], &p).level(&raised);
         let mean = level.iter().sum::<f64>() / g.n as f64;
         let near = |i: usize| g.dir[i].x.abs() < 0.3;
@@ -1756,7 +1757,7 @@ mod tests {
             let nodes: Vec<u32> = (0..g.n as u32).filter(|&i| g.dir[i as usize].z > limit).collect();
             let mut all = vec![0.0f64; g.n];
             for &i in &nodes {
-                all[i as usize] = 1000.0 * (1.0 + (g.dir[i as usize].x * 30.0).sin());
+                all[i as usize] = 1000.0 * (1.0 + (g.dir[i as usize].x * 30.0).sin_det());
             }
             let want = smooth_on_sphere(&g, &all, 200_000.0, radius);
             let got = Bend::new(&g, 200_000.0, radius).over(&g, nodes.clone()).smooth(|k| all[nodes[k] as usize]);

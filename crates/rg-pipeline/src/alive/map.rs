@@ -1,5 +1,6 @@
 //! States, cultures and religions as coloured areas on a flat map (the layers of these names).
 
+use rg_geo::DetMath;
 use super::{Alive, rg_realms::Realms};
 use crate::layers::{Layer, dir, lat_of_row, lon_of_col};
 use crate::palette::Rgb;
@@ -48,8 +49,8 @@ fn owners(borders: &Borders, field: &CubeField<u16>, w: usize, h: usize) -> Vec<
     let mut crossings: Vec<Vec<(f64, u16)>> = vec![Vec::new(); h];
     for b in &borders.lines {
         for p in b.line.windows(2) {
-            let (y0, y1) = (row_of(p[0].z.clamp(-1.0, 1.0).asin()), row_of(p[1].z.clamp(-1.0, 1.0).asin()));
-            let (x0, mut x1) = (p[0].y.atan2(p[0].x), p[1].y.atan2(p[1].x));
+            let (y0, y1) = (row_of(p[0].z.clamp(-1.0, 1.0).asin_det()), row_of(p[1].z.clamp(-1.0, 1.0).asin_det()));
+            let (x0, mut x1) = (p[0].y.atan2_det(p[0].x), p[1].y.atan2_det(p[1].x));
             // The short way round, also across the map's edge.
             x1 -= ((x1 - x0) / (2.0 * PI)).round() * 2.0 * PI;
             // Rows count from north to south. Walking north, left is west.

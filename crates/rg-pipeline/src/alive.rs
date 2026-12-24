@@ -15,6 +15,7 @@ pub mod religion;
 pub mod trade;
 mod ways;
 
+use rg_geo::DetMath;
 pub use edits::{AliveEdits, BorderEdit, HandBorder, HandLandmark, HandName, HandReligion, HandSound, HandState, TownEdit, Waiting, another_name, by_hand, rename, set_names, set_sound, sound_by_hand, typed, unname};
 pub use gazetteer::{Scope, gazetteer};
 pub use landmarks::{Landmark, LandmarkKind, NamedAfter};
@@ -381,7 +382,7 @@ fn move_towns(society: &mut Society, pinned: &[SettlementId], height_m: &CubeFie
     let ring = |d: DVec3, radius: f64, n: usize| {
         let (x, y) = d.any_orthonormal_pair();
         (0..n).map(move |i| {
-            let (s, c) = (i as f64 / n as f64 * std::f64::consts::TAU).sin_cos();
+            let (s, c) = (i as f64 / n as f64 * std::f64::consts::TAU).sin_cos_det();
             (d + (x * c + y * s) * radius).normalize()
         })
     };
@@ -397,7 +398,7 @@ fn move_towns(society: &mut Society, pinned: &[SettlementId], height_m: &CubeFie
         let on_river = |d: DVec3| t.discharge_m3s > 0.0 && flow.nearest(d) as f64 * to_m3s >= 0.5 * t.discharge_m3s as f64;
         // How much of its reasons to be here the town would keep; `None` where it can't stand.
         let keeps = |d: DVec3| {
-            if is_sea(d) || is_lake(d) || taken.iter().any(|&o| o.dot(d) > (0.5 * step).cos()) {
+            if is_sea(d) || is_lake(d) || taken.iter().any(|&o| o.dot(d) > (0.5 * step).cos_det()) {
                 return None;
             }
             // A port's water counts for more than its river.

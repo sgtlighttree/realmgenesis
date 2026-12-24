@@ -1,6 +1,7 @@
 //! The committed planet as a window sees it: its displayed surface, its river tree, and the
 //! rock and uplift under it.
 
+use rg_geo::DetMath;
 use crate::window::Window;
 use glam::DVec3;
 use rg_erosion::refine_aged::{AgedLand, BAND_K, BAND_M, BAND_UPLIFT, PATCH_K};
@@ -67,7 +68,7 @@ impl<'a> Planet<'a> {
         Self {
             surface: TerrainSampler::new(Arc::new(input.height_m.clone()), input.radius_m),
             rivers: Grid::new(input.flow_dir.res),
-            ln_rock: rock.iter().map(|k| k.ln()).collect(),
+            ln_rock: rock.iter().map(|k| k.ln_det()).collect(),
             coarse,
             input,
         }
@@ -128,7 +129,7 @@ impl<'a> Planet<'a> {
         let (x, y) = (x as f64, y as f64);
         let ln_rock = (l[0] * (1.0 - x) + l[1] * x) * (1.0 - y) + (l[2] * (1.0 - x) + l[3] * x) * y;
         let (ages, soft) = (&self.input.erosion.ages, if soft > 0.0 { soft } else { 1.0 });
-        river_law(ages.k * soft * (ln_rock + PATCH_K * patch - BAND_K * band).exp(), soft, ages)
+        river_law(ages.k * soft * (ln_rock + PATCH_K * patch - BAND_K * band).exp_det(), soft, ages)
     }
 
     /// Uplift in each epoch, m/yr. `ground_m`: the committed height, for islands of their own.
@@ -316,7 +317,7 @@ impl<'a> Planet<'a> {
         for &k in &order {
             let r = receiver[k] as usize;
             let q = area[k].max(cell_area * 0.02);
-            reached[k] = (reached[r] + length[k] / (k_rock[k] * q.powf(m[k]))).max(self.late_yr(dir(k)));
+            reached[k] = (reached[r] + length[k] / (k_rock[k] * q.powf_det(m[k]))).max(self.late_yr(dir(k)));
             link[k] = reached[k] - reached[r];
             plain[k] = plain[r] + plain_fall(a.plain_slope, q) * length[k];
         }

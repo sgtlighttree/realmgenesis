@@ -1,3 +1,4 @@
+use rg_geo::DetMath;
 use crate::stats::{self, ErosionStats};
 use crate::{hypsometry, uplift};
 use glam::DVec3;
@@ -261,7 +262,7 @@ pub fn lithology(grid: &Grid, radius_m: f64, p: &ErosionParams) -> Vec<f64> {
     });
     let mean = z.iter().sum::<f64>() / z.len() as f64;
     let sd = (z.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / z.len() as f64).sqrt().max(1e-9);
-    z.iter().map(|v| p.k * (p.k_variability * (v - mean) / sd).exp()).collect()
+    z.iter().map(|v| p.k * (p.k_variability * (v - mean) / sd).exp_det()).collect()
 }
 
 /// Which neighbours are diagonal, by topology rather than distance (the tangent warp makes
@@ -366,7 +367,7 @@ pub fn implicit_step_varying(c: &Column, h: &mut [f64], k: impl Fn(usize) -> f64
         }
         let r = c.receiver[i] as usize;
         let hr = if c.base[r] { 0.0 } else { h[r] };
-        let f = k(i) * dt * c.drainage_m2[i].powf(m) / c.length_m[i].max(1.0);
+        let f = k(i) * dt * c.drainage_m2[i].powf_det(m) / c.length_m[i].max(1.0);
         let new = (h[i] + c.uplift_m_yr[i] * dt + f * hr) / (1.0 + f);
         b.uplift_m3 += c.uplift_m_yr[i] * dt * c.cell_area_m2[i];
         b.eroded_m3 += f * (new - hr) * c.cell_area_m2[i];
@@ -386,7 +387,7 @@ pub(crate) fn implicit_step_based(c: &Column, h: &mut [f64], k: impl Fn(usize) -
         }
         let r = c.receiver[i] as usize;
         let hr = if c.base[r] { base_h[r] } else { h[r] };
-        let f = k(i) * dt * c.drainage_m2[i].powf(m) / c.length_m[i].max(1.0);
+        let f = k(i) * dt * c.drainage_m2[i].powf_det(m) / c.length_m[i].max(1.0);
         let new = (h[i] + c.uplift_m_yr[i] * dt + f * hr) / (1.0 + f);
         b.uplift_m3 += c.uplift_m_yr[i] * dt * c.cell_area_m2[i];
         b.eroded_m3 += f * (new - hr) * c.cell_area_m2[i];
@@ -661,7 +662,7 @@ pub fn invert_uplift(
             let r = net.receiver[i] as usize;
             let hr = if base[r] { base_h[r] } else { hf[r] };
             let l = ((grid.dir[i] - grid.dir[r]).length() * radius_m).max(1.0);
-            k[i] * net.area[i].powf(p.m) * (hf[i] - hr) / l
+            k[i] * net.area[i].powf_det(p.m) * (hf[i] - hr) / l
         })
         .collect();
     (u, hf)
@@ -1307,7 +1308,7 @@ fn steer_receivers(grid: &Grid, h: &[f64], ocean: &[bool], steer: &[f64], receiv
             && slope > 3.0 * FLAT_EPS_PER_RAD // filled flats keep the flood's own routes
         {
             let up = grid.dir[i];
-            let (sin, cos) = steer[i].sin_cos();
+            let (sin, cos) = steer[i].sin_cos_det();
             let along = target * cos + up.cross(target) * sin;
             let across = up.cross(along);
             let mut best: Option<(f64, f64, u32)> = None;
@@ -1356,7 +1357,7 @@ fn downhill(grid: &Grid, i: usize, level: &impl Fn(usize) -> f64) -> Option<(DVe
     }
     let det = xx * yy - xy * xy;
     let (gx, gy) = ((xz * yy - yz * xy) / det, (yz * xx - xz * xy) / det);
-    let slope = gx.hypot(gy);
+    let slope = gx.hypot_det(gy);
     (slope > 0.0 && slope.is_finite()).then(|| ((east * -gx + north * -gy) / slope, slope))
 }
 

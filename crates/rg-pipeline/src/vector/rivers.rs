@@ -1,6 +1,7 @@
 //! Rivers as whole lines: each one from its source to the sea, to the end of its course, or to
 //! the bigger river it joins. They follow the curves the app draws (`river_lines::Courses`).
 
+use rg_geo::DetMath;
 use super::{Feature, MapLayer, Shape, Style};
 use crate::river_lines::{land_spans, Courses, STEPS};
 use crate::World;
@@ -80,7 +81,7 @@ pub(crate) fn trace(courses: &Courses, areas: &[f32]) -> Vec<River> {
 /// Line width on the map, in SVG units. A map convention, not the river's real width: it grows
 /// with the logarithm of the basin.
 fn stroke_width(area_km2: f64) -> f64 {
-    0.5 + 0.5 * (area_km2 / 2.0e4).max(1.0).log10()
+    0.5 + 0.5 * (area_km2 / 2.0e4).max(1.0).log10_det()
 }
 
 /// The layer "Rivers", grouped by order with the smallest streams first, so that the big rivers
@@ -181,7 +182,7 @@ mod tests {
             let at_shore = (0..8).any(|k| {
                 let a = k as f64 / 8.0 * std::f64::consts::TAU;
                 let side = end.any_orthonormal_vector();
-                surface.macro_height((end + (side * a.cos() + end.cross(side) * a.sin()) * 2e-3).normalize()) <= 0.0
+                surface.macro_height((end + (side * a.cos_det() + end.cross(side) * a.sin_det()) * 2e-3).normalize()) <= 0.0
             });
             if at_shore {
                 to_sea += 1;

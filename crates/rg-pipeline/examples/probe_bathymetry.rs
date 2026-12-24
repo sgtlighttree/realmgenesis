@@ -7,6 +7,7 @@
 //! 1–4 km 35.2%, 4–6 km 52.1%, 6–7 km 0.9%, > 7 km 0.13%. Ocean = 71% of the surface.
 #[path = "common/mod.rs"]
 mod common;
+use rg_geo::DetMath;
 use glam::DVec3;
 
 const EARTH: [(f64, f64, f64); 6] =
@@ -24,7 +25,7 @@ fn main() {
         let z = 1.0 - 2.0 * (i as f64 + 0.5) / n as f64;
         let r = (1.0 - z * z).sqrt();
         let t = golden * i as f64;
-        let v = h.sample_drained(DVec3::new(r * t.cos(), r * t.sin(), z));
+        let v = h.sample_drained(DVec3::new(r * t.cos_det(), r * t.sin_det(), z));
         if v <= 0.0 {
             depths.push(-v);
         }
