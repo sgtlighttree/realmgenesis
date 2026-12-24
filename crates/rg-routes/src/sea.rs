@@ -16,6 +16,8 @@ const NO_WAY: u32 = u32::MAX;
 const DAY_S: f64 = 86_400.0;
 /// Months with colder air than this: the sea is frozen, °C. As the climate map has it.
 const ICE_C: f32 = -6.0;
+/// Up a bay or a river mouth to the town: rowed, towed or with the tide.
+const INSHORE_KNOTS: f64 = 3.0;
 /// Hours under way in a day: along a coast ships anchor for the night (our estimate).
 const COAST_HOURS: f64 = 14.0;
 /// Longest trip between neighbouring small ports, and longest ferry. Our estimates.
@@ -161,16 +163,16 @@ impl<'a> Sea<'a> {
         (reached, from)
     }
 
-    /// The finished route along the cells of `path`.
-    fn route(&self, ends: [u32; 2], ports: [DVec3; 2], path: &[usize]) -> Option<SeaRoute> {
-        let mut points = vec![ports[0]];
+    /// The finished route along the cells of `path`, and how much of it is open water, km.
+    fn route(&self, ports: [&PortAt; 2], path: &[usize]) -> Option<(SeaRoute, f64)> {
+        let mut points = vec![ports[0].water];
         points.extend(path.iter().filter_map(|&a| self.at[a]));
-        points.push(ports[1]);
+        points.push(ports[1].water);
         points.dedup();
         let direct = |p: DVec3, q: DVec3| self.is_open(p, q).then(|| p.distance(q));
         // Straight over open water, but not too far: the wind has a say too.
         let points = pulled(&points, direct, 1.0, 25);
-        let line = rounded(&points, self.radius_km, |d| self.is_sea(d));
+        let mut line = rounded(&points, self.radius_km, |d| self.is_sea(d));
         let months: Vec<Option<(f64, f64)>> = (0..12)
             .map(|m| {
                 line.windows(2).try_fold((0.0, 0.0), |sum, w| {
@@ -185,22 +187,33 @@ impl<'a> Sea<'a> {
         if open.is_empty() {
             return None;
         }
-        let mean = |f: fn(&(f64, f64)) -> f64| open.iter().map(f).sum::<f64>() / open.len() as f64;
-        Some(SeaRoute {
-            ends,
-            km: length_km(&line, self.radius_km),
+        // The town lies up to a cell or two from open water, up its bay or river.
+        let water_km = length_km(&line, self.radius_km);
+        for (k, p) in ports.iter().enumerate() {
+            if p.town.distance(p.water) * self.radius_km > 1.0 {
+                line.insert(if k == 0 { 0 } else { line.len() }, p.town);
+            }
+        }
+        let km = length_km(&line, self.radius_km);
+        let inshore = (km - water_km) / (1.852 * INSHORE_KNOTS * COAST_HOURS);
+        let mean = |f: fn(&(f64, f64)) -> f64| open.iter().map(f).sum::<f64>() / open.len() as f64 + inshore;
+        let route = SeaRoute {
+            ends: [ports[0].knot, ports[1].knot],
+            km,
             line,
             out_days: mean(|m| m.0),
             home_days: mean(|m| m.1),
             months: (0..12).filter(|&m| months[m].is_some()).map(|m| 1 << m).sum(),
             ferry: false,
-        })
+        };
+        Some((route, water_km))
     }
 }
 
 struct PortAt {
     knot: u32,
     cell: usize,
+    town: DVec3,
     water: DVec3,
     great: bool,
 }
@@ -215,10 +228,10 @@ pub fn add_routes(sea: &Sea, towns: &[TownAt], routes: &mut Routes) {
         let (Some(cell), Some(knot)) = (sea.cell_of_port(water), routes.knots.iter().position(|k| k.town == Some(t.id))) else { continue };
         // Two in one cell: the larger one's harbour serves both.
         if ports.iter().all(|p| p.cell != cell) {
-            ports.push(PortAt { knot: knot as u32, cell, water, great: t.population >= GREAT_PORT || t.seat });
+            ports.push(PortAt { knot: knot as u32, cell, town: t.dir, water, great: t.population >= GREAT_PORT || t.seat });
         }
     }
-    let make = |p: usize, q: usize, path: &[usize]| sea.route([ports[p].knot, ports[q].knot], [ports[p].water, ports[q].water], path);
+    let make = |p: usize, q: usize, path: &[usize]| sea.route([&ports[p], &ports[q]], path);
 
     let near = neighbours(sea, &ports);
     // Ferries: between two road networks, the shortest crossing.
@@ -229,7 +242,7 @@ pub fn add_routes(sea: &Sea, towns: &[TownAt], routes: &mut Routes) {
         if a == b {
             continue;
         }
-        if let Some(r) = make(*p as usize, *q as usize, path).filter(|r| r.km <= FERRY_KM) {
+        if let Some(r) = make(*p as usize, *q as usize, path).filter(|r| r.1 <= FERRY_KM).map(|r| r.0) {
             let best = ferries.entry((a.min(b), a.max(b))).or_insert_with(|| r.clone());
             if r.km < best.km {
                 *best = r;
@@ -246,7 +259,7 @@ pub fn add_routes(sea: &Sea, towns: &[TownAt], routes: &mut Routes) {
         if time as f64 > COASTAL_DAYS * DAY_S {
             break; // shortest first
         }
-        if let Some(r) = make(p, q, &near[&(p as u32, q as u32)].1).filter(|r| !is_there(routes, r)) {
+        if let Some(r) = make(p, q, &near[&(p as u32, q as u32)].1).map(|r| r.0).filter(|r| !is_there(routes, r)) {
             routes.sea.push(r);
         }
     }
@@ -281,7 +294,7 @@ pub fn add_routes(sea: &Sea, towns: &[TownAt], routes: &mut Routes) {
             by_change = j.walk_days;
         }
         if by_change > CHANGE * days
-            && let Some(r) = make(p, q, &path)
+            && let Some((r, _)) = make(p, q, &path)
         {
             routes.sea.push(r);
         }

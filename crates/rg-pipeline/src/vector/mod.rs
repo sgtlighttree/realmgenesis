@@ -193,6 +193,7 @@ fn with_people(world: &World, ground: &[MapLayer], kind: Kind, sheet: &Sheet, un
     // The coast again on top of the colours, which cover half of its line.
     let coast = MapLayer { name: "Coastline".into(), style: Style { fill: None, ..ground[0].style.clone() }, ..ground[0].clone() };
     layers.splice(1..1, [atlas::areas(a, kind, land_of(ground)), coast]);
+    layers.extend(atlas::ways(a));
     layers.extend(atlas::borders(a, kind));
     if kind != Kind::People {
         layers.push(atlas::towns(a, unit));
@@ -221,7 +222,8 @@ const OCEAN: [u8; 3] = [214, 228, 234];
 /// - `<name>_cultures.svg`: the world map with cultures in place of states, when people live there;
 /// - `<name>_region.svg`: a regional map, if `options.region` asks for one;
 /// - `<name>_land.geojson` and one more for each other layer except the names. Seas, lakes, ranges
-///   and rivers with a name are points in `<name>_places.geojson`.
+///   and rivers with a name are points in `<name>_places.geojson`;
+/// - `<name>_gazetteer.json`: every town in words and numbers, with travel times.
 ///
 /// `extra` layers (borders, roads) are drawn above the world's own and get their GeoJSON too.
 /// `on_progress` gets the finished share (0..1); returning false stops the export. As with the
@@ -257,6 +259,9 @@ pub fn export_vectors(world: &World, options: &VectorOptions, extra: &[MapLayer]
             layers.pop(); // the names: they belong to the sheet
             layers.push(atlas::areas(a, Kind::People, land_of(&ground)));
             layers.push(atlas::places(a));
+            if let Some(text) = crate::alive::gazetteer(world, crate::alive::Scope::World, 0.0) {
+                put(format!("{name}_gazetteer.json"), text)?;
+            }
         }
         put(format!("{name}_coast.svg"), svg(&ground[..1], &Sheet { ocean: None, ..sheet }, name))?;
         if let Some(r) = &region {

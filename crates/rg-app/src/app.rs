@@ -571,7 +571,7 @@ impl RealmApp {
                     Err(e) => self.log(format!("⚠ {e}")),
                 }
             }
-            Command::SaveWorld | Command::LoadWorld | Command::ExportMaps => {
+            Command::SaveWorld | Command::LoadWorld | Command::ExportMaps | Command::ExportGazetteer(_) => {
                 crate::files::handle(self, c, rs);
             }
         }

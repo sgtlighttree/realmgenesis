@@ -11,6 +11,8 @@ use crate::vector::svg_out::Sheet;
 use crate::vector::{Feature, MapLayer, Shape, Style};
 use glam::{DVec2, DVec3};
 use rg_realms::{BorderKind, NOBODY};
+use rg_routes::RoadClass;
+use rg_routes::travel::WALK_H_PER_DAY;
 use rg_settle::SettlementClass;
 use serde_json::json;
 use std::sync::Arc;
@@ -18,6 +20,7 @@ use std::sync::Arc;
 const INK: Rgb = [58, 46, 36];
 const WATER_INK: Rgb = [52, 92, 124];
 const ROCK_INK: Rgb = [112, 84, 56];
+const ROAD_INK: Rgb = [150, 84, 48];
 const BORDER_INK: Rgb = [122, 52, 44];
 
 fn degrees(d: DVec3) -> (f64, f64) {
@@ -88,6 +91,40 @@ pub fn borders(a: &Alive, kind: Kind) -> [MapLayer; 2] {
     };
     let what = if kind == Kind::People { "Culture" } else { "State" };
     [layer(&format!("{what} borders"), BorderKind::Land, None), layer(&format!("{what} frontiers"), BorderKind::Frontier, Some([4.0, 3.0]))]
+}
+
+/// Roads, trails and sea routes, as three layers.
+pub fn ways(a: &Alive) -> [MapLayer; 3] {
+    let r = &a.routes;
+    let ends = |ends: [u32; 2]| {
+        let town = |e: u32| r.knots[e as usize].town;
+        let name = ends.iter().filter_map(|&e| town(e)).map(|t| text(a, Kind::Settlement, t)).collect::<Vec<_>>().join(" – ");
+        (name, vec![("from".to_string(), json!(town(ends[0]))), ("to".to_string(), json!(town(ends[1])))])
+    };
+    let line = |points: &[DVec3], (name, mut props): (String, Vec<_>), more: Vec<(&str, serde_json::Value)>| {
+        props.extend(more.into_iter().map(|(k, v)| (k.to_string(), v)));
+        Feature { props, ..Feature::new(name, Shape::Line { points: points.to_vec(), closed: false }) }
+    };
+    let day = |d: f64| json!((d * 10.0).round() / 10.0);
+    let roads = |class: RoadClass, group: &str, width: f64| -> Vec<Feature> {
+        let road = |r: &rg_routes::Road| {
+            let more = vec![("km", json!(r.km.round())), ("days_on_foot", day(r.walk_h / WALK_H_PER_DAY))];
+            Feature { group: group.into(), stroke_width: Some(width), ..line(&r.line, ends(r.ends), more) }
+        };
+        r.roads.iter().filter(|r| r.class == class).map(road).collect()
+    };
+    let style = |stroke: Rgb, dash| Style { fill: None, stroke: Some(stroke), stroke_width: 0.4, dash };
+    let mut built = roads(RoadClass::Side, "Side roads", 0.45);
+    built.extend(roads(RoadClass::Main, "Main roads", 1.0));
+    let ship = |s: &rg_routes::SeaRoute| {
+        let more = vec![("km", json!(s.km.round())), ("days_out", day(s.out_days)), ("days_home", day(s.home_days)), ("ferry", json!(s.ferry))];
+        line(&s.line, ends(s.ends), more)
+    };
+    [
+        MapLayer::new("Sea routes", style([92, 134, 166], Some([3.0, 2.5])), r.sea.iter().map(ship).collect()),
+        MapLayer::new("Trails", style(ROAD_INK, Some([1.5, 1.5])), roads(RoadClass::Trail, "", 0.4)),
+        MapLayer::new("Roads", style(ROAD_INK, None), built),
+    ]
 }
 
 /// Every town, as a symbol. `unit` is the length of a point in units of the SVG.
@@ -358,6 +395,9 @@ mod tests {
         // GeoJSON: as many states and towns as there are, and the land the simulation gave them.
         let json = |file: &str| -> serde_json::Value { serde_json::from_str(&read(file)).unwrap() };
         assert_eq!(json("w_towns.geojson")["features"].as_array().unwrap().len(), a.society.settlements.len());
+        let ways: usize = ["w_roads.geojson", "w_trails.geojson", "w_sea-routes.geojson"].iter().map(|f| json(f)["features"].as_array().unwrap().len()).sum();
+        assert_eq!(ways, a.routes.lines().count());
+        assert!(map.contains("data-name=\"Main roads\"") && json("w_gazetteer.json")["places"].as_array().unwrap().len() == a.society.settlements.len());
         let states = json("w_states.geojson");
         assert_eq!(states["features"].as_array().unwrap().len(), a.realms.states.len());
         for file in [&states, &json("w_cultures.geojson")] {

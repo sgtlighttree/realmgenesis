@@ -12,7 +12,7 @@ use rg_pipeline::World;
 use rg_pipeline::alive::rg_names::{Kind, Preset};
 use rg_pipeline::alive::rg_realms::{BorderKind, Kinship, NOBODY, WayOfLife};
 use rg_pipeline::alive::rg_settle::{PortKind, SettlementClass, Site, TechLevel};
-use rg_pipeline::alive::{Alive, Tongue, by_hand, sound_by_hand};
+use rg_pipeline::alive::{Alive, Scope, Tongue, by_hand, climate_words, sound_by_hand};
 
 /// What the card says. Made once when something is selected or changed.
 #[derive(Default)]
@@ -111,7 +111,7 @@ fn town(w: &World, a: &Alive, id: u32, card: &mut Card) -> Option<()> {
         None => "",
     };
     card.lines.push(format!("{site}{port}"));
-    card.lines.push(format!("{:.0} m · {}", t.elevation_m.max(0.0), climate(t.koppen)));
+    card.lines.push(format!("{:.0} m · {}", t.elevation_m.max(0.0), climate_words(t.koppen)));
     if a.realms.states.iter().any(|s| s.id.0 == id) {
         card.links.push(("Seat of", vec![link(a, Kind::State, id)]));
     } else if let Some(s) = a.state_at(t.id.cell_centre()) {
@@ -182,26 +182,6 @@ fn culture(w: &World, a: &Alive, id: u32, card: &mut Card) -> Option<()> {
     };
     card.sound = Some((word, sound_by_hand(w, id)));
     Some(())
-}
-
-/// Köppen's classes in plain words.
-fn climate(koppen: u8) -> &'static str {
-    match rg_pipeline::koppen_code(koppen) {
-        "Af" | "Am" => "rainforest climate",
-        "Aw" => "savanna climate",
-        "BWh" => "hot desert",
-        "BWk" => "cold desert",
-        "BSh" => "hot steppe",
-        "BSk" => "cold steppe",
-        "Csa" | "Csb" | "Csc" => "mild, dry summers",
-        "Cwa" | "Cwb" | "Cwc" => "mild, dry winters",
-        "Cfa" => "hot, wet summers",
-        "Cfb" | "Cfc" => "mild and wet all year",
-        "ET" => "tundra",
-        "EF" => "ice",
-        code if code.starts_with('D') => "snowy winters",
-        _ => "",
-    }
 }
 
 /// Turn the view to a thing and select it.
@@ -332,6 +312,17 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
                 app.push(Command::SetLayer(layer));
             }
         };
+        let scope = match thing.kind {
+            Kind::Settlement => Some((Scope::Around { town: thing.id, km: 300.0 }, "all towns within 300 km of here")),
+            Kind::State => Some((Scope::State(thing.id), "all towns of this state")),
+            _ => None,
+        };
+        if let Some((scope, which)) = scope {
+            let tip = format!("Writes a file for stories: {which}, with travel times, directions, climate and rivers. Made to be read by a language model. It goes to the export folder.");
+            if ui.button("Write gazetteer").on_hover_text(tip).clicked() {
+                app.push(Command::ExportGazetteer(scope));
+            }
+        }
         if thing.kind == Kind::State {
             ui.horizontal(|ui| {
                 if ui.button("Paint land").on_hover_text("Give it land with a brush, or take land from it").clicked() {

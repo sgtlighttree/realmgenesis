@@ -22,6 +22,7 @@ fn run(_app: &mut RealmApp, _c: &Command, _rs: &egui_wgpu::RenderState) -> Resul
 
 #[cfg(not(target_arch = "wasm32"))]
 fn run(app: &mut RealmApp, c: &Command, rs: &egui_wgpu::RenderState) -> Result<String, String> {
+    use rg_pipeline::alive::Scope;
     use std::fs;
     let dir = folder()?;
     fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
@@ -87,6 +88,20 @@ fn run(app: &mut RealmApp, c: &Command, rs: &egui_wgpu::RenderState) -> Result<S
             let msg = format!("Exporting maps to {}", folder.display());
             app.export_job = Some(crate::exporting::ExportJob::spawn(w.clone(), crate::exporting::WIDTH, folder, format!("world-{seed}"))?);
             Ok(msg)
+        }
+        Command::ExportGazetteer(scope) => {
+            let w = app.world.as_ref().ok_or("nothing to export yet")?;
+            let text = rg_pipeline::alive::gazetteer(w, *scope, 0.0).ok_or("nobody lives there")?;
+            let what = match scope {
+                Scope::World => String::new(),
+                Scope::State(id) => format!("-state-{id}"),
+                Scope::Around { town, .. } => format!("-town-{town}"),
+            };
+            let folder = dir.join(format!("export-{}", w.params.tectonics.seed));
+            fs::create_dir_all(&folder).map_err(|e| format!("can't create {}: {e}", folder.display()))?;
+            let path = folder.join(format!("gazetteer{what}.json"));
+            fs::write(&path, text).map_err(|e| format!("can't write {}: {e}", path.display()))?;
+            Ok(format!("Wrote {}", path.display()))
         }
         _ => Ok(String::new()),
     }

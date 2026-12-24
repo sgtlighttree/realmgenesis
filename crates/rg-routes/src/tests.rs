@@ -173,8 +173,9 @@ fn roads_look_for_the_gap() {
     assert!(through.passes.is_empty());
     assert_eq!(across.passes.len(), 1);
     assert!(across.passes[0].height_m > 2500.0, "{}", across.passes[0].height_m);
-    let km = |r: &Routes| r.roads.iter().map(|r| r.km).sum::<f64>();
-    assert!(km(&through) > km(&across) + 5.0, "{} {}", km(&through), km(&across));
+    // Where the wall stands, the road is in the gap.
+    let at_wall: Vec<f64> = through.roads.iter().flat_map(|r| &r.line).filter(|d| (d.y.atan2(d.x).to_degrees() - 30.0).abs() < 0.3).map(|d| d.z.asin().to_degrees()).collect();
+    assert!(at_wall.len() > 5 && at_wall.iter().all(|lat| (0.5..2.5).contains(lat)), "{at_wall:?}");
 }
 
 /// Two islands, a steady wind from the west.
@@ -191,7 +192,8 @@ fn ships_are_faster_with_the_wind() {
     let s = &r.sea[0];
     let (east, west) = if r.knots[s.ends[0] as usize].town == Some(1) { (s.out_days, s.home_days) } else { (s.home_days, s.out_days) };
     assert!(west > 1.8 * east, "{east} days east, {west} days west");
-    assert!((1130.0..1300.0).contains(&s.km), "{} km", s.km);
+    // From town to town, not only from harbour to harbour (1,156 km).
+    assert!((1334.0..1400.0).contains(&s.km), "{} km", s.km);
     assert_eq!(s.months, 0xFFF);
     let j = &travel::Travel::new(&r).from_town(1, travel::By::Both, |_, _| false)[0];
     assert!(j.to == 2 && j.ship_days == j.walk_days && (j.walk_days - east - travel::HARBOUR_DAYS).abs() < 1e-9);

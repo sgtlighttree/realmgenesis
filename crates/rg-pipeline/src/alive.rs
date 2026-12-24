@@ -5,12 +5,14 @@
 
 mod edits;
 pub mod atlas;
+mod gazetteer;
 pub mod labels;
 mod map;
 mod nature;
 mod ways;
 
 pub use edits::{AliveEdits, BorderEdit, HandBorder, HandName, HandSound, HandState, TownEdit, Waiting, another_name, by_hand, rename, set_names, set_sound, sound_by_hand, typed, unname};
+pub use gazetteer::{Scope, gazetteer};
 pub use map::{Areas, colour_of};
 pub use nature::{Place, What};
 pub use ways::{rivers, routes_of};
@@ -426,6 +428,26 @@ fn setting(t: &Settlement) -> Setting {
         forest: false,
         cold: k.starts_with('E') || k.starts_with('D') && k.ends_with(['c', 'd']),
         dry: k.starts_with('B'),
+    }
+}
+
+/// Köppen's classes in plain words.
+pub fn climate_words(koppen: u8) -> &'static str {
+    match crate::koppen_code(koppen) {
+        "Af" | "Am" => "rainforest climate",
+        "Aw" => "savanna climate",
+        "BWh" => "hot desert",
+        "BWk" => "cold desert",
+        "BSh" => "hot steppe",
+        "BSk" => "cold steppe",
+        "Csa" | "Csb" | "Csc" => "mild, dry summers",
+        "Cwa" | "Cwb" | "Cwc" => "mild, dry winters",
+        "Cfa" => "hot, wet summers",
+        "Cfb" | "Cfc" => "mild and wet all year",
+        "ET" => "tundra",
+        "EF" => "ice",
+        code if code.starts_with('D') => "snowy winters",
+        _ => "",
     }
 }
 

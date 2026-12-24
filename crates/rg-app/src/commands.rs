@@ -35,6 +35,8 @@ pub enum Command {
     /// Write the maps for Blender and After Effects (`docs/design/exports-raster.md`): heights,
     /// colour and masks. Sent again while it runs, it stops the export.
     ExportMaps,
+    /// Write a part of the world down for a story: towns, travel times, climate (JSON).
+    ExportGazetteer(rg_pipeline::alive::Scope),
     /// Show or hide borders, towns and names together (B).
     TogglePeople,
     /// Show the card of a town, state or culture, or none.
