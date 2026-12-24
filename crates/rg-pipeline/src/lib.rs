@@ -108,9 +108,10 @@ pub enum Stage {
     Climate,
     /// Detailing a finer world from the canonical one (`rg_erosion::refine`).
     Refine,
-    /// The three steps of `alive::populate`.
+    /// The four steps of `alive::populate`.
     Towns,
     Realms,
+    Roads,
     Names,
 }
 
@@ -124,6 +125,7 @@ impl Stage {
             Stage::Refine => "refine (detail)",
             Stage::Towns => "people and towns",
             Stage::Realms => "cultures and states",
+            Stage::Roads => "roads and sea routes",
             Stage::Names => "names",
         }
     }

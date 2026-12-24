@@ -8,21 +8,24 @@ pub mod atlas;
 pub mod labels;
 mod map;
 mod nature;
+mod ways;
 
 pub use edits::{AliveEdits, BorderEdit, HandBorder, HandName, HandSound, HandState, TownEdit, Waiting, another_name, by_hand, rename, set_names, set_sound, sound_by_hand, typed, unname};
 pub use map::{Areas, colour_of};
 pub use nature::{Place, What};
+pub use ways::{rivers, routes_of};
 
 use crate::{Hydrology, Progress, Stage, World};
 use glam::DVec3;
 use rg_geo::CubeField;
 use rg_names::{Distance, Key, Kind, Name, NameBook, Preset, Request, Setting};
-use rg_realms::{Borders, Culture, Kinship, RealmParams, Realms, RealmsInput, RiverStretch, State, Town, NOBODY};
+use rg_realms::{Borders, Culture, Kinship, RealmParams, Realms, RealmsInput, State, Town, NOBODY};
+use rg_routes::Routes;
 use rg_settle::{Port, PortKind, Settled, SettleInput, SettleParams, Settlement, SettlementId, Society, SOCIETY_RES};
 use rg_world::{Chunk, ChunkKind, WorldFile};
 use serde::{Deserialize, Serialize};
 
-pub use {rg_names, rg_realms, rg_settle};
+pub use {rg_names, rg_realms, rg_routes, rg_settle};
 
 /// How far a town may move onto finer ground: about one of Normal's cells (radians, 45 km on Earth).
 const REACH_RAD: f64 = 0.007;
@@ -46,6 +49,8 @@ pub struct Alive {
     pub nature: Vec<Place>,
     /// Which sea or lake each water cell belongs to: index into `nature`, or `NOBODY`.
     pub water: CubeField<u16>,
+    /// Roads and sea routes.
+    pub routes: Routes,
     /// Sorted by (kind, id).
     pub names: Vec<Named>,
     /// The climate was made again since, and the people haven't followed it yet.
@@ -153,13 +158,7 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
         return None;
     }
     let towns = towns_for_realms(&society, &generated, &moved);
-    // Upstream area (km², weighted by runoff) to discharge: mm/yr over km² to m³/s.
-    let to_m3s = mean_runoff_mm * 1e3 / 3.156e7;
-    let rivers: Vec<RiverStretch> = hy
-        .iter()
-        .flat_map(|h| &h.rivers)
-        .map(|r| RiverStretch { from: r.from, to: r.to, discharge_m3s: (r.area_km2 as f64 * to_m3s) as f32 })
-        .collect();
+    let rivers = ways::rivers_of(hy, mean_runoff_mm);
     let input = RealmsInput {
         radius_m,
         height_m,
@@ -171,6 +170,11 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
         towns: &towns,
     };
     let mut realms = rg_realms::realms(&input, &RealmParams { seed, ..params.realms }, &params.edits.of_realms(seed, &society, radius_m, height_m));
+
+    if !begin(Stage::Roads) {
+        return None;
+    }
+    let mut routes = ways::lay(w, &rivers, &society, &realms, params.settle.tech);
 
     if !begin(Stage::Names) {
         return None;
@@ -185,14 +189,15 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
     if let (Some(_), Some(fine)) = (&w.normal, &w.hydrology) {
         nature::follow_finer(&mut nature, fine);
         let pinned: Vec<SettlementId> = hand_towns.iter().filter(|t| t.at.is_some()).map(|t| t.id).collect();
-        move_towns(&mut society, &pinned, &w.tectonics.height_m, fine, to_m3s);
+        move_towns(&mut society, &pinned, &w.tectonics.height_m, fine, ways::to_m3s(mean_runoff_mm));
         for s in &mut realms.states {
             if let Some(t) = society.settlements.iter().find(|t| t.id.0 == s.id.0) {
                 s.seat = t.dir;
             }
         }
+        routes.follow(radius_m / 1000.0, |id| society.settlements.iter().find(|t| t.id.0 == id).map(|t| t.dir));
     }
-    Some(Alive { society, realms, tongues, nature, water, names, behind: false })
+    Some(Alive { society, realms, tongues, nature, water, routes, names, behind: false })
 }
 
 /// The towns as the choice of states sees them: those of the generator, also where the user took
@@ -426,7 +431,8 @@ fn setting(t: &Settlement) -> Setting {
 /// Version of the `alive.*` chunks. Raise it for every new field, so that an older build refuses
 /// the file instead of dropping what it doesn't know when it saves.
 /// 2: rivers, seas, lakes and mountain ranges. 3: borders, states and towns by hand.
-pub(crate) const VERSION: u32 = 3;
+/// 4: roads and sea routes.
+pub(crate) const VERSION: u32 = 4;
 
 /// The JSON in `alive.lists`. Keys and enum words are for ever (alive-world.md §2.6).
 #[derive(Serialize, Deserialize)]
@@ -490,7 +496,7 @@ pub fn to_chunks(w: &World) -> Vec<Chunk> {
         behind: a.behind,
     };
     let bytes = serde_json::to_vec(&lists).expect("plain data");
-    vec![
+    let mut chunks = vec![
         Chunk { name: "alive.lists".into(), kind: ChunkKind::Bytes, bytes },
         Chunk::f32s("alive.habitability", &s.habitability.data),
         Chunk::f32s("alive.capacity_per_km2", &s.capacity_per_km2.data),
@@ -499,7 +505,9 @@ pub fn to_chunks(w: &World) -> Vec<Chunk> {
         Chunk::u16s("alive.culture", &r.culture.data),
         Chunk::u16s("alive.state", &r.state.data),
         Chunk::u16s("alive.water", &a.water.data),
-    ]
+    ];
+    chunks.extend(ways::to_chunks(&a.routes));
+    chunks
 }
 
 /// Do the lists refer only to things that are in the file?
@@ -573,6 +581,7 @@ pub fn from_chunks(f: &WorldFile) -> Result<Option<Alive>, String> {
         let kind = Kind::ALL.into_iter().find(|k| format!("{k:?}") == n.kind).ok_or(format!("unknown kind of name: {}", n.kind))?;
         Ok(Named { kind, id: n.id, culture: n.culture, setting: place_from(&n.place), name: Name { text: n.text, ascii: n.ascii, say: n.say, gloss: n.gloss } })
     };
+    let routes = if l.version < 4 { Routes::default() } else { ways::from_chunks(&chunk("alive.routes")?.bytes, &chunk("alive.route_points")?.as_f32s().ok_or("alive.route_points: wrong type")?)? };
     let water = if l.version < 2 { no_water() } else { owners("alive.water", l.nature.len())? };
     let society = Society {
         habitability: field("alive.habitability")?,
@@ -593,7 +602,7 @@ pub fn from_chunks(f: &WorldFile) -> Result<Option<Alive>, String> {
     };
     let mut names = l.names.into_iter().map(named).collect::<Result<Vec<_>, _>>()?;
     names.sort_by_key(|n| (n.kind, n.id)); // the order of `Kind` may differ between builds
-    Ok(Some(Alive { society, realms, tongues: l.tongues, nature: l.nature, water, names, behind: l.behind || l.version < 2 }))
+    Ok(Some(Alive { society, realms, tongues: l.tongues, nature: l.nature, water, routes, names, behind: l.behind || l.version < 4 }))
 }
 
 #[cfg(test)]
@@ -755,6 +764,7 @@ mod tests {
         let tech = [TechLevel::EarlyFarming, TechLevel::Classical, TechLevel::Medieval, TechLevel::EarlyModern, TechLevel::EarlyIndustrial];
         serde_json::json!({
             "lists": lists,
+            "routes": ways::tests::one_of_each(),
             "settings": AliveParams { edits, ..Default::default() },
             "technology": tech,
             "presets": Preset::ALL.map(|p| p.name()),
@@ -766,7 +776,7 @@ mod tests {
     /// `BLESS=1` writes the sample again: only before real files of that version exist.
     #[test]
     fn the_words_in_the_file_stay() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/alive-3.json");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/alive-4.json");
         let now = serde_json::to_string_pretty(&one_of_each()).unwrap() + "\n";
         if std::env::var_os("BLESS").is_some() {
             std::fs::create_dir_all(std::path::Path::new(path).parent().unwrap()).unwrap();
@@ -777,16 +787,17 @@ mod tests {
         assert_eq!(serde_json::from_str::<serde_json::Value>(&now).unwrap(), kept);
         let lists: Lists = serde_json::from_value(kept["lists"].clone()).unwrap();
         assert_eq!(serde_json::to_value(&lists).unwrap(), kept["lists"]);
+        ways::from_chunks(kept["routes"].to_string().as_bytes(), &[0.0; 24]).unwrap();
 
         // Older files. Version 1 has no rivers and seas: the app offers to make the people again.
-        for (version, text) in [(1, include_str!("../tests/data/alive-1.json")), (2, include_str!("../tests/data/alive-2.json"))] {
+        for (version, text) in [(1, include_str!("../tests/data/alive-1.json")), (2, include_str!("../tests/data/alive-2.json")), (3, include_str!("../tests/data/alive-3.json"))] {
             let old: serde_json::Value = serde_json::from_str(text).unwrap();
             check_version(&old["lists"]).unwrap();
             let lists: Lists = serde_json::from_value(old["lists"].clone()).unwrap();
             check(&lists).unwrap();
             assert_eq!(lists.nature.is_empty(), version < 2);
             let settings: AliveParams = serde_json::from_value(old["settings"].clone()).unwrap();
-            assert!(settings.edits.borders.is_empty() && !settings.edits.names.is_empty());
+            assert!(settings.edits.borders.is_empty() == (version < 3) && !settings.edits.names.is_empty());
         }
     }
 
@@ -811,7 +822,7 @@ mod tests {
     #[test]
     fn stops_when_asked() {
         let w = small_world();
-        for stop_at in [Stage::Towns, Stage::Realms, Stage::Names] {
+        for stop_at in [Stage::Towns, Stage::Realms, Stage::Roads, Stage::Names] {
             assert!(populate(&w, &|p| p.stage != stop_at).is_none());
         }
     }

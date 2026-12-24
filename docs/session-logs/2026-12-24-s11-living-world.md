@@ -76,3 +76,18 @@ Suite on `816ea68`: **green, 298 passed**, clippy clean, gates 0.909 / 0.030 / 0
 No crashes, but edits could be lost or hit the wrong town. The worst: one dab of paint on the (invisible) place a culture comes from wiped out the culture and renamed towns 6,000 km away; a card still open on a moved town's old id cloned the town; saving while an edit was being worked out said "Saved" without it; edits made for one town passed to another that came to its cell. The rules that came out of it: alive-world.md §6.3b, "Ids" and "Until the world has caught up". New tests: `edits_dont_pass_to_another_town`, `edits_under_an_older_id_move_too`, `a_culture_survives_paint_on_its_hearth`.
 
 Tried in the app afterwards: save right after moving a seat, undo, load (the move is finished on load); rename a state while a stroke is being worked out; paint "Nobody", rub it out; Keep, a population of 2.5 million (the state grows), Remove; an old file of version 1. Found on the way: the note about older files widened the sidebar.
+
+Suite on `3535556`: 301 passed, gates unchanged; its last step (doc tests) saw my half-written next change and failed to compile. The suite now runs from its own copy of the commit.
+
+Matt: land cut off by a painted strip goes to **nobody** (as built). PR #3 is being watched. Codacy's check on the PR says "action required" without any text; it isn't part of our build.
+
+### Stage 5: roads and sea routes
+
+New crate `rg-routes`. What differs from the design, and why:
+
+- **20 km grid for roads** (`ROAD_RES` 512) instead of 39 km: towns stand about 100 km apart, so a road between neighbours would have had three steps. Ships stay on 39 km.
+- **From town to town first, then main roads.** The design started with roads between capitals. On plains these were ruled lines 900 km long that passed the towns by. Now neighbouring towns are joined first (of three neighbours only the two shorter ways), and the main roads between capitals and cities of 50,000 follow those. The rule for detours became unnecessary: the way by road to the six nearest towns is 1.09 times the straight line (median), 1.48 at the ninth tenth.
+- A little luck in the ground (`Land::effort`), or roads over plains follow the grid's eight directions.
+- Rivers are crossed where the line really crosses a river's course, not "from cell to cell"; a road that swings over a river and back has no bridge. Test against trying every river: `no_crossing_is_missed` (it found one missed at the corner of two cells).
+- File version 4: `alive.routes` (JSON) and `alive.route_points` (single precision). Older files load without roads and offer Update.
+- On finer worlds, towns move up to 45 km onto the real coast; the last 60 km of their roads give way (`Routes::follow`).

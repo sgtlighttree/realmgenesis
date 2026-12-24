@@ -2818,6 +2818,7 @@ dependencies = [
  "rg-noise",
  "rg-realms",
  "rg-regional",
+ "rg-routes",
  "rg-settle",
  "rg-tectonics",
  "rg-terrain",
@@ -2864,6 +2865,18 @@ dependencies = [
  "rg-pipeline",
  "rg-terrain",
  "wgpu",
+]
+
+[[package]]
+name = "rg-routes"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "rg-climate",
+ "rg-geo",
+ "rg-realms",
+ "rg-tectonics",
+ "serde",
 ]
 
 [[package]]
