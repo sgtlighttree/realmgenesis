@@ -10,7 +10,8 @@
 //!    Boettcher 2018, 104 glaciers). Solving for the height where that happens gives the
 //!    equilibrium line altitude, ELA.
 //! 2. **Ice flow** ([`ice_flux`]). Above the ELA part of the rain becomes ice, below it melts
-//!    (Hergarten 2021, eq. 23). The ice runs down the river tree we already have.
+//!    (Hergarten 2021, eq. 23). The ice runs down the river tree we already have, and melts only
+//!    where the glacier is, not over whole cells.
 //! 3. **Trough** ([`IceShape`], [`widen`]). A glacier fills a wide trough, not a line: its width
 //!    grows with ice flux to the power 0.3, and every cell under it is cut like its middle.
 //! 4. **Cutting** ([`cut`]). `E = Kg·Aᵢᵐ·S + Km·(A − Aᵢ)ᵐ·S` (Hergarten 2021, eq. 25 with n = 1),
@@ -51,16 +52,43 @@ pub fn ice_share(surface_m: f64, ela_m: f64, full_m: f64) -> f64 {
     ((surface_m - ela_m) / full_m).min(1.0)
 }
 
-/// Ice flux at every node, m². `gain_m2` is each cell's own contribution (cell area × relative
-/// rain × [`ice_share`]), negative where ice melts. `order` runs from the outlets up, every node
-/// after its receiver (`Network::stack`); outlets are their own receivers.
-pub fn ice_flux(receiver: &[u32], order: &[u32], gain_m2: &[f64]) -> Vec<f64> {
-    let mut flux = vec![0.0; receiver.len()];
-    for &i in order.iter().rev() {
+/// What [`ice_flux`] reads, per node.
+pub struct Snowfall<'a> {
+    pub receiver: &'a [u32],
+    /// Outlets first, every node after its receiver (`Network::stack`); outlets are their own
+    /// receivers.
+    pub order: &'a [u32],
+    /// Distance to the receiver, m.
+    pub length_m: &'a [f64],
+    pub cell_m2: &'a [f64],
+    /// Rain relative to the mean, the same weights as in the rivers' drainage area.
+    pub rain: &'a [f64],
+    /// [`ice_share`] of the rain: what the cell gains or melts.
+    pub share: &'a [f64],
+    /// How much faster ice melts below the snow line than it gathers above it, for the same height
+    /// difference (Prasicek et al. 2018 use 1.5).
+    pub melt_ratio: f64,
+}
+
+/// Ice flux at every node, m², summed down the river tree.
+///
+/// Snow falls on the whole cell, but only the glacier itself melts: a strip as wide as the ice.
+/// Melting the whole cell would end glaciers sooner on a coarse grid than on a fine one, because a
+/// cell 11 km wide holds a glacier 1.5 km wide. With width ~ flux^p the loss along a link,
+/// dF/dx = −melt·width(F), has an exact solution, so the length of the links doesn't matter either.
+pub fn ice_flux(s: &Snowfall, shape: &IceShape) -> Vec<f64> {
+    let mut flux = vec![0.0f64; s.receiver.len()];
+    for &i in s.order.iter().rev() {
         let i = i as usize;
-        // Once the ice is used up the valley is ice-free; it doesn't go on melting.
-        flux[i] = f64::max(flux[i] + gain_m2[i], 0.0);
-        let r = receiver[i] as usize;
+        if s.share[i] >= 0.0 {
+            flux[i] += s.cell_m2[i] * s.rain[i] * s.share[i];
+        } else if flux[i] > 0.0 {
+            let q = 1.0 - shape.width_power;
+            let melt = -s.share[i] * s.melt_ratio * s.rain[i];
+            let left = flux[i].powf(q) - q * melt * s.length_m[i] * shape.width_m(1.0);
+            flux[i] = left.max(0.0).powf(1.0 / q);
+        }
+        let r = s.receiver[i] as usize;
         if r != i {
             flux[r] += flux[i];
         }
@@ -245,9 +273,11 @@ mod tests {
             let v = self.valleys(&u);
             let mut bed = vec![0.0; n];
             let mut ice = vec![0.0; n];
+            let rain = vec![1.0; n];
             for _ in 0..steps {
-                let gain: Vec<f64> = (0..n).map(|i| self.own[i] * ice_share(bed[i], ela, full)).collect();
-                ice = ice_flux(&self.receiver, &self.order, &gain);
+                let share: Vec<f64> = bed.iter().map(|&h| ice_share(h, ela, full)).collect();
+                let s = Snowfall { receiver: &self.receiver, order: &self.order, length_m: &self.length, cell_m2: &self.own, rain: &rain, share: &share, melt_ratio: 1.5 };
+                ice = ice_flux(&s, &IceShape::default());
                 cut(&v, &mut bed, &ice, &self.flat, law, dt);
             }
             (bed, ice)
@@ -272,12 +302,27 @@ mod tests {
     }
 
     #[test]
-    fn ice_is_conserved_and_never_negative() {
-        // Two branches (3 → 1, 4 → 2) that meet at 0. Branch 2 melts more than it gets.
-        let receiver = [0, 0, 0, 1, 2];
-        let order = [0, 1, 2, 3, 4];
-        let flux = ice_flux(&receiver, &order, &[-1.0, 1.0, -9.0, 5.0, 4.0]);
-        assert_eq!(flux, [5.0, 6.0, 0.0, 5.0, 4.0]);
+    fn ice_adds_up_and_never_goes_negative() {
+        // Two branches (3 → 1, 4 → 2) that meet at 0. Branch 2 is far too warm for its ice.
+        let s = Snowfall { receiver: &[0, 0, 0, 1, 2], order: &[0, 1, 2, 3, 4], length_m: &[1.0e3; 5], cell_m2: &[1.0e6; 5], rain: &[1.0, 1.0, 1.0, 2.0, 1.0], share: &[0.0, 1.0, -9.0, 0.5, 1.0], melt_ratio: 1.5 };
+        assert_eq!(ice_flux(&s, &IceShape::default()), [2.0e6, 2.0e6, 0.0, 1.0e6, 1.0e6]);
+    }
+
+    /// A glacier must end at the same place whether the valley has cells of 200 m or 10 km.
+    #[test]
+    fn a_glacier_is_as_long_on_any_grid() {
+        let end_m = |dx: f64| {
+            let n = (200_000.0 / dx) as usize;
+            let receiver: Vec<u32> = (0..n as u32).map(|i| i.saturating_sub(1)).collect();
+            let order: Vec<u32> = (0..n as u32).collect();
+            // Snow on the last 40 km (cells 5 km wide side to side), melting below.
+            let share: Vec<f64> = (0..n).map(|i| if i as f64 * dx >= 160_000.0 { 0.8 } else { -1.0 }).collect();
+            let s = Snowfall { receiver: &receiver, order: &order, length_m: &vec![dx; n], cell_m2: &vec![dx * 5_000.0; n], rain: &vec![1.0; n], share: &share, melt_ratio: 1.5 };
+            ice_flux(&s, &IceShape::default()).iter().position(|&f| f > 0.0).unwrap() as f64 * dx
+        };
+        let (fine, coarse) = (end_m(200.0), end_m(10_000.0));
+        assert!((20_000.0..150_000.0).contains(&fine), "{fine}");
+        assert!((fine - coarse).abs() <= 10_000.0, "{fine} m against {coarse} m from the sea");
     }
 
     /// All of the rain turns to ice, thin ice: the profile must be the analytic one,
@@ -401,9 +446,10 @@ mod tests {
             k += 1;
         }
         // Ice from far upstream enters at the head.
-        let mut gain = vec![1.0e4; nx * ny];
-        gain[at(nx - 1, 0)] = 2.0e8;
-        let ice = ice_flux(&receiver, &order, &gain);
+        let n = nx * ny;
+        let mut cell = vec![1.0e4; n];
+        cell[at(nx - 1, 0)] = 2.0e8;
+        let ice = ice_flux(&Snowfall { receiver: &receiver, order: &order, length_m: &vec![100.0; n], cell_m2: &cell, rain: &vec![1.0; n], share: &vec![1.0; n], melt_ratio: 1.5 }, &IceShape::default());
         let shape = IceShape::default();
         let apart = |a: usize, b: usize| (((a / ny).abs_diff(b / ny).pow(2) + (a % ny).abs_diff(b % ny).pow(2)) as f64).sqrt() * 100.0;
         let wide = widen(&ice, &ice, &shape, 0.25, |i| &donors[i][..], apart);
