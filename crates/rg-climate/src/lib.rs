@@ -14,6 +14,8 @@ pub mod grid;
 pub mod insolation;
 pub mod koppen;
 pub mod synthetic;
+pub mod physics;
+pub mod sweep;
 pub mod tier_a;
 pub mod types;
 
