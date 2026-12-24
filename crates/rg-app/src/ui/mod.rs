@@ -563,6 +563,7 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
         && let Some((lat, lon)) = brush_at
     {
         people::click(app, lat, lon);
+        ui.ctx().request_repaint(); // the map is already drawn for this frame
     }
     // R3.3: strokes, the stroke in progress and the circle cursor while a brush is active.
     if app.coasts.brush.is_some() {

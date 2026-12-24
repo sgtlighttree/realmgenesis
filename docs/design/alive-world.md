@@ -429,6 +429,16 @@ ExportGazetteer(Scope),                   // stage 5: World | State(StateId) | A
 
 A click selects; a drag still moves the view. egui tells them apart (`Response::clicked`). Click order: town within 10 points, else the state at the place, else nothing. While a brush is active the brush has the click.
 
+### 6.3a Built (2026-12-24, s11): stage 2
+
+`rg-pipeline/src/alive/edits.rs`, `rg-app/src/{people_edits.rs,ui/people_card.rs}`. Where it differs from the text above:
+
+- **Every edit carries the world seed it was made in** (like coast strokes). On another seed it waits.
+- An edit keeps the whole name (`text`, `ascii`, `say`, `gloss`), so a chosen "new name" keeps its pronunciation and meaning.
+- Undo entries hold the edits, all names and languages before the change. After the people were made again only the edits are taken from an entry, and the names are made from them. Instead of `UndoOrder`, every edit of both histories gets a number from one counter (`history::next_edit`): undo takes the highest, redo the lowest that is newer than the last edit.
+- Settling again is one job (`UpdatePeople` without `From`): 5 s in the cloud at Normal. Climate reruns use it as well.
+- Edits go to the same id first, then to the closest thing of their kind (towns and states 60 km, cultures 300 km); without one they are listed in the panel and stay.
+
 ### 6.4 Names of natural features (stage 3)
 
 | | What counts as one | Id | Named in the language of |

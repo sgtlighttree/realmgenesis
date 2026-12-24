@@ -8,3 +8,15 @@ Matt: checkpoint PR (done, #3), "then we can start with the alive bits".
 - Saving is safe against crashes now (temporary file, then rename).
 - The app's time estimate was far too low since the new climate (6.6 s for Normal). Scaled by what the cloud measures now (Normal 35 s, Ultra 116 s): 18 s and 138 s for the M1. **Not measured on the Mac.**
 - Noticed, not touched: the sea floor takes ~46 s of an Ultra world's 116 s.
+
+## Review of stage 1, fixed (`87c80ff`)
+
+Suite before the fixes (`9e71ebc`): 275 passed. The reviewer found harbours on dry land on finer worlds, name lookups in unsorted lists, unchecked references in damaged files, no sample file for the format, and holes in the name filter. All fixed. `crates/rg-pipeline/tests/data/alive-1.json` now pins every stored word; `BLESS=1` rewrites it.
+
+## Stage 2: read, rename, sounds, settings, undo (`c04ddf7`)
+
+What was built and where it differs from the spec: alive-world.md §6.3a.
+
+Tried in the real app under Xvfb with xdotool (seed 1, Normal, loaded from a saved world): click a state, click a town, type a name, undo, redo, follow a link, change a culture's sound and undo it, drag "towns ×" (2344 → 4884 towns, 5.2 s, panel greyed out meanwhile). Found that way: after ⌘Z the card was right but the map kept the old names until the mouse moved (no frame was asked for); fixed.
+
+Not tried by hand: a coast stroke and a rename undone in turn (unit test only), a climate rerun with people, Ultra.
