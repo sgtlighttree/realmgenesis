@@ -1,6 +1,6 @@
 # Diplomacy, armies, coats of arms (stage 8)
 
-2026-12-24. **Design only; nothing here is built.** Follows `alive-world.md` (ids, editing, files) and replaces the outlines in §9 of `alive-world-roads-and-provinces.md`.
+2026-12-24. **Built** (s11): diplomacy, coats of arms for states, armies. Not built: arms for provinces, notes on armies. Where the code turned out different, the text here says what it does now. Follows `alive-world.md` (ids, editing, files) and replaces the outlines in §9 of `alive-world-roads-and-provinces.md`.
 
 **Marks:** [S] = from a source I read or saw quoted, listed in §7. [own] = chosen by us, to be tuned by eye.
 
@@ -67,7 +67,7 @@ Points to stance: ≤ −5 war, −4 and −3 hostile, −2 and −1 cold, 0 to 
 ### 2.4 In the app
 
 - **State card:** a list "Neighbours", worst first: `At war with Yirsüyer`, `Allied with …`. The stance is a small button that opens a menu to change it; hovering it shows the reasons: `Claims 3 provinces (−3), other religion (−2), same family of cultures (+1)`.
-- **Layer "Relations":** the chosen state in white, its vassals pale, everybody else in the colour of their stance to it, unlisted ones grey. Clicking another state chooses that one. Without a chosen state: the borders alone, coloured by stance.
+- **On the map** (instead of the planned layer "Relations"): with a state chosen, its borders take the colour of the stance, and the word (`allied`, `at war`) stands under the names of the others. Seen at once in every political layer, and nothing has to be baked.
 - In all political layers, a **border at war is drawn red**.
 - No matrix panel: with 70 states 97% of it would be empty.
 - Gazetteer: `states[].relations`; GeoJSON: stance on the border lines.
@@ -94,41 +94,46 @@ Nomads field more: × 2 [own], nearly all riders. Vassals have their own soldier
 
 ### 3.2 Where they stand
 
-Garrisons take 60% in peace, 40% at war [own]; the rest are field armies. Each garrison has a reason, kept as a sentence, as landmarks do:
+Garrisons and small posts take 60% in peace, 40% at war [own]; the rest are field armies (a small state at peace has none, so all of it lies in garrisons). Each garrison has a reason, kept as a sentence, as landmarks do:
 
 | Place | Weight [own] |
 |---|---|
 | The state's seat | 4 |
 | Seat of a march | 2 |
 | Town within 60 km of a border with a hostile state or one at war | 3; cold 1 |
-| Pass, bridge or ford within 60 km of such a border, on a road | 2 |
+| The same, and a road over a pass or a river leads from it to that state | 3 + 3.1; cold 1 + 1.1 |
+| Largest port, with an enemy overseas | 2 |
+| One of the three largest towns | 1 |
 
-At most 12 garrisons per state plus one for each 5 million people, the heaviest first; below 50 men a garrison isn't listed. Without a frontier like that, half of the garrisons' men sit at the seat, the rest in the largest towns.
+At most 12 garrisons per state plus one for each 5 million people, the heaviest first; below 50 men a garrison isn't listed. No town holds more soldiers than a third of its people. A sixth or so of the men sits in small posts.
 
-**Field armies:** in peace one, at the seat (great states only). At war one for each enemy the state touches, at the town of its own nearest to the enemy's seat by road; sizes by the enemy's strength. 
+**Field armies:** in peace one, at the seat (great states only). At war one for each enemy the state touches, at the town by their border that is nearest to the enemy's seat (as the crow flies: the road network of the whole world would otherwise move armies when a far town is built); sizes by the enemy's strength. 
 
 A state at war only overseas keeps its army at its largest port. **Fleets** are left out: I have no figures for ships, and the port and its army tell the story.
 
 ```rust
+pub struct StateArmy { pub state: StateId, pub garrisons: Vec<Garrison>, pub posts: u32, pub field: Vec<Army> }
 pub struct Garrison { pub town: SettlementId, pub men: u32, pub reason: GarrisonReason }
-pub struct FieldArmy { pub state: StateId, pub against: Option<StateId>, pub town: SettlementId, pub men: u32, pub riders: u32 }
+pub struct Army { pub of: ArmyOf, pub place: Place, pub men: u32, pub by_hand: bool }
+pub enum ArmyOf { AtHome, Against(StateId), New(u32) }   // tells the armies of a state apart
+pub enum Place { Town(SettlementId), At(DVec3) }
 ```
 
 Reasons and enemies are ids; the sentence is made when it is shown, so a renamed state is right everywhere. Garrisons stand **in towns** only: a pass or bridge is held from the nearest town on the road to it, which gets the reason. That gives every garrison an id of its own (the town) and moves it along on a finer world. A field army is known by its state and enemy.
 
-What doesn't add up to a listed garrison is said as such: `and 1,200 in small posts`. If no road leads to the enemy's seat, the army stands in the state's town nearest to it as the crow flies.
+What doesn't add up to a listed garrison is said as such: `and 1,200 in small posts`.
 
 ### 3.3 By hand
 
-- `HandArmy { seed, state, number, at, men, note }`: armies by hand, and a field army of the generator that was moved or changed becomes one. They have no names of their own; `Army of Desötenim facing Yirsüyer` says enough.
-- Tool "Army" beside "New landmark": click a place. A field army is moved with "Move", and while moving the ruler text says `6 days' march from Sadachuz`: 20 km a day, as armies do on longer expeditions [`alive-world-roads-and-provinces.md` S2], along roads if there are any.
-- An army whose state is gone waits, as other edits do.
+- `HandArmy { seed, state, of, at, men }`: an army by hand, or what was changed about one of the generator's: only its place, only its size, or both. Size 0: it is gone. "Reset armies" takes all of a state's back. They have no names of their own; `Army of Desötenim facing Yirsüyer` says enough.
+- Tool "Army" beside "New landmark": click a place. A field army is moved with "Move", and while moving a text at the pointer says `120 km, about 8 days' march`: 20 km of road a day, as armies do on longer expeditions [`alive-world-roads-and-provinces.md` S2], taken as 16 km in a straight line.
+- An army whose state is gone, or whose war is over, waits, as other edits do.
 
 ### 3.4 In the app
 
-- Checkbox "Armies" (off at first). Garrisons: small filled squares in the state's colour; field armies: a flag with the number (`12k`), later with the arms.
-- State card: soldiers, called-up number, the field armies (click flies there). Town card: `Garrison: 900 men, faces Yirsüyer`.
-- Gazetteer and GeoJSON: one point each.
+- Checkbox "Armies" (off at first). Garrisons: small filled squares in the state's colour; field armies: a flag in the state's colour with the number (`12k`). Those of the chosen state are shown always.
+- State card: soldiers (with the vassals'), garrisons with their reasons under the pointer, and a row for each field army: men, "Move", take away. Town card: `Garrison of 900 men: watches the border with Yirsüyer`.
+- Gazetteer: `states[].soldiers` and `armies`, `places[].garrison`. GeoJSON: a layer "Armies", `garrison` on towns, `soldiers` on states.
 
 ## 4. Coats of arms
 
@@ -137,10 +142,10 @@ What doesn't add up to a listed garrison is said as such: `and 1,200 in small po
 New crate **`rg-arms`**: no world in it, only facts in and arms out, so it can be tested alone and used elsewhere.
 
 ```rust
-pub struct Arms { pub field: Field, pub charge: Option<Charged>, pub ordinary: Option<(Ordinary, Tincture)>,
-                  pub chief: Option<(Tincture, Option<Charged>)>, pub bordure: Option<Tincture>, pub shield: Shield }
-pub enum Field { Plain(Tincture), Parted(Partition, Tincture, Tincture), Semy(Tincture, Charge, Tincture) }
-pub fn design(facts: &Facts, luck: u64, taken: &[Arms]) -> Arms;
+pub struct Arms { pub shield: Shield, pub field: Field, pub band: Option<Band>, pub charges: Option<Charges>,
+                  pub chief: Option<Chief>, pub bordure: Option<Tincture> }
+pub enum Field { Plain(Tincture), Parted(Partition, Tincture, Tincture) }
+pub fn design(facts: &Facts, luck: u64) -> Arms;   // "no two alike" is the caller's business
 pub fn blazon(a: &Arms) -> String;       // "Azure, a tower argent; on a chief or three mullets gules"
 pub fn shapes(a: &Arms) -> Vec<Shape>;   // filled outlines in a unit square, back to front
 ```
@@ -152,7 +157,8 @@ pub fn shapes(a: &Arms) -> Vec<Shape>;   // filled outlines in a unit square, ba
 - **Few tinctures:** medieval coats have 2.5 on average [S5]. At most three, a chief of an overlord aside.
 - **What is on it**, from 302 elements of 190 medieval coats [S5]: ordinaries 41%, animals 20%, geometric figures 18%, parted fields 11%, things 6%, plants 5%. A third of our states takes an ordinary with or without small charges; the rest get a symbol from their place. That is more symbols than real arms have, on purpose: they tell something.
 - **The symbol comes from the seat** and says why, as landmarks do: `anchor: a port`. Port → ship, anchor, fish. River → wavy bend or fess, bridge if it has one. Mountains over 1500 m → peaks; volcano nearby → flaming peak. Forest → tree, leaf. Steppe and nomads → horseshoe, bow, sun. Farmland → sheaf, plough, sickle. Best-selling good (`Trade`) → its thing: hammer, grapes, wool. March → tower, sword, axe. Seat of a religion → sun, star, crescent, flame. Several fit: luck decides. (`Setting::forest` is never set by the code, and a bridge at a town isn't recorded: forest has to come from the biome at the seat, and there is no bridge symbol from facts.)
-- **Vassals:** own arms with a chief in the overlord's field tincture and its charge.
+- **Vassals:** own arms with a chief in the overlord's field tincture and its charge. Their own coat is kept underneath: a state that becomes free has it back.
+- **A symbol without a reason** (a star, a lozenge) says nothing on the card, rather than something made up.
 - **Provinces** come in a second round, if the states' arms please: crownland = the state's arms with a bordure; the others own symbols, with one tincture of their state.
 - **Arms are kept**, like names: a state that is still there keeps its coat, whatever happens to its trade or its neighbours. Only a new state, a new overlord (the chief) or "New arms" makes another. Without that, a road built far away could repaint a banner.
 - **No two alike:** a new coat that equals one in use draws again, up to 20 times. Since the others are kept, nothing passes on from state to state.
@@ -175,10 +181,10 @@ pub fn shapes(a: &Arms) -> Vec<Shape>;   // filled outlines in a unit square, ba
 
 ## 5. Files, names, speed
 
-- `alive.*` version 7: `alive.relations`, `alive.armies`, `alive.arms`; edits `relations`, `armies`, `arms`. Files up to 6 load without them ("Update" makes them). All stored, never made again on load.
-- **One last step, `powers`**, over the finished `Alive`, the edits and what was there before: relations, arms, armies. It runs after `people`, after `believe_again`, and alone when only relations, arms or armies were changed by hand. That last way works at every preset, unlike the one for religions, because it reads towns by id and never spreads anything over the ground. Changing arms must feel instant.
+- `alive.*` versions 7 (`relations`), 8 (`arms`), 9 (`armies`); edits `relations`, `armies`, `arms`. Older files load without them ("Update" makes them). All stored, never made again on load.
+- **One last step** (`last_step` in `alive.rs`), over the finished `Alive`, the edits and what was there before: relations, arms, armies. It runs after `people`, after `believe_again`, and alone when only relations, arms or armies were changed by hand. That last way works at every preset, unlike the one for religions, because it reads towns by id and never spreads anything over the ground. Changing arms must feel instant.
 - Each new list of edits needs all of: `settle_ids`, `renumber`, `forget`, `owners_now`, `waiting`, `same_places`, undo in the app. And version 7 needs `check` and `is_incomplete`.
-- Aim: under 0.2 s for all three together.
+- About 10 ms for all three together on seed 1.
 
 ## 6. How we know it works
 

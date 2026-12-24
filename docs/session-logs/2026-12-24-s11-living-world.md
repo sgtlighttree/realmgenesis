@@ -211,3 +211,17 @@ Not covered by the fingerprints: the real sizes, imported heights, regional bake
 - App: "Roads" in the sidebar, "Road to…" on a town's card, one tool with Main road / Road / Path / Take away. What isn't worked out yet is drawn in gold and red.
 - `north at …°` beside "Write gazetteer"; also used by "Export maps".
 - `alive.*` files are version 6 (sample `alive-6.json`).
+
+### Polish, then stage 8 (Matt: "polish what's there first, then do the rest")
+
+**Polish:** notes on everything with a card; roads by hand (tool "Road"; "Take away" on a road). A review found that taking one road away could cut others: `RoadEdit::Remove` now names both ends and never touches another road. Boat lines on finer worlds jumped between neighbouring rivers; they follow one course now (`nature::Downriver`), checked at Ultra.
+
+**Design** (`docs/design/alive-world-powers.md`), read by a fresh reviewer before any code. What came of it: arms are kept like names, luck goes by the state's first id, trade gives no points, one shared last step.
+
+**Diplomacy** (files v7). Over seeds 1-8: 4.8% of pairs at war, 8.9% hostile, 19.8% cold, 46.7% neutral, 11.2% friendly, 8.2% allied; at most 3 wars for one state. The first luck was skewed (seed and ids cancelled each other); `luck_is_even` watches it.
+
+**Coats of arms** (files v8). `rg-arms` knows nothing of worlds: facts in, arms out; blazon, pixels, SVG. 39 charges drawn by us, no animals. Each state's symbol says why ("Ship for its harbour"); vassals carry their overlord's sign on top.
+
+**Armies** (files v9). Soldiers by technology and by the worst relation. Seeds 1-8 (Medieval): 1.5 to 2.3 soldiers per 1000 people, 240 to 320 garrisons, 33 to 42 field armies, the largest 69,000 (an empire of 19 M people at war). Changed against the design: an army at war stands at the border town nearest to the enemy's seat as the crow flies, not by road, so that a road built far away moves no army; no riders; no notes on armies.
+
+`last_step` runs in `set_names` only when a relation, arms or an army changed: a renamed town must not change what an older build worked out.

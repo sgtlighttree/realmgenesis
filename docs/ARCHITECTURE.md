@@ -34,10 +34,19 @@ Status: **draft, 2026-11-02, revised after the advisor-stand-in review (s01).** 
 | `rg-tectonics` | Plate snapshot → crust, boundaries, uplift (M2) | rg-geo, rg-noise |
 | `rg-climate` | Physics climate on the CPU (heat, wind, currents, water), Köppen | rg-geo |
 | `rg-terrain` | Macro height composition, fine-detail amplification, erosion, hydrology (M2+) | rg-geo, rg-noise |
+| `rg-erosion` | River erosion of whole planets: stream-power solver, land with ages, finer presets | rg-geo, rg-noise, rg-tectonics |
+| `rg-regional` | A window of 150-600 km solved on its own fine grid | rg-erosion, rg-terrain |
+| `rg-settle` | Where people live: towns, their size, ports | rg-geo, rg-tectonics, rg-climate |
+| `rg-realms` | Cultures, states, provinces, borders | rg-geo, rg-tectonics, rg-climate |
+| `rg-routes` | Roads, ships, river boats, journeys | rg-realms |
+| `rg-names` | Invented languages and names | none |
+| `rg-arms` | Coats of arms: as data, blazon, pixels, SVG. Knows no world | rg-geo |
 | `rg-world` | World document **types and serialization only**: params, committed fields, edit layers, the command/edit log (undo/redo) | rg-geo |
 | `rg-pipeline` | Orchestration: drives the sims as `Job`s, writes results into `rg-world` | sims, rg-world, rg-gpu |
 | `rg-render` | wgpu globe and flat renderers, tile quadtree, LOD, streaming. Owns offscreen colour + **reversed-Z Depth32Float** targets; takes `&Device`/`&Queue`, never sees eframe | rg-geo, rg-gpu, wgpu |
 | `rg-app` | eframe app, egui UI, commands; native `main` and wasm entry point | everything |
+
+**The living world** is put together in `rg-pipeline/src/alive.rs`: towns, states, nature, roads, trade, religions, landmarks, arms, names, then `last_step` (relations, what vassals show on their arms, armies). It is made at Normal's detail and moved onto finer ground, so that every preset has the same people. Designs: `docs/design/alive-world*.md`.
 
 Split for compile time: editing UI code rebuilds `rg-app` only. **The workspace `wgpu` version is pinned to the one egui-wgpu uses; upgrade them together.**
 

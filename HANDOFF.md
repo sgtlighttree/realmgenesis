@@ -6,7 +6,7 @@ The current state, for the next session. History lives in `docs/session-logs/`. 
 
 R1 un-grid/coherence (done differently) → R2 raster renderer (done) → **R3 coastline conditioning + plate plausibility pass + coastal bathymetry (built s05; Matt's feedback next)** → R3b open-ocean seafloor → R4 regional bakes → R5 exports → alive world. Table with definitions: `ROADMAP.md` top. Matt: land terrain "largely satisfied"; active coasts: automatic + repaintable ("both").
 
-## s11 (2026-12-24, cloud): the living world, stages 1-7
+## s11 (2026-12-24, cloud): the living world, stages 1-8
 
 Log: `docs/session-logs/2026-12-24-s11-living-world.md`. Branch `claude/determined-bell-57z80n`, **PR #3** into `claude/peaceful-brahmagupta-rkl4y0` (open; new commits join it until it is merged).
 
@@ -14,12 +14,14 @@ Log: `docs/session-logs/2026-12-24-s11-living-world.md`. Branch `claude/determin
 - **Stage 2 is in the app too:** click a state or town for its card (rename, new name, links; a culture's sound), section "Peoples" with technology, towns, cultures, small states and reach, ⌘Z shared with the coast edits. `rg-pipeline/src/alive/edits.rs`, `rg-app/src/people_edits.rs`, `ui/people_card.rs`; alive-world.md §6.3a.
 - **Stage 3 is built:** layers "States" and "Cultures" (`alive/map.rs`); names and cards of seas, lakes, ranges and rivers (`alive/nature.rs`, app `ui/nature.rs`); names of whatever is larger than the view; "Export maps" also writes SVG and GeoJSON with states, borders, towns and names, and images with an id per state (`alive/atlas.rs`, `vector/`). What was built: alive-world.md §6.4, §7, §8.
 - **Stage 4 is built:** paint and claim borders, found and dissolve states, place, move, keep, resize and remove towns, all with ⌘Z. `rg-settle/src/by_hand.rs`, `rg-realms/src/edits.rs`, `alive/edits.rs`, app `ui/people_tools.rs`; alive-world.md §6.3b. Reviewed, ten findings fixed (log).
-- **Stage 5 is built:** roads, trails, bridges, passes, sea routes and ferries on globe and map ("Roads and ships"); a town's card lists the nearest towns with days on foot, riding and by ship, and the way lights up under the pointer; layers "Roads", "Trails", "Sea routes" in SVG and GeoJSON; the gazetteer (whole world with "Export maps", or "Write gazetteer" on a town's or state's card). `crates/rg-routes`, `alive/ways.rs`, `alive/gazetteer.rs`, app `ui/ways.rs`; alive-world-roads-and-provinces.md §1a, alive-world.md §8.1. Not built: roads by hand, river boats.
+- **Stage 5 is built:** roads, trails, bridges, passes, sea routes and ferries on globe and map ("Roads and ships"); a town's card lists the nearest towns with days on foot, riding and by ship, and the way lights up under the pointer; layers "Roads", "Trails", "Sea routes" in SVG and GeoJSON; the gazetteer (whole world with "Export maps", or "Write gazetteer" on a town's or state's card). `crates/rg-routes`, `alive/ways.rs`, `alive/gazetteer.rs`, app `ui/ways.rs`; alive-world-roads-and-provinces.md §1a, alive-world.md §8.1. Roads by hand (tool "Road") came with the polish.
 - **Stage 6 is built:** provinces (`rg-realms/src/provinces.rs`) and landmarks (`alive/landmarks.rs`), both with cards, edits, layers in SVG and GeoJSON, and in the gazetteer; alive-world-roads-and-provinces.md §5, §6.
 - **Stage 7 is built:** river boats (`rg-routes/src/boats.rs`), trade (`alive/trade.rs`, switch "Trade", what a town sells and buys), religions (`alive/religion.rs`, layer "Religions", found, end, paint, rename), all in the exports and the gazetteer; same document §7, §8. The 11 findings of the stage 6 review are fixed; provinces are no longer strips along rivers. Next: fresh review of stage 7, then polish. Stage 8 (armies, diplomacy, arms) needs a design first.
 - **Seeds are portable now (Matt's decision):** sims use `rg_geo::DetMath` (`x.sin_det()`), never `x.sin()`; clippy enforces it, the workflow `same-worlds` proves it (Linux, Windows and Mac agree on `bb0a126`) (ARCHITECTURE §5). New worlds changed once.
-- The 11 findings of the stage 7 review are fixed (end of the s11 log). Next: polish, then stage 8 needs a design.
-- People in world files are version 5. Older ones open; the Peoples section offers "Update".
+- The 11 findings of the stage 7 review are fixed (end of the s11 log).
+- **Stage 8 is built** (`docs/design/alive-world-powers.md`): diplomacy (`alive/relations.rs`: war to allied with reasons, on the state's card and its borders), coats of arms (crate `rg-arms`, `alive/arms.rs`, app `ui/arms.rs`: on card and map, editor, SVG/PNG), armies (`alive/armies.rs`, app `ui/armies.rs`: garrisons with reasons, field armies as flags, switch "Armies", raise, move, resize). All three are made in `alive::last_step`, 10 ms, at once after an edit. Probes: `examples/relations.rs` (`RG_LIST=1`, `RG_ARMIES=1`), `examples/arms.rs` (a sheet of all arms).
+- **Next:** what is open is at the end of the s11 log.
+- People in world files are version 9. Older ones open; the Peoples section offers "Update".
 - Tools: `resettle <world>` settles a saved world again and lists its landmarks.
 - **Waiting for Matt's look, and for a try of the SVG in Illustrator.** 
 - **Climate, unfinished:** the `climate-coasts` agent stopped at a usage limit. Its three commits are only local (`swarm/climate-coasts`); the last one (wind that turns along mountains) hasn't been scored.

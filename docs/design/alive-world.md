@@ -585,7 +585,7 @@ Two things are missing in the exporter. Filled areas run two cells out to sea an
 - People from before there were roads get no gazetteer, but a sentence that says to click Update.
 - `days` are whole journeys. On a way by land and water, `ship` says how many of the days are aboard.
 - `terrain.land` is judged by the relief within about 25 km (plain below 150 m, mountains from 600 m); no `relief_10km_m`. A named river counts for towns up to 30 km away.
-- `north_deg` works, but has no field in the app yet. `fly` waits for Matt's speed, `province` for stage 6.
+- `north_deg` has its field beside "Write gazetteer". `fly` waits for Matt's speed, `province` for stage 6.
 
 A JSON file that a story engine can read without seeing a map. It is made from the world each time, never kept by hand (tcotg's lesson). File: `~/RealmGenesis/export-<seed>/gazetteer.json`. Scopes: whole world, one state, or everything within N km of a town. A language model can't take in 2,410 towns at about 1.5 KB each, so the scopes matter.
 
@@ -672,7 +672,7 @@ Every stage ends with something Matt can see in the app and with a version that 
 | **5** (built) | Roads, sea routes, travel times; gazetteer | roads doc §2-4, 8.1 | large |
 | **6** | Provinces; volcanoes, waterfalls, passes, bridges, lighthouses | roads doc §5-6 | medium |
 | **7** | Trade and religions | roads doc §7-8 | medium |
-| **8** | Armies, diplomacy, coats of arms | outline only; own design first | large |
+| **8** | Armies, diplomacy, coats of arms | built (`alive-world-powers.md`) | large |
 
 Stage 3 may go before 2 if Matt wants pictures sooner than editing. Nothing in 3 needs 2. Layers go at the **end** of `Layer::ALL`: the number keys 1-8 and `RG_LAYER` follow the order.
 

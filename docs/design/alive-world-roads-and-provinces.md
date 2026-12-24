@@ -36,7 +36,7 @@ An edit changes the roads around it only: without one town, 6 of 4,193 roads dif
 
 **Known:** a pass exactly at a town or a fork isn't noted.
 
-**Not built:** roads by hand (`Build`, `Remove`), river boats, names of passes (with the markers, stage 6).
+River boats came with stage 7, names of passes with stage 6, **roads by hand** with the polish after it: tool "Road" (click two towns; main road, road or path) and "Take away" (click a road). `RoadEdit::Build { from, to, class }` and `Remove { at, ends }`; taking one road away never cuts another.
 
 ## 2. How fast people travelled
 
@@ -138,7 +138,7 @@ pub fn routes(g: &Ground, seats: &[u32], towns: &[TownAt], states: &CubeField<u1
 
 - **Id in files:** `road:<from>-<to>`. It holds the ids of both ends, so a road follows its towns (tcotg's lesson).
 - **Stored** as a chunk `alive.routes` (JSON, its own `version`), like the lists.
-- **Edits:** `Build { from, to }`, `Remove { from, to }`, later `Through { from, to, point }`. A road by hand is searched like any other; no free drawing in the first version.
+- **Edits** (built, see §1a): `Build`, `Remove`, later `Through { from, to, point }`. A road by hand is searched like any other; no free drawing in the first version.
 - After painting a border, roads are made again (rule 5 depends on states). Cost of the whole step: aim for 3 s; one full search over 393,218 cells is the unit, and rules 1, 5 and 3.4 need a handful, rule 4 about 150 small ones.
 
 ## 4. Sea routes
@@ -261,7 +261,7 @@ All numbers [own]. Forms of belief come from the way of life (seafarers: sea and
 
 ## 9. Outlines only
 
-**Military.** People under arms = population × share × alert (1-3 by enemies next door). The share needs a source; I didn't look one up. Garrisons at frontier passes, bridges and seats of march provinces. Armies as markers, moved by hand; no simulation.
+**Military** (replaced by `alive-world-powers.md`, stage 8). People under arms = population × share × alert (1-3 by enemies next door). The share needs a source; I didn't look one up. Garrisons at frontier passes, bridges and seats of march provinces. Armies as markers, moved by hand; no simulation.
 
 **Diplomacy.** One relation per pair of neighbours: allied, friendly, neutral, cold, hostile, at war; vassal and overlord exist already. Points: same culture +2, same religion +1, long natural border +1, long frontier −1, one much stronger −1, claims on each other's land −3, and luck. By hand it can be set for each pair; the matrix is the panel. It must come before the military step.
 
