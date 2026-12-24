@@ -201,7 +201,62 @@ pub fn populate(w: &World, on: &dyn Fn(Progress) -> bool) -> Option<Alive> {
 /// keeps its name.
 pub fn settle_again(w: &World, params: &AliveParams, on: &dyn Fn(Progress) -> bool) -> Option<Alive> {
     let before = w.alive.as_ref().map(|a| Before { names: &a.names, cultures: &a.realms.cultures, tongues: &a.tongues, edits: &w.params.alive.edits });
-    people(w, params, before, on)
+    match w.alive.as_ref().filter(|_| only_religions_differ(w, params)) {
+        Some(a) => believe_again(w, a, params, before, on),
+        None => people(w, params, before, on),
+    }
+}
+
+/// Is what the user did about religions the only thing that changes? Then the rest can stay. Not
+/// on a finer world: there the towns and roads have moved since the religions spread. And not when
+/// one of the generator's towns has gone or moved: the cell of a town always counts as land, and
+/// where such a town stood isn't stored.
+fn only_religions_differ(w: &World, params: &AliveParams) -> bool {
+    let rest = |p: &AliveParams| {
+        let mut p = p.clone();
+        p.edits.religions.clear();
+        p.edits.borders.retain(|b| !matches!(b.what, BorderEdit::Religion(_)));
+        p
+    };
+    let in_place = |t: &rg_settle::HandTown| t.instead_of.is_none_or(|old| old == t.id && t.at.is_some());
+    let in_place = params.edits.towns_of(w.params.tectonics.seed).iter().all(in_place);
+    let up_to_date = w.alive.as_ref().is_some_and(|a| !a.behind && !a.is_incomplete());
+    // Settled again without any change: someone wants all of it made anew.
+    let changed = w.params.alive != *params;
+    in_place && w.normal.is_none() && up_to_date && changed && rest(&w.params.alive) == rest(params)
+}
+
+/// The same people, but their religions spread again: a second instead of the whole time.
+/// The result is that of [`people`].
+fn believe_again(w: &World, a: &Alive, params: &AliveParams, before: Option<Before>, on: &dyn Fn(Progress) -> bool) -> Option<Alive> {
+    if !on(Progress { stage: Stage::Names, step: 0, steps: 0 }) {
+        return None;
+    }
+    let (seed, radius_m) = (w.params.tectonics.seed, w.params.tectonics.radius_m);
+    let (height_m, hy) = (&w.tectonics.height_m, w.hydrology.as_ref());
+    let rivers = ways::rivers_of(hy, crate::water_balance(&w.params.planet, &w.climate, height_m).mean_land_runoff_mm);
+    let ground = RealmsInput {
+        radius_m,
+        height_m,
+        lake_depth_m: hy.map(|h| &h.lake_depth_m),
+        rivers: &rivers,
+        koppen: &w.climate.koppen,
+        people: &a.society.people_per_cell(),
+        habitability: &a.society.habitability,
+        towns: &towns_for_realms(&a.society, &a.society.settlements, &[]),
+    };
+    let (religions, religion, religion_borders) = beliefs(seed, params, &ground, &a.society, &a.realms, &a.routes);
+    let rows = nameless(&a.society, &a.realms, &a.nature, &a.landmarks, &religions);
+    let names = give_names(seed, radius_m, &params.edits, &a.realms, &a.landmarks, &a.tongues, rows, before);
+    Some(Alive { religions, religion, religion_borders, names, ..a.clone() })
+}
+
+/// Which religions there are, who follows them, and where they end.
+fn beliefs(seed: u64, params: &AliveParams, ground: &RealmsInput, society: &Society, realms: &Realms, routes: &Routes) -> (Vec<Religion>, CubeField<u16>, Borders) {
+    let edits = params.edits.of_religions(seed, society, ground.radius_m);
+    let (religions, field) = religion::religions(&religion::Input { seed, radius_km: ground.radius_m / 1000.0, society, realms, routes, tech: params.settle.tech, edits: &edits });
+    let (field, borders) = rg_realms::outline(ground, seed, &field);
+    (religions, field, borders)
 }
 
 fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(Progress) -> bool) -> Option<Alive> {
@@ -264,9 +319,7 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
     }
     let mut routes = ways::lay(w, &rivers, &society, &realms, params.settle.tech);
     let trade = trade::trade(&trade::Input { seed, radius_km: radius_m / 1000.0, height_m, lake_depth_m: hy.map(|h| &h.lake_depth_m), climate, society: &society, routes: &routes });
-    let (religions, religion) = religion::religions(&religion::Input { seed, radius_km: radius_m / 1000.0, society: &society, realms: &realms, routes: &routes, tech: params.settle.tech, edits: &edits.of_religions(seed, &society, radius_m) });
-    let (religion, religion_borders) = rg_realms::outline(&ground, seed, &religion);
-    let mut religions = religions;
+    let (mut religions, religion, religion_borders) = beliefs(seed, params, &ground, &society, &realms, &routes);
     let (plate_id, crust, boundary) = match w.normal.as_ref().and_then(|n| n.plates.as_ref()) {
         Some(p) => (&p.plate_id, &p.crust, &p.boundary),
         None => (&w.tectonics.plate_id, &w.tectonics.crust, &w.tectonics.boundary),

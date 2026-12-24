@@ -6,7 +6,7 @@ The current state, for the next session. History lives in `docs/session-logs/`. 
 
 R1 un-grid/coherence (done differently) → R2 raster renderer (done) → **R3 coastline conditioning + plate plausibility pass + coastal bathymetry (built s05; Matt's feedback next)** → R3b open-ocean seafloor → R4 regional bakes → R5 exports → alive world. Table with definitions: `ROADMAP.md` top. Matt: land terrain "largely satisfied"; active coasts: automatic + repaintable ("both").
 
-## s11 (2026-12-24, cloud): the living world, stage 1
+## s11 (2026-12-24, cloud): the living world, stages 1-7
 
 Log: `docs/session-logs/2026-12-24-s11-living-world.md`. Branch `claude/determined-bell-57z80n`, **PR #3** into `claude/peaceful-brahmagupta-rkl4y0` (open; new commits join it until it is merged).
 
@@ -16,7 +16,8 @@ Log: `docs/session-logs/2026-12-24-s11-living-world.md`. Branch `claude/determin
 - **Stage 4 is built:** paint and claim borders, found and dissolve states, place, move, keep, resize and remove towns, all with ⌘Z. `rg-settle/src/by_hand.rs`, `rg-realms/src/edits.rs`, `alive/edits.rs`, app `ui/people_tools.rs`; alive-world.md §6.3b. Reviewed, ten findings fixed (log).
 - **Stage 5 is built:** roads, trails, bridges, passes, sea routes and ferries on globe and map ("Roads and ships"); a town's card lists the nearest towns with days on foot, riding and by ship, and the way lights up under the pointer; layers "Roads", "Trails", "Sea routes" in SVG and GeoJSON; the gazetteer (whole world with "Export maps", or "Write gazetteer" on a town's or state's card). `crates/rg-routes`, `alive/ways.rs`, `alive/gazetteer.rs`, app `ui/ways.rs`; alive-world-roads-and-provinces.md §1a, alive-world.md §8.1. Not built: roads by hand, river boats.
 - **Stage 6 is built:** provinces (`rg-realms/src/provinces.rs`) and landmarks (`alive/landmarks.rs`), both with cards, edits, layers in SVG and GeoJSON, and in the gazetteer; alive-world-roads-and-provinces.md §5, §6.
-- **Goal (Matt, 2026-12-24): "until you're satisfied with the alive world layer".** Next: stage 7 (trade, religions; same document §7, §8), then polish. Stage 8 needs a design first.
+- **Stage 7 is built:** river boats (`rg-routes/src/boats.rs`), trade (`alive/trade.rs`, switch "Trade", what a town sells and buys), religions (`alive/religion.rs`, layer "Religions", found, end, paint, rename), all in the exports and the gazetteer; same document §7, §8. The 11 findings of the stage 6 review are fixed; provinces are no longer strips along rivers. Next: fresh review of stage 7, then polish. Stage 8 (armies, diplomacy, arms) needs a design first.
+- **The same seed gives slightly different worlds on different systems** (their maths libraries differ; ARCHITECTURE §5). Question for Matt: worth changing all worlds once to make seeds portable?
 - People in world files are version 5. Older ones open; the Peoples section offers "Update".
 - Tools: `resettle <world>` settles a saved world again and lists its landmarks.
 - **Waiting for Matt's look, and for a try of the SVG in Illustrator.** 

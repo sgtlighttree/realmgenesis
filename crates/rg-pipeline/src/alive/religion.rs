@@ -363,7 +363,7 @@ mod tests {
     use super::*;
     use crate::World;
     use crate::alive::rg_realms::Shape;
-    use crate::alive::{AliveEdits, BorderEdit, HandBorder, rename, rg_names::Kind, settle_again, tests::peopled_world, typed};
+    use crate::alive::{AliveEdits, AliveParams, BorderEdit, HandBorder, rename, rg_names::Kind, settle_again, tests::peopled_world, typed};
 
     fn settled(w: &World, edits: &AliveEdits) -> World {
         let mut out = w.clone();
@@ -413,6 +413,12 @@ mod tests {
         assert!(new.by_hand && new.people > 0.0 && b.religion_title(&new) == "the Quiet Order");
         // Which people live where, and who rules them, is as before.
         assert!(b.realms == a.realms && b.trade == a.trade);
+        // The short way, which spreads only the religions, gives what the long way gives.
+        assert!(super::super::only_religions_differ(&w, &AliveParams { edits: e.clone(), ..w.params.alive.clone() }));
+        assert!(!super::super::only_religions_differ(&w, &w.params.alive), "no change: all of it is made again");
+        let mut long = w.clone();
+        long.alive.as_mut().unwrap().behind = true;
+        assert!(settled(&long, &e).alive == settled(&w, &e).alive);
         let mut e = now.params.alive.edits.clone();
         let far = b.society.settlements.iter().filter(|t| b.religion_at(t.id.cell_centre()).is_some_and(|r| r.id != new.id)).max_by_key(|t| t.population).unwrap().id.cell_centre();
         let dab = |to| HandBorder { seed: w.params.tectonics.seed, what: BorderEdit::Religion(to), area: Shape::Brush { path: vec![far], radius_rad: 0.03 } };

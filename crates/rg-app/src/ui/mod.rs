@@ -426,10 +426,6 @@ fn status_bar(app: &mut RealmApp, ui: &mut egui::Ui) {
     let activity = app.activity(crate::app::now_s());
     let mut toggle_console = false;
     ui.horizontal(|ui| {
-        match &activity {
-            Some(a) => ui.label(egui::RichText::new(a).monospace().small().color(theme::ACCENT)),
-            None => ui.label(egui::RichText::new(&app.status).small()),
-        };
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.selectable_label(app.console_open, "Console").on_hover_text("Show what the app is doing (log)").clicked() {
                 toggle_console = true;
@@ -437,6 +433,12 @@ fn status_bar(app: &mut RealmApp, ui: &mut egui::Ui) {
             if let Some(h) = &app.hover {
                 ui.monospace(h);
             }
+            // What is left of the width; hovering shows a text that was cut off.
+            let status = match &activity {
+                Some(a) => egui::RichText::new(a).monospace().small().color(theme::ACCENT),
+                None => egui::RichText::new(&app.status).small(),
+            };
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(status).truncate()));
         });
     });
     if toggle_console {
