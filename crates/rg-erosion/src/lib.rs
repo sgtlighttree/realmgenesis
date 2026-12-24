@@ -52,6 +52,7 @@
 //! shape against Earth's laws before the remap.
 
 pub mod condition;
+pub mod glacial;
 pub mod hypsometry;
 pub mod lakes;
 mod jitter;
