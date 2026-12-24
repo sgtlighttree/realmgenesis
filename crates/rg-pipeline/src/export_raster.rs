@@ -14,6 +14,7 @@
 pub mod exr;
 
 use crate::layers::{self, dir, lat_of_row, lon_of_col, ClimateSample, Layer, RIVER_FIELD_BIAS, RIVER_FIELD_SPAN};
+use crate::alive::{Areas, atlas, rg_realms::NOBODY};
 use crate::palette::Rgb;
 use crate::World;
 use exr::ExrWriter;
@@ -208,7 +209,7 @@ fn write_all(world: &World, width: u32, dir: &Path, name: &str, on_progress: &dy
     let png_name = format!("{name}_height.png");
     let exr_name = format!("{name}_height.exr");
     let png_note = format!("Height above sea level: metres = (grey - {SEA_GREY}) * {}. Equirectangular, not a colour image.", coding.step_m);
-    let mut png16 = png_rows(files.create(dir, &png_name)?, width, height, Pixels::Height16, &png_note)?;
+    let mut png16 = png_rows(files.create(dir, &png_name)?, width, height, Pixels::Grey16, &png_note)?;
     let exr_note = format!("Height above sea level in metres. Equirectangular, 180 W at the left edge, north up. Planet radius {radius_m} m.");
     let mut exr = ExrWriter::new(files.create(dir, &exr_name)?, width, height, "Y", &exr_note).map_err(text)?;
 
@@ -223,6 +224,19 @@ fn write_all(world: &World, width: u32, dir: &Path, name: &str, on_progress: &dy
     let (rivers_name, mut rivers_png) = mask("rivers", "River line coverage, 0 to 255")?;
     // One byte per pixel for the whole image: the only product that isn't made in bands.
     let river_field = world.hydrology.as_ref().map(|hy| layers::bake_rivers(width, height, &hy.rivers));
+
+    // States and cultures: a coloured map and one with a grey level for each (`atlas::key`).
+    let mut people = Vec::new();
+    if let Some(a) = &world.alive {
+        for (kind, layer) in [("states", Layer::States), ("cultures", Layer::Cultures)] {
+            let Some(areas) = Areas::new(a, layer, width, height) else { continue };
+            let note = format!("Map of {kind}, sRGB; see {name}_peoples.json. Equirectangular.");
+            let color = png_rows(files.create(dir, &format!("{name}_{kind}.png"))?, width, height, Pixels::Color, &note)?;
+            let note = format!("One grey level for each of the {kind}, 0 = none; see {name}_peoples.json. Not a colour image.");
+            let id = png_rows(files.create(dir, &format!("{name}_{kind}_id.png"))?, width, height, Pixels::Grey16, &note)?;
+            people.push((areas, color, id));
+        }
+    }
 
     let (mut min_m, mut max_m) = (f32::MAX, f32::MIN);
     for y0 in (0..height).step_by(BAND_ROWS as usize) {
@@ -253,6 +267,28 @@ fn write_all(world: &World, width: u32, dir: &Path, name: &str, on_progress: &dy
             })
             .collect();
         rivers_png.write_all(&river).map_err(text)?;
+        for (areas, color, id) in &mut people {
+            let (mut colors, mut ids) = (Vec::with_capacity(h.len() * 3), Vec::with_capacity(h.len() * 2));
+            for (k, &v) in h.iter().enumerate() {
+                let (x, y) = (k % width as usize, y0 as usize + k / width as usize);
+                // Areas run on into coastal water; on the maps they end at the coast.
+                let owner = if v > 0.0 { areas.owner(x, y) } else { NOBODY };
+                let there = if v > 0.0 { areas.colour(x, y).unwrap_or(layers::NOBODYS_LAND) } else { layers::PEOPLE_SEA };
+                colors.extend_from_slice(&there);
+                ids.extend_from_slice(&owner.wrapping_add(1).to_be_bytes()); // NOBODY is the largest number: 0
+            }
+            color.write_all(&colors).map_err(text)?;
+            id.write_all(&ids).map_err(text)?;
+        }
+    }
+    for (_, color, id) in people {
+        color.finish().map_err(text)?;
+        id.finish().map_err(text)?;
+    }
+    if let Some(a) = &world.alive {
+        let mut out = files.create(dir, &format!("{name}_peoples.json"))?;
+        out.write_all(serde_json::to_string_pretty(&atlas::key(a)).map_err(text)?.as_bytes()).map_err(text)?;
+        out.flush().map_err(text)?;
     }
     for p in [albedo, land_png, lakes_png, rivers_png] {
         p.finish().map_err(text)?;
@@ -295,6 +331,7 @@ fn write_all(world: &World, width: u32, dir: &Path, name: &str, on_progress: &dy
             "lakes": { "file": lakes_name, "meaning": "255 = lake" },
             "rivers": { "file": rivers_name, "meaning": "0..255 line coverage; lines are about one pixel wide, not true widths" },
         },
+        "peoples": world.alive.as_ref().map(|_| format!("{name}_peoples.json")),
     });
     let mut out = files.create(dir, &format!("{name}.json"))?;
     out.write_all(serde_json::to_string_pretty(&sidecar).map_err(text)?.as_bytes()).map_err(text)?;
@@ -341,8 +378,8 @@ fn part(path: &Path) -> PathBuf {
 /// The kinds of PNG we write.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Pixels {
-    /// 16-bit grey heights.
-    Height16,
+    /// 16-bit grey: heights, or the id of a state.
+    Grey16,
     /// 8-bit sRGB colour.
     Color,
     /// 8-bit grey mask.
@@ -353,7 +390,7 @@ pub(crate) enum Pixels {
 pub(crate) fn png_rows<W: Write>(out: W, width: u32, height: u32, pixels: Pixels, note: &str) -> Result<png::StreamWriter<'static, W>, String> {
     let mut enc = png::Encoder::new(out, width, height);
     let (color, depth) = match pixels {
-        Pixels::Height16 => (png::ColorType::Grayscale, png::BitDepth::Sixteen),
+        Pixels::Grey16 => (png::ColorType::Grayscale, png::BitDepth::Sixteen),
         Pixels::Color => (png::ColorType::Rgb, png::BitDepth::Eight),
         Pixels::Mask => (png::ColorType::Grayscale, png::BitDepth::Eight),
     };

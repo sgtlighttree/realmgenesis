@@ -13,13 +13,16 @@ pub(crate) use rivers::trace as trace_rivers;
 pub mod svg_out;
 
 use crate::export_raster::{Files, Ground};
+use crate::alive::atlas;
 use crate::World;
 use extract::{contours, regions, sample_lattice, Region, Ring};
 use glam::DVec3;
 use project::Projection;
+use rg_names::Kind;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use svg_out::{svg, Sheet};
 
 /// What a map feature looks like on the sphere (unit directions).
@@ -27,6 +30,11 @@ use svg_out::{svg, Sheet};
 pub enum Shape {
     Area(Region),
     Line { points: Vec<DVec3>, closed: bool },
+    /// A dot or a square, `size` units of the SVG across.
+    Point { at: DVec3, size: f64, square: bool },
+    /// The feature's name, written with its middle at `at`. Lengths in units of the SVG; turned
+    /// clockwise. It belongs to the one sheet it was laid out for.
+    Text { at: DVec3, size: f64, spacing: f64, angle_deg: f64 },
 }
 
 /// One thing on a map.
@@ -51,6 +59,8 @@ pub struct Style {
     pub fill: Option<[u8; 3]>,
     pub stroke: Option<[u8; 3]>,
     pub stroke_width: f64,
+    /// Lengths of dash and gap, for a dashed line.
+    pub dash: Option<[f64; 2]>,
 }
 
 /// A named layer of features, drawn in order.
@@ -59,6 +69,8 @@ pub struct MapLayer {
     pub name: String,
     pub style: Style,
     pub features: Vec<Feature>,
+    /// Areas are cut to these when written, such as states at the coast.
+    pub within: Option<Arc<Vec<Region>>>,
 }
 
 impl Feature {
@@ -68,17 +80,21 @@ impl Feature {
 }
 
 impl MapLayer {
+    pub fn new(name: &str, style: Style, features: Vec<Feature>) -> Self {
+        Self { name: name.into(), style, features, within: None }
+    }
+
     /// A layer of named areas. Every ring must have the area on its **left** (seen from above):
     /// outer borders counter-clockwise, holes clockwise. Points are not repeated at the end.
     pub fn polygons(name: &str, style: Style, areas: impl IntoIterator<Item = (String, Vec<Ring>)>) -> Self {
         let features = areas.into_iter().map(|(name, rings)| Feature::new(name, Shape::Area(Region { rings })));
-        Self { name: name.into(), style, features: features.collect() }
+        Self::new(name, style, features.collect())
     }
 
     /// A layer of named lines.
     pub fn lines(name: &str, style: Style, lines: impl IntoIterator<Item = (String, Vec<DVec3>)>) -> Self {
         let features = lines.into_iter().map(|(name, points)| Feature::new(name, Shape::Line { points, closed: false }));
-        Self { name: name.into(), style, features: features.collect() }
+        Self::new(name, style, features.collect())
     }
 }
 
@@ -134,7 +150,7 @@ pub fn ground_layers(world: &World, options: &VectorOptions) -> Vec<MapLayer> {
         }
         layer
     };
-    let land_style = Style { fill: Some([226, 219, 200]), stroke: Some([92, 84, 70]), stroke_width: 0.75 };
+    let land_style = Style { fill: Some([226, 219, 200]), stroke: Some([92, 84, 70]), stroke_width: 0.75, dash: None };
     let mut out = vec![layer("Land", "Land", land_style, regions(&height, &height_at, 0.0))];
 
     let mut lines = Vec::new();
@@ -146,14 +162,18 @@ pub fn ground_layers(world: &World, options: &VectorOptions) -> Vec<MapLayer> {
             lines.push(f);
         }
     }
-    let line_style = Style { fill: None, stroke: Some([176, 158, 126]), stroke_width: 0.35 };
-    out.push(MapLayer { name: "Contours".into(), style: line_style, features: lines });
+    let line_style = Style { fill: None, stroke: Some([176, 158, 126]), stroke_width: 0.35, dash: None };
+    out.push(MapLayer::new("Contours", line_style, lines));
 
     // How far a point is inside a lake: over 0 exactly where `Ground::is_lake` says so.
     let margin = |d: DVec3| ground.lake_margin(d);
     let lakes = sample_lattice(n, margin);
-    let lake_style = Style { fill: Some([168, 200, 218]), stroke: Some([84, 128, 156]), stroke_width: 0.5 };
-    out.push(layer("Lakes", "Lake", lake_style, regions(&lakes, &margin, 0.0)));
+    let lake_style = Style { fill: Some([168, 200, 218]), stroke: Some([84, 128, 156]), stroke_width: 0.5, dash: None };
+    let mut lakes = layer("Lakes", "Lake", lake_style, regions(&lakes, &margin, 0.0));
+    if let Some(a) = &world.alive {
+        atlas::name_lakes(a, &mut lakes);
+    }
+    out.push(lakes);
     out
 }
 
@@ -165,15 +185,43 @@ pub fn world_layers(world: &World, options: &VectorOptions) -> Vec<MapLayer> {
     layers
 }
 
+/// The layers of the world's ground with its people on them, for one sheet: states and towns, or
+/// cultures (`Kind::People`). `unit` is the length of a point of text in units of the SVG.
+fn with_people(world: &World, ground: &[MapLayer], kind: Kind, sheet: &Sheet, unit: f64) -> Vec<MapLayer> {
+    let mut layers = ground.to_vec();
+    let Some(a) = &world.alive else { return layers };
+    // The coast again on top of the colours, which cover half of its line.
+    let coast = MapLayer { name: "Coastline".into(), style: Style { fill: None, ..ground[0].style.clone() }, ..ground[0].clone() };
+    layers.splice(1..1, [atlas::areas(a, kind, land_of(ground)), coast]);
+    layers.extend(atlas::borders(a, kind));
+    if kind != Kind::People {
+        layers.push(atlas::towns(a, unit));
+    }
+    layers.push(atlas::names(world, a, kind, sheet, unit));
+    layers
+}
+
+/// The outlines of the first ground layer.
+fn land_of(ground: &[MapLayer]) -> Arc<Vec<Region>> {
+    let area = |f: &Feature| if let Shape::Area(r) = &f.shape { Some(r.clone()) } else { None };
+    Arc::new(ground[0].features.iter().filter_map(area).collect())
+}
+
 /// Length of the world map in SVG units; the regional map is half as long.
 const SHEET: f64 = 4096.0;
+/// Length of a point of text on the sheets. On the world map of an Earth this makes 4 km to the
+/// point: the names the app shows at that zoom. For printing it large, or zooming in.
+const WORLD_POINT: f64 = 0.41;
+const REGION_POINT: f64 = 0.8;
 const OCEAN: [u8; 3] = [214, 228, 234];
 
 /// Export the world into the folder `dir` and return the files written:
 /// - `<name>_map.svg`: the world map with all layers, equirectangular;
 /// - `<name>_coast.svg`: only the land, for the coast import (which takes any fill as land);
+/// - `<name>_cultures.svg`: the world map with cultures in place of states, when people live there;
 /// - `<name>_region.svg`: a regional map, if `options.region` asks for one;
-/// - `<name>_land.geojson` and one more for each other layer.
+/// - `<name>_land.geojson` and one more for each other layer except the names. Seas, lakes, ranges
+///   and rivers with a name are points in `<name>_places.geojson`.
 ///
 /// `extra` layers (borders, roads) are drawn above the world's own and get their GeoJSON too.
 /// `on_progress` gets the finished share (0..1); returning false stops the export. As with the
@@ -193,20 +241,29 @@ pub fn export_vectors(world: &World, options: &VectorOptions, extra: &[MapLayer]
     let mut files = Files::default();
     let mut write_all = || -> Result<(), String> {
         go_on(0.0)?;
-        let mut layers = world_layers(world, options);
-        layers.extend_from_slice(extra);
-        go_on(0.6)?;
+        let mut ground = world_layers(world, options);
+        ground.extend_from_slice(extra);
+        go_on(0.4)?;
         let mut put = |file: String, text: String| -> Result<(), String> {
             let mut out = files.create(dir, &file)?;
             out.write_all(text.as_bytes()).and_then(|()| out.flush()).map_err(|e| format!("can't write {file}: {e}"))
         };
-        put(format!("{name}_map.svg"), svg(&layers, &sheet, name))?;
-        put(format!("{name}_coast.svg"), svg(&layers[..1], &Sheet { ocean: None, ..sheet }, name))?;
+        let states = with_people(world, &ground, Kind::State, &sheet, WORLD_POINT);
+        put(format!("{name}_map.svg"), svg(&states, &sheet, name))?;
+        go_on(0.6)?;
+        let mut layers = states;
+        if let Some(a) = &world.alive {
+            put(format!("{name}_cultures.svg"), svg(&with_people(world, &ground, Kind::People, &sheet, WORLD_POINT), &sheet, name))?;
+            layers.pop(); // the names: they belong to the sheet
+            layers.push(atlas::areas(a, Kind::People, land_of(&ground)));
+            layers.push(atlas::places(a));
+        }
+        put(format!("{name}_coast.svg"), svg(&ground[..1], &Sheet { ocean: None, ..sheet }, name))?;
         if let Some(r) = &region {
-            put(format!("{name}_region.svg"), svg(&layers, r, name))?;
+            put(format!("{name}_region.svg"), svg(&with_people(world, &ground, Kind::State, r, REGION_POINT), r, name))?;
         }
         go_on(0.8)?;
-        for l in &layers {
+        for l in layers.iter().filter(|l| l.name != "Coastline") {
             let kind = l.name.to_lowercase().replace(|c: char| !c.is_ascii_alphanumeric(), "-");
             put(format!("{name}_{kind}.geojson"), geojson::geojson(l))?;
         }

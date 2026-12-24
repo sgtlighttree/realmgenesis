@@ -4,6 +4,8 @@
 //! committed: the world file stores it, nothing is worked out again on load.
 
 mod edits;
+pub mod atlas;
+pub mod labels;
 mod map;
 mod nature;
 

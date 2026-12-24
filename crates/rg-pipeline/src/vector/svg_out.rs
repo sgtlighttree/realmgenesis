@@ -6,9 +6,9 @@
 //!   that; `groups_to_layers.jsx` next to this file turns them into layers in one go.
 //! - **Inkscape** makes real layers of them, thanks to its own two attributes.
 
-use super::project::Projection;
+use super::project::{Projection, Within};
 use super::{Feature, MapLayer, Shape};
-use glam::DVec2;
+use glam::{DVec2, DVec3};
 use std::collections::HashSet;
 use std::fmt::Write;
 
@@ -23,14 +23,48 @@ pub struct Sheet {
     pub ocean: Option<[u8; 3]>,
 }
 
+impl Sheet {
+    /// SVG units per unit of the projection.
+    fn scale(&self) -> f64 {
+        let (lo, hi) = self.projection.frame();
+        self.long_side / (hi - lo).max_element()
+    }
+
+    /// Width and height in SVG units.
+    pub fn size(&self) -> DVec2 {
+        let (lo, hi) = self.projection.frame();
+        (hi - lo) * self.scale()
+    }
+
+    /// From the flat map to the sheet, whose y runs down.
+    fn flat(&self, p: DVec2) -> DVec2 {
+        let (lo, hi) = self.projection.frame();
+        DVec2::new(p.x - lo.x, hi.y - p.y) * self.scale()
+    }
+
+    /// Where a direction is on the sheet. It can be outside the frame.
+    pub fn place(&self, d: DVec3) -> Option<DVec2> {
+        self.projection.project(d).map(|p| self.flat(p))
+    }
+
+    pub fn unplace(&self, p: DVec2) -> DVec3 {
+        let (lo, hi) = self.projection.frame();
+        let p = p / self.scale();
+        self.projection.unproject(DVec2::new(lo.x + p.x, hi.y - p.y))
+    }
+
+    /// Ground length of an SVG unit (on the world map: at the equator).
+    pub fn km_per_unit(&self, radius_km: f64) -> f64 {
+        match self.projection {
+            Projection::Equirect => std::f64::consts::TAU * radius_km / self.long_side,
+            Projection::Regional { .. } => 1.0 / self.scale(),
+        }
+    }
+}
+
 /// The layers as an SVG document.
 pub fn svg(layers: &[MapLayer], sheet: &Sheet, title: &str) -> String {
-    let (lo, hi) = sheet.projection.frame();
-    let size = hi - lo;
-    let scale = sheet.long_side / size.max_element();
-    let (w, h) = (size.x * scale, size.y * scale);
-    // SVG's y runs down.
-    let place = |p: DVec2| DVec2::new((p.x - lo.x) * scale, (hi.y - p.y) * scale);
+    let (w, h) = sheet.size().into();
     let mut ids = Ids::default();
     let mut out = String::new();
     let mut put = |text: std::fmt::Arguments| out.write_fmt(text).expect("writing to a String");
@@ -45,13 +79,17 @@ pub fn svg(layers: &[MapLayer], sheet: &Sheet, title: &str) -> String {
         if let Some(c) = style.stroke {
             put(format_args!(" stroke=\"{}\" stroke-width=\"{}\" stroke-linejoin=\"round\" stroke-linecap=\"round\"", color(c), num(style.stroke_width)));
         }
+        if let Some([dash, gap]) = style.dash {
+            put(format_args!(" stroke-dasharray=\"{} {}\"", num(dash), num(gap)));
+        }
+        if layer.features.iter().any(|f| matches!(f.shape, Shape::Text { .. })) {
+            put(format_args!(" font-family=\"Helvetica, Arial, sans-serif\" text-anchor=\"middle\""));
+        }
         put(format_args!(">\n"));
+        let within = Within::new(layer, sheet.projection);
         let mut group = "";
         for f in &layer.features {
-            let d = path(f, sheet, &place);
-            if d.is_empty() {
-                continue; // not on this map
-            }
+            let Some((tag, inside)) = element(f, sheet, &within) else { continue }; // not on this map
             if f.group != group {
                 if !group.is_empty() {
                     put(format_args!("</g>\n"));
@@ -61,7 +99,7 @@ pub fn svg(layers: &[MapLayer], sheet: &Sheet, title: &str) -> String {
                 }
                 group = &f.group;
             }
-            put(format_args!("<path {}", ids.named(&f.name)));
+            put(format_args!("<{tag} {}", ids.named(&f.name)));
             if matches!(f.shape, Shape::Line { .. }) {
                 put(format_args!(" fill=\"none\"")); // on the path itself: the coast import looks there
             }
@@ -71,7 +109,7 @@ pub fn svg(layers: &[MapLayer], sheet: &Sheet, title: &str) -> String {
             if let Some(w) = f.stroke_width {
                 put(format_args!(" stroke-width=\"{}\"", num(w)));
             }
-            put(format_args!(" d=\"{d}\"/>\n"));
+            put(format_args!(" {inside}\n"));
         }
         if !group.is_empty() {
             put(format_args!("</g>\n"));
@@ -82,14 +120,51 @@ pub fn svg(layers: &[MapLayer], sheet: &Sheet, title: &str) -> String {
     out
 }
 
+/// The kind of element and the rest of it after its common attributes. `None` when the feature
+/// isn't on this map.
+fn element(f: &Feature, sheet: &Sheet, within: &Within) -> Option<(&'static str, String)> {
+    let on_sheet = |d: DVec3| {
+        let size = sheet.size();
+        sheet.place(d).filter(|p| p.cmpge(DVec2::ZERO).all() && p.cmple(size).all())
+    };
+    match f.shape {
+        Shape::Area(_) | Shape::Line { .. } => {
+            let d = path(f, sheet, within);
+            (!d.is_empty()).then(|| ("path", format!("d=\"{d}\"/>")))
+        }
+        Shape::Point { at, size, square } => {
+            let p = on_sheet(at)?;
+            Some(if square {
+                let corner = p - DVec2::splat(size * 0.5);
+                ("rect", format!("x=\"{}\" y=\"{}\" width=\"{2}\" height=\"{2}\"/>", num(corner.x), num(corner.y), num(size)))
+            } else {
+                ("circle", format!("cx=\"{}\" cy=\"{}\" r=\"{}\"/>", num(p.x), num(p.y), num(size * 0.5)))
+            })
+        }
+        Shape::Text { at, size, spacing, angle_deg } => {
+            let p = on_sheet(at)?;
+            let (x, y) = (num(p.x), num(p.y));
+            // SVG places the line the letters stand on: about a third of their size below the middle.
+            let mut out = format!("x=\"{x}\" y=\"{}\" font-size=\"{}\"", num(p.y + size * 0.35), num(size));
+            if spacing > 0.0 {
+                write!(out, " letter-spacing=\"{}\"", num(spacing)).expect("writing to a String");
+            }
+            if angle_deg != 0.0 {
+                write!(out, " transform=\"rotate({} {x} {y})\"", num(angle_deg)).expect("writing to a String");
+            }
+            Some(("text", format!("{out}>{}</text>", escape(&f.name))))
+        }
+    }
+}
+
 /// One path per feature, so an area with its holes (or cut in two by the map's edge) stays one
 /// object.
-fn path(f: &Feature, sheet: &Sheet, place: &dyn Fn(DVec2) -> DVec2) -> String {
+fn path(f: &Feature, sheet: &Sheet, within: &Within) -> String {
     let mut d = String::new();
     let mut add = |line: &[DVec2], close: bool| {
         let mut points: Vec<String> = Vec::with_capacity(line.len());
         for &p in line {
-            let p = place(p);
+            let p = sheet.flat(p);
             let text = format!("{},{}", num(p.x), num(p.y));
             if points.last() != Some(&text) {
                 points.push(text);
@@ -109,7 +184,7 @@ fn path(f: &Feature, sheet: &Sheet, place: &dyn Fn(DVec2) -> DVec2) -> String {
     };
     match &f.shape {
         Shape::Area(region) => {
-            for poly in sheet.projection.region(region) {
+            for poly in within.cut(sheet.projection.region(region)) {
                 add(&poly.outer, true);
                 poly.holes.iter().for_each(|h| add(h, true));
             }
@@ -119,6 +194,7 @@ fn path(f: &Feature, sheet: &Sheet, place: &dyn Fn(DVec2) -> DVec2) -> String {
             rings.iter().for_each(|r| add(r, true));
             pieces.iter().for_each(|p| add(p, false));
         }
+        Shape::Point { .. } | Shape::Text { .. } => {}
     }
     d
 }
@@ -186,7 +262,6 @@ mod tests {
     use super::*;
     use crate::mask::Placement;
     use crate::svg::coverage_from_svg;
-    use glam::DVec3;
 
     const WORLD: Sheet = Sheet { projection: Projection::Equirect, long_side: 4096.0, ocean: None };
 
@@ -216,7 +291,7 @@ mod tests {
         let line: Vec<DVec3> = vec![at(0.0, 170.0), at(5.0, -175.0)];
         let layers = [
             MapLayer::polygons("States", Style::default(), [("Över & Out".to_string(), square(0.0, 0.0)), ("Same".into(), square(20.0, 175.0)), ("Same".into(), square(0.0, 40.0))]),
-            MapLayer::lines("Borders", Style { stroke: Some([255, 0, 0]), stroke_width: 1.0, fill: None }, [("1st".to_string(), line)]),
+            MapLayer::lines("Borders", Style { stroke: Some([255, 0, 0]), stroke_width: 1.0, ..Style::default() }, [("1st".to_string(), line)]),
         ];
         let text = svg(&layers, &WORLD, "a < b");
         for part in ["<title>a &lt; b</title>", "id=\"States\"", "id=\"_xD6_ver__x26__Out\" data-name=\"Över &amp; Out\"", "id=\"Same\"", "id=\"Same_2\"", "id=\"_x31_st\"", "stroke=\"#ff0000\""] {

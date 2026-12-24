@@ -1,10 +1,12 @@
 //! Names of seas, lakes, mountain ranges and rivers on the planet (alive-world.md §7), and what
 //! their card says.
 
-use super::people::{Label, Names, Screen, Spot, thousands};
+use super::people::{Label, Names, Screen, Spot, point_of, pos_of, thousands};
 use super::people_card::{Card, link};
 use crate::people_edits::Thing;
 use egui::{Align2, Color32, Pos2, Shape, Stroke, Vec2};
+use glam::DVec2;
+use rg_pipeline::alive::labels;
 use rg_pipeline::alive::rg_names::Kind;
 use rg_pipeline::alive::{Alive, Place, What};
 use rg_terrain::TerrainSampler;
@@ -47,8 +49,8 @@ pub fn plain_title(a: &Alive, p: &Place) -> String {
 /// Seas come before states and towns, the rest after them.
 pub fn draw_seas(names: &mut Names, screen: &Screen, marks: &[NatureMark]) {
     for m in marks.iter().filter(|m| m.thing.kind == Kind::Sea) {
-        let Some((p, room, strength)) = screen.place(m.thing, m.at, m.room_km).filter(|p| p.1 >= 14.0) else { continue };
-        let size = (room * 0.16).clamp(11.0, 22.0);
+        let Some((p, room, strength)) = screen.place(m.thing, m.at, m.room_km) else { continue };
+        let Some(size) = labels::sea_size(room as f64).map(|s| s as f32) else { continue };
         let up = Vec2::new(0.0, size * 1.4);
         let places: Vec<_> = [0.0, -1.0, 1.0, -2.0, 2.0].map(|k| (p + up * k, Align2::CENTER_CENTER)).into();
         let label = Label { thing: m.thing, text: &m.name, size, spacing: size * 0.18, ink: WATER_INK, strength };
@@ -63,21 +65,20 @@ pub fn draw_rest(names: &mut Names, screen: &Screen, marks: &[NatureMark], km_pe
         match m.what {
             What::Ocean | What::Sea | What::Bay => {}
             What::Lake => {
-                let Some(p) = screen.at(m.at).filter(|_| room >= 7.0) else { continue };
+                let (Some(p), Some(size)) = (screen.at(m.at), labels::lake_size(room as f64)) else { continue };
                 let below = Vec2::new(0.0, room + 3.0);
                 let places = [(p, Align2::CENTER_CENTER), (p + below, Align2::CENTER_TOP), (p - below, Align2::CENTER_BOTTOM)];
-                names.put(&label((room * 0.3).clamp(11.0, 16.0), 0.0, WATER_INK), f32::INFINITY, &places);
+                names.put(&label(size as f32, 0.0, WATER_INK), f32::INFINITY, &places);
             }
             What::Mountains => {
                 let ends = (screen.at(m.line[0]), screen.at(m.line[1]), screen.at(m.at));
                 let (Some(a), Some(b), Some(p)) = ends else { continue };
-                let size = (room * 0.09).clamp(11.0, 17.0);
+                let size = labels::range_size(room as f64) as f32;
                 let label = label(size, size * 0.12, ROCK_INK);
                 let side = (b - a).normalized().rot90() * size * 1.4;
                 names.put_turned(&label, a.distance(b), b - a, &[p, p + side, p - side, p + side * 2.0, p - side * 2.0]);
             }
-            // Large rivers from far away, small ones from close by.
-            What::River if km_per_pt < m.basin_km2.sqrt() / 150.0 => along_river(names, screen, m, &label(11.0, 0.4, WATER_INK)),
+            What::River if labels::river_shows(m.basin_km2, km_per_pt) => along_river(names, screen, m, &label(labels::RIVER_SIZE as f32, 0.4, WATER_INK)),
             What::River => {}
         }
     }
@@ -85,34 +86,14 @@ pub fn draw_rest(names: &mut Names, screen: &Screen, marks: &[NatureMark], km_pe
 
 /// Written beside the straightest stretch that is long enough for the name.
 fn along_river(names: &mut Names, screen: &Screen, m: &NatureMark, label: &Label) {
-    let width = names.width(label) * 1.15;
-    let mut found: Vec<(f32, Pos2, Vec2)> = Vec::new();
+    let width = names.width(label) as f64 * 1.15;
     let course: Vec<Option<Pos2>> = m.line.iter().map(|&s| screen.at(s).filter(|p| screen.rect.contains(*p) && screen.strength(s) > 0.3)).collect();
     for run in course.split(|p| p.is_none()) {
-        let run: Vec<Pos2> = run.iter().flatten().copied().collect();
-        let mut end = 0;
-        for start in 0..run.len() {
-            while end < run.len() && run[start].distance(run[end]) < width {
-                end += 1;
+        let run: Vec<DVec2> = run.iter().flatten().map(|&p| point_of(p)).collect();
+        for (at, along) in labels::beside(&run, width, label.size as f64) {
+            if names.put_turned(label, f32::INFINITY, Vec2::new(along.x as f32, along.y as f32), &[pos_of(at)]) {
+                return;
             }
-            let Some(&b) = run.get(end) else { break };
-            let a = run[start];
-            // On the map, a river across the seam would jump a whole world.
-            if a.distance(b) > width * 2.0 {
-                continue;
-            }
-            let along = (b - a).normalized();
-            // The side that is up on the screen.
-            let up = if along.x < 0.0 { along.rot90() } else { -along.rot90() };
-            let off = run[start..=end].iter().map(|&p| (p - a).dot(up));
-            let (low, high) = off.fold((0.0f32, 0.0f32), |(l, h), o| (l.min(o), h.max(o)));
-            found.push((high - low, a + (b - a) * 0.5 + up * (high + label.size * 0.75), along));
-        }
-    }
-    found.sort_by(|p, q| p.0.total_cmp(&q.0));
-    for (bend, at, along) in found.into_iter().take(6) {
-        if bend < label.size * 2.0 && names.put_turned(label, f32::INFINITY, along, &[at]) {
-            return;
         }
     }
 }

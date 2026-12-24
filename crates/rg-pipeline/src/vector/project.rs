@@ -6,7 +6,10 @@
 //! edge, from where a piece leaves to where the next one enters. Poles need no extra rule.
 
 use super::extract::Region;
+use super::MapLayer;
 use glam::{DVec2, DVec3};
+use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
+use i_overlay::float::single::SingleFloatOverlay;
 
 /// A flat map. Coordinates have y pointing **up** (north).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -299,6 +302,26 @@ fn join_along_edge(mut open: Vec<FlatLine>, lo: DVec2, hi: DVec2) -> Vec<FlatLin
     rings
 }
 
+/// What the areas of a layer are cut to on one map (`MapLayer::within`).
+pub struct Within {
+    contours: Option<Vec<FlatLine>>,
+}
+
+impl Within {
+    pub fn new(layer: &MapLayer, on: Projection) -> Self {
+        let flat = |r: &Region| on.region(r).into_iter().flat_map(|p| std::iter::once(p.outer).chain(p.holes));
+        Self { contours: layer.within.as_ref().map(|all| all.iter().flat_map(flat).collect()) }
+    }
+
+    pub fn cut(&self, polygons: Vec<FlatPolygon>) -> Vec<FlatPolygon> {
+        let Some(edge) = &self.contours else { return polygons };
+        let area: Vec<FlatLine> = polygons.into_iter().flat_map(|p| std::iter::once(p.outer).chain(p.holes)).collect();
+        // Shapes: first the outer ring, counter-clockwise, then the holes, clockwise.
+        let shapes = area.overlay(edge, OverlayRule::Intersect, FillRule::EvenOdd);
+        shapes.into_iter().map(|mut rings| FlatPolygon { outer: rings.remove(0), holes: rings }).collect()
+    }
+}
+
 /// Twice the signed area, positive for counter-clockwise rings.
 pub fn signed_area2(ring: &[DVec2]) -> f64 {
     let Some(&o) = ring.first() else { return 0.0 };
@@ -339,7 +362,7 @@ fn group(rings: Vec<FlatLine>) -> Vec<FlatPolygon> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::super::extract::{regions, sample_lattice};
     use super::*;
     use std::f64::consts::PI;

@@ -1,7 +1,9 @@
-//! Map export on a background thread: 8192 px takes about 20 s, and the app must keep
+//! Map export on a background thread: images of 8192 px and the vector maps take about 30 s, and the app must keep
 //! drawing meanwhile. Native only, like `worldgen.rs` (the module compiles everywhere).
 
 use rg_pipeline::World;
+use rg_pipeline::export_raster::export_rasters;
+use rg_pipeline::vector::{VectorOptions, export_vectors};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -32,8 +34,10 @@ impl ExportJob {
                     shown.store((share * 100.0) as u32, Ordering::Relaxed);
                     !stop_flag.load(Ordering::Relaxed)
                 };
-                let files = rg_pipeline::export_raster::export_rasters(&world, width, &dir, &name, &report);
-                let _ = tx.send(files.map(|f| f.len()));
+                let images = export_rasters(&world, width, &dir, &name, &|share| report(share * 0.75));
+                let vectors = || export_vectors(&world, &VectorOptions::default(), &[], &dir, &name, &|share| report(0.75 + share * 0.25));
+                let files = images.and_then(|i| Ok(i.len() + vectors()?.len()));
+                let _ = tx.send(files);
             })
             .map_err(|e| e.to_string())?;
         Ok(Self { rx, percent, stop, folder })
@@ -77,7 +81,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
         let found = std::fs::read_dir(&dir).unwrap().count();
-        assert!(dir.join("world-1_height.exr").exists() && dir.join("world-1.json").exists());
+        assert!(dir.join("world-1_height.exr").exists() && dir.join("world-1.json").exists() && dir.join("world-1_map.svg").exists());
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(found, files);
     }

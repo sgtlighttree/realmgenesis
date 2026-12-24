@@ -5,18 +5,19 @@
 //! tools will measure lengths on it as if it had Earth's size. The areas and lengths among the
 //! properties are the planet's own.
 
-use super::project::Projection;
+use super::project::{Projection, Within};
 use super::{MapLayer, Shape};
 use glam::DVec2;
 use serde_json::{Map, Value};
 
 /// A layer as one FeatureCollection, a feature per line of text.
 pub fn geojson(layer: &MapLayer) -> String {
+    let within = Within::new(layer, Projection::Equirect);
     let mut features = Vec::new();
     for f in &layer.features {
         let geometry = match &f.shape {
             Shape::Area(region) => {
-                let polys = Projection::Equirect.region(region);
+                let polys = within.cut(Projection::Equirect.region(region));
                 let parts = polys.iter().filter_map(|p| {
                     let outer = ring(&p.outer)?;
                     Some(format!("[{}]", std::iter::once(outer).chain(p.holes.iter().filter_map(|h| ring(h))).collect::<Vec<_>>().join(",")))
@@ -26,6 +27,10 @@ pub fn geojson(layer: &MapLayer) -> String {
             Shape::Line { points, closed } => {
                 let (rings, pieces) = Projection::Equirect.line(points, *closed);
                 one_or_many("LineString", rings.iter().filter_map(|r| ring(r)).chain(pieces.iter().filter_map(|p| line(p))).collect())
+            }
+            Shape::Point { at, .. } | Shape::Text { at, .. } => {
+                let at = Projection::Equirect.project(*at).map(|p| positions(&[p]).remove(0));
+                at.map(|p| format!("{{\"type\":\"Point\",\"coordinates\":{p}}}"))
             }
         };
         let Some(geometry) = geometry else { continue };

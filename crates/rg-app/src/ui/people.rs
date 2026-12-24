@@ -8,12 +8,12 @@ use super::people_card::Card;
 use crate::app::RealmApp;
 use crate::people_edits::Thing;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2};
-use glam::DVec3;
-use rg_geo::CubeField;
+use glam::{DVec2, DVec3};
 use rg_pipeline::{Layer, World};
+use rg_pipeline::alive::labels::{self, Boxes, Look};
 use rg_pipeline::alive::rg_names::Kind;
-use rg_pipeline::alive::rg_realms::{Border, BorderKind, Borders, NOBODY};
-use rg_pipeline::alive::rg_settle::{SOCIETY_RES, SettlementClass, Society};
+use rg_pipeline::alive::rg_realms::{Border, BorderKind, Borders};
+use rg_pipeline::alive::rg_settle::Settlement;
 use rg_render::ViewMode;
 use rg_render::graticule::GlobeProjector;
 use rg_terrain::TerrainSampler;
@@ -58,7 +58,7 @@ impl Default for PeopleView {
 struct Marks {
     states: Areas,
     cultures: Areas,
-    /// Seats of large states, seats of small ones, then the rest, largest first.
+    /// In the order of `labels::towns`.
     towns: Vec<TownMark>,
     nature: Vec<NatureMark>,
 }
@@ -106,84 +106,23 @@ struct TownMark {
     look: Look,
 }
 
-/// How a town is drawn. The last two numbers are zoom levels: ground km per screen point at
-/// which the symbol, and then its name, appears.
-#[derive(Clone, Copy)]
-struct Look {
-    square: bool,
-    size: f32,
-    font: f32,
-    symbol_km: f64,
-    name_km: f64,
-}
-
-const GREAT_SEAT: Look = Look { square: true, size: 6.0, font: 13.0, symbol_km: 40.0, name_km: 12.0 };
-const SMALL_SEAT: Look = Look { square: true, size: 4.5, font: 12.0, symbol_km: 20.0, name_km: 6.0 };
-
-fn look_of(class: SettlementClass) -> Look {
-    let look = |size, font, symbol_km, name_km| Look { square: false, size, font, symbol_km, name_km };
-    match class {
-        SettlementClass::GreatCity => look(6.0, 13.0, 12.0, 8.0),
-        SettlementClass::City => look(5.0, 12.0, 6.0, 4.0),
-        SettlementClass::Town => look(4.0, 11.0, 3.0, 3.0),
-        SettlementClass::SmallTown => look(3.0, 11.0, 1.5, 1.0),
-    }
-}
-
 /// Everything that stays the same until the world changes.
 fn marks(world: &World, terrain: &TerrainSampler) -> Marks {
     let Some(a) = &world.alive else { return Marks::default() };
     let spot = |dir: DVec3| Spot::on(terrain, dir);
     let name = |kind, id| a.name(kind, id).map_or(String::new(), |n| n.text.clone());
-    // `all`: id, seat or hearth, and people of each.
-    let areas = |kind: Kind, borders: &Borders, field: &CubeField<u16>, all: Vec<(u32, DVec3, f64)>| {
-        let id = |owner: u16| all.get(owner as usize).map(|s| s.0);
+    let areas = |kind: Kind, borders: &Borders, ids: Vec<u32>| {
+        let id = |owner: u16| ids.get(owner as usize).copied();
         let mark = |b: &Border| BorderMark { line: b.line.iter().map(|&d| spot(d)).collect(), frontier: b.kind == BorderKind::Frontier, sides: [id(b.left), id(b.right)] };
         let borders = borders.lines.iter().filter(|b| b.kind != BorderKind::Water).map(mark).collect();
-        let room = room_for_names(field, &a.society, all.iter().map(|s| s.1).collect(), terrain.radius_m / 1000.0);
-        let mut order: Vec<usize> = (0..all.len()).collect();
-        order.sort_by(|&p, &q| all[q].2.total_cmp(&all[p].2));
-        let area = |k: usize| AreaMark { id: all[k].0, name: name(kind, all[k].0).to_uppercase(), at: spot(room[k].0), room_km: room[k].1 };
-        Areas { borders, names: order.into_iter().map(area).collect() }
+        let area = |s: labels::Area| AreaMark { id: s.id, name: name(kind, s.id).to_uppercase(), at: spot(s.at), room_km: s.room_km };
+        Areas { borders, names: labels::areas(a, kind, terrain.radius_m / 1000.0).into_iter().map(area).collect() }
     };
     let r = &a.realms;
-    let states = areas(Kind::State, &r.state_borders, &r.state, r.states.iter().map(|s| (s.id.0, s.seat, s.people)).collect());
-    let cultures = areas(Kind::People, &r.culture_borders, &r.culture, r.cultures.iter().map(|c| (c.id.0, c.hearth, c.people)).collect());
-
-    let mut towns: Vec<(u8, TownMark)> = Vec::new();
-    for t in &a.society.settlements {
-        let seat = a.realms.states.iter().find(|s| s.id.0 == t.id.0);
-        let (order, look) = match seat {
-            Some(s) if s.great => (0, GREAT_SEAT),
-            Some(_) => (1, SMALL_SEAT),
-            None => (2, look_of(t.class)),
-        };
-        towns.push((order, TownMark { id: t.id.0, name: name(Kind::Settlement, t.id.0), at: spot(t.dir), look }));
-    }
-    towns.sort_by_key(|t| t.0); // stable: largest first within each group
-    Marks { states, cultures, towns: towns.into_iter().map(|t| t.1).collect(), nature: nature::marks(a, terrain) }
-}
-
-/// For every owner in `field`, the place on its land farthest from any border or coast, and how
-/// far (km). One too small to have an inside is named at its seat.
-fn room_for_names(field: &CubeField<u16>, s: &Society, seats: Vec<DVec3>, radius_km: f64) -> Vec<(DVec3, f64)> {
-    let grid = rg_pipeline::alive::society_grid();
-    debug_assert_eq!(grid.res, SOCIETY_RES);
-    let owner = |n: usize| {
-        let k = grid.node_sample[n] as usize;
-        if s.land_km2.data[k] > 0.0 { field.data[k] } else { NOBODY }
-    };
-    let edge = |n: &usize| owner(*n) == NOBODY || grid.neighbors(*n).iter().any(|&m| owner(m as usize) != owner(*n));
-    let edges: Vec<u32> = (0..grid.n).filter(edge).map(|n| n as u32).collect();
-    let far = grid.nearest_source(&edges, 1.0);
-    let mut best: Vec<(DVec3, f64)> = seats.into_iter().map(|d| (d, 0.0)).collect();
-    for n in 0..grid.n {
-        let o = owner(n);
-        if o != NOBODY && far.dist_rad[n] as f64 * radius_km > best[o as usize].1 {
-            best[o as usize] = (grid.dir[n], far.dist_rad[n] as f64 * radius_km);
-        }
-    }
-    best
+    let states = areas(Kind::State, &r.state_borders, r.states.iter().map(|s| s.id.0).collect());
+    let cultures = areas(Kind::People, &r.culture_borders, r.cultures.iter().map(|c| c.id.0).collect());
+    let town = |(t, look): (&Settlement, Look)| TownMark { id: t.id.0, name: name(Kind::Settlement, t.id.0), at: spot(t.dir), look };
+    Marks { states, cultures, towns: labels::towns(a).into_iter().map(town).collect(), nature: nature::marks(a, terrain) }
 }
 
 /// Call whenever the world changes.
@@ -447,32 +386,28 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
             }
             draw_town(&painter, t.look, strength, p);
             if v.selected == Some(Thing { kind: Kind::Settlement, id: t.id }) {
-                painter.circle_stroke(p, t.look.size + 3.0, Stroke::new(1.6, GOLD));
+                painter.circle_stroke(p, t.look.size as f32 + 3.0, Stroke::new(1.6, GOLD));
             }
-            taken.push(Rect::from_center_size(p, Vec2::splat(t.look.size + 3.0)));
+            taken.push(Rect::from_center_size(p, Vec2::splat(t.look.size as f32 + 3.0)));
             towns.push((t, p));
         }
     }
-    let mut names = Names { painter: &painter, rect, taken, written: Vec::new(), count: 0, selected: v.selected };
+    let mut names = Names { painter: &painter, rect, boxes: Boxes { frame: box_of(rect), taken: taken.into_iter().map(box_of).collect() }, written: Vec::new(), count: 0, selected: v.selected };
     if v.nature {
         nature::draw_seas(&mut names, &screen, &v.marks.nature);
     }
     for s in areas.names.iter().filter(|_| v.names) {
         let thing = Thing { kind, id: s.id };
         let Some((p, room, strength)) = screen.place(thing, s.at, s.room_km) else { continue };
-        if room < 10.0 {
-            continue;
-        }
-        let size = (room * 0.3).clamp(12.0, 26.0);
-        let up = Vec2::new(0.0, size * 1.3);
-        // A little higher or lower when something is in the way, as far as there is room.
-        let lines = [0.0, -1.0, 1.0, -2.0, 2.0, -3.0, 3.0].into_iter().filter(|k: &f32| k.abs() < 1.5 || k.abs() * up.y < room * 0.7);
-        let places: Vec<_> = lines.map(|k| (p + up * k, Align2::CENTER_CENTER)).collect();
+        let Some(size) = labels::area_size(room as f64) else { continue };
+        let up = Vec2::new(0.0, size as f32 * 1.3);
+        let places: Vec<_> = labels::lines(room as f64, size).map(|k| (p + up * k as f32, Align2::CENTER_CENTER)).collect();
+        let size = size as f32;
         let label = Label { thing, text: &s.name, size, spacing: 0.0, ink: INK, strength };
         names.put(&label, room * 3.6, &places);
     }
     for (t, p) in towns.iter().filter(|(t, _)| v.names && v.km_per_pt <= t.look.name_km) {
-        let gap = t.look.size * 0.5 + 4.0;
+        let gap = t.look.size as f32 * 0.5 + 4.0;
         let places = [
             (*p + Vec2::new(gap, 0.0), Align2::LEFT_CENTER),
             (*p - Vec2::new(gap, 0.0), Align2::RIGHT_CENTER),
@@ -480,7 +415,7 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
             (*p + Vec2::new(0.0, gap), Align2::CENTER_TOP),
         ];
         let thing = Thing { kind: Kind::Settlement, id: t.id };
-        let label = Label { thing, text: &t.name, size: t.look.font, spacing: 0.0, ink: INK, strength: screen.strength(t.at) };
+        let label = Label { thing, text: &t.name, size: t.look.font as f32, spacing: 0.0, ink: INK, strength: screen.strength(t.at) };
         names.put(&label, f32::INFINITY, &places);
     }
     if v.nature {
@@ -518,15 +453,27 @@ fn draw_border(painter: &Painter, screen: &Screen, b: &BorderMark, ink: Color32,
 }
 
 fn draw_town(painter: &Painter, look: Look, strength: f32, p: Pos2) {
-    let (ink, halo) = (INK.gamma_multiply(strength), HALO.gamma_multiply(strength));
+    let (ink, halo, size) = (INK.gamma_multiply(strength), HALO.gamma_multiply(strength), look.size as f32);
     if look.square {
-        let r = Rect::from_center_size(p, Vec2::splat(look.size));
+        let r = Rect::from_center_size(p, Vec2::splat(size));
         painter.rect_filled(r.expand(1.5), 0.0, halo);
         painter.rect_filled(r, 0.0, ink);
     } else {
-        painter.circle_filled(p, look.size * 0.5 + 1.2, halo);
-        painter.circle_filled(p, look.size * 0.5, ink);
+        painter.circle_filled(p, size * 0.5 + 1.2, halo);
+        painter.circle_filled(p, size * 0.5, ink);
     }
+}
+
+pub fn point_of(p: Pos2) -> DVec2 {
+    DVec2::new(p.x as f64, p.y as f64)
+}
+
+pub fn pos_of(p: DVec2) -> Pos2 {
+    Pos2::new(p.x as f32, p.y as f32)
+}
+
+fn box_of(r: Rect) -> labels::Box2 {
+    [point_of(r.min), point_of(r.max)]
 }
 
 /// A name to be written.
@@ -544,7 +491,7 @@ pub struct Label<'a> {
 pub struct Names<'a> {
     painter: &'a Painter,
     rect: Rect,
-    taken: Vec<Rect>,
+    boxes: Boxes,
     /// Where each name was written, for clicks.
     written: Vec<(Thing, Rect)>,
     count: usize,
@@ -578,7 +525,7 @@ impl Names<'_> {
             return false;
         }
         let galley = self.galley(l);
-        let angle = if along.x < 0.0 { (-along).angle() } else { along.angle() };
+        let angle = labels::upright(DVec2::new(along.x as f64, along.y as f64)) as f32;
         galley.size().x <= max_width && centres.iter().any(|&p| self.write(l, &galley, p, angle))
     }
 
@@ -589,16 +536,7 @@ impl Names<'_> {
     fn write(&mut self, l: &Label, galley: &std::sync::Arc<egui::Galley>, centre: Pos2, angle: f32) -> bool {
         let size = galley.size();
         let turn = egui::emath::Rot2::from_angle(angle);
-        // A turned name takes a row of small boxes, not one large one.
-        let boxes = if angle == 0.0 { 1 } else { (size.x / size.y).ceil().max(1.0) as usize };
-        let step = size.x / boxes as f32;
-        let place = |k: usize| {
-            let middle = centre + turn * Vec2::new((k as f32 + 0.5) * step - size.x * 0.5, 0.0);
-            Rect::from_center_size(middle, Vec2::new(step, size.y))
-        };
-        if (0..boxes).map(place).any(|r| !self.rect.contains_rect(r) || self.taken.iter().any(|t| t.intersects(r))) {
-            return false;
-        }
+        let Some(boxes) = self.boxes.take(point_of(centre), DVec2::new(size.x as f64, size.y as f64), angle as f64) else { return false };
         let corner = centre - turn * (size * 0.5);
         let text = |by: Vec2, color: Color32| {
             let mut shape = egui::epaint::TextShape::new(corner + by, galley.clone(), color).with_override_text_color(color);
@@ -610,10 +548,7 @@ impl Names<'_> {
         }
         let ink = if self.selected == Some(l.thing) { GOLD } else { l.ink };
         text(Vec2::ZERO, ink.gamma_multiply(l.strength));
-        for r in (0..boxes).map(place) {
-            self.taken.push(r.expand(3.0));
-            self.written.push((l.thing, r));
-        }
+        self.written.extend(boxes.iter().map(|b| (l.thing, Rect::from_min_max(pos_of(b[0]), pos_of(b[1])))));
         self.count += 1;
         true
     }

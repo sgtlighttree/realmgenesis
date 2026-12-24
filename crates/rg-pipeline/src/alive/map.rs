@@ -28,7 +28,12 @@ impl Areas {
 
     /// The owner's colour; `None` on nobody's land.
     pub fn colour(&self, x: usize, y: usize) -> Option<Rgb> {
-        self.colours.get(self.owner[y * self.width + x] as usize).copied()
+        self.colours.get(self.owner(x, y) as usize).copied()
+    }
+
+    /// Position in the list of states or cultures, or `NOBODY`.
+    pub fn owner(&self, x: usize, y: usize) -> u16 {
+        self.owner[y * self.width + x]
     }
 }
 
@@ -81,7 +86,7 @@ fn hsv(h: f64, s: f64, v: f64) -> Rgb {
 
 /// Neighbours differ: each state in turn takes the hue least like its neighbours'. Vassals wear
 /// their overlord's hue, paler.
-fn state_colours(r: &Realms) -> Vec<Rgb> {
+pub(crate) fn state_colours(r: &Realms) -> Vec<Rgb> {
     const HUES: usize = 11;
     let n = r.states.len();
     let lord = |k: usize| r.states[k].overlord.map_or(k, |o| o as usize);
@@ -107,7 +112,7 @@ fn state_colours(r: &Realms) -> Vec<Rgb> {
 }
 
 /// A hue for each family; its cultures differ in strength and brightness.
-fn culture_colours(r: &Realms) -> Vec<Rgb> {
+pub(crate) fn culture_colours(r: &Realms) -> Vec<Rgb> {
     let families: Vec<u16> = (0..r.cultures.len() as u16).filter(|&k| r.cultures[k as usize].family == k).collect();
     let mut members = vec![0usize; r.cultures.len()];
     let mut colour = |family: u16| {

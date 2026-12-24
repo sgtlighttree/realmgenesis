@@ -86,8 +86,8 @@ fn stroke_width(area_km2: f64) -> f64 {
 /// The layer "Rivers", grouped by order with the smallest streams first, so that the big rivers
 /// lie on top. Empty for a world without erosion.
 pub fn river_layer(world: &World) -> MapLayer {
-    let style = Style { fill: None, stroke: Some([84, 128, 156]), stroke_width: 0.5 };
-    let mut layer = MapLayer { name: "Rivers".into(), style, features: Vec::new() };
+    let style = Style { fill: None, stroke: Some([84, 128, 156]), stroke_width: 0.5, dash: None };
+    let mut layer = MapLayer::new("Rivers", style, Vec::new());
     let Some(hydrology) = &world.hydrology else { return layer };
     let segments = &hydrology.rivers;
     let areas: Vec<f32> = segments.iter().map(|s| s.area_km2).collect();
@@ -96,6 +96,9 @@ pub fn river_layer(world: &World) -> MapLayer {
     let radius_km = world.params.tectonics.radius_m / 1000.0;
 
     let rivers = trace(&courses, &areas);
+    let ends: Vec<(DVec3, f64)> = rivers.iter().map(|r| (segments[r.reaches[r.reaches.len() - 1]].to, r.area_km2)).collect();
+    let names = crate::alive::atlas::river_names(world, &ends);
+    let name = |k: usize| names[k].clone().unwrap_or_else(|| format!("River {}", k + 1));
     for (k, river) in rivers.iter().enumerate() {
         // The line stops at the shore. (One that crosses a sea arm would continue behind it.)
         let mut lines: Vec<Vec<DVec3>> = Vec::new();
@@ -114,7 +117,7 @@ pub fn river_layer(world: &World) -> MapLayer {
         }
         for points in lines {
             let length_km: f64 = points.windows(2).map(|p| p[0].angle_between(p[1])).sum::<f64>() * radius_km;
-            let mut f = Feature::new(format!("River {}", k + 1), Shape::Line { points, closed: false });
+            let mut f = Feature::new(name(k), Shape::Line { points, closed: false });
             f.group = format!("Order {}", river.order);
             f.stroke_width = Some(stroke_width(river.area_km2));
             f.props = vec![
@@ -124,7 +127,7 @@ pub fn river_layer(world: &World) -> MapLayer {
                 ("line_width".into(), json!((stroke_width(river.area_km2) * 100.0).round() / 100.0)),
             ];
             if let Some(j) = river.joins {
-                f.props.push(("joins".into(), json!(format!("River {}", j + 1))));
+                f.props.push(("joins".into(), json!(name(j))));
             }
             layer.features.push(f);
         }

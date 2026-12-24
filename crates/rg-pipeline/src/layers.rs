@@ -483,7 +483,7 @@ fn plates_color(world: &World, lat: f64, lon: f64, h: f32) -> Rgb {
 /// Margin colours (R3): active coasts (trench + cordillera or arc) and passive ones (wide
 /// shelf, sediment wedge).
 /// Sea, and land nobody holds, in [`Layer::States`] and [`Layer::Cultures`].
-const PEOPLE_SEA: Rgb = [38, 52, 68];
+pub(crate) const PEOPLE_SEA: Rgb = [38, 52, 68];
 pub const NOBODYS_LAND: Rgb = [136, 132, 124];
 
 /// Perfectly flat ground, and sea less than 2 m deep, in [`Layer::HeightBands`].

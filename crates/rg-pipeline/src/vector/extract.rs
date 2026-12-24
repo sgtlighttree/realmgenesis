@@ -220,12 +220,18 @@ impl Region {
         total.rem_euclid(4.0 * PI)
     }
 
-    /// Is `p` inside? Goes from `p` towards one of the outlines, and looks at which side of the
-    /// first line met it is on.
+    /// Is `p` inside? Asked in several directions, because state borders can have a tiny loop where
+    /// two lines meet, and there one answer alone can be wrong.
     pub fn contains(&self, p: DVec3) -> bool {
-        let Some((a, b)) = self.rings.iter().flat_map(|r| pieces(r)).find(|(a, _)| a.dot(p) > -0.99) else {
-            return false;
-        };
+        const LOOKS: usize = 7;
+        let all: Vec<_> = self.rings.iter().flat_map(|r| pieces(r)).filter(|(a, _)| a.dot(p) > -0.99).collect();
+        let inside = (0..LOOKS.min(all.len())).filter(|&k| self.inside_towards(p, all[k * all.len() / LOOKS.min(all.len())]));
+        2 * inside.count() > LOOKS.min(all.len())
+    }
+
+    /// Goes from `p` towards a piece of the outline, and looks at which side of the first line met
+    /// it is on.
+    fn inside_towards(&self, p: DVec3, (a, b): (DVec3, DVec3)) -> bool {
         let goal = (a + b).normalize();
         let plane = p.cross(goal).normalize_or_zero();
         let ahead = plane.cross(p);
@@ -259,6 +265,18 @@ fn triangle(a: DVec3, b: DVec3, c: DVec3) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tiny_loop_in_an_outline_does_not_turn_it_inside_out() {
+        let at = |lat: f64, lon: f64| crate::layers::dir(lat.to_radians(), lon.to_radians());
+        // The first point is a little too far along: the outline crosses itself there.
+        let ring = vec![at(0.0, 0.1), at(0.05, -0.05), at(-0.05, 0.0), at(0.0, 10.0), at(10.0, 10.0), at(10.0, 0.0)];
+        let r = Region { rings: vec![ring] };
+        for lon in (15..150).step_by(5) {
+            assert!(!r.contains(at(-30.0, lon as f64)), "{lon}");
+        }
+        assert!(r.contains(at(5.0, 5.0)));
+    }
 
     /// A cap of angular radius `r` around `c`: value > 0 inside.
     fn cap(c: DVec3, r: f64) -> impl Fn(DVec3) -> f64 {

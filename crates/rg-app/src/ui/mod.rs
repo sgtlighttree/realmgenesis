@@ -277,7 +277,7 @@ fn controls(app: &mut RealmApp, ui: &mut egui::Ui) {
             }
         });
         let export = if app.exporting() { "Stop export" } else { "Export maps" };
-        let hint = "For Blender and After Effects, 8192×4096: heights (16-bit PNG and EXR), colour, land, lake and river masks. Goes to ~/RealmGenesis/export-<seed>/";
+        let hint = "For Blender and After Effects, 8192×4096: heights (16-bit PNG and EXR), colour, land, lake and river masks, states and cultures. For Illustrator: SVG maps with borders, towns and names. Goes to ~/RealmGenesis/export-<seed>/";
         if ui.button(export).on_hover_text(hint).clicked() {
             app.push(Command::ExportMaps);
         }
