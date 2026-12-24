@@ -453,7 +453,17 @@ A click selects; a drag still moves the view. egui tells them apart (`Response::
 | Range | connected cells more than 1,000 m above the mean height within 200 km, over 30,000 km² | its highest cell | the culture holding most of it |
 | Region | a culture's land cut by ranges and climate groups | cell farthest from its edge | that culture |
 
-`rg-names` gives the name; the generic word is added at drawing time and stays out of the data: `Orrun`, shown as `River Orrun`, `Orrun Sea`, `Orrun Mountains`. The numbers are first guesses to be tuned by eye, not sourced.
+`rg-names` gives the name; the generic word is added at drawing time and stays out of the data: `Orrun`, shown as `Orrun`, `Orrun Sea`, `Orrun Mountains`, `Lake Orrun`.
+
+**As built** (`rg-pipeline/src/alive/nature.rs`, 2026-12-24), found on Normal's ground at 39 km like the people, so the same at every preset. The limits are chosen by eye on seed 1, not sourced:
+
+- Rivers: basin over 50,000 km² and at least 400 km long. On finer worlds their course moves onto the finer rivers nearby.
+- Seas: from 150,000 km²; "ocean" from 15 M km², "bay" when under 700,000 km² and open to a larger sea. The strait rule is the one above. `Alive::water` says which sea or lake each cell belongs to.
+- Lakes: from 5,000 km² (a few cells of this grid; 2,000 can't be measured on it). Their id is the widest spot.
+- Ranges: higher than 900 m and 350 m above the mean of the land around, from 50,000 km²; longer than 2,200 km is cut in halves. High plains without relief are no ranges.
+- Seed 1: 4 oceans, 6 seas, 9 bays, 12 lakes, 67 ranges, 271 rivers; 0.5 s more.
+- Regions are not built yet.
+- Open: a sea is named by the culture with most of its coast, and all rivers of one language share its few words for water (many -döt, Lath-). That reads well so far.
 
 ### 6.5 Panels
 
@@ -512,15 +522,26 @@ Stage 1 places names of states and towns (3.3). Later kinds use the same `Names:
 | 5 | River | blue-white | along its straightest stretch longer than the name, turned |
 | 6 | Province, region | grey, small capitals | widest spot |
 
+**As built (2026-12-24):** all of it except provinces and regions. The rules (sizes, zoom limits, keeping apart) are in `rg-pipeline/src/alive/labels.rs`, shared by the app and the exported maps. A click on any name opens its card; a click on water opens the sea's or lake's.
+
 Letters stay on a straight line. Curved text would need a mesh per letter; it is worth it only if Matt misses it.
 
-**A state larger than the view** has its widest spot off-screen, so its name vanishes when zooming in. From stage 3: take the widest spot among the cells that are in view (about 40 × 25 sample points on screen, once the view rests).
+**A state larger than the view** has its widest spot off-screen, so its name vanishes when zooming in. From stage 3: take the widest spot among the cells that are in view (sample points 36 points apart, every frame; `Sight` in `ui/people.rs`). The same for seas and cultures.
 
 **In exports**, names must not depend on the zoom. The SVG gets every name at one scale the user picks (`small`, `normal`, `poster` = 16, 8 and 4 km per point) as real `<text>`, one group per kind, so Matt can restyle them in Illustrator. `vector::Shape` needs a new kind for it: `Text { at, text, size_pt, angle }`.
 
 ## 8. Exports
 
-**Maps (stage 3).** `export_vectors` already takes extra layers. `people_layers(&World) -> Vec<MapLayer>` gives:
+**As built (2026-12-24):** `rg-pipeline/src/alive/atlas.rs`, `vector/`, written by the button "Export maps" (25 files, 37 s in the cloud for seed 1 at Normal). Differences from the plan below:
+
+- States and cultures are really cut at the coast in the SVG too, with the crate `i_overlay` (9.5, MIT/Apache, pure Rust; the engine inside `geo`). Checked against the id image: outlines within 0.5% of the area.
+- Cultures have their own map, `<name>_cultures.svg`, instead of a hidden layer in the first one.
+- One text scale for the world map (4 km per point on an Earth) and one for the regional map; no choice in the app yet.
+- Images: `_states.png`, `_cultures.png` (colours), `_states_id.png`, `_cultures_id.png` (16-bit), `_peoples.json` (names, colours, grey levels).
+- GeoJSON: states, cultures, state borders and frontiers, all towns, and "places" (seas, lakes, ranges, rivers as points).
+- Not tried in Illustrator itself; seen in Chromium.
+
+**Maps (stage 3), the plan.** `export_vectors` already takes extra layers. `people_layers(&World) -> Vec<MapLayer>` gives:
 
 - `States` (one filled area each, own colour, group = overlord), `Cultures`, `Borders` (lines), `Frontiers` (dashed lines), later `Provinces`, `Roads`, `Sea routes`;
 - `Towns` and all names as points with text.

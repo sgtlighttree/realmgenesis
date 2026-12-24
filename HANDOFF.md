@@ -12,8 +12,9 @@ Log: `docs/session-logs/2026-12-24-s11-living-world.md`. Branch `claude/determin
 
 - **In the app: towns, cultures, states, borders and names** (B, or "Peoples"). `rg-pipeline/src/alive.rs`, `rg-app/src/ui/people.rs`, spec and what was built: `docs/design/alive-world.md` §3.6. World files are schema 7.
 - **Stage 2 is in the app too:** click a state or town for its card (rename, new name, links; a culture's sound), section "Peoples" with technology, towns, cultures, small states and reach, ⌘Z shared with the coast edits. `rg-pipeline/src/alive/edits.rs`, `rg-app/src/people_edits.rs`, `ui/people_card.rs`; alive-world.md §6.3a.
-- **Stage 3, first part:** layers "States" and "Cultures" (`rg-pipeline/src/alive/map.rs`).
-- **Waiting for Matt's look.** Next in stage 3: names for rivers, seas, ranges and lakes (alive-world.md §6.4, §7), then names and areas in the exports (§8).
+- **Stage 3 is built:** layers "States" and "Cultures" (`alive/map.rs`); names and cards of seas, lakes, ranges and rivers (`alive/nature.rs`, app `ui/nature.rs`); names of whatever is larger than the view; "Export maps" also writes SVG and GeoJSON with states, borders, towns and names, and images with an id per state (`alive/atlas.rs`, `vector/`). What was built: alive-world.md §6.4, §7, §8.
+- People in world files are version 2 (seas and rivers). Files of version 1 open; the Peoples section offers "Update".
+- **Waiting for Matt's look, and for a try of the SVG in Illustrator.** Then stage 4 (paint borders, claim land, pin and remove towns).
 - **Climate, unfinished:** the `climate-coasts` agent stopped at a usage limit. Its three commits are only local (`swarm/climate-coasts`); the last one (wind that turns along mountains) hasn't been scored.
 
 ## s10 (2026-12-22, cloud): terrain verdict, import fixes, agent swarm

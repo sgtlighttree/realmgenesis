@@ -15,6 +15,9 @@ For a world called `NAME`, one image grid (`width × width/2`, 8192 × 4096 by d
 | `NAME_land.png` | 8-bit grey | 255 = land (lakes included), 0 = ocean |
 | `NAME_lakes.png` | 8-bit grey | 255 = lake |
 | `NAME_rivers.png` | 8-bit grey | river lines about one pixel wide, soft-edged; not true widths |
+| `NAME_states.png`, `NAME_cultures.png` | 8-bit sRGB | who holds the land, in the app's colours |
+| `NAME_states_id.png`, `NAME_cultures_id.png` | 16-bit grey | one grey level per state or culture, 0 = sea or nobody. For masks: compare with the `grey` in the JSON (÷ 65535 where levels run 0..1) |
+| `NAME_peoples.json` | | names, colours, grey levels, people, land, seat and overlord |
 | `NAME.json` | | bounds, size, radius, scale and offset, sea level, height range, file names |
 
 - **Projection:** equirectangular. The top row is north, column 0 starts at 180° W, and pixel centres sit at half steps, so the left and right edges join on a sphere without a doubled column.

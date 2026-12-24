@@ -34,3 +34,14 @@ Climate rerun with people, on screen: works in the background (5.6 s after the c
 Two layers at the end of the list, `Layer::States` and `Layer::Cultures` (`rg-pipeline/src/alive/map.rs`). The areas are filled row by row between the border lines, which know their owners on both sides, so colours and lines meet exactly. Neighbouring states differ in hue, vassals are a paler shade of their overlord, cultures of one family share a hue. On the map of cultures the borders, names and clicks are the cultures'. State names have more places to go to when a town or a degree label is in the way (Faneshifas had none).
 
 Next in stage 3: names of rivers, seas, lakes and ranges (alive-world.md §6.4), then names and areas in the SVG and as masks.
+
+Suite on `1f9546b` (maps of states and cultures): **green, 284 passed**.
+
+## Stage 3, the rest: names of nature, and the exports
+
+- **Seas, lakes, ranges, rivers** (`alive/nature.rs`), 0.5 s. Listed with `--example list_nature -- 1`. They have cards, renaming, new names and undo like towns, because names all come from `give_names`.
+- World file: people version 2. A version 1 file opens and offers "Update" (tried in the app with the saved seed 1).
+- **Names of what is larger than the view**: sample points over the screen, the widest part in view gets the name.
+- **Shared label rules** in `alive/labels.rs`, used by the app and the export.
+- **Exports:** states, cultures, borders, frontiers, towns, names in the SVGs; state and culture images with ids. "Export maps" now writes the vectors too: before, they could only be made with an example.
+- **Bug found on the way:** the regional map was covered by one far-away state. `Region::contains` looked in one direction only, and exactly there the outline of that state makes a tiny loop where two border lines meet. It now asks in seven directions and takes the majority; test `a_tiny_loop_in_an_outline_does_not_turn_it_inside_out`. The loop itself (one in all borders of seed 1) is left: the cut at the coast cleans it up.
