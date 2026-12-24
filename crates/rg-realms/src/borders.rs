@@ -119,7 +119,11 @@ pub fn trace(grid: &Grid, land: &[bool], owner: &[u16], ground: &Ground, outer: 
     let pinned: Vec<Option<DVec3>> = numbers.iter().map(|n| outer?.points.get(n).copied()).collect();
     let mut cells = vec![0u32; NOBODY as usize + 1];
     (0..grid.n).filter(|&a| land[a]).for_each(|a| cells[owner[a] as usize] += 1);
-    let small = |t: usize| at[t].iter().flat_map(|&k| crossings[k].cells).any(|a| cells[owner[a] as usize] <= SMALL_CELLS);
+    // The same where a territory is only one or two cells wide.
+    let near = |a: usize| grid.neighbors(a).iter().map(|&b| b as usize);
+    let inner = |a: usize| near(a).all(|b| !land[b] || owner[b] == owner[a]);
+    let narrow = |a: usize| land[a] && owner[a] != NOBODY && !inner(a) && !near(a).any(|b| land[b] && owner[b] == owner[a] && inner(b));
+    let small = |t: usize| at[t].iter().flat_map(|&k| crossings[k].cells).any(|a| cells[owner[a] as usize] <= SMALL_CELLS || narrow(a));
     let points = smooth(grid, &centres, &crossings, &at, ground, &pinned, &small);
 
     let kind = |c: &Crossing| {

@@ -21,9 +21,45 @@ const APART: f64 = 0.6;
 /// is a march.
 const MARCH: f64 = 0.45;
 
+/// Less than this share of a province lies in its body when it is only a ribbon (`ribbons`).
+const BODY: f64 = 0.6;
+/// How often towns whose province came out as a ribbon are replaced by others.
+const TRIES: usize = 4;
+
 /// The provinces, those of one state together with the state's own seat first, and the province
 /// of each cell ([`NOBODY`] where no state rules).
 pub fn provinces(ground: &Ground, towns: &[Town], states: &[State], state_of: &[u16], paint: &[Paint<ProvinceId>]) -> (Vec<Province>, Vec<u16>) {
+    let is_free = |id: u32| !states.iter().any(|s| s.id.0 == id) && !paint.iter().any(|p| p.to.owner() == Some(ProvinceId(id)));
+    let mut passed: Vec<u32> = Vec::new();
+    for _ in 0..TRIES {
+        let (list, owner) = divide(ground, towns, states, state_of, paint, &passed);
+        let before = passed.len();
+        passed.extend(ribbons(ground, &list, state_of, &owner).into_iter().filter(|&id| is_free(id)));
+        if passed.len() == before {
+            return (list, owner);
+        }
+    }
+    divide(ground, towns, states, state_of, paint, &passed)
+}
+
+/// Seats whose province is mostly one or two cells wide: a strip that is left between two larger
+/// neighbours, along a river for example. A narrow coast or island isn't meant, so only the land
+/// of the same state counts.
+fn ribbons(ground: &Ground, list: &[Province], state_of: &[u16], owner: &[u16]) -> Vec<u32> {
+    let grid = ground.grid;
+    let near = |a: usize| grid.neighbors(a).iter().map(|&b| b as usize);
+    let inner: Vec<bool> = (0..grid.n).map(|a| owner[a] != NOBODY && near(a).all(|b| !ground.cells[b].is_land || state_of[b] != state_of[a] || owner[b] == owner[a])).collect();
+    let mut cells = vec![[0u32; 2]; list.len()];
+    for a in (0..grid.n).filter(|&a| owner[a] != NOBODY) {
+        let body = inner[a] || near(a).any(|b| inner[b] && owner[b] == owner[a]);
+        cells[owner[a] as usize][0] += 1;
+        cells[owner[a] as usize][1] += u32::from(body);
+    }
+    list.iter().zip(cells).filter(|(_, [all, body])| (*body as f64) < BODY * *all as f64).map(|(p, _)| p.id.0).collect()
+}
+
+/// `passed`: towns that don't become seats.
+fn divide(ground: &Ground, towns: &[Town], states: &[State], state_of: &[u16], paint: &[Paint<ProvinceId>], passed: &[u32]) -> (Vec<Province>, Vec<u16>) {
     let grid = ground.grid;
     let is_held = |a: usize| ground.cells[a].is_land && state_of[a] != NOBODY;
     let node = |id: u32| grid.sample_node[id as usize] as usize;
@@ -40,7 +76,8 @@ pub fn provinces(ground: &Ground, towns: &[Town], states: &[State], state_of: &[
 
     let mut list: Vec<Province> = Vec::new();
     for (k, s) in states.iter().enumerate() {
-        let seats = seats(ground, &towns, k as u16, s, state_of, &parts, &part_of);
+        let free: Vec<&Town> = towns.iter().copied().filter(|t| !passed.contains(&t.id)).collect();
+        let seats = seats(ground, &free, k as u16, s, state_of, &parts, &part_of);
         // Paint over a seat ends its province; paint of a province that isn't there founds it.
         let gone = |id: u32| painted[node(id)] != FREE && named.get(painted[node(id)] as usize) != Some(&ProvinceId(id));
         let mut mine: Vec<(u32, DVec3)> = seats.iter().copied().filter(|s| !gone(s.0)).collect();
@@ -74,6 +111,19 @@ pub fn provinces(ground: &Ground, towns: &[Town], states: &[State], state_of: &[
         })
         .collect();
 
+    // The land right around a seat belongs to it, unless another seat is as near.
+    let mut around = vec![FREE; grid.n];
+    for (k, &seat) in seat_of.iter().enumerate() {
+        for &b in grid.neighbors(seat) {
+            let b = b as usize;
+            let mine = is_held(b) && state_of[b] == list[k].state && (locks[b] == FREE || locks[b] == k as u16);
+            if mine && !seat_of.contains(&b) {
+                around[b] = if around[b] == FREE { k as u16 } else { NOBODY };
+            }
+        }
+    }
+    let ring = |a: usize| Some(around[a]).filter(|&o| o != FREE && o != NOBODY);
+
     let walk = |o: u16, a: usize, b: usize, step: &Step| {
         if state_of[b] != list[o as usize].state {
             return f64::INFINITY;
@@ -83,7 +133,8 @@ pub fn provinces(ground: &Ground, towns: &[Town], states: &[State], state_of: &[
     // By boat only where land doesn't lead there.
     let sail = |_: u16| Sail { embark_h: 60.0, h_per_km: 1.0 / 8.0, hop_km: 600.0 };
     let may_enter = |o: u16, a: usize| !ground.cells[a].is_land || state_of[a] == list[o as usize].state && (locks[a] == FREE || locks[a] == o);
-    let sources: Vec<(usize, u16)> = seat_of.iter().enumerate().map(|(k, &a)| (a, k as u16)).collect();
+    let mut sources: Vec<(usize, u16)> = seat_of.iter().enumerate().map(|(k, &a)| (a, k as u16)).collect();
+    sources.extend((0..grid.n).filter_map(|a| Some((a, ring(a)?))));
     let spread = flood(ground, &sources, &Rules { walk: &walk, sail: &sail, limit_h: 1e6, may_enter: Some(&may_enter) });
 
     let mut owner = spread.owner;
@@ -103,6 +154,11 @@ pub fn provinces(ground: &Ground, towns: &[Town], states: &[State], state_of: &[
     let by_hand = fixed.clone();
     for (k, &a) in seat_of.iter().enumerate() {
         (owner[a], fixed[a]) = (k as u16, true);
+    }
+    for a in 0..grid.n {
+        if let Some(k) = ring(a) {
+            (owner[a], fixed[a]) = (k, true);
+        }
     }
     relax(ground, &mut owner, &fixed, 15, Some(state_of));
     absorb(ground, &mut owner, Some(state_of), |p| {

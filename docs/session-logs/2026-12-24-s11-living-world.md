@@ -151,3 +151,7 @@ Built as noted in alive-world-roads-and-provinces.md §5 and §6. What came up:
 **CI red on `15c1be9` and `3dd7d9a`:** `edits_of_landmarks_stay_with_them` found no two landmarks side by side on CI. Cause: a newer glibc there, whose `sin`/`pow` differ in the last digit, so the same seed gives a slightly different world (ARCHITECTURE section 5). Reproduced here by running the test with Ubuntu 26.04's libc6 (unpacked, not installed: `ld-linux-x86-64.so.2 --library-path <dir> <test binary>`). The test now puts the second landmark there itself, and passes with both. Tests share one small world (`peopled_world`).
 
 **Open question for Matt:** should a seed give the same world on every computer? It would change all worlds once.
+
+**Provinces were ribbons.** Export check on seed 1: 51 of 986 provinces were drawn at under 70% of their land, 40 seats lay outside. `SMALL_CELLS` (review finding 10) was the wrong cure: most had 7 to 14 cells, but in a strip one cell wide along a river, because rivers are slow to cross and both neighbours were faster on their own bank. Now a seat holds the cells around it, a town whose province is still a ribbon (under 60% in its body) isn't a seat and another one gets its chance (`provinces.rs`, 4 rounds), and border lines stay close to the grid where land is one or two cells wide (`borders.rs`, for states too). Result: 981 provinces, none under 70%, 6 seats outside by at most 9 km. Test `provinces_are_no_ribbons`.
+
+The town card uses the whole height of the window now and scrolls.

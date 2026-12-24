@@ -398,6 +398,29 @@ fn provinces_cover_their_state() {
 }
 
 /// Paint moves land inside a state, founds a province around a town and ends one.
+/// Provinces have a body: none is just a strip along a river between two others, and the land right
+/// around a seat is its own.
+#[test]
+fn provinces_are_no_ribbons() {
+    let (p, r) = (Planet::get(), divided());
+    let grid = Grid::new(p.people.res);
+    let land: Vec<bool> = ground::Ground::new(&p.input(), &grid, 1).cells.iter().map(|c| c.is_land).collect();
+    let at = |f: &CubeField<u16>, a: usize| f.data[grid.node_sample[a] as usize];
+    let near = |a: usize| grid.neighbors(a).iter().map(|&b| b as usize);
+    let inner = |a: usize| near(a).all(|b| !land[b] || at(&r.state, b) != at(&r.state, a) || at(&r.province, b) == at(&r.province, a));
+    let mut ribbons = 0;
+    for (k, q) in r.provinces.iter().enumerate().filter(|q| q.1.kind != ProvinceKind::Crownland) {
+        let mine: Vec<usize> = (0..grid.n).filter(|&a| land[a] && at(&r.province, a) == k as u16).collect();
+        let body = mine.iter().filter(|&&a| inner(a) || near(a).any(|b| land[b] && at(&r.province, b) == k as u16 && inner(b))).count();
+        ribbons += usize::from(body * 2 < mine.len());
+        let seat = grid.sample_node[q.id.0 as usize] as usize;
+        let other_seat = |a: usize| r.provinces.iter().any(|o| o.id != q.id && near(a).any(|b| b == grid.sample_node[o.id.0 as usize] as usize) || grid.sample_node[o.id.0 as usize] as usize == a && o.id != q.id);
+        let lost = near(seat).filter(|&a| land[a] && at(&r.state, a) == q.state && at(&r.province, a) != k as u16 && !other_seat(a)).count();
+        assert_eq!(lost, 0, "province {k} doesn't hold the land around its seat");
+    }
+    assert!(ribbons * 50 <= r.provinces.len(), "{ribbons} of {} are strips", r.provinces.len());
+}
+
 #[test]
 fn provinces_can_be_painted() {
     let (p, before) = (Planet::get(), divided());

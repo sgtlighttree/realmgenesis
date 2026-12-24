@@ -354,6 +354,12 @@ fn go(app: &mut RealmApp, thing: Thing) {
     }
 }
 
+/// What doesn't fit into this height scrolls.
+fn scrolling(ui: &mut egui::Ui, height: f32, add: impl FnOnce(&mut egui::Ui)) {
+    ui.set_max_height(height); // or the height the window had at first would be the limit for good
+    egui::ScrollArea::vertical().max_height(height).show(ui, add);
+}
+
 /// The card, at the right edge of the view.
 pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
     let Some(thing) = app.people.selected.filter(|_| app.people.shown) else { return };
@@ -362,7 +368,7 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
     let place = egui::pos2((view.right() - width - 30.0).max(view.left() + 8.0), view.top() + 52.0);
     let height = (view.height() - 80.0).max(200.0); // a long card scrolls
     let (mut close, mut to) = (false, None);
-    egui::Window::new("people-card").title_bar(false).resizable(false).fixed_pos(place).constrain_to(view).default_height(height).show(ui.ctx(), |ui| egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+    egui::Window::new("people-card").title_bar(false).resizable(false).fixed_pos(place).constrain_to(view).show(ui.ctx(), |ui| scrolling(ui, height, |ui| {
         ui.set_width(width);
         ui.horizontal(|ui| {
             let what = match thing.kind {
