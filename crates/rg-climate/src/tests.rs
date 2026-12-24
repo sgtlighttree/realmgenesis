@@ -1,6 +1,6 @@
 //! The whole model on a crude Earth and on odd planets.
 
-use crate::physics::climate;
+use crate::physics::{Tune, climate, climate_to};
 use crate::{ClimateFields, ClimateInput, Koppen, LatLonGrid, PlanetParams};
 use crate::synthetic::earth_like_height;
 
@@ -51,7 +51,7 @@ fn earth_like_planet_is_plausible() {
     for &(lon, lat) in &[(10.0, 24.0), (-8.0, 22.0), (133.0, -25.0), (17.0, -25.0)] {
         let c = class_at(&f, lon, lat);
         assert!(c.starts_with('B'), "({lon},{lat}) should be arid, got {c}");
-        assert!(annual_p(&f, cell(&f, lon, lat)) < 400.0);
+        assert!(annual_p(&f, cell(&f, lon, lat)) < 400.0, "({lon},{lat}) gets {} mm", annual_p(&f, cell(&f, lon, lat)));
     }
 
     // Mediterranean climates on west coasts at 35-40 degrees: dry summer, wet winter.
@@ -226,4 +226,76 @@ fn all_land_planet_does_not_break() {
     let f = climate(&PlanetParams::default(), &ClimateInput { height_m: height, crest_m: None });
     assert!(f.koppen.data.iter().all(|&k| k != 0));
     assert!(f.temp_c.iter().all(|t| t.iter().all(|v| v.is_finite())));
+}
+
+/// Change of each place's most different month: its mean, °C, and the share of the planet where
+/// it is above 2 °C. Then the rms change of the yearly
+/// rain, mm, over the planet.
+fn change(a: &ClimateFields, b: &ClimateFields) -> (f32, f32, f32) {
+    let (mut mean, mut much, mut rain, mut all) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for i in 0..a.temp_c.len() {
+        let area = (((i / a.width as usize) as f32 + 0.5) / a.height as f32 * std::f32::consts::PI).sin();
+        let warmer = (0..12).map(|m| (a.temp_c[i][m] - b.temp_c[i][m]).abs()).fold(0.0, f32::max);
+        much += if warmer > 2.0 { area } else { 0.0 };
+        mean += area * warmer;
+        rain += area * (annual_p(a, i) - annual_p(b, i)).powi(2);
+        all += area;
+    }
+    (mean / all, much / all, (rain / all).sqrt())
+}
+
+/// Heat, wind and rain must agree with each other when the model stops: they used to swing
+/// between two climates (s10), so that one more round moved rain by 430 mm.
+#[test]
+fn one_more_round_changes_little() {
+    let input = ClimateInput { height_m: earth_like_height(180, 90), crest_m: None };
+    let run = |rounds| climate_to(&PlanetParams::default(), &input, &Tune::default(), rounds, crate::physics::CLOSE);
+    let base = run(crate::physics::ROUNDS);
+    for more in [1, 2, 5] {
+        let (mean, much, rain) = change(&base, &run(crate::physics::ROUNDS + more));
+        println!("{more} more: {mean} °C, over 2 °C on {much}, rain {rain} mm");
+        assert!(mean < 0.3 && much < 0.02 && rain < 30.0, "{more} more rounds: {mean} °C, over 2 °C on {much}, rain {rain} mm");
+    }
+}
+
+/// Rain is solved, not stopped halfway (s10: ten steps gave a small planet twice the rain).
+#[test]
+fn rain_is_solved_to_the_end() {
+    for radius_m in [6.371e6, 3.0e6, 1.5e6] {
+        let planet = PlanetParams { radius_m, ..Default::default() };
+        for height_m in [earth_like_height(180, 90), LatLonGrid::filled(90, 45, 100.0f32)] {
+            let input = ClimateInput { height_m, crest_m: None };
+            let run = |close| climate_to(&planet, &input, &Tune::default(), 3, close);
+            let (_, _, rain) = change(&run(crate::physics::CLOSE), &run(0.0));
+            println!("radius {radius_m}: {rain} mm");
+            assert!(rain < 25.0, "radius {radius_m}: {rain} mm from the solution");
+        }
+    }
+}
+
+/// The far side of a small planet's sea is as dry as a large one's (s10: 8,000 mm a year at
+/// the pole of a 1,500 km planet).
+#[test]
+fn small_planets_do_not_drown_their_poles() {
+    let mut height = LatLonGrid::filled(120, 60, -3000.0f32);
+    height.data[..240].fill(100.0);
+    let pole = |radius_m: f64| {
+        let f = climate(&PlanetParams { radius_m, ..Default::default() }, &ClimateInput { height_m: height.clone(), crest_m: None });
+        (annual_t(&f, 10), annual_p(&f, 10))
+    };
+    let (large, small) = (pole(6.371e6), pole(1.5e6));
+    println!("pole: {large:?} against {small:?}");
+    assert!(small.1 < 4.0 * large.1 + 100.0, "{small:?} against {large:?}");
+}
+
+/// Lying on its side a planet's poles get the most sun, and the equator the least.
+#[test]
+fn a_planet_on_its_side_has_warm_poles() {
+    for height_m in [100.0f32, -3000.0] {
+        let input = ClimateInput { height_m: LatLonGrid::filled(120, 60, height_m), crest_m: None };
+        let f = climate(&PlanetParams { axial_tilt_deg: 90.0, ..Default::default() }, &input);
+        let at = |y: usize| annual_t(&f, y * 120 + 60);
+        println!("height {height_m}: pole {} middle {} equator {}", at(1), at(15), at(30));
+        assert!(at(1) > at(30) + 3.0, "pole {} equator {}", at(1), at(30));
+    }
 }

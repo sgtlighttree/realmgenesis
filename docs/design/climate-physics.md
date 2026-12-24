@@ -4,30 +4,32 @@ Replaces the rule-based "tier A". Code: `rg-climate/src/physics.rs` (model), `sw
 
 ## What it does
 
-Monthly temperature, rain and wind on 360 x 180 cells. Four parts, three rounds:
+Monthly temperature, rain and wind on 360 x 180 cells. Four parts, seven rounds:
 
-1. **Heat.** Sun minus outgoing heat, stored in ground or sea (land answers fast, sea slowly), moved by wind, currents and storms. Clouds shade, evaporation cools, dry ground, snow and ice reflect. Ice sheets (land that never thaws) keep their snow all summer. Solved on 2 degree cells.
-2. **Wind.** The three belts of a rotating planet, shifted by the sun and by hot land, plus air drawn to warm lows and out of cold highs. Monsoons come from this.
+1. **Heat.** Sun minus outgoing heat, stored in ground or sea (land answers fast, sea slowly), moved by wind, currents and storms. Clouds shade, evaporation cools, dry ground, snow and ice reflect. Ice sheets (land that never thaws) keep their snow all summer. Brightness goes by how low the sun stands, not by latitude, so a planet on its side has warm poles. Solved on 2 degree cells.
+2. **Wind.** The three belts of a rotating planet, shifted by the sun and by hot land, plus air drawn to warm lows and out of cold highs. Monsoons come from this. The heat lows of deserts are shallow and draw in less.
 3. **Currents.** Wind-driven gyres per ocean (Stommel 1948) and cold upwelling along coasts.
 4. **Water.** Evaporated from sea and wet ground, carried by wind, blocked by mountain crests, raining out as the air fills (Bretherton et al. 2004).
 
-Crests come from a grid six times finer (`ClimateInput::from_fine`), so ranges narrower than a cell still cast rain shadows. About 1.6 s on four cores; a world needs it twice (once to drive erosion). Same result for any number of threads.
+**The rounds have to settle.** Rain draws in wind and wind brings rain, so taking each new answer whole makes the two swing between two climates for ever (found in s10: a fourth round moved yearly rain by 430 mm rms). Each round now keeps half of the rain before it, starts from the water already in the air, and solves it until it stops moving. One more round changes yearly rain by 6 mm rms and temperature by 0.1 °C.
+
+Crests come from a grid six times finer (`ClimateInput::from_fine`), so ranges narrower than a cell still cast rain shadows. About 2 s on four cores; a world needs it twice (once to drive erosion). Same result for any number of threads. Storms mix as much per degree on a small planet as on a large one.
 
 ## Fit
 
 About 45 constants (`Tune`), fitted by Gauss-Newton on Earth's own relief against WorldClim 2.1 normals on land, plus about 35 sea and polar points typed in from memory of published climatologies (approximate, a few degrees). **The points matter:** without them the fit got land right with frozen northern seas, and Antarctica at 0 degrees C in January.
 
-The score is on the planet it was fitted on; there is no second planet to test with. The checks for other planets are in `src/tests.rs`: no tilt gives no seasons, slower rotation moves deserts poleward, an all-ocean world is symmetric, an all-land world works.
+The score is on the planet it was fitted on; there is no second planet to test with. The checks for other planets are in `src/tests.rs`: no tilt gives no seasons, slower rotation moves deserts poleward, an all-ocean world is symmetric, an all-land world works, a planet on its side has warm poles, a small planet's poles do not drown, more rounds and a closer rain solution change little.
 
-| On Earth's relief | tier A | now |
+| On Earth's relief | tier A | s10 |
 |---|---|---|
-| Köppen main group right (share of land) | 61% | 67% |
-| Köppen class right | 30% | 45% |
+| Köppen main group right (share of land) | 61% | 68% |
+| Köppen class right | 30% | 46% |
 | Monthly temperature, typical error | 5.9 °C | 3.7 °C |
-| Yearly rain, typical factor off | 2.55 | 1.81 |
-| Yearly rain, log correlation | 0.55 | 0.81 |
-| Monthly rain, typical error | 79 mm | 60 mm |
-| Mean land rain (Earth 805 mm) | 730 | 700 |
+| Yearly rain, typical factor off | 2.55 | 1.84 |
+| Yearly rain, log correlation | 0.55 | 0.80 |
+| Monthly rain, typical error | 79 mm | 59 mm |
+| Mean land rain (Earth 805 mm) | 730 | 690 |
 
 Rerun: `cargo run --release -p rg-climate --example earth_score -- <heights.f32> <out stem> 360 [name=value ...]`. WorldClim data may not be redistributed, so neither it nor the scoring script's input is in the repo.
 

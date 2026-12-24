@@ -34,6 +34,13 @@ pub fn declination(day: f64, obliquity_rad: f64) -> f64 {
 /// sunset hour angle `cos(h0) = -tan(lat) tan(decl)`. Polar day gives `h0 = pi`, polar night
 /// `h0 = 0`.
 pub fn daily_mean_insolation(lat_rad: f64, decl_rad: f64, s0: f64) -> f64 {
+    let (lat, h0) = sunset(lat_rad, decl_rad);
+    let q = s0 / PI * (h0 * lat.sin() * decl_rad.sin() + lat.cos() * decl_rad.cos() * h0.sin());
+    q.max(0.0)
+}
+
+/// The latitude, kept off the exact poles, and the hour angle of sunset there.
+fn sunset(lat_rad: f64, decl_rad: f64) -> (f64, f64) {
     let lat = lat_rad.clamp(-PI / 2.0 + 1e-6, PI / 2.0 - 1e-6);
     let cos_h0 = -lat.tan() * decl_rad.tan();
     let h0 = if cos_h0 >= 1.0 {
@@ -43,13 +50,40 @@ pub fn daily_mean_insolation(lat_rad: f64, decl_rad: f64, s0: f64) -> f64 {
     } else {
         cos_h0.acos()
     };
-    let q = s0 / PI * (h0 * lat.sin() * decl_rad.sin() + lat.cos() * decl_rad.cos() * h0.sin());
-    q.max(0.0)
+    (lat, h0)
+}
+
+/// Sine of the sun's height, averaged over the day's sunlight (each moment counts for the
+/// light it brings). On the equator at the equinox pi/4; 0 in polar night.
+pub fn daily_mean_sun_height(lat_rad: f64, decl_rad: f64) -> f64 {
+    let (lat, h0) = sunset(lat_rad, decl_rad);
+    let (a, b) = (lat.sin() * decl_rad.sin(), lat.cos() * decl_rad.cos());
+    let light = a * h0 + b * h0.sin();
+    if light <= 1e-9 {
+        return 0.0;
+    }
+    (a * a * h0 + 2.0 * a * b * h0.sin() + b * b * (h0 / 2.0 + (2.0 * h0).sin() / 4.0)) / light
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sun_height_against_a_sum_over_the_day() {
+        for (lat, decl) in [(0.0, 0.0), (0.8, 0.3), (-0.8, 0.3), (1.5, 0.4), (0.3, 1.5)] {
+            let (mut light, mut height) = (0.0f64, 0.0);
+            for k in 0..100_000 {
+                let hour = (k as f64 + 0.5) / 100_000.0 * 2.0 * PI;
+                let z: f64 = (f64::sin(lat) * f64::sin(decl) + f64::cos(lat) * f64::cos(decl) * hour.cos()).max(0.0);
+                light += z;
+                height += z * z;
+            }
+            let sum = if light > 0.0 { height / light } else { 0.0 };
+            assert!((daily_mean_sun_height(lat, decl) - sum).abs() < 1e-3, "{lat} {decl}");
+        }
+        assert!((daily_mean_sun_height(0.0, 0.0) - PI / 4.0).abs() < 1e-9);
+    }
 
     #[test]
     fn equinox_equator_is_s0_over_pi() {
