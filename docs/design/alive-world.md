@@ -315,7 +315,7 @@ It compiles, and seed 1 at Normal was looked at in the app under Xvfb: whole map
 | The existing file tests still pass at schema 7 | tests |
 | Borders, seats, towns and names land in the right place on globe and map, relief included | screenshots |
 | All 53 letters and marks I looked up (ā é ê ï û ö ü ʼ …) are in egui's built-in font | read from the font file; Ê, ê, ö, ü, ï, â seen on screen |
-| People take 4.1-4.8 s in the app on the shared cloud machine | console, four runs (the crates alone: 3.3 s) |
+| People take 4.1-4.8 s in the app on the shared cloud machine | console, four runs of seed 1 (the crates alone: 3.3 s) |
 
 Still to do in this stage, all seen in the screenshots:
 
@@ -560,7 +560,7 @@ A JSON file that a story engine can read without seeing a map. It is made from t
           "straight_km": 118, "bearing_deg": 62, "direction": "east-northeast",
           "routes": [
             { "by": "road", "km": 141, "days": { "walk": 5.1, "horse": 2.7, "cart": 6.4 },
-              "along": ["road:77", "pass:204310"], "crosses": ["river:123400 by bridge"] },
+              "along": ["road:123456-123990", "pass:204310"], "crosses": ["river:123400 by bridge"] },
             { "by": "fly", "km": 118, "days": { "fly": 0.3 } }
           ]
         }
@@ -571,7 +571,7 @@ A JSON file that a story engine can read without seeing a map. It is made from t
   "states":   [ { "id": "state:123456", "name": "Inmér", "seat": "settlement:123456", "people": 50000000, "land_km2": 3100000, "overlord": null, "neighbours": ["state:98211"] } ],
   "cultures": [ { "id": "culture:88120", "name": "Laurin", "way": "Farmers", "related_to": "culture:71002", "relation": "sister" } ],
   "features": [ { "id": "river:123400", "name": "Orrun", "kind": "river", "km": 1240, "mouth": "sea:55010" } ],
-  "routes":   [ { "id": "road:77", "from": "settlement:123456", "to": "settlement:123990", "km": 141, "class": "main" } ]
+  "routes":   [ { "id": "road:123456-123990", "from": "settlement:123456", "to": "settlement:123990", "km": 141, "class": "main" } ]
 }
 ```
 
@@ -581,6 +581,7 @@ A JSON file that a story engine can read without seeing a map. It is made from t
 - **Neighbours:** the 6 nearest towns by travel time, all towns one road away, and the state's seat. Not all pairs.
 - **Days** come from the road network (roads doc). Until there are roads (stage 5), there is no gazetteer: straight-line days would be wrong by a factor nobody could see.
 - **Bearing:** great-circle bearing at the first place, clockwise from north. `north_deg` turns the frame: tcotg's story map was drawn 50° off, and its texts say "west" in the story's frame. Set it per export, and every `bearing_deg` and `direction` is given in that frame. `lat` and `lon` never turn.
+- **Ships** take different times out and home, because of the wind (roads doc §4). A sea route therefore gives the days *from this place*; `km_per_day` under `modes` is only the average.
 - **`fly`** is for dragons and the like. No physics behind it: Matt sets the speed, and it is left out until he does.
 - **`words` and `summary`** are fixed sentence patterns, no AI.
 - Lists are sorted by id and numbers are rounded as shown, so the same world gives the same bytes.
