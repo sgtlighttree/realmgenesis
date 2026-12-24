@@ -544,6 +544,15 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
     if app.view == ViewMode::Globe {
         covered.push(egui::Rect::from_min_max(rect.right_top() - egui::vec2(262.0, 0.0), rect.right_top() + egui::vec2(0.0, 48.0)));
     }
+    // Before drawing, so that the map and the card change in the same frame.
+    coasts::handle_keys(app, ui.ctx());
+    if response.clicked()
+        && app.coasts.brush.is_none()
+        && !app.coasts.placing
+        && let Some((lat, lon)) = brush_at
+    {
+        people::click(app, lat, lon);
+    }
     people::draw(app, ui, rect, aspect, covered);
     let painter = ui.painter().with_clip_rect(rect);
     for (at, text) in degrees {
@@ -551,19 +560,10 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
         painter.galley(at, text, egui::Color32::WHITE);
     }
     // s06: the imported mask (tint + patch outline) before Generate.
-    coasts::handle_keys(app, ui.ctx());
     coasts::ensure_preview(app, ui.ctx());
     coasts::mask_overlay(app, ui, rect, aspect);
     if response.hovered() || response.dragged() {
         coasts::place_cursor(app, ui, rect, aspect, response.hover_pos(), response.dragged());
-    }
-    if response.clicked()
-        && app.coasts.brush.is_none()
-        && !app.coasts.placing
-        && let Some((lat, lon)) = brush_at
-    {
-        people::click(app, lat, lon);
-        ui.ctx().request_repaint(); // the map is already drawn for this frame
     }
     // R3.3: strokes, the stroke in progress and the circle cursor while a brush is active.
     if app.coasts.brush.is_some() {

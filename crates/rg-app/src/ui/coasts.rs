@@ -793,7 +793,6 @@ pub fn handle_keys(app: &mut RealmApp, ctx: &egui::Context) {
     });
     if undo || redo {
         crate::people_edits::step(app, redo);
-        ctx.request_repaint(); // the map is already drawn for this frame
     }
     let (esc, enter) = ctx.input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter)));
     if app.coasts.placing {

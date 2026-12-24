@@ -1076,6 +1076,9 @@ impl eframe::App for RealmApp {
         let before = crate::history::Snapshot { cond: self.params.tectonics.conditioning.clone(), file_name: self.coasts.file_name.clone() };
         ui::draw(self, ui, &rs);
         let pointer_down = ui.input(|i| i.pointer.any_down());
+        if !self.pending.is_empty() {
+            ui.ctx().request_repaint(); // commands run at the start of a frame
+        }
         self.coasts.history.track(&before, &self.params.tectonics.conditioning, pointer_down);
         self.people_history.see_coast_edit(self.coasts.history.undo_at());
         #[cfg(not(target_arch = "wasm32"))]
