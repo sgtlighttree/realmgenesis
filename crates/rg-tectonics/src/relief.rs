@@ -460,8 +460,9 @@ fn raise_sea_floor(depth: f64, rise: f64) -> f64 {
 /// Lift most seas that are cut off from the ocean above the sea `level`; true if any were. Rivers
 /// fill such basins (the Tarim, Kazakhstan's lowlands). Left alone, our worlds had 9-26 cut-off
 /// seas of over 50,000 km² each, 2-7% of the land's area (Earth: 2 and 1%). `stays` marks the seas
-/// that an earlier call left in place.
-pub fn fill_inland_seas(grid: &Grid, p: &Params, c: &mut Composed, level: f32, stays: &mut [bool]) -> bool {
+/// that an earlier call left in place. `normal` holds this world's finished heights on a coarser grid:
+/// then the seas that are there stay, whatever the noise says.
+pub fn fill_inland_seas(grid: &Grid, p: &Params, c: &mut Composed, level: f32, stays: &mut [bool], normal: Option<&rg_geo::CubeField<f32>>) -> bool {
     // Connected parts of the sea, largest first: the first is the world ocean.
     let mut seen: Vec<bool> = c.parts.iter().map(|h| h[3] > level).collect();
     let mut seas: Vec<Vec<u32>> = Vec::new();
@@ -482,12 +483,28 @@ pub fn fill_inland_seas(grid: &Grid, p: &Params, c: &mut Composed, level: f32, s
         seas.push(found);
     }
     seas.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    // Which seas stay comes from a smooth noise, so a sea whose middle lies a little elsewhere on
+    // another grid mostly draws the same. The share asked for is the
+    // share of the globe where the noise is below `keep`.
+    let draw = |d: DVec3| fbm(d, salt(p.seed, STREAM_RELIEF + 5), 10.0, 1, 0.5);
+    let keep = match p.inland_seas as f64 {
+        share if share <= 0.0 => f64::NEG_INFINITY,
+        share if share >= 1.0 => f64::INFINITY,
+        share => {
+            const POINTS: usize = 4000;
+            let mut all: Vec<f64> = (0..POINTS).map(|k| draw(spiral_point(k, POINTS))).collect();
+            all.sort_unstable_by(f64::total_cmp);
+            all[(share * POINTS as f64) as usize]
+        }
+    };
     let mut filled = false;
     for sea in seas.iter().skip(1) {
-        // Drawn from noise at its middle, so it hardly depends on the grid.
         let middle = sea.iter().map(|&a| grid.dir[a as usize]).sum::<DVec3>().normalize_or(grid.dir[sea[0] as usize]);
-        let draw = (fbm(middle, salt(p.seed, STREAM_RELIEF + 5), 40.0, 1, 0.5) * 1000.0).rem_euclid(1.0);
-        if draw < p.inland_seas as f64 || sea.iter().any(|&a| stays[a as usize]) {
+        let wanted = match normal {
+            Some(h) => 2 * sea.iter().filter(|&&a| h.sample(grid.dir[a as usize]) <= 0.0).count() > sea.len(),
+            None => draw(middle) < keep,
+        };
+        if wanted || sea.iter().any(|&a| stays[a as usize]) {
             sea.iter().for_each(|&a| stays[a as usize] = true);
             continue;
         }
@@ -509,6 +526,14 @@ pub fn fill_inland_seas(grid: &Grid, p: &Params, c: &mut Composed, level: f32, s
         }
     }
     filled
+}
+
+/// Point `k` of `n` spread evenly over the sphere (golden-angle spiral).
+fn spiral_point(k: usize, n: usize) -> DVec3 {
+    let z = 1.0 - (2 * k + 1) as f64 / n as f64;
+    let (s, c) = (k as f64 * PI * (3.0 - 5f64.sqrt())).sin_cos();
+    let r = (1.0 - z * z).sqrt();
+    DVec3::new(r * c, r * s, z)
 }
 
 /// Height of a filled inland sea, m: enough to stay dry when the sea level is found again. (The

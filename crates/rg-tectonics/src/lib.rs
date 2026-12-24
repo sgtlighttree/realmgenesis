@@ -168,6 +168,16 @@ pub fn generate(p: &TectonicsParams) -> TectonicSnapshot {
 
 /// [`generate`], plus the plate model and the fit statistics (for probes and tests).
 pub fn generate_with_model(p: &TectonicsParams) -> (TectonicSnapshot, plates::PlateModel, fit::FitStats) {
+    build(p, None)
+}
+
+/// [`generate`] for a finer preset of a world whose heights at Normal are `normal_m`: it keeps
+/// the same inland seas.
+pub fn generate_finer(p: &TectonicsParams, normal_m: &CubeField<f32>) -> TectonicSnapshot {
+    build(p, Some(normal_m)).0
+}
+
+fn build(p: &TectonicsParams, normal_m: Option<&CubeField<f32>>) -> (TectonicSnapshot, plates::PlateModel, fit::FitStats) {
     let p = &TectonicsParams { res: p.res.max(8), ..p.clone() };
     let grid = grid::Grid::new(p.res);
     let tm = std::time::Instant::now();
@@ -200,8 +210,8 @@ pub fn generate_with_model(p: &TectonicsParams) -> (TectonicSnapshot, plates::Pl
         let mut offset = util::solve_threshold(&composed.raw(), &grid.weight, target);
         // More land raises the sea a little, which can cut off new bays.
         let mut stays = vec![false; grid.n];
-        for _ in 0..4 {
-            if !relief::fill_inland_seas(&grid, p, &mut composed, offset, &mut stays) {
+        for _ in 0..12 {
+            if !relief::fill_inland_seas(&grid, p, &mut composed, offset, &mut stays, normal_m) {
                 break;
             }
             offset = util::solve_threshold(&composed.raw(), &grid.weight, target);
@@ -314,27 +324,39 @@ mod tests {
         }
     }
 
-    /// Area of the sea that isn't connected to the world ocean, as a share of the sphere.
-    fn cut_off_sea(s: &TectonicSnapshot) -> f64 {
+    /// The nodes under a sea that isn't connected to the world ocean.
+    fn cut_off(s: &TectonicSnapshot) -> Vec<bool> {
         let g = grid::Grid::new(s.height_m.res);
-        let mut seen: Vec<bool> = (0..g.n).map(|a| s.height_m.data[g.node_sample[a] as usize] > 0.0).collect();
-        let mut areas = Vec::new();
+        let sea: Vec<bool> = (0..g.n).map(|a| s.height_m.data[g.node_sample[a] as usize] <= 0.0).collect();
+        let mut seen: Vec<bool> = sea.iter().map(|&s| !s).collect();
+        let (mut ocean, mut largest) = (Vec::new(), 0.0);
         for start in 0..g.n {
             if std::mem::replace(&mut seen[start], true) {
                 continue;
             }
-            let (mut open, mut area) = (vec![start], 0.0);
-            while let Some(a) = open.pop() {
-                area += g.weight[a] as f64;
-                for &b in g.neighbors(a) {
+            let (mut found, mut at, mut area) = (vec![start], 0, 0.0);
+            while at < found.len() {
+                area += g.weight[found[at]] as f64;
+                for &b in g.neighbors(found[at]) {
                     if !std::mem::replace(&mut seen[b as usize], true) {
-                        open.push(b as usize);
+                        found.push(b as usize);
                     }
                 }
+                at += 1;
             }
-            areas.push(area);
+            if area > largest {
+                (ocean, largest) = (found, area);
+            }
         }
-        areas.iter().sum::<f64>() - areas.iter().fold(0.0, |m: f64, &a| m.max(a))
+        let mut cut = sea;
+        ocean.into_iter().for_each(|a| cut[a] = false);
+        cut
+    }
+
+    /// Their area as a share of the sphere.
+    fn cut_off_sea(s: &TectonicSnapshot) -> f64 {
+        let g = grid::Grid::new(s.height_m.res);
+        cut_off(s).iter().zip(&g.weight).filter(|(cut, _)| **cut).map(|(_, &w)| w as f64).sum()
     }
 
     #[test]
@@ -345,6 +367,25 @@ mod tests {
         assert!(wet > 0.005, "world 1 has inland seas to fill: {wet}");
         assert!(dry < 0.05 * wet, "left {dry} of {wet}");
         assert!((none.land_fraction - all.land_fraction).abs() < 0.005, "the land share holds");
+    }
+
+    /// s10 review: the draw differed from grid to grid, so 26 of 41 seas at Normal were dry land
+    /// at Ultra.
+    #[test]
+    fn presets_keep_the_same_inland_seas() {
+        let (mut wet, mut lost) = (0.0, 0.0);
+        for seed in 1..=3 {
+            let world = |res: u32| TectonicsParams { res, seed, inland_seas: 0.5, ..Default::default() };
+            let coarse = generate(&world(192));
+            let fine = generate_finer(&world(320), &coarse.height_m);
+            let grid = grid::Grid::new(192);
+            for (a, _) in cut_off(&coarse).into_iter().enumerate().filter(|(_, cut)| *cut) {
+                wet += grid.weight[a] as f64;
+                // Dry by a margin: shores move a little between grids.
+                lost += if fine.height_m.sample(grid.dir[a]) > 60.0 { grid.weight[a] as f64 } else { 0.0 };
+            }
+        }
+        assert!(wet > 0.002 && lost < 0.1 * wet, "{lost} of {wet} is dry on the finer grid");
     }
 
     #[test]

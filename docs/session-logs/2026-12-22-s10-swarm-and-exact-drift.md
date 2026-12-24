@@ -415,3 +415,18 @@ Picture: `docs/design/img/ages/inland-seas-before-after.jpg` (world 1 before and
 - Suite: RED at 20:34 for one clippy complaint, fixed; GREEN 20:43-20:51 (252 passed, 0 failed).
 
 - **On screen (20:55-21:20):** app driven with `xdotool` under Xvfb, Philippines loaded. "rivers follow the map's valleys" sits under "flat areas are lakes", ticks, and shows its tooltip; the button then says the change isn't applied yet. Not tried: Generate after ticking (the scripted click kept missing the button; the box writes the same layer settings that the Philippines and Earth runs used).
+
+## Fresh review of the terrain code, and Matt's verdict (2026-12-24)
+
+- **Matt (looking at seed 50 at Ultra in nine projections): "the terrain looks pretty good now, next is sea floor and ridge improvements, then climate".** "Ridge" is read here as mid-ocean ridges. Pictures made with a scratch script from the raster export (Python + pyproj): `docs/design/img/ages/seed-50-ultra-globes.jpg`, made before the inland-sea fix below, so Ultra's inland seas differ now.
+- **One reviewer agent, read-only, 107c5ea..7cc9bb7.** Six findings, all proved with failing cases, all fixed:
+  1. **Normal and Ultra kept different inland seas:** my draw changed completely every 100-200 m. Now smooth, and finer presets take Normal's decision (`rg_tectonics::generate_finer`). Land over 200 m at Normal that is sea at Ultra: about 1.0 M km2 (seeds 1, 3, 50; was 3.0 on seed 1; 0.92 with no filling at all). New test, fails on the old draw. Many seeds' inland seas change.
+  2. **Map rivers drained closed basins to the sea.** Water that ended in a closed lake still does. Niger 3,968 -> 2,657 thousand km2 (2,100).
+  3. **Map rivers did nothing at finer presets** when a map has under 2 pixels per cell. The map is now enlarged first. Lena at Ultra, 11 km map: 42 -> 2,085 (2,490). Costs 23 s more at Ultra on that map; skipped above 90 M pixels.
+  4. The fallback for circles gave up thousands of cells; now only those on the circle.
+  5. Rivers could jump over a cell, which readers of `flow_dir` can't follow. Now always to a neighbour.
+  6. "Inland seas 0%" left a few: up to 12 passes instead of 4.
+  - Also: a lake across a world map's 180 degree edge is one lake (reviewer's suspicion, not tested).
+- **Left alone:** some map rivers climb on the averaged surface; open lakes may drain by another way than their spill; the Agno is split on the map itself; the Columbia ends in Puget Sound. **Not reviewed:** rotated and overlapping layers in a real run, `Leveller`, great plateaus across resolutions.
+- Across 21 Earth rivers at Normal the typical error is a factor 1.27 (switch off 1.37); at finer presets no better than off (1.39-1.44), though the broken Siberian ones are fixed.
+- Suite 01:37-01:44: clippy clean, 253 passed, 0 failed; gates 0.911 / 0.031 / 0.699.

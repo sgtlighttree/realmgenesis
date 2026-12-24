@@ -241,7 +241,7 @@ fn generate_refined(params: WorldParams, canon: u32, on: &dyn Fn(Progress) -> bo
     }
     let canon_tp = TectonicsParams { res: canon, ..params.tectonics.clone() };
     let (canon_tect, plates, _) = rg_tectonics::generate_with_model(&canon_tp);
-    let mut fine = rg_tectonics::generate(&params.tectonics);
+    let mut fine = rg_tectonics::generate_finer(&params.tectonics, &canon_tect.height_m);
     let tectonics_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     let t1 = web_time::Instant::now();

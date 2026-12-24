@@ -408,9 +408,11 @@ impl RasterMask {
             })
             .collect();
         let level = |a: usize, b: usize| (land[a] - land[b]).abs() <= LAKE_FLAT_M; // false for NaN
+        let round = matches!(self.place, Placement::WorldEquirect);
         let sides = |i: usize| {
             let (x, y) = (i % w, i / w);
-            [(x > 0).then(|| i - 1), (x + 1 < w).then(|| i + 1), (y > 0).then(|| i - w), (y + 1 < h).then(|| i + w)].into_iter().flatten()
+            // A map of the whole world goes on past its edges.
+            [if x > 0 { Some(i - 1) } else { round.then(|| i + w - 1) }, if x + 1 < w { Some(i + 1) } else { round.then(|| i + 1 - w) }, (y > 0).then(|| i - w), (y + 1 < h).then(|| i + w)].into_iter().flatten()
         };
         let mut lake = vec![0.0f32; land.len()];
         let mut seen = vec![false; land.len()];

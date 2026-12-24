@@ -436,7 +436,7 @@ fn heightmap_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, m:
     ui.checkbox(&mut e.flat_lakes, "flat areas are lakes")
         .on_hover_text("For real elevation maps (16-bit): level patches ringed by higher ground become lakes. Leave it off for drawn or 8-bit maps, which are full of flat areas.");
     ui.checkbox(&mut e.own_rivers, "rivers follow the map's valleys")
-        .on_hover_text("For real elevation maps with more detail than the terrain grid: rivers are traced on the map itself, so they reach the right sea. Leave it off for drawn maps, which have no valleys to follow.");
+        .on_hover_text("For real elevation maps: rivers are traced on the map itself, so they reach the right sea. Leave it off for drawn maps, which have no valleys to follow.");
     if e != before || rebuild {
         let mm = Arc::make_mut(&mut c.masks[st.sel]);
         mm.elevation = Some(e);

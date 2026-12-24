@@ -385,7 +385,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     }
     net.build_stack();
     if let Some(g) = &given {
-        crate::condition::follow_map(&grid, &mut net, import.and_then(|m| m.map_downstream), g.weight, &sink);
+        crate::condition::follow_map(&grid, &mut net, import.and_then(|m| m.map_downstream), g.weight, &ocean, &sink);
     }
     net.accumulate(&wet, &sink);
     let mut depth: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else { (level[i] - bed[i].max(h[i])).max(0.0) }).collect();

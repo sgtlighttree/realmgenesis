@@ -18,8 +18,11 @@ pub const UNKNOWN: u32 = u32::MAX;
 /// Set on the answer where the river reaches the sea: the node there may still count as land,
 /// if the bay is narrower than a cell.
 pub const AT_SEA: u32 = 1 << 31;
-/// A map this coarse (pixels per cell) shows no valley narrower than a cell.
+/// The rivers are traced on at least this many pixels across a cell; a coarser map is
+/// enlarged (smoothly) first.
 const MIN_CELL_PX: f64 = 2.0;
+/// A map that would have to grow past this many pixels has far less detail than the grid.
+const MAX_PIXELS: usize = 90_000_000;
 
 /// A pixel waiting in the flood: the lowest water first, then the one that came first, which
 /// takes the short way across flats.
@@ -46,17 +49,42 @@ impl PartialEq for Wet {
 }
 impl Eq for Wet {}
 
-/// Per grid node: the node its river goes to next (with [`AT_SEA`] if it ends there), or [`UNKNOWN`].
-/// `None` if the map is too coarse to know better than the cells do.
+/// Per grid node: the node its river goes to next, always a neighbour (with [`AT_SEA`]: the node
+/// where it meets the sea, wherever that is), or [`UNKNOWN`]. `None` if the map is far coarser
+/// than the grid.
 pub fn downstream(m: &RasterMask, grid: &Grid, radius_m: f64) -> Option<Vec<u32>> {
     let spacing = grid.spacing_rad();
-    if spacing * radius_m < MIN_CELL_PX * m.pixel_m(radius_m) {
+    let cell_px = spacing * radius_m / m.pixel_m(radius_m);
+    let fine = (MIN_CELL_PX / cell_px).ceil().max(1.0) as usize; // enlarge by this
+    let (w, h) = (m.w as usize * fine, m.h as usize * fine);
+    if w * h > MAX_PIXELS {
         return None;
     }
-    let (w, h) = (m.w as usize, m.h as usize);
     let wrap = matches!(m.place, Placement::WorldEquirect);
-    let grey = |i: usize| if m.adjust.invert { 1.0 - m.data[i] } else { m.data[i] };
+    // Pixel `i`'s position on the map as it came.
+    let on_map = |i: usize| (((i % w) as f64 + 0.5) / fine as f64 - 0.5, ((i / w) as f64 + 0.5) / fine as f64 - 0.5);
+    let enlarged = (fine > 1).then(|| {
+        let raw = |x: i64, y: i64| {
+            let x = if wrap { x.rem_euclid(m.w as i64) } else { x.clamp(0, m.w as i64 - 1) };
+            m.data[y.clamp(0, m.h as i64 - 1) as usize * m.w as usize + x as usize]
+        };
+        par_map(w * h, |i| {
+            let (x, y) = on_map(i);
+            let (x0, y0) = (x.floor(), y.floor());
+            let (fx, fy) = ((x - x0) as f32, (y - y0) as f32);
+            let (x0, y0) = (x0 as i64, y0 as i64);
+            let row = |y: i64| raw(x0, y) * (1.0 - fx) + raw(x0 + 1, y) * fx;
+            row(y0) * (1.0 - fy) + row(y0 + 1) * fy
+        })
+    });
+    let data: &[f32] = enlarged.as_deref().unwrap_or(&m.data);
+    let grey = |i: usize| if m.adjust.invert { 1.0 - data[i] } else { data[i] };
     let land = |i: usize| grey(i) > m.adjust.threshold;
+    let cell = |i: usize| {
+        let (x, y) = on_map(i);
+        let d = m.dir_of_pixel(x, y, radius_m);
+        (grid.nearest_node(d), d)
+    };
     let neighbors = |i: usize| {
         let (x, y) = ((i % w) as i64, (i / w) as i64);
         (0..9).filter(|k| *k != 4).filter_map(move |k| {
@@ -107,8 +135,7 @@ pub fn downstream(m: &RasterMask, grid: &Grid, radius_m: f64) -> Option<Vec<u32>
         if to[i] == UNKNOWN || !land(i) {
             return UNKNOWN;
         }
-        let d = m.dir_of_pixel((i % w) as f64, (i / w) as f64, radius_m);
-        let a = grid.nearest_node(d);
+        let (a, d) = cell(i);
         if (d - grid.dir[a]).length() < 0.5 * spacing { a as u32 } else { UNKNOWN }
     });
     let mut outlet = vec![UNKNOWN; grid.n];
@@ -118,25 +145,50 @@ pub fn downstream(m: &RasterMask, grid: &Grid, radius_m: f64) -> Option<Vec<u32>
             *best = i as u32;
         }
     }
-    Some(par_map(grid.n, |a| {
+    // Follow the water from each cell's outlet: (next cell, the cell it crossed on the way there
+    // if the two don't touch, water where it entered).
+    let next: Vec<(u32, u32, u32)> = par_map(grid.n, |a| {
+        let nothing = (UNKNOWN, UNKNOWN, 0);
         if outlet[a] == UNKNOWN {
-            return UNKNOWN;
+            return nothing;
         }
+        let touches = |a: usize, b: usize| a == b || grid.neighbors(a).contains(&(b as u32));
         let mut i = outlet[a] as usize;
+        let mut between = UNKNOWN;
         loop {
-            let next = to[i] as usize;
-            if next == i {
-                return UNKNOWN; // off the map's edge
+            let to = to[i] as usize;
+            if to == i {
+                return nothing; // off the map's edge
             }
-            i = next;
+            i = to;
+            let here = cell(i).0;
             if !land(i) {
-                return grid.nearest_node(m.dir_of_pixel((i % w) as f64, (i / w) as f64, radius_m)) as u32 | AT_SEA;
+                return (here as u32 | AT_SEA, UNKNOWN, 0);
             }
             if inner[i] != UNKNOWN && inner[i] != a as u32 {
-                return inner[i];
+                return (inner[i], if touches(a, here) { UNKNOWN } else { between }, water[i]);
+            }
+            if here != a && touches(a, here) {
+                between = here as u32;
             }
         }
-    }))
+    });
+    let mut down: Vec<u32> = next.iter().map(|n| n.0).collect();
+    // A river that only clips the corner of the cell between two others still has to cross it. The
+    // cell takes the biggest such river, unless its own is bigger, and passes it on. Each cell
+    // still carries less water than the next, so there are no circles.
+    let mut carries: Vec<u32> = outlet.iter().map(|&i| if i == UNKNOWN { 0 } else { water[i as usize] }).collect();
+    for &(to, between, amount) in next.iter().filter(|n| n.1 != UNKNOWN) {
+        let b = between as usize;
+        if amount > carries[b] && grid.neighbors(b).contains(&to) {
+            (carries[b], down[b]) = (amount, to);
+        }
+    }
+    let own = |a: usize| outlet[a] != UNKNOWN && carries[a] == water[outlet[a] as usize];
+    for (a, n) in next.iter().enumerate().filter(|(a, n)| n.1 != UNKNOWN && own(*a)) {
+        down[a] = n.1;
+    }
+    Some(down)
 }
 
 #[cfg(test)]
@@ -193,6 +245,7 @@ mod tests {
         }
         let (_, y) = m.pixel(grid.dir[a], r).unwrap();
         assert!(y < 25.0, "ends at the northern sea, not at row {y}");
-        assert!(downstream(&m, &Grid::new(1024), r).is_none(), "5 km pixels say nothing about 10 km cells");
+        assert!((0..grid.n).all(|a| down[a] >= AT_SEA || grid.neighbors(a).contains(&down[a])), "rivers don't jump");
+        assert!(downstream(&m, &Grid::new(512), r).is_some(), "a map as coarse as the grid still helps");
     }
 }

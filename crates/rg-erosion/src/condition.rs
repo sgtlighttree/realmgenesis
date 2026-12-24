@@ -107,51 +107,96 @@ pub fn smooth_part(h: &[f64], valley: Option<&[f64]>, pin: &[f64]) -> Vec<f64> {
     (0..h.len()).map(|i| if h[i] - valley[i] > HAS_VALLEY_M { 0.0 } else { pin[i] }).collect()
 }
 
-/// `start`, or the nearest sink within three cells of it: a bay on the map may be too narrow
-/// to have a cell of its own.
-fn nearest_sink(grid: &Grid, sink: &[bool], start: usize) -> Option<usize> {
-    let mut ring = vec![start];
-    for _ in 0..=3 {
-        let near = |i: usize| (grid.dir[i] - grid.dir[start]).length_squared();
-        if let Some(&found) = ring.iter().filter(|&&i| sink[i]).min_by(|&&a, &&b| near(a).total_cmp(&near(b)).then(a.cmp(&b))) {
-            return Some(found);
+/// The way from cell `i` to the ocean nearest to where the map's river meets it (`mouth`), within
+/// four steps: a bay on the map may be too narrow to have a cell of its own.
+fn way_to_sea(grid: &Grid, ocean: &[bool], i: usize, mouth: usize) -> Option<Vec<usize>> {
+    let far = |a: usize| (grid.dir[a] - grid.dir[mouth]).length_squared();
+    let mut from = vec![(i, usize::MAX)]; // (cell, place of the one before it in this list)
+    let mut ring = 0..1;
+    for _ in 0..4 {
+        for at in ring.clone() {
+            for &b in grid.neighbors(from[at].0) {
+                if from.iter().all(|f| f.0 != b as usize) {
+                    from.push((b as usize, at));
+                }
+            }
         }
-        ring = ring.iter().flat_map(|&i| grid.neighbors(i)).map(|&j| j as usize).collect();
-        ring.sort_unstable();
-        ring.dedup();
+        ring = ring.end..from.len();
+        if let Some(mut at) = ring.clone().filter(|&k| ocean[from[k].0]).min_by(|&a, &b| far(from[a].0).total_cmp(&far(from[b].0))) {
+            let mut way = Vec::new();
+            while at != usize::MAX {
+                way.push(from[at].0);
+                at = from[at].1;
+            }
+            way.reverse();
+            return Some(way);
+        }
     }
     None
 }
 
 /// Give imported land the map's own rivers (`downstream`, see `rg_tectonics::map_rivers`). `net`
-/// must be routed and stacked; it is again afterwards. Lakes without a way out keep their water.
-pub fn follow_map(grid: &Grid, net: &mut Network, downstream: Option<&CubeField<u32>>, pin: &[f64], sink: &[bool]) {
+/// must be routed and stacked; it is again afterwards. Water that ended in a lake without a way
+/// out still does: the map's rivers know nothing of the climate, so they all run to the sea.
+pub fn follow_map(grid: &Grid, net: &mut Network, downstream: Option<&CubeField<u32>>, pin: &[f64], ocean: &[bool], sink: &[bool]) {
     let Some(downstream) = downstream else { return };
     let before = net.receiver.clone();
-    for i in (0..grid.n).filter(|&i| pin[i] >= 0.5 && !sink[i]) {
-        let next = downstream.data[grid.node_sample[i] as usize];
-        if next == UNKNOWN {
-            continue;
-        }
-        let to = (next & !AT_SEA) as usize;
-        let to = if next & AT_SEA != 0 { nearest_sink(grid, sink, to) } else { Some(to) };
-        if let Some(to) = to {
-            net.receiver[i] = to as u32;
+    let mut stays = vec![false; grid.n];
+    for &i in &net.stack {
+        let i = i as usize; // after its receiver
+        stays[i] = (sink[i] && !ocean[i]) || stays[before[i] as usize];
+    }
+    let free = |i: usize| pin[i] >= 0.5 && !sink[i] && !stays[i];
+    let next = |i: usize| downstream.data[grid.node_sample[i] as usize];
+    for i in (0..grid.n).filter(|&i| free(i) && next(i) < AT_SEA) {
+        net.receiver[i] = next(i);
+    }
+    for i in (0..grid.n).filter(|&i| free(i) && next(i) >= AT_SEA && next(i) != UNKNOWN) {
+        if let Some(way) = way_to_sea(grid, ocean, i, (next(i) & !AT_SEA) as usize)
+            && way[..way.len() - 1].iter().all(|&a| !sink[a])
+        {
+            for step in way.windows(2) {
+                net.receiver[step[0]] = step[1] as u32;
+            }
         }
     }
     net.build_stack();
     // The map's rivers and the others may meet in a circle. The stack only holds what runs out
-    // somewhere, so the rest goes back to its old course, which does.
-    if net.stack.len() < grid.n {
-        let mut runs_out = vec![false; grid.n];
-        for &i in &net.stack {
-            runs_out[i as usize] = true;
+    // somewhere. So give the cells on each circle their old course back, until there are none.
+    for _ in 0..40 {
+        if net.stack.len() == grid.n {
+            return;
         }
-        for i in (0..grid.n).filter(|&i| !runs_out[i]) {
-            net.receiver[i] = before[i];
+        let mut mark = vec![0u32; grid.n]; // the walk that came by here
+        net.stack.iter().for_each(|&i| mark[i as usize] = u32::MAX);
+        for start in 0..grid.n {
+            let mut i = start;
+            while mark[i] == 0 {
+                mark[i] = start as u32 + 1;
+                i = net.receiver[i] as usize;
+            }
+            if mark[i] == start as u32 + 1 {
+                // Back on this walk: `i` is on a circle.
+                let first = i;
+                loop {
+                    let next = net.receiver[i] as usize;
+                    net.receiver[i] = before[i];
+                    i = next;
+                    if i == first {
+                        break;
+                    }
+                }
+            }
         }
         net.build_stack();
     }
+    // Still not: everything that doesn't run out goes back, which always does.
+    let mut runs_out = vec![false; grid.n];
+    net.stack.iter().for_each(|&i| runs_out[i as usize] = true);
+    for i in (0..grid.n).filter(|&i| !runs_out[i]) {
+        net.receiver[i] = before[i];
+    }
+    net.build_stack();
 }
 
 /// Per node, the angle (radians, + = left) between a river's course and straight downhill.
@@ -208,7 +253,7 @@ mod valley_tests {
         map.data.fill(u32::MAX);
         map.data[of(start)] = side;
         map.data[of(up_to)] = up as u32; // uphill, back to where its water comes from
-        follow_map(&grid, &mut net, Some(&map), &vec![1.0; grid.n], &sea);
+        follow_map(&grid, &mut net, Some(&map), &vec![1.0; grid.n], &sea, &sea);
         assert_eq!(net.receiver[start], side);
         assert_eq!(net.receiver[up_to], plain[up_to], "the circle is broken");
         assert_eq!(net.stack.len(), grid.n);

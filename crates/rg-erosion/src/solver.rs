@@ -958,7 +958,7 @@ pub fn erode_climate_with_progress(
             }
             net.build_stack();
             if let Some(w) = &pin {
-                crate::condition::follow_map(&grid, &mut net, tectonic.map_downstream.as_ref(), w, &sink);
+                crate::condition::follow_map(&grid, &mut net, tectonic.map_downstream.as_ref(), w, &ocean, &sink);
             }
             net.accumulate(&wet, &sink);
             let land: f64 = (0..n).filter(|&i| !ocean[i]).map(|i| area_m2[i]).sum::<f64>().max(1.0);

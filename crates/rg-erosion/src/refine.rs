@@ -324,7 +324,7 @@ pub fn refine(inp: &RefineInput, radius_m: f64, p: &ErosionParams) -> Refined {
     }
     net.build_stack();
     if let Some(pin) = &pin {
-        crate::condition::follow_map(&grid, &mut net, inp.map_downstream, pin, &sink);
+        crate::condition::follow_map(&grid, &mut net, inp.map_downstream, pin, &ocean, &sink);
     }
     net.accumulate(&wet, &sink);
 
