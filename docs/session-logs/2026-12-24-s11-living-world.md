@@ -241,3 +241,8 @@ Not covered by the fingerprints: the real sizes, imported heights, regional bake
 **Open after stage 8:** arms for provinces; animals in the arms (a lion drawn by Matt in Illustrator could be pasted in as path data); notes on armies. Waiting for Matt's look.
 
 Suite on `13e6403` (stage 8): **green, 349 passed**, clippy clean, gates unchanged. CI on `b512632`: tests, native builds, web and the seed comparison on all three systems are green.
+
+## After stage 8 (Matt: "Ignore codacy, keep going")
+
+- **PR #3:** the only open review comment was right (climate grids with one coarse row crashed): fixed with a test (`24b3aa9`), thread closed. Commits that only touch notes no longer start builds: they took places in GitHub's short queue for Macs, which made the seed comparison red ("NOT COMPARED") without anything being wrong.
+- **Climate:** the stopped `climate-coasts` agent's work scored idea by idea. Kept: a warm ocean layer. Dropped: ocean highs, wind along mountains (climate-physics.md, last section).

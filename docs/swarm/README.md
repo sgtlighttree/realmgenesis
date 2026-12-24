@@ -15,5 +15,5 @@ One file per task: its status line, then the full brief to hand to a fresh agent
 - **Done:** `foundations-survey`, `foundations-audit`, `foundations-cleansheet`, `river-lines`, `names`, `proto-ages` (Matt said go), `settle`, `export-raster` (engine tiles left out).
 - **Done (2026-12-23):** `realms`, `export-vector`, `regional`. None is in the app yet. Results: end of the s10 log.
 - **Done (2026-12-24):** `seafloor` (by the lead), climate (by the lead, replaces `spec-climate-b`), `spec-peaks-glacial`, `spec-alive-integration`, reviews of climate and sea floor.
-- **Running:** `climate-coasts` (no brief file; see the s10 log).
+- **Running:** nothing. (`climate-coasts`: scored in s11, a third of it kept.)
 - **Not started:** everything else.

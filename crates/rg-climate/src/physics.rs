@@ -36,6 +36,8 @@ pub struct Tune {
     pub air_heat: f32,
     /// Heat carried by currents, J/m²/K per (m/s of model current).
     pub sea_heat: f32,
+    /// Water rising into the warm layer everywhere, which leaves it by sinking in cold seas, 1e-10/s.
+    pub convey: f32,
     /// Heat the deep sea takes from warm latitudes and gives back at cold ones, W/m².
     pub sea_north: f32,
     /// Heat capacity of land with its air, and of the sea's top layer, J/m²/K.
@@ -137,6 +139,7 @@ impl Default for Tune {
             spread: 0.0747,
             air_heat: 1.98e6,
             sea_heat: 2.34e9,
+            convey: 15.0,
             sea_north: 16.2,
             land_store: 9.70e6,
             sea_store: 1.44e8,
@@ -198,6 +201,7 @@ impl Tune {
             ("spread", &mut self.spread),
             ("air_heat", &mut self.air_heat),
             ("sea_heat", &mut self.sea_heat),
+            ("convey", &mut self.convey),
             ("sea_north", &mut self.sea_north),
             ("land_store", &mut self.land_store),
             ("sea_store", &mut self.sea_store),
@@ -283,12 +287,13 @@ pub fn climate_with(planet: &PlanetParams, input: &ClimateInput, tune: &Tune) ->
 /// more than `close`: the tests check that more of either changes little.
 pub(crate) fn climate_to(planet: &PlanetParams, input: &ClimateInput, tune: &Tune, rounds: usize, close: f32) -> ClimateFields {
     let m = Model::new(planet, input, tune);
+    let warm = m.conveyor();
     let mut s = State::new(&m);
     for round in 0..rounds {
         m.heat(&mut s, if round == 0 { YEARS_FIRST } else { YEARS_MORE });
         let wind = by_month(|month| m.wind(month, &s.temp[month], &s.rain[month]));
         s.wind = wind;
-        m.currents(&mut s);
+        m.currents(&mut s, &warm);
         let water = by_month(|month| m.water(month, &s, close));
         // Rain draws in wind and wind brings rain. Taking each answer whole makes the two swing
         // between extremes for ever; half of the old one kept, they settle.
@@ -437,6 +442,11 @@ struct Model<'a> {
     lat: Vec<f64>,
     /// 0 at a west coast to 1 at an east coast, and back to 0 across the sea.
     east: Field,
+    /// How much land bars each row's way around the globe, 0-1: without any, no current can
+    /// lean on a coast and the warm layer does not cross that latitude.
+    barred: Vec<f32>,
+    /// How cold the latitude would be without currents: 1 where sea water sinks.
+    cold: Vec<f32>,
     /// Size of a cell, m; `cos` of the latitude at the row's middle and at its northern edge.
     dx: Vec<f32>,
     dy: f32,
@@ -470,19 +480,25 @@ impl<'a> Model<'a> {
         let tilt = planet.axial_tilt_deg.to_radians();
         let zonal = solve_zonal_ebm(planet, HEAT_CAPACITY_OCEAN);
         let mut east = vec![0.5f32; w * h];
+        let mut barred = vec![0.0f32; h];
         for y in 0..h {
             // Go around once, stretch by stretch of land or sea.
             let is_land = |x: usize| land[y * w + x % w];
             let Some(coast) = (0..w).find(|&x| is_land(x) != is_land(x + w - 1)) else { continue };
             let mut from = coast;
+            let mut widest = 0; // stretch of sea
             while from < coast + w {
                 let to = (from..coast + w).find(|&x| is_land(x) != is_land(from)).unwrap_or(coast + w);
+                if !is_land(from) {
+                    widest = widest.max(to - from);
+                }
                 for x in from..to {
                     let part = (x - from) as f32 / (to - from).max(2) as f32;
                     east[y * w + x % w] = if is_land(from) { part } else { 1.0 - part };
                 }
                 from = to;
             }
+            barred[y] = 1.0 - smooth(0.7, 0.95, widest as f32 / w as f32);
         }
         // Rows disagree where coasts are ragged.
         let reach = ((h as f64 / 180.0 * 3.0).round() as usize).max(1);
@@ -520,11 +536,13 @@ impl<'a> Model<'a> {
             cos,
             spin: lat.iter().map(|l| (2.0 * omega * l.sin_det()) as f32).collect(),
             start: lat.iter().map(|&l| zonal.at(l, 11) as f32).collect(),
+            cold: lat.iter().map(|&l| smooth(1.0, -7.0, (0..12).map(|m| zonal.at(l, m) as f32).sum::<f32>() / 12.0)).collect(),
             lat,
             sun,
             low_sun,
             sunless,
             east,
+            barred,
             radius,
         }
     }
@@ -569,11 +587,13 @@ impl<'a> Model<'a> {
         let mut moved = by_month(|m| {
             let mut b = Balance::new(w, h);
             let (u, v) = (c.down(&s.wind[m].heat_u), c.down(&s.wind[m].heat_v));
+            // Under sea ice warm currents run deep and keep most of their heat.
+            let open: Field = c.down(&s.temp[m]).iter().map(|t| 1.0 - 0.8 * ((-t - 3.0) / 12.0).clamp(0.0, 1.0)).collect();
             for i in 0..w * h {
                 let y = i / w;
                 let k = t.spread * self.radius * self.radius;
-                let u = t.air_heat * u[i] + t.sea_heat * sea_u[i];
-                let v = t.air_heat * v[i] + t.sea_heat * sea_v[i];
+                let u = t.air_heat * u[i] + t.sea_heat * open[i] * sea_u[i];
+                let v = t.air_heat * v[i] + t.sea_heat * open[i] * sea_v[i];
                 let ew = k / (dx(y) * dx(y));
                 let ns = |edge: usize| k * c.cos_edge(edge) / (c.cos(y) * dy * dy);
                 b.west[i] = ew + u.max(0.0) / dx(y);
@@ -741,7 +761,7 @@ impl<'a> Model<'a> {
 
     /// `drag * (curl of the flow) + beta * v = curl of the wind's pull`, with no flow through
     /// coasts: solved for the stream function `psi`.
-    fn currents(&self, s: &mut State) {
+    fn currents(&self, s: &mut State, (warm_u, warm_v): &(Field, Field)) {
         let (w, h) = (self.w, self.h);
         let n = w * h;
         let mean = |f: fn(&Wind) -> &Field, i: usize| s.wind.iter().map(|m| f(m)[i]).sum::<f32>() / 12.0;
@@ -777,8 +797,8 @@ impl<'a> Model<'a> {
             if self.land[i] {
                 continue;
             }
-            s.sea_u[i] = -(s.psi[no] - s.psi[so]) / (2.0 * self.dy);
-            s.sea_v[i] = (s.psi[ea] - s.psi[we]) / (2.0 * self.dx[y]);
+            s.sea_u[i] = -(s.psi[no] - s.psi[so]) / (2.0 * self.dy) + warm_u[i];
+            s.sea_v[i] = (s.psi[ea] - s.psi[we]) / (2.0 * self.dx[y]) + warm_v[i];
             // Off the coast: the surface moves to the right of the wind (north of the equator).
             let f = self.spin[y];
             let f = f.signum() * f.abs().max(2.5e-5);
@@ -818,6 +838,44 @@ impl<'a> Model<'a> {
         for i in 0..n {
             s.well[i] = if self.land[i] { 0.0 } else { self.t.upwelling * spread[i] * 4.1e6 / self.dy + tongue[i] };
         }
+    }
+
+    /// The warm layer on top of the sea: fed from below everywhere, emptied where water gets
+    /// cold enough to sink. Its thickness evens out, and that slope is the flow (m/s east and
+    /// north) that takes warm water to cold seas.
+    fn conveyor(&self) -> (Field, Field) {
+        let (w, h) = (self.w, self.h);
+        let n = w * h;
+        // How far warm water gets under a cold sky, m.
+        let lambda = 1.0 / (1.5e6f32 * 1.5e6);
+        let rise = self.t.convey * 1e-10;
+        let mut b = Balance::new(w, h);
+        for i in 0..n {
+            let y = i / w;
+            if self.land[i] {
+                b.diag[i] = 0.01 * lambda;
+                continue;
+            }
+            let [we, ea, no, so] = self.around(i);
+            let [ew, n, s] = self.mixing(y);
+            let open = |j: usize| if self.land[j] { 0.0 } else { 1.0 };
+            b.west[i] = ew * open(we);
+            b.east[i] = ew * open(ea);
+            b.north[i] = if y > 0 { n * open(no) * self.barred[y].min(self.barred[y - 1]) } else { 0.0 };
+            b.south[i] = if y + 1 < h { s * open(so) * self.barred[y].min(self.barred[y + 1]) } else { 0.0 };
+            b.diag[i] = b.west[i] + b.east[i] + b.north[i] + b.south[i] + lambda * (self.cold[y] + 0.01);
+            b.rhs[i] = rise;
+        }
+        let mut thick = vec![0.0f32; n];
+        b.solve(&mut thick, &mut Stack::new(w, h), 25);
+        let (mut u, mut v) = (vec![0.0f32; n], vec![0.0f32; n]);
+        for i in (0..n).filter(|&i| !self.land[i]) {
+            let y = i / w;
+            let [we, ea, no, so] = self.around(i);
+            u[i] = 0.5 * self.dx[y] * (b.west[i] * (thick[we] - thick[i]) + b.east[i] * (thick[i] - thick[ea]));
+            v[i] = 0.5 * self.dy * (b.south[i] * (thick[so] - thick[i]) + b.north[i] * (thick[i] - thick[no]));
+        }
+        (u, v)
     }
 
     // --------------------------------------------------------------------------------- water
