@@ -5,7 +5,7 @@
 use super::rg_realms::{NOBODY, Realms, To, WayOfLife};
 use super::rg_routes::Routes;
 use super::rg_routes::travel::{HARBOUR_DAYS, QUAY_DAYS, WALK_H_PER_DAY};
-use super::rg_settle::{Society, TechLevel};
+use super::rg_settle::{SettlementId, Society, TechLevel};
 use glam::DVec3;
 use rg_geo::CubeField;
 use super::rg_realms::{painted, Kinship, Paint, Town};
@@ -202,7 +202,11 @@ pub(super) fn religions(input: &Input) -> (Vec<Religion>, CubeField<u16>) {
         let Some(&old) = old_of.get(r.culture.data[sample] as usize) else { return NOBODY };
         nearest[a].and_then(|t| follows[t]).unwrap_or(old)
     }).collect();
-    let index = |id: ReligionId| list.iter().position(|r| r.id == id).map(|k| k as u16);
+    // A people whose old beliefs are those of a related one: these.
+    let index = |id: ReligionId| match id.people() {
+        Some(c) => r.cultures.iter().position(|k| k.id.0 == c).map(|k| old_of[k]),
+        None => list.iter().position(|r| r.id == id).map(|k| k as u16),
+    };
     let paint: Vec<Paint<ReligionId>> = input.edits.paint.iter().filter(|p| p.to.owner().is_none_or(|id| index(id).is_some())).cloned().collect();
     for (a, to) in painted(&grid.dir, &paint).into_iter().enumerate() {
         owner[a] = match to {
@@ -230,12 +234,28 @@ struct City {
     luck_at: DVec3,
 }
 
-/// Where the town `id` was before the user moved it, and how large.
-fn origin(input: &Input, id: u32) -> Option<(DVec3, u32)> {
-    let row = |id: u32| input.towns.iter().find(|t| t.id == id);
-    let t = row(id)?;
-    let g = t.instead_of.and_then(row).unwrap_or(t);
-    Some((g.dir, g.generated?))
+/// The generator's town that the town `id` stands for: its id and how large it was. `None` when
+/// the user made it.
+fn origin(input: &Input, id: u32) -> Option<(u32, u32)> {
+    let t = input.towns.iter().find(|t| t.id == id && !t.gone)?;
+    match t.instead_of {
+        Some(old) => input.towns.iter().find(|g| g.id == old && g.generated.is_some()),
+        None => Some(t),
+    }
+    .and_then(|g| Some((g.id, g.generated?)))
+}
+
+/// The town that stands for this one of the generator's: itself or where the user moved it.
+/// `None` when it was taken away.
+fn stands_now(input: &Input, made: &Town) -> Option<u32> {
+    let moved = input.towns.iter().find(|t| t.instead_of == Some(made.id));
+    moved.map(|t| t.id).or((!made.gone).then_some(made.id))
+}
+
+/// Luck and distances go by the cell of a town, not by its exact place, which an edit or a finer
+/// world can shift.
+fn place(id: u32) -> DVec3 {
+    SettlementId(id).cell_centre()
 }
 
 /// Large towns far from each other, with luck. As with states, the choice is made among the towns
@@ -243,9 +263,11 @@ fn origin(input: &Input, id: u32) -> Option<(DVec3, u32)> {
 /// a moved one takes its religion along.
 fn founding_cities(input: &Input, luck: &dyn Fn(DVec3, u32) -> f64) -> Vec<City> {
     let towns = &input.society.settlements;
-    let wanted = if input.tech == TechLevel::EarlyFarming { 0 } else { ((FIRST + input.society.total_population / PER_PEOPLE) as usize).min(MOST) };
-    let made: Vec<(&Town, u32)> = input.towns.iter().filter_map(|t| Some((t, t.generated?))).collect();
-    let mut score: Vec<f64> = made.iter().map(|(t, people)| (*people as f64).sqrt() * (1.0 + 0.8 * luck(t.dir, 5))).collect();
+    let made: Vec<(&Town, f64)> = input.towns.iter().filter_map(|t| Some((t, t.generated? as f64))).collect();
+    let in_towns: f64 = towns.iter().map(|t| t.population as f64).sum();
+    let everybody = input.society.total_population - in_towns + made.iter().map(|t| t.1).sum::<f64>();
+    let wanted = if input.tech == TechLevel::EarlyFarming { 0 } else { ((FIRST + everybody / PER_PEOPLE) as usize).min(MOST) };
+    let mut score: Vec<f64> = made.iter().map(|(t, people)| people.sqrt() * (1.0 + 0.8 * luck(place(t.id), 5))).collect();
     let position = |id: u32| towns.iter().position(|t| t.id.0 == id);
     let mut out: Vec<City> = Vec::new();
     for _ in 0..wanted {
@@ -254,12 +276,11 @@ fn founding_cities(input: &Input, luck: &dyn Fn(DVec3, u32) -> f64) -> Vec<City>
         let chosen = made[best].0;
         // One that the user has ended or taken away keeps its place in the choice, so that no
         // other takes it.
-        let now = if chosen.gone { input.towns.iter().find(|t| t.instead_of == Some(chosen.id)).map(|t| t.id) } else { Some(chosen.id) };
-        if let Some(town) = now.filter(|id| !input.edits.ended.contains(id)).and_then(position) {
-            out.push(City { town, by_hand: false, luck_at: chosen.dir });
+        if let Some(town) = stands_now(input, chosen).filter(|id| !input.edits.ended.contains(id)).and_then(position) {
+            out.push(City { town, by_hand: false, luck_at: place(chosen.id) });
         }
         for (s, (t, _)) in score.iter_mut().zip(&made) {
-            let near = t.dir.distance(chosen.dir) * input.radius_km / APART_KM;
+            let near = place(t.id).distance(place(chosen.id)) * input.radius_km / APART_KM;
             *s *= (near * near).min(1.0);
         }
     }
@@ -267,7 +288,7 @@ fn founding_cities(input: &Input, luck: &dyn Fn(DVec3, u32) -> f64) -> Vec<City>
         let Some(town) = position(id) else { continue };
         match out.iter_mut().find(|o| o.town == town) {
             Some(o) => o.by_hand = true,
-            None => out.push(City { town, by_hand: true, luck_at: origin(input, id).map_or(towns[town].dir, |o| o.0) }),
+            None => out.push(City { town, by_hand: true, luck_at: place(origin(input, id).map_or(id, |o| o.0)) }),
         }
     }
     out
@@ -340,8 +361,11 @@ fn split(input: &Input, list: &mut Vec<Religion>, first: usize, follows: &mut [O
     // By the size the generator gave it, so that a town made larger doesn't take the religion over.
     let size = |t: usize| origin(input, towns[t].id.0).map_or(0, |o| o.1);
     let Some(city) = city.max_by_key(|&t| (size(t), Reverse(towns[t].id))) else { return };
-    // If the user has ended it, no other town may begin the same one again.
-    if much < SPLIT * all || input.edits.ended.contains(&towns[city].id.0) {
+    // If the user has ended it or taken its city away, no other town may begin the same one again.
+    let near = |d: DVec3| (0..towns.len()).min_by(|&a, &b| towns[a].dir.distance_squared(d).total_cmp(&towns[b].dir.distance_squared(d)));
+    let was_here = |d: DVec3| r.culture.nearest(d) == c && near(d).is_some_and(|t| follows[t] == Some(who));
+    let was_larger = |t: &&Town| t.generated.is_some_and(|n| n > size(city)) && stands_now(input, t).is_none() && was_here(place(t.id));
+    if much < SPLIT * all || input.edits.ended.contains(&towns[city].id.0) || input.towns.iter().any(|t| was_larger(&t)) {
         return;
     }
     let new = list.len() as u16;
@@ -500,6 +524,37 @@ mod tests {
         assert!(now.contains(&(new, first.belief)) && !now.iter().any(|n| n.0 == id), "it came along: {now:?}");
         let old_name = a.name(Kind::Religion, id).unwrap();
         assert_eq!(moved.alive.as_ref().unwrap().name(Kind::Religion, new), Some(old_name));
+        // Another town in its old place is another town, also when the first one was taken away.
+        let mut e = moved.params.alive.edits.clone();
+        assert_eq!(e.add_town(&moved, place(id)), Ok(id));
+        assert_eq!(founded(&settled(&moved, &e)), now);
+        let town_of = |w: &World, id: u32| *w.alive.as_ref().unwrap().society.settlements.iter().find(|t| t.id.0 == id).unwrap();
+        let mut e = w.params.alive.edits.clone();
+        e.remove_town(w.params.tectonics.seed, &town_of(&w, id));
+        let gone = settled(&w, &e);
+        let mut rest = founded(&gone);
+        assert!(!rest.iter().any(|n| n.0 == id));
+        assert_eq!(e.add_town(&gone, place(id)), Ok(id));
+        let anew = settled(&gone, &e);
+        assert!(!founded(&anew).iter().any(|n| n.0 == id));
+        // The place of a town that was taken away is free for one that brings its religion.
+        let (other, belief) = *rest.iter().find(|r| a.religions.iter().any(|o| o.id.city() == Some(r.0) && o.parent.is_none())).unwrap();
+        e = gone.params.alive.edits.clone();
+        assert_eq!(e.move_town(&gone, other, place(id)), Ok(id));
+        rest.iter_mut().filter(|r| r.0 == other).for_each(|r| *r = (id, belief));
+        let there = founded(&settled(&gone, &e));
+        assert!(there.contains(&(id, belief)) && !there.iter().any(|n| n.0 == other));
+        // A town shifted inside its cell (as one that was kept on a finer world) believes as before.
+        let mut e = w.params.alive.edits.clone();
+        let shift = (first.at + first.at.any_orthonormal_vector() * 0.001).normalize();
+        e.move_town(&w, id, shift).unwrap();
+        assert_eq!(founded(&settled(&w, &e)), before);
+        // When the town of a religion that split off is taken away, no other takes it over.
+        if let Some(s) = split {
+            let mut e = w.params.alive.edits.clone();
+            e.remove_town(w.params.tectonics.seed, &town_of(&w, s));
+            assert_eq!(founded(&settled(&w, &e)).len(), before.len() - 1);
+        }
         // With a moved town in it, the short way still gives what the long way gives.
         let other = before.iter().find(|b| b.0 != id).unwrap().0;
         let mut e = moved.params.alive.edits.clone();

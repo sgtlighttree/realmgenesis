@@ -184,16 +184,24 @@ mod tests {
         let mut h = 0xcbf2_9ce4_8422_2325u64;
         let mut add = |v: u64| h = (h ^ v).wrapping_mul(0x0100_0000_01b3);
         for k in 1..2000 {
+            let far = (k as f64 - 1000.0) * 1.7;
+            let (s, c) = far.sin_cos_det();
+            let all = [s, c, far.tan_det(), far.atan_det(), far.atan2_det(-3.0), (far * 0.1).tanh_det(), (far * 0.1).exp_det(), far.powi_det(3), far.hypot_det(2.0)];
+            all.iter().for_each(|v| add(v.to_bits()));
+            let far = far as f32;
+            let (s, c) = far.sin_cos_det();
+            let all = [s, c, far.tan_det(), far.atan_det(), far.atan2_det(-3.0), (far * 0.01).exp_det(), far.hypot_det(2.0)];
+            all.iter().for_each(|v| add(v.to_bits() as u64));
             let x = k as f64 * 0.001;
             let (s, c) = x.sin_cos_det();
             let all = [x.sin_det(), x.cos_det(), s, c, x.tan_det(), (x * 0.5).asin_det(), (x * 0.5).acos_det(), x.atan_det(), x.atan2_det(0.7), x.tanh_det()];
             let more = [x.exp_det(), x.ln_det(), x.log2_det(), x.log10_det(), x.powf_det(1.37), x.powi_det(-3), x.hypot_det(0.3)];
             all.iter().chain(&more).for_each(|v| add(v.to_bits()));
             let x = x as f32;
-            let all = [x.sin_det(), x.cos_det(), x.tan_det(), x.exp_det(), x.ln_det(), x.powf_det(1.37), x.tanh_det(), x.atan2_det(0.7), x.powi_det(5)];
+            let all = [x.sin_det(), x.cos_det(), x.tan_det(), x.exp_det(), x.ln_det(), x.powf_det(1.37), x.tanh_det(), x.atan2_det(0.7), x.powi_det(5), (x * 0.5).asin_det(), (x * 0.5).acos_det(), x.atan_det(), x.log2_det(), x.log10_det()];
             all.iter().for_each(|v| add(v.to_bits() as u64));
         }
-        assert_eq!(h, 0x2a291cab54c0b651);
+        assert_eq!(h, 0x137e7703e0fc9500);
     }
 
     #[test]

@@ -89,7 +89,7 @@ impl Rivers<'_> {
             let here = path[path.len() - 1];
             let (next, _) = *self.down.get(&key(here))?;
             let along = km[km.len() - 1] + here.distance(next) * radius_km;
-            if along > LONGEST_KM || next == here {
+            if along > LONGEST_KM || key(next) == key(here) {
                 return None;
             }
             path.push(next);

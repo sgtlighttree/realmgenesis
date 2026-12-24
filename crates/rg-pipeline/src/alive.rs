@@ -235,10 +235,13 @@ fn believe_again(w: &World, a: &Alive, params: &AliveParams, before: Option<Befo
     let rivers = ways::rivers_of(hy, mean_runoff_mm);
     // What the generator had before the user changed towns isn't stored: make it again.
     let towns = if params.edits.towns_of(seed).is_empty() {
-        towns_for_realms(&a.society, &a.society.settlements, &[])
+        towns_for_realms(&a.society, &a.society.settlements, &[], &[])
     } else {
         let s = settle_towns(w, height_m, hy, &w.climate, &w.climate_heights, params);
-        towns_for_realms(&s.society, &s.generated, &s.moved)
+        if s.society.settlements != a.society.settlements {
+            return people(w, params, before, on); // another build made these towns
+        }
+        towns_for_realms(&s.society, &s.generated, &s.moved, &s.replaced)
     };
     let ground = RealmsInput {
         radius_m,
@@ -295,12 +298,12 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
         return None;
     }
     let mean_runoff_mm = crate::water_balance(&w.params.planet, climate, height_m).mean_land_runoff_mm;
-    let Settled { mut society, generated, moved, .. } = settle_towns(w, height_m, hy, climate, climate_heights, params);
+    let Settled { mut society, generated, moved, replaced, .. } = settle_towns(w, height_m, hy, climate, climate_heights, params);
 
     if !begin(Stage::Realms) {
         return None;
     }
-    let towns = towns_for_realms(&society, &generated, &moved);
+    let towns = towns_for_realms(&society, &generated, &moved, &replaced);
     let rivers = ways::rivers_of(hy, mean_runoff_mm);
     let ground = RealmsInput {
         radius_m,
@@ -366,14 +369,15 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
 
 /// The towns as the choice of states sees them: those of the generator, also where the user took
 /// one away, and those by hand.
-fn towns_for_realms(society: &Society, generated: &[Settlement], moved: &[(SettlementId, SettlementId)]) -> Vec<Town> {
+fn towns_for_realms(society: &Society, generated: &[Settlement], moved: &[(SettlementId, SettlementId)], replaced: &[SettlementId]) -> Vec<Town> {
     let row = |s: &Settlement| Town { id: s.id.0, dir: s.dir, population: s.population, capital: s.capital, generated: None, gone: false, instead_of: None };
-    let now = |id: SettlementId| society.settlements.iter().find(|s| s.id == id);
+    // Where another town stands in a lost one's cell, both are listed: two rows with one id.
+    let now = |id: SettlementId| society.settlements.iter().find(|s| s.id == id && !replaced.contains(&id));
     let by_generator = generated.iter().map(|g| match now(g.id) {
         Some(s) => Town { capital: g.capital, generated: Some(g.population), ..row(s) },
         None => Town { generated: Some(g.population), gone: true, ..row(g) },
     });
-    let by_hand = society.settlements.iter().filter(|s| generated.iter().all(|g| g.id != s.id));
+    let by_hand = society.settlements.iter().filter(|s| replaced.contains(&s.id) || generated.iter().all(|g| g.id != s.id));
     let by_hand = by_hand.map(|s| Town { instead_of: moved.iter().find(|m| m.1 == s.id).map(|m| m.0.0), ..row(s) });
     by_generator.chain(by_hand).collect()
 }

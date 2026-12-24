@@ -185,8 +185,7 @@ impl AliveEdits {
         let there = |id: SettlementId| a.society.settlements.iter().any(|t| t.id == id);
         let now = self.owners_now(seed, &a.society, radius_m);
         let known = |id: u32| now.iter().any(|n| n.0 == id && n.1.is_some());
-        let religions: Vec<u64> = a.religions.iter().map(|r| r.id.0 as u64).collect();
-        let old = self.old_beliefs_now(seed, &religions, radius_m);
+        let old = self.old_beliefs_now(seed, &a.realms.cultures, radius_m);
         let is_lost = |what: BorderEdit| match what {
             BorderEdit::Religion(To::Owner(id)) if id.people().is_some() => old.contains(&(id, None)),
             _ => what.seat().is_some_and(|id| !known(id)),
@@ -350,8 +349,7 @@ impl AliveEdits {
     /// The edits of religions, for the towns there are now.
     pub(super) fn of_religions(&self, seed: u64, society: &Society, cultures: &[Culture], radius_m: f64) -> religion::Edits {
         let owners = self.owners_now(seed, society, radius_m);
-        let old: Vec<u64> = cultures.iter().map(|c| ReligionId::old(c.id.0).0 as u64).collect();
-        let old = self.old_beliefs_now(seed, &old, radius_m);
+        let old = self.old_beliefs_now(seed, cultures, radius_m);
         let town = |id: u32| owners.iter().find(|o| o.0 == id).and_then(|o| o.1);
         let mut out = religion::Edits::default();
         for r in self.religions.iter().filter(|r| r.seed == seed) {
@@ -369,9 +367,9 @@ impl AliveEdits {
         out
     }
 
-    /// The old beliefs that paint speaks of, and which of `things` (religions) each is now: the
-    /// hearth of a people can have shifted.
-    fn old_beliefs_now(&self, seed: u64, things: &[u64], radius_m: f64) -> Vec<(ReligionId, Option<ReligionId>)> {
+    /// The old beliefs that paint speaks of, and those of which culture each is now: the hearth of
+    /// a people can have shifted.
+    fn old_beliefs_now(&self, seed: u64, cultures: &[Culture], radius_m: f64) -> Vec<(ReligionId, Option<ReligionId>)> {
         let of = |b: &HandBorder| match b.what {
             BorderEdit::Religion(to) => to.owner().filter(|id| id.people().is_some()),
             _ => None,
@@ -380,7 +378,8 @@ impl AliveEdits {
         ids.sort_unstable();
         ids.dedup();
         let wanted: Vec<u64> = ids.iter().map(|id| id.0 as u64).collect();
-        let now = religion_places(&wanted, things, radius_m).into_iter().map(|n| n.map(|id| ReligionId(id as u32)));
+        let things: Vec<u64> = cultures.iter().map(|c| ReligionId::old(c.id.0).0 as u64).collect();
+        let now = religion_places(&wanted, &things, radius_m).into_iter().map(|n| n.map(|id| ReligionId(id as u32)));
         ids.into_iter().zip(now).collect()
     }
 
@@ -459,8 +458,7 @@ impl AliveEdits {
         for r in self.religions.iter_mut().filter(|r| r.seed == seed) {
             r.town = now(r.town);
         }
-        let there: Vec<u64> = a.religions.iter().map(|r| r.id.0 as u64).collect();
-        let old = self.old_beliefs_now(seed, &there, radius_m);
+        let old = self.old_beliefs_now(seed, &a.realms.cultures, radius_m);
         for b in self.borders.iter_mut().filter(|b| b.seed == seed) {
             if let BorderEdit::Religion(To::Owner(id)) = &mut b.what {
                 *id = old.iter().find(|o| o.0 == *id).and_then(|o| o.1).unwrap_or(*id);
@@ -532,7 +530,11 @@ impl AliveEdits {
     /// Take a town away. Its state, if it is a seat, goes too.
     pub fn remove_town(&mut self, seed: u64, t: &Settlement) {
         self.keep_town(seed, t).at = None;
+        let before = self.towns.len();
         self.towns.retain(|e| e.town.at.is_some() || e.town.instead_of.is_some()); // it was never the generator's
+        if self.towns.len() < before {
+            self.forget(seed, t.id); // or a town nearby would get its name and paint
+        }
     }
 
     /// Give a town back to the generator: it goes where it would be without the edit. Returns
@@ -1074,6 +1076,19 @@ mod tests {
         assert_ne!(name_of(&both, Kind::Settlement, s0), name_of(&w, Kind::Settlement, s0));
         assert_eq!(count(&both), count(&w) + 1);
         assert!(e.clone().release_town(&both, new).unwrap_err().contains("old place"));
+        // A seat that comes to the cell of a town that was taken away rules on, and a state whose
+        // seat was taken away doesn't come back with a new town there.
+        let plain = *a.society.settlements.iter().find(|t| !rules(&w, t.id.0)).unwrap();
+        let mut e = AliveEdits::default();
+        e.remove_town(seed, &plain);
+        let empty = settled(&w, &e);
+        assert_eq!(e.move_town(&empty, s0, plain.dir), Ok(plain.id.0));
+        assert!(rules(&settled(&empty, &e), plain.id.0));
+        let mut e = AliveEdits::default();
+        e.remove_town(seed, &capital);
+        let empty = settled(&w, &e);
+        assert_eq!(e.add_town(&empty, capital.dir), Ok(s0));
+        assert!(!rules(&settled(&empty, &e), s0));
 
         // Taken away, built anew, taken away again: the generator's town stays away.
         let t = *a.society.settlements.iter().find(|t| !rules(&w, t.id.0)).unwrap();

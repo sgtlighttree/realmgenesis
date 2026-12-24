@@ -1292,7 +1292,8 @@ fn steer_receivers(grid: &Grid, h: &[f64], ocean: &[bool], steer: &[f64], receiv
     let level = |j: usize| if ocean[j] { h[j].min(0.0) } else { h[j] };
     // Upstream before downstream: a receiver is always lower than its donors.
     let mut order: Vec<u32> = (0..grid.n as u32).filter(|&i| !ocean[i as usize]).collect();
-    order.sort_unstable_by(|&a, &b| h[b as usize].total_cmp(&h[a as usize]).then(a.cmp(&b)));
+    // `+ 0.0`: see `OrdF` in lakes.rs.
+    order.sort_unstable_by(|&a, &b| (h[b as usize] + 0.0).total_cmp(&(h[a as usize] + 0.0)).then(a.cmp(&b)));
     // A river that a valley kept off its line for long would later overshoot to make up for
     // it, so it never carries more than one cell of offset.
     let cell = std::f64::consts::FRAC_PI_2 / grid.res as f64;
@@ -1386,7 +1387,7 @@ pub(crate) fn priority_flood_fill_eps(grid: &Grid, h: &mut [f64], ocean: &[bool]
     impl Ord for Item {
         fn cmp(&self, o: &Self) -> Ordering {
             // Min-heap on height, then on index (determinism).
-            o.0.total_cmp(&self.0).then_with(|| o.1.cmp(&self.1))
+            (o.0 + 0.0).total_cmp(&(self.0 + 0.0)).then_with(|| o.1.cmp(&self.1))
         }
     }
     impl PartialOrd for Item {
@@ -1405,7 +1406,7 @@ pub(crate) fn priority_flood_fill_eps(grid: &Grid, h: &mut [f64], ocean: &[bool]
     }
     // A world with no ocean: drain to the lowest node.
     if heap.is_empty() {
-        let lowest = (0..n).min_by(|&a, &b| h[a].total_cmp(&h[b])).unwrap_or(0);
+        let lowest = (0..n).min_by(|&a, &b| (h[a] + 0.0).total_cmp(&(h[b] + 0.0))).unwrap_or(0);
         done[lowest] = true;
         heap.push(Item(h[lowest], lowest as u32));
     }

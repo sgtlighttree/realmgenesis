@@ -1,0 +1,58 @@
+# The same seed must give the same world on every system (crates/rg-geo/src/det.rs).
+name: same worlds
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+# Apart from `build`, and a run isn't cancelled by the next push: GitHub often takes long to find a
+# free Mac, and then the Mac would never get its turn.
+concurrency:
+  group: same-worlds-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  make:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, name: linux-x64 }
+          - { os: windows-latest, name: windows-x64 }
+          - { os: macos-15, name: macos-arm64 } # Apple Silicon
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release -p rg-geo
+      - name: Fingerprints of three small worlds
+        shell: bash
+        run: cargo run --release -p rg-pipeline --example world_hash -- --same > ${{ matrix.name }}.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: same-${{ matrix.name }}
+          path: ${{ matrix.name }}.txt
+
+  compare:
+    needs: make
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: same-*
+          merge-multiple: true
+      - name: Compare with Linux
+        # A system that is missing makes this red, but the others are compared all the same.
+        run: |
+          for name in windows-x64 macos-arm64; do
+            if [ ! -f $name.txt ]; then echo "$name: NOT COMPARED, it didn't run"; bad=1
+            elif diff --strip-trailing-cr linux-x64.txt $name.txt; then echo "$name: the same worlds"
+            else echo "$name: DIFFERENT worlds"; bad=1; fi
+          done
+          test -z "$bad"

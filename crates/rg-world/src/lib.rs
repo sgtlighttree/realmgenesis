@@ -43,7 +43,8 @@ pub struct Chunk {
 
 impl Chunk {
     pub fn f32s(name: &str, data: &[f32]) -> Self {
-        Self { name: name.into(), kind: ChunkKind::F32, bytes: data.iter().flat_map(|v| v.to_le_bytes()).collect() }
+        // `+ 0.0` makes -0.0 into 0.0: which of the two `max` and `min` give differs between processors.
+        Self { name: name.into(), kind: ChunkKind::F32, bytes: data.iter().flat_map(|v| (v + 0.0).to_le_bytes()).collect() }
     }
     pub fn u16s(name: &str, data: &[u16]) -> Self {
         Self { name: name.into(), kind: ChunkKind::U16, bytes: data.iter().flat_map(|v| v.to_le_bytes()).collect() }

@@ -170,13 +170,14 @@ fn seats(ground: &Ground, towns: &[Town], culture_of: &[u16], params: &RealmPara
             mark(&mut near, node(t.id));
         }
     }
-    // A seat that was moved rules from its new place.
-    for s in &mut out {
-        if let Some(t) = towns.iter().find(|t| t.instead_of == Some(s.id.0)) {
-            *s = State { moved_from: Some(s.id), ..found(t.id, t.dir, t.population as f64, s.great) };
-        }
-    }
-    out.retain(|s| !edits.dissolved.contains(&s.id) && !towns.iter().any(|t| t.gone && t.id == s.id.0));
+    // A seat that was moved rules from its new place. One that was taken away rules no more, also
+    // when another town stands there now.
+    let now = |s: State| match towns.iter().find(|t| t.instead_of == Some(s.id.0)) {
+        Some(t) => Some(State { moved_from: Some(s.id), ..found(t.id, t.dir, t.population as f64, s.great) }),
+        None => (!towns.iter().any(|t| t.gone && t.id == s.id.0)).then_some(s),
+    };
+    let mut out: Vec<State> = out.into_iter().filter_map(now).collect();
+    out.retain(|s| !edits.dissolved.contains(&s.id));
     // States that an edit names although nothing founded them. The id is the seat.
     let mut named: Vec<u32> = edits.named_states().map(|s| s.0).collect();
     named.sort_unstable();

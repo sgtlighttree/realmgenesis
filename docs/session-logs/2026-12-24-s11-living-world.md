@@ -187,3 +187,15 @@ Also: `believe_again` misses a kept town whose generator town now stands in anot
 - Derived province names ("March of Tesil") are not written down on a move. A moved seat can still switch between a derived name and one of its own, because the id decides (`has_own_name`).
 - `Waiting::founded`: states and religions founded by hand whose town is gone are listed too.
 New tests: `religions_stay_with_their_town`, `paint_of_old_beliefs_follows_the_hearth`, more in `provinces_can_be_painted`.
+
+**Second review (fresh agent, `63cb5be..de380bc`): the maths swap is sound; these were not, and are fixed:**
+- A religion or state went to the wrong town when a town by hand stands in the cell of a lost generator town. `Settled::replaced` now says so, `towns_for_realms` lists both (the generator's as `gone`, the new one apart), and states and religions look for `instead_of` first.
+- Luck went by a town's exact place, so one shifted inside its cell (or only kept on a finer world) could redraw the religions. Now by the centre of its cell. **New worlds' religions change once more by this.**
+- Taking away the town of a religion that split off founded the same one next door.
+- Removing a town made by hand left its state, religion, name and paint behind for a neighbour within 60 km (`remove_town` now forgets them).
+- `believe_again` goes the long way when the towns come out differently than those stored (a file from another build).
+- Old beliefs shared by related peoples: paint for either finds them. The number of religions goes by the generator's people.
+- `-0.0` and `0.0`: `max` may give either, depending on the processor, and `total_cmp` tells them apart. Stored fields and the sorts of the erosion add `+ 0.0`.
+- `libm` is pinned to `=0.2.16`.
+- CI: `same-worlds` is a workflow of its own that a new push doesn't cancel (Macs queue for long), says which systems were compared, and has a third world (cold, drawn coast, edited people, no finer ground).
+Not covered by the fingerprints: the real sizes, imported heights, regional bakes, raster exports.

@@ -31,6 +31,8 @@ pub struct Settled {
     pub generated: Vec<Settlement>,
     /// Moved towns: (the generator's, the one that stands for it now).
     pub moved: Vec<(SettlementId, SettlementId)>,
+    /// The generator's towns that are gone although a town has their id: it stands in their cell.
+    pub replaced: Vec<SettlementId>,
     /// Edits (by position) that have no place now: their town isn't there, or their spot is
     /// under water.
     pub waiting: Vec<usize>,
@@ -78,6 +80,7 @@ pub(crate) fn apply(input: &SettleInput, grid: &Grid, sites: &Sites, society: So
     let mut lost: Vec<SettlementId> = Vec::new();
     let mut placed: Vec<Settlement> = Vec::new();
     let mut moved = Vec::new();
+    let mut in_place: Vec<SettlementId> = Vec::new();
     for (k, e) in edits.iter().enumerate() {
         let old = found[k].and_then(find);
         let Some(at) = e.at else {
@@ -93,6 +96,7 @@ pub(crate) fn apply(input: &SettleInput, grid: &Grid, sites: &Sites, society: So
             continue;
         };
         lost.extend(old.map(|s| s.id));
+        in_place.extend(old.map(|s| s.id).filter(|&id| id == e.id));
         moved.extend(old.filter(|s| s.id != e.id).map(|s| (s.id, e.id)));
         let population = e.population.or(old.map(|s| s.population)).unwrap_or_else(|| usual_size(&generated, at)).max(1);
         placed.push(Settlement {
@@ -110,6 +114,7 @@ pub(crate) fn apply(input: &SettleInput, grid: &Grid, sites: &Sites, society: So
             koppen: sites.koppen[grid.sample_node[e.id.index()] as usize],
         });
     }
+    let replaced = generated.iter().map(|s| s.id).filter(|id| placed.iter().any(|p| p.id == *id) && !in_place.contains(id)).collect();
     // Where a town by hand stands, another one can't: it is the same place.
     let taken = |s: &Settlement| lost.contains(&s.id) || placed.iter().any(|p| p.id == s.id);
     let people = |v: &[Settlement]| v.iter().map(|s| s.population as f64).sum::<f64>();
@@ -124,7 +129,7 @@ pub(crate) fn apply(input: &SettleInput, grid: &Grid, sites: &Sites, society: So
     }
     society.total_population += people(&all) - before;
     society.settlements = all;
-    Settled { society, generated, moved, waiting }
+    Settled { society, generated, moved, replaced, waiting }
 }
 
 /// The middle size of the nearest nine towns that aren't capitals.

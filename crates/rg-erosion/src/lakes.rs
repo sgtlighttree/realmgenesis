@@ -50,13 +50,14 @@ enum State {
     Exorheic(f64),         // full to `level`, drains to the ocean
 }
 
-/// An f64 ordered by `total_cmp`, for the pass heap.
+/// An f64 ordered by `total_cmp`, for the pass heap. `+ 0.0` makes -0.0 into 0.0: which of the two
+/// comes out of `max` differs between processors, and `total_cmp` tells them apart.
 #[derive(Clone, Copy, PartialEq)]
 struct OrdF(f64);
 impl Eq for OrdF {}
 impl Ord for OrdF {
     fn cmp(&self, o: &Self) -> std::cmp::Ordering {
-        self.0.total_cmp(&o.0)
+        (self.0 + 0.0).total_cmp(&(o.0 + 0.0))
     }
 }
 impl PartialOrd for OrdF {
