@@ -109,7 +109,7 @@ pub struct Named {
 | `rg_realms::Kinship` and `rg_names::Distance` are the same three words | a three-line `match` in `alive.rs`; no shared crate |
 | `Settlement::capital` means "large enough to found a state". Small states have ordinary towns as seats | draw and export "capital" from `State::id`, never from `Settlement::capital` |
 | `Town` (realms) is a subset of `Settlement` | convert in `alive.rs` |
-| A town or state can have no culture (`NOBODY`) | use the culture with the nearest hearth (`culture_of` in 3.2) |
+| A town or state can have no culture (`NOBODY`) | use the culture with the nearest hearth (`culture_of` in 3.5) |
 | `cultures-and-states.md` §4.5 says `State::overseas`; the field is `detached` | correct the doc |
 | Realm fields run two cells (about 80 km) out to sea | never fill or export them without cutting at the real coast |
 | No serde in `rg-settle` and `rg-realms` | derive it (3.1) |
@@ -315,7 +315,7 @@ It compiles, and seed 1 at Normal was looked at in the app under Xvfb: whole map
 | The existing file tests still pass at schema 7 | tests |
 | Borders, seats, towns and names land in the right place on globe and map, relief included | screenshots |
 | All 53 letters and marks I looked up (ā é ê ï û ö ü ʼ …) are in egui's built-in font | read from the font file; Ê, ê, ö, ü, ï, â seen on screen |
-| People take 4.1-4.8 s in the app on the shared cloud machine | console, four runs of seed 1 (the crates alone: 3.3 s) |
+| People take 4.2-4.8 s in the app on the shared cloud machine | console, four runs of seed 1 (the crates alone: 3.3 s) |
 
 Still to do in this stage, all seen in the screenshots:
 
@@ -590,7 +590,7 @@ A JSON file that a story engine can read without seeing a map. It is made from t
 
 | | Budget | Now |
 |---|---|---|
-| Towns + realms + names, Normal | 5 s on the M1 | 4.1-4.8 s in the app on the shared cloud machine; M1 not measured |
+| Towns + realms + names, Normal | 5 s on the M1 | 4.2-4.8 s in the app on the shared cloud machine; M1 not measured |
 | Reaction to a painted border | 2.5 s, in the background | 1.7 s (`realms`) |
 | Rename | next frame | - |
 | Drawing people, per frame | 2 ms on the M1 | not measured |
