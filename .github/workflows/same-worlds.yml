@@ -4,6 +4,8 @@ name: same worlds
 on:
   push:
     branches: ["**"]
+    # Notes build nothing. They would take a place in the queue for a Mac, or cancel a build.
+    paths-ignore: ["docs/**", "*.md"]
   workflow_dispatch:
 
 # Apart from `build`, and a run isn't cancelled by the next push: GitHub often takes long to find a

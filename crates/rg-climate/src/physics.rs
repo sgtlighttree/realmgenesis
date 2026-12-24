@@ -1025,9 +1025,9 @@ impl Coarse {
             .map(|i| {
                 let at = |k: usize| (k as f32 + 0.5) / self.by as f32 - 0.5;
                 let (x, y) = (at(i % fw), at(i / fw).clamp(0.0, (self.h - 1) as f32));
-                let (x0, y0) = (x.floor(), y.floor().min((self.h - 2) as f32));
+                let (x0, y0) = (x.floor(), y.floor().min(self.h.saturating_sub(2) as f32));
                 let (tx, ty) = (x - x0, y - y0);
-                let get = |dx: i32, dy: usize| coarse[(y0 as usize + dy) * self.w + (x0 as i32 + dx).rem_euclid(self.w as i32) as usize];
+                let get = |dx: i32, dy: usize| coarse[(y0 as usize + dy).min(self.h - 1) * self.w + (x0 as i32 + dx).rem_euclid(self.w as i32) as usize];
                 (get(0, 0) * (1.0 - tx) + get(1, 0) * tx) * (1.0 - ty) + (get(0, 1) * (1.0 - tx) + get(1, 1) * tx) * ty
             })
             .collect()
@@ -1037,4 +1037,22 @@ impl Coarse {
 fn smooth(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Coarse;
+
+    #[test]
+    fn a_grid_of_one_row_is_fine() {
+        // 720 x 4 becomes 180 x 1.
+        let c = Coarse::new(720, 4);
+        assert_eq!((c.by, c.w, c.h), (4, 180, 1));
+        assert!(c.up(&[7.0; 180]).iter().all(|&v| v == 7.0));
+        // And between two rows it goes evenly from one to the other.
+        let c = Coarse::new(720, 8);
+        let up = c.up(&[vec![0.0; 180], vec![1.0; 180]].concat());
+        assert_eq!((up[0], up[720 * 7]), (0.0, 1.0));
+        assert!((0..7).all(|y| up[720 * y] <= up[720 * (y + 1)]));
+    }
 }

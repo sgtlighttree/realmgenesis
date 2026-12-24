@@ -3,6 +3,8 @@ name: build
 on:
   push:
     branches: ["**"]
+    # Notes build nothing. They would take a place in the queue for a Mac, or cancel a build.
+    paths-ignore: ["docs/**", "*.md"]
   workflow_dispatch:
 
 concurrency:
