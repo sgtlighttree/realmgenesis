@@ -876,7 +876,7 @@ mod tests {
 
     #[test]
     fn people_survive_the_world_file() {
-        let mut w = peopled_world();
+        let w = peopled_world();
         let a = w.alive.as_ref().unwrap();
         assert!(!a.realms.states.is_empty() && !a.society.settlements.is_empty());
         for t in &a.society.settlements {

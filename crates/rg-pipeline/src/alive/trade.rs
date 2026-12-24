@@ -463,14 +463,14 @@ const ENOUGH: f64 = 20_000.0;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::alive::{populate, settle_again, tests::peopled_world};
+    use crate::alive::{settle_again, tests::peopled_world};
     use std::collections::BTreeSet;
 
     #[test]
     fn trade_makes_sense() {
         assert_eq!((listed(&["salt"]), listed(&["wine", "salt", "fish"])), ("salt".into(), "wine, salt and fish".into()));
         assert!(GOODS.iter().enumerate().all(|(k, g)| g.good as usize == k), "the table is in the order of the enum");
-        let mut w = peopled_world();
+        let w = peopled_world();
         let a = w.alive.as_ref().unwrap();
         let (t, towns) = (&a.trade, &a.society.settlements);
         assert!(t.markets.iter().map(|m| m.town).eq(towns.iter().map(|t| t.id.0)));

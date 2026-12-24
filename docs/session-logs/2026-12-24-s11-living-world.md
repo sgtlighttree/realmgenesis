@@ -147,3 +147,7 @@ Built as noted in alive-world-roads-and-provinces.md §5 and §6. What came up:
 **Review findings fixed** (`15c1be9`), each with a test where one was possible (`edits_of_landmarks_stay_with_them`, `a_province_moves_with_its_seat`, `nobody_can_live_everywhere`). Suite on stage 6 was red for two reasons, both in tests: the names test had no load for the new kind of name, and a bridge may take the name of a new town beside it.
 
 **Seen in the app:** layer "Religions" (founded ones strong, old ways pale), switch "Trade" (great rivers are the arteries, as they should be), cards with "Sells … to", "Known for", "Religion". A town's card had grown taller than a small window: it scrolls now.
+
+**CI red on `15c1be9` and `3dd7d9a`:** `edits_of_landmarks_stay_with_them` found no two landmarks side by side on CI. Cause: a newer glibc there, whose `sin`/`pow` differ in the last digit, so the same seed gives a slightly different world (ARCHITECTURE section 5). Reproduced here by running the test with Ubuntu 26.04's libc6 (unpacked, not installed: `ld-linux-x86-64.so.2 --library-path <dir> <test binary>`). The test now puts the second landmark there itself, and passes with both. Tests share one small world (`peopled_world`).
+
+**Open question for Matt:** should a seed give the same world on every computer? It would change all worlds once.

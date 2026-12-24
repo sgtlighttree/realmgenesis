@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn religions_begin_and_spread() {
-        let mut w = peopled_world();
+        let w = peopled_world();
         let a = w.alive.clone().unwrap();
         let at = |a: &crate::alive::Alive, id: u32| a.society.settlements.iter().find(|t| t.id.0 == id).unwrap().id.cell_centre();
         let founded: Vec<u32> = a.religions.iter().filter_map(|r| r.id.city()).collect();

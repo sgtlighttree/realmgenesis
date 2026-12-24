@@ -173,7 +173,7 @@ pub(crate) fn culture_colours(r: &Realms) -> Vec<Rgb> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::alive::{populate, tests::peopled_world};
+    use crate::alive::tests::peopled_world;
 
     #[test]
     fn colours_stay_when_one_goes() {
@@ -193,7 +193,7 @@ mod tests {
 
     #[test]
     fn colours_fill_what_the_borders_enclose() {
-        let mut w = peopled_world();
+        let w = peopled_world();
         let a = w.alive.as_ref().unwrap();
         let (width, height) = (1024, 512);
         for (borders, field) in [(&a.realms.state_borders, &a.realms.state), (&a.realms.culture_borders, &a.realms.culture)] {

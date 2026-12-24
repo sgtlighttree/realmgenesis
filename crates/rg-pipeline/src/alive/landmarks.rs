@@ -522,7 +522,7 @@ mod tests {
 
     #[test]
     fn landmarks_have_a_reason() {
-        let mut w = peopled_world();
+        let w = peopled_world();
         let a = w.alive.as_ref().unwrap();
         let t = &w.tectonics;
         let mut count = BTreeMap::new();
@@ -617,11 +617,22 @@ mod tests {
     #[test]
     fn edits_of_landmarks_stay_with_them() {
         let mut w = peopled_world();
+        // Two of a kind in neighbouring cells. Worlds differ a little from one system's maths library
+        // to another, so put the second one there instead of hoping for a pair.
+        let grid = super::super::society_grid();
+        let cells = |c: u32| grid.neighbors(grid.sample_node[c as usize] as usize).iter().map(|&n| grid.node_sample[n as usize]);
+        let alive = w.alive.as_mut().unwrap();
+        let named = |l: &Landmark| alive.names.iter().find(|n| (n.kind, n.id) == (Kind::Landmark, l.key() as u64));
+        let first = alive.landmarks.iter().find(|l| l.after.is_none() && named(l).is_some()).unwrap().clone();
+        let row = named(&first).unwrap().clone();
+        let beside = cells(first.cell).find(|&c| alive.landmarks.iter().all(|l| (l.kind, l.cell) != (first.kind, c))).unwrap();
+        let twin = Landmark { cell: beside, at: super::super::rg_settle::SettlementId(beside).cell_centre(), ..first.clone() };
+        let (one, other) = (twin.key(), first.key());
+        alive.names.push(super::super::Named { id: one as u64, ..row });
+        alive.names.sort_by_key(|n| (n.kind, n.id));
+        alive.landmarks.push(twin);
+        alive.landmarks.sort_by_key(Landmark::key);
         let a = w.alive.clone().unwrap();
-        let km = |p: &Landmark, q: &Landmark| p.at.angle_between(q.at) * t_radius_km(&w);
-        // Two of a kind, close together.
-        let two = a.landmarks.iter().flat_map(|p| a.landmarks.iter().map(move |q| (p, q))).find(|(p, q)| p.kind == q.kind && p.cell != q.cell && km(p, q) < 95.0);
-        let (one, other) = two.map(|(p, q)| (p.key(), q.key())).expect("two landmarks side by side");
         let name = |w: &World, key: u32| w.alive.as_ref().unwrap().name(Kind::Landmark, key).map(|n| n.text.clone());
         let was = name(&w, other);
         super::super::rename(&mut w, Kind::Landmark, one, super::super::typed("Heroes").unwrap());
@@ -634,9 +645,7 @@ mod tests {
         // A note from when the landmark stood in the next cell can be cleared.
         let mut edits = super::super::AliveEdits::default();
         edits.write_note(&w, other, "Old note");
-        let grid = super::super::society_grid();
-        let here = grid.sample_node[edits.landmarks[0].cell as usize] as usize;
-        let beside = grid.node_sample[grid.neighbors(here)[0] as usize];
+        let beside = cells(first.cell).find(|&c| c != beside).unwrap();
         edits.landmarks[0].cell = beside;
         edits.landmarks[0].at = super::super::rg_settle::SettlementId(beside).cell_centre();
         set_names(&mut w, &edits);

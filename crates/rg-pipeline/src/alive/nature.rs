@@ -384,11 +384,11 @@ pub(super) fn follow_finer(places: &mut [Place], fine: &Hydrology) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::alive::{populate, tests::peopled_world};
+    use crate::alive::tests::peopled_world;
 
     #[test]
     fn places_are_what_they_say() {
-        let mut w = peopled_world();
+        let w = peopled_world();
         let a = w.alive.as_ref().unwrap();
         let count = |f: &dyn Fn(&Place) -> bool| a.nature.iter().filter(|p| f(p)).count();
         assert!(count(&|p| p.what.kind() == Kind::Sea) > 0 && count(&|p| p.what == What::River) > 0);

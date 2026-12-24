@@ -60,6 +60,8 @@ Split for compile time: editing UI code rebuilds `rg-app` only. **The workspace 
 
 Learned in tcotg: locked geography has to stay byte-identical. **The world file lands at M2**, not later, so this is testable from the start: a header, a schema version, field chunks. Golden tests: CPU paths byte-exact, GPU paths checked against a CPU reference within a tolerance.
 
+**A seed alone is not portable (found 2026-12-24, s11).** `sin`, `pow`, `powf` and so on come from the system's maths library, and versions differ in the last digit. With glibc 2.43 (Ubuntu 26.04, our CI) instead of 2.39, seed 7 has 2022 rivers instead of 2020, and a few landmarks elsewhere; macOS and Windows surely differ too. Saved worlds aren't touched, because they are stored. Core count and FMA make no difference. So: tests may not count on one particular place in a generated world. To make seeds portable, all sims would have to use the pure Rust `libm` crate, which changes every world once; Matt's call.
+
 - **Stored, never re-derived:** everything **committed** (macro heights, crust/plates, climate fields, sculpt deltas, vector features). The world file holds data, not just a seed. GPU floats are not bit-reproducible across vendors, so nothing gated may depend on GPU recomputation.
 - **Re-derived:** fine procedural detail between the stored levels and the zoom floor. It's a pure function of (seed, committed coarse state, **committed vector features**, tile address, `detail_generator_version`).
   - **Detail is constrained:** amplitude is clamped near sea level using the committed coast signed-distance field, so the coastline never moves at zoom. It is carved along committed rivers, so rivers sit in their valleys.

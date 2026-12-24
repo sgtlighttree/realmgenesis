@@ -477,7 +477,7 @@ pub fn key(a: &Alive) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::alive::{populate, tests::peopled_world};
+    use crate::alive::tests::peopled_world;
     use crate::export_raster::export_rasters;
     use crate::vector::project::Within;
     use crate::vector::{VectorOptions, export_vectors};
@@ -488,7 +488,7 @@ mod tests {
 
     #[test]
     fn people_are_in_the_exports() {
-        let mut w = peopled_world();
+        let w = peopled_world();
         let a = w.alive.as_ref().unwrap();
         let dir = std::env::temp_dir().join(format!("rg-atlas-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

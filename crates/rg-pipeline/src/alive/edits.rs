@@ -884,7 +884,7 @@ mod tests {
     /// Borders, states and towns by hand, on a real (small) world and through the file.
     #[test]
     fn borders_states_and_towns_by_hand() {
-        let mut w = peopled_world();
+        let w = peopled_world();
         let seed = w.params.tectonics.seed;
         let first = w.alive.clone().unwrap();
         let again = |w: &World, change: &dyn Fn(&mut AliveEdits, &World)| {
@@ -1017,7 +1017,7 @@ mod tests {
     /// Several edits of one cell: each means the town it was made for (review of stage 4).
     #[test]
     fn edits_dont_pass_to_another_town() {
-        let mut w = peopled_world();
+        let w = peopled_world();
         let (seed, a) = (w.params.tectonics.seed, w.alive.clone().unwrap());
         let count = |w: &World| w.alive.as_ref().unwrap().society.settlements.len();
         let (s0, s1) = (a.realms.states[0].id.0, a.realms.states[1].id.0);
@@ -1076,7 +1076,7 @@ mod tests {
     /// The terrain has changed and a town stands one cell further: its edits move with it.
     #[test]
     fn edits_under_an_older_id_move_too() {
-        let mut w = peopled_world();
+        let w = peopled_world();
         let (seed, a) = (w.params.tectonics.seed, w.alive.clone().unwrap());
         let grid = society_grid();
         let t = *a.society.settlements.iter().find(|t| !rules(&w, t.id.0)).unwrap();
@@ -1103,7 +1103,7 @@ mod tests {
     /// One dab of paint on the place a culture comes from takes that land, not the culture.
     #[test]
     fn a_culture_survives_paint_on_its_hearth() {
-        let mut w = peopled_world();
+        let w = peopled_world();
         let (seed, a) = (w.params.tectonics.seed, w.alive.clone().unwrap());
         for c in &a.realms.cultures[..2] {
             let mut e = AliveEdits::default();
@@ -1120,7 +1120,7 @@ mod tests {
     /// doesn't get one again.
     #[test]
     fn a_province_moves_with_its_seat() {
-        let mut w = peopled_world();
+        let w = peopled_world();
         let a = w.alive.clone().unwrap();
         let state_seat = |id: u32| a.realms.states.iter().any(|s| s.id.0 == id);
         let seats: Vec<u32> = a.realms.provinces.iter().map(|p| p.id.0).filter(|&id| !state_seat(id)).collect();
