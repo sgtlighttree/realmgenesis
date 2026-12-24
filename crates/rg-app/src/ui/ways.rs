@@ -97,7 +97,7 @@ impl Ways {
                 What::Road(_) => Color32::from_rgb(240, 160, 70),
                 _ => Color32::from_rgb(120, 200, 235),
             };
-            let width = 0.6 + 7.0 * w.busy.sqrt();
+            let width = 0.6 + 8.0 * w.busy.powf(0.7);
             for run in runs(screen, line, half_world) {
                 painter.add(Shape::line(run.clone(), Stroke::new(width + 1.4, HALO)));
                 painter.add(Shape::line(run, Stroke::new(width, ink)));

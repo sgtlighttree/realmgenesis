@@ -229,6 +229,16 @@ Enough to say *what comes from where and which roads are busy*, not an economy.
 
 Trade changes nothing before it in the chain: towns don't grow from it. A second pass (trade → size of towns) would be more realistic and would make every town depend on every road. Left out on purpose.
 
+**Built (2026-12-24, s11):** `alive/trade.rs`, chunk part `trade` of the people file version 5. What differs, and why:
+
+- **River boats came first** (`rg-routes/src/boats.rs`), or the "down a river" price had nothing to go on: from each town within 12 km of a river of 100 m³/s or more down to the next one on it, not through rapids (over 1 m per km). 60 km a day down, 25 up, closed in months below 0 °C. They are part of `Routes::sea` (`river: true`), so journeys, cards and the gazetteer use them. Seed 1: 415 stretches.
+- **19 goods**, each with a price, a need, and what is usual: a town is known for what it has *more of than others*, or every town would sell grain. Up to three, from the land within 75 km. Ores and stone are invented.
+- **Each buyer spreads a fixed need** over all sellers, by `offer ÷ way³`, with the way from price and days (halved at 25 days). The plain gravity rule let the largest pairs grow without end.
+- **The rank** counts what is sold, bought, or goes from one vehicle to another there. Goods that only pass by count a tenth, or tiny ports on a cape come first.
+- Stored: rank, up to three goods sold and bought with the most important partner, and 0..1 per road and route.
+- Shown: switch "Trade" (width of the ways), a town's card, "Known for" on a state's card, `trade` on roads and routes and `known_for` on towns in GeoJSON, wider lines in the SVG, gazetteer (`trade`, and a sentence in the summary).
+- An edit far away can shift the figures a little everywhere; what towns are known for hardly changes (test: under 2% of towns).
+
 ## 8. Religions
 
 1. **Folk religion:** one per culture family. Dialects and sisters share it, cousins keep it with half chance.
@@ -238,6 +248,16 @@ Trade changes nothing before it in the chain: towns don't grow from it. A second
 5. **Stored** as `alive.religion` (U16, majority) and a list with the founding city, parent, and forms of belief. A share per cell is not kept: the majority map is what is shown.
 
 All numbers [own]. Forms of belief come from the way of life (seafarers: sea and storm; nomads: sky). No real religions, no real names. The name is `Kind::Person` or the city's name in the founder's language.
+
+**Built (2026-12-24, s11):** `alive/religion.rs`. As above, except:
+
+- Founding cities are chosen by size with luck tied to the place, 3,000 km apart, not by trade.
+- Reach 90–320 days of travel, times 0.2–1.6 by technology (early farmers have only old beliefs). With less, only 29% of people followed a founded one, too few for about 1300 CE; now about 60% on seed 1.
+- The country follows the nearest town within 220 km, a third of that across a border. Further out the old ways stay.
+- The largest splits when at least 15% of it follow from one foreign culture: that culture goes its own way.
+- Names: `Kind::Religion`, a word of its own; the title comes from the belief ("Faith of", "Gods of", "Path of", "Teachings of"). Old beliefs are "Old Ways of the" people. A typed name with such a word in it stays as it is.
+- By hand: found one in any town, end one, paint land (to it, or back to the old ways), rename.
+- Shown: layer "Religions", cards, `_religions.svg`, `.geojson`, `.png` and id map, gazetteer.
 
 ## 9. Outlines only
 

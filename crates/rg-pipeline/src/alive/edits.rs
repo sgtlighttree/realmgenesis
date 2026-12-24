@@ -789,7 +789,7 @@ pub(super) fn preset(name: &str) -> Option<Preset> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::alive::{populate, settle_again, tests::small_world};
+    use crate::alive::{populate, settle_again, tests::peopled_world};
 
     #[test]
     fn typed_names_are_cleaned() {
@@ -812,8 +812,7 @@ mod tests {
 
     #[test]
     fn names_and_sounds_by_hand_stay() {
-        let mut w = small_world();
-        w.alive = populate(&w, &|_| true);
+        let mut w = peopled_world();
         let first = w.alive.clone().unwrap();
         let (town, state) = (first.society.settlements[0].id.0, first.realms.states[0].id.0);
         let text = |w: &World, k, id| w.alive.as_ref().unwrap().name(k, id).unwrap().text.clone();
@@ -866,8 +865,9 @@ mod tests {
         assert!(more.names.len() > now.names.len());
         for n in &now.names {
             let Some(m) = more.named(n.kind, n.id as u32).filter(|m| m.culture == n.culture) else { continue };
-            // A province's name tells what it is, and that can change with its borders.
-            assert!(m.name.text == n.name.text || n.kind == Kind::Region);
+            // A province's name tells what it is, and that can change with its borders. A bridge can
+            // have a new town beside it, and its name.
+            assert!(m.name.text == n.name.text || matches!(n.kind, Kind::Region | Kind::Landmark), "{:?}: {} was {}", n.kind, m.name.text, n.name.text);
         }
 
         // And back to what it was.
@@ -884,8 +884,7 @@ mod tests {
     /// Borders, states and towns by hand, on a real (small) world and through the file.
     #[test]
     fn borders_states_and_towns_by_hand() {
-        let mut w = small_world();
-        w.alive = populate(&w, &|_| true);
+        let mut w = peopled_world();
         let seed = w.params.tectonics.seed;
         let first = w.alive.clone().unwrap();
         let again = |w: &World, change: &dyn Fn(&mut AliveEdits, &World)| {
@@ -1018,8 +1017,7 @@ mod tests {
     /// Several edits of one cell: each means the town it was made for (review of stage 4).
     #[test]
     fn edits_dont_pass_to_another_town() {
-        let mut w = small_world();
-        w.alive = populate(&w, &|_| true);
+        let mut w = peopled_world();
         let (seed, a) = (w.params.tectonics.seed, w.alive.clone().unwrap());
         let count = |w: &World| w.alive.as_ref().unwrap().society.settlements.len();
         let (s0, s1) = (a.realms.states[0].id.0, a.realms.states[1].id.0);
@@ -1078,8 +1076,7 @@ mod tests {
     /// The terrain has changed and a town stands one cell further: its edits move with it.
     #[test]
     fn edits_under_an_older_id_move_too() {
-        let mut w = small_world();
-        w.alive = populate(&w, &|_| true);
+        let mut w = peopled_world();
         let (seed, a) = (w.params.tectonics.seed, w.alive.clone().unwrap());
         let grid = society_grid();
         let t = *a.society.settlements.iter().find(|t| !rules(&w, t.id.0)).unwrap();
@@ -1106,8 +1103,7 @@ mod tests {
     /// One dab of paint on the place a culture comes from takes that land, not the culture.
     #[test]
     fn a_culture_survives_paint_on_its_hearth() {
-        let mut w = small_world();
-        w.alive = populate(&w, &|_| true);
+        let mut w = peopled_world();
         let (seed, a) = (w.params.tectonics.seed, w.alive.clone().unwrap());
         for c in &a.realms.cultures[..2] {
             let mut e = AliveEdits::default();
@@ -1124,8 +1120,7 @@ mod tests {
     /// doesn't get one again.
     #[test]
     fn a_province_moves_with_its_seat() {
-        let mut w = small_world();
-        w.alive = populate(&w, &|_| true);
+        let mut w = peopled_world();
         let a = w.alive.clone().unwrap();
         let state_seat = |id: u32| a.realms.states.iter().any(|s| s.id.0 == id);
         let seats: Vec<u32> = a.realms.provinces.iter().map(|p| p.id.0).filter(|&id| !state_seat(id)).collect();

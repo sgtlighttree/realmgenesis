@@ -143,3 +143,7 @@ Built as noted in alive-world-roads-and-provinces.md §5 and §6. What came up:
 - **Trade** (`alive/trade.rs`): 19 goods from climate, height, coasts, forests and luck in the ground. Each town sells up to three it has more of than others, buys where the way is cheap (ship « wagon « pack), and the ways it uses become busy. A first ranking put tiny ports on top because ships pass them; now only goods that change hands or vehicles count in full.
 - **Religions** (`alive/religion.rs`): each family of cultures has old beliefs; a few religions are founded in large cities and travel along roads and ships, slower among strangers and across borders; the largest one can split. About 60% of seed 1's people follow a founded one. At first it was 29%: too few for about 1300 CE.
 - Still to come: cards, a map of religions, busy routes, exports, gazetteer, tests.
+
+**Review findings fixed** (`15c1be9`), each with a test where one was possible (`edits_of_landmarks_stay_with_them`, `a_province_moves_with_its_seat`, `nobody_can_live_everywhere`). Suite on stage 6 was red for two reasons, both in tests: the names test had no load for the new kind of name, and a bridge may take the name of a new town beside it.
+
+**Seen in the app:** layer "Religions" (founded ones strong, old ways pale), switch "Trade" (great rivers are the arteries, as they should be), cards with "Sells … to", "Known for", "Religion". A town's card had grown taller than a small window: it scrolls now.

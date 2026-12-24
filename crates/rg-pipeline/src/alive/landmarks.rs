@@ -518,12 +518,11 @@ mod tests {
     use super::*;
     use crate::World;
     use crate::alive::rg_names::Kind;
-    use crate::alive::{populate, set_names, settle_again, tests::small_world};
+    use crate::alive::{populate, set_names, settle_again, tests::{peopled_world, small_world}};
 
     #[test]
     fn landmarks_have_a_reason() {
-        let mut w = small_world();
-        w.alive = populate(&w, &|_| true);
+        let mut w = peopled_world();
         let a = w.alive.as_ref().unwrap();
         let t = &w.tectonics;
         let mut count = BTreeMap::new();
@@ -573,8 +572,7 @@ mod tests {
 
     #[test]
     fn landmarks_by_hand() {
-        let mut w = small_world();
-        w.alive = populate(&w, &|_| true);
+        let mut w = peopled_world();
         let first = w.alive.clone().unwrap();
         let mut edits = w.params.alive.edits.clone();
         let town = first.society.settlements[0].dir;
@@ -618,8 +616,7 @@ mod tests {
     /// What the review of stage 6 found: edits that went to a neighbour, or couldn't be undone.
     #[test]
     fn edits_of_landmarks_stay_with_them() {
-        let mut w = small_world();
-        w.alive = populate(&w, &|_| true);
+        let mut w = peopled_world();
         let a = w.alive.clone().unwrap();
         let km = |p: &Landmark, q: &Landmark| p.at.angle_between(q.at) * t_radius_km(&w);
         // Two of a kind, close together.

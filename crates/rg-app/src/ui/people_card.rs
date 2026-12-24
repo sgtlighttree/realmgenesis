@@ -166,13 +166,14 @@ fn town(w: &World, a: &Alive, id: u32, card: &mut Card) -> Option<()> {
     card.lines.push(format!("{site}{port}"));
     card.lines.push(format!("{:.0} m · {}", t.elevation_m.max(0.0), climate_words(t.koppen)));
     if a.realms.states.iter().any(|s| s.id.0 == id) {
-        card.links.push(("Seat of", vec![link(a, Kind::State, id)]));
+        let crownland = province.filter(|p| p.id.0 == id).map(|p| link(a, Kind::Region, p.id.0));
+        card.links.push(("Seat of", [Some(link(a, Kind::State, id)), crownland].into_iter().flatten().collect()));
     } else if let Some(s) = a.state_at(t.id.cell_centre()) {
         card.links.push(("In", vec![link(a, Kind::State, s.id.0)]));
     } else {
         card.lines.push("Belongs to no state".into());
     }
-    if let Some(p) = province {
+    if let Some(p) = province.filter(|p| p.id.0 != id || !a.realms.states.iter().any(|s| s.id.0 == id)) {
         card.links.push((if p.id.0 == id { "Seat of" } else { "Province" }, vec![link(a, Kind::Region, p.id.0)]));
     }
     if let Some(c) = a.realms.cultures.get(a.realms.culture.nearest(t.id.cell_centre()) as usize) {
@@ -201,6 +202,9 @@ fn state(a: &Alive, id: u32, card: &mut Card) -> Option<()> {
     if let Some(c) = r.cultures.get(s.culture as usize) {
         card.links.push(("Culture", vec![link(a, Kind::People, c.id.0)]));
     }
+    if let Some(f) = main_religion(a, |t| r.state.nearest(t.id.cell_centre()) as usize == at) {
+        card.links.push(("Religion", vec![f]));
+    }
     if let Some(o) = s.overlord.and_then(|o| r.states.get(o as usize)) {
         card.links.push(("Vassal of", vec![link(a, Kind::State, o.id.0)]));
     }
@@ -218,9 +222,6 @@ fn state(a: &Alive, id: u32, card: &mut Card) -> Option<()> {
     }
     beside.sort_unstable();
     card.lines.extend(known_for(a, |t| r.state.nearest(t.id.cell_centre()) as usize == at));
-    if let Some(f) = main_religion(a, |t| r.state.nearest(t.id.cell_centre()) as usize == at) {
-        card.links.push(("Religion", vec![f]));
-    }
     card.links.push(("Neighbours", beside.iter().map(|&b| link(a, Kind::State, r.states[b as usize].id.0)).collect()));
     Some(())
 }
@@ -359,8 +360,9 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
     let Some(mut card) = app.people.card.take() else { return };
     let width = 250.0;
     let place = egui::pos2((view.right() - width - 30.0).max(view.left() + 8.0), view.top() + 52.0);
+    let height = (view.height() - 80.0).max(200.0); // a long card scrolls
     let (mut close, mut to) = (false, None);
-    egui::Window::new("people-card").title_bar(false).resizable(false).fixed_pos(place).constrain_to(view).show(ui.ctx(), |ui| {
+    egui::Window::new("people-card").title_bar(false).resizable(false).fixed_pos(place).constrain_to(view).default_height(height).show(ui.ctx(), |ui| egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
         ui.set_width(width);
         ui.horizontal(|ui| {
             let what = match thing.kind {
@@ -422,10 +424,11 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
             for (word, deals) in [("Sells", &t.sells), ("Buys", &t.buys)].into_iter().filter(|d| !d.1.is_empty()) {
                 ui.horizontal_wrapped(|ui| {
                     ui.weak(word);
-                    for (good, (name, with)) in deals {
+                    for (k, (good, (name, with))) in deals.iter().enumerate() {
                         ui.label(*good);
                         ui.weak(if word == "Sells" { "to" } else { "from" });
-                        if ui.link(name).clicked() {
+                        let comma = if k + 1 < deals.len() { "," } else { "" };
+                        if ui.link(format!("{name}{comma}")).clicked() {
                             to = Some(*with);
                         }
                     }
@@ -542,7 +545,7 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
         } else if thing.kind == Kind::People && ui.button("Paint land").on_hover_text("Say where this culture lives. Towns there get names in its language, except those you named.").clicked() {
             paint(app, Layer::Cultures);
         }
-    });
+    }));
     app.people.card = Some(card);
     if let Some(t) = to {
         go(app, t);

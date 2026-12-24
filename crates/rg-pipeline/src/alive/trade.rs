@@ -459,3 +459,67 @@ impl Net {
 
 /// Offers (people × share, weakened by the way) that cover half the need.
 const ENOUGH: f64 = 20_000.0;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::alive::{populate, settle_again, tests::peopled_world};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn trade_makes_sense() {
+        assert_eq!((listed(&["salt"]), listed(&["wine", "salt", "fish"])), ("salt".into(), "wine, salt and fish".into()));
+        assert!(GOODS.iter().enumerate().all(|(k, g)| g.good as usize == k), "the table is in the order of the enum");
+        let mut w = peopled_world();
+        let a = w.alive.as_ref().unwrap();
+        let (t, towns) = (&a.trade, &a.society.settlements);
+        assert!(t.markets.iter().map(|m| m.town).eq(towns.iter().map(|t| t.id.0)));
+        assert_eq!(t.markets.iter().map(|m| m.rank as usize).collect::<BTreeSet<_>>(), (1..=towns.len()).collect());
+        assert_eq!((t.roads.len(), t.sea.len()), (a.routes.roads.len(), a.routes.sea.len()));
+        let busiest = t.roads.iter().chain(&t.sea).fold(0.0f32, |m, &b| m.max(b));
+        assert!(busiest == 1.0 && t.roads.iter().chain(&t.sea).all(|b| (0.0..=1.0).contains(b)));
+
+        // Nobody trades with himself or with a town that isn't there, and what comes from a
+        // town is what that town sells.
+        let mut kinds = BTreeSet::new();
+        for m in &t.markets {
+            assert!(m.sells.len() <= MOST && m.buys.len() <= MOST);
+            for d in m.sells.iter().chain(&m.buys) {
+                assert!(d.with != m.town && a.market(d.with).is_some(), "{m:?}");
+            }
+            assert!(m.buys.iter().all(|d| m.sells.iter().all(|s| s.good != d.good)), "it brings in what it is known for: {m:?}");
+            kinds.extend(m.sells.iter().map(|d| d.good));
+        }
+        assert!(kinds.len() >= 12, "only {kinds:?} are sold");
+        // The claims fit the land.
+        let sellers = |g: Good| towns.iter().zip(&t.markets).filter(move |m| m.1.sells.iter().any(|d| d.good == g)).map(|m| m.0);
+        let share = |g: Good, ok: &dyn Fn(&str) -> bool| {
+            let all: Vec<bool> = sellers(g).map(|t| ok(crate::koppen_code(t.koppen))).collect();
+            all.iter().filter(|&&b| b).count() as f64 / all.len().max(1) as f64
+        };
+        for (g, cold) in [(Good::Spices, false), (Good::OliveOil, false), (Good::Cotton, false), (Good::Furs, true)] {
+            if sellers(g).count() > 5 {
+                let right = share(g, &|k| k.starts_with(['D', 'E']) == cold);
+                assert!(right > 0.85, "{g:?}: {right:.2} in the right climate");
+            }
+        }
+        let near_water = |t: &Settlement| {
+            let (x, y) = t.dir.any_orthonormal_pair();
+            let far = (0..64).map(|k| ((k as f64 * 0.785).sin_cos(), (1 + k / 8) as f64 * 14.0 / 6371.0));
+            far.map(|((s, c), r)| (t.dir + (x * c + y * s) * r).normalize()).any(|d| w.tectonics.height_m.sample(d) <= 0.0 || w.hydrology.as_ref().unwrap().lake_depth_m.nearest(d) > 0.0)
+        };
+        assert!(sellers(Good::Fish).count() > 10 && sellers(Good::Fish).all(near_water));
+        // Great markets are large towns or stand where ways meet, not hamlets.
+        let first: Vec<_> = towns.iter().zip(&t.markets).filter(|m| m.1.rank <= 10).collect();
+        assert!(first.iter().filter(|m| m.0.population >= 20_000).count() >= 7, "{first:?}");
+
+        // One small town less: hardly anyone sells something else.
+        let mut edits = w.params.alive.edits.clone();
+        let small = towns.iter().max_by_key(|t| t.rank).unwrap();
+        edits.remove_town(w.params.tectonics.seed, small);
+        let after = settle_again(&w, &crate::alive::AliveParams { edits, ..w.params.alive.clone() }, &|_| true).unwrap();
+        let goods = |m: &Market| m.sells.iter().map(|d| d.good).collect::<Vec<_>>();
+        let changed = t.markets.iter().filter(|m| after.market(m.town).is_some_and(|n| goods(n) != goods(m))).count();
+        assert!(changed * 50 <= towns.len(), "{changed} of {} sell something else", towns.len());
+    }
+}

@@ -92,8 +92,8 @@ pub fn legend(layer: Layer) -> Legend {
         Layer::Religions => Legend::Swatches {
             title: "Religions",
             items: vec![
-                ([184, 88, 88], "strong colours: founded in a city".into()),
-                ([153, 132, 132], "pale: the old ways of a people".into()),
+                ([173, 94, 94], "strong colours: founded in a city".into()),
+                ([158, 128, 128], "pale: the old ways of a people".into()),
                 (layers::NOBODYS_LAND, "nobody lives here".into()),
             ],
         },

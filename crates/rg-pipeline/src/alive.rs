@@ -837,13 +837,30 @@ pub fn from_chunks(f: &WorldFile) -> Result<Option<Alive>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::OnceLock;
 
-    pub(super) fn small_world() -> World {
-        let mut p = crate::WorldParams::default();
-        p.tectonics.res = 48;
-        p.tectonics.seed = 7;
-        p.erosion.canonical_res = 48; // or it would be a Draft without rivers
-        crate::generate(&p)
+    /// The same for all tests, made once.
+    pub(crate) fn small_world() -> World {
+        static MADE: OnceLock<World> = OnceLock::new();
+        let make = || {
+            let mut p = crate::WorldParams::default();
+            p.tectonics.res = 48;
+            p.tectonics.seed = 7;
+            p.erosion.canonical_res = 48; // or it would be a Draft without rivers
+            crate::generate(&p)
+        };
+        MADE.get_or_init(make).clone()
+    }
+
+    /// The same with its people.
+    pub(crate) fn peopled_world() -> World {
+        static MADE: OnceLock<World> = OnceLock::new();
+        let make = || {
+            let mut w = small_world();
+            w.alive = populate(&w, &|_| true);
+            w
+        };
+        MADE.get_or_init(make).clone()
     }
 
     /// Too cold and dry for anyone: there are volcanoes, but nobody to name them.
@@ -859,8 +876,7 @@ mod tests {
 
     #[test]
     fn people_survive_the_world_file() {
-        let mut w = small_world();
-        w.alive = populate(&w, &|_| true);
+        let mut w = peopled_world();
         let a = w.alive.as_ref().unwrap();
         assert!(!a.realms.states.is_empty() && !a.society.settlements.is_empty());
         for t in &a.society.settlements {

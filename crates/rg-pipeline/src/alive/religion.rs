@@ -357,3 +357,79 @@ fn nearest_towns(input: &Input, grid: &Grid) -> Vec<Option<usize>> {
     }
     found
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::World;
+    use crate::alive::rg_realms::Shape;
+    use crate::alive::{AliveEdits, BorderEdit, HandBorder, rename, rg_names::Kind, settle_again, tests::peopled_world, typed};
+
+    fn settled(w: &World, edits: &AliveEdits) -> World {
+        let mut out = w.clone();
+        out.params.alive.edits = edits.clone();
+        out.alive = settle_again(w, &out.params.alive, &|_| true);
+        out
+    }
+
+    #[test]
+    fn religions_begin_and_spread() {
+        let mut w = peopled_world();
+        let a = w.alive.clone().unwrap();
+        let at = |a: &crate::alive::Alive, id: u32| a.society.settlements.iter().find(|t| t.id.0 == id).unwrap().id.cell_centre();
+        let founded: Vec<u32> = a.religions.iter().filter_map(|r| r.id.city()).collect();
+        assert!(founded.len() >= 2 && a.religions.len() > founded.len());
+        for (k, r) in a.religions.iter().enumerate() {
+            assert!(r.parent.is_none_or(|p| (p as usize) < k) && a.realms.cultures.iter().any(|c| c.id.0 == r.culture));
+            let title = a.religion_title(r);
+            match r.id.city() {
+                Some(city) => {
+                    assert_eq!(a.religion_at(at(&a, city)), Some(r), "it is followed where it began");
+                    assert!(r.people > 0.0 && !title.starts_with("Old"));
+                }
+                None => assert!(title.starts_with("Old Ways of the "), "{title}"),
+            }
+        }
+        // Wherever a culture lives, people believe something.
+        for (k, &c) in a.realms.culture.data.iter().enumerate() {
+            assert_eq!(c == NOBODY, a.religion.data[k] == NOBODY);
+        }
+        let all: f64 = a.religions.iter().map(|r| r.people).sum();
+        let of_cities: f64 = a.religions.iter().filter(|r| r.id.city().is_some()).map(|r| r.people).sum();
+        println!("{:.0}% follow one that was founded", 100.0 * of_cities / all);
+        assert!((all / a.society.total_population - 1.0).abs() < 0.05 && of_cities > 0.3 * all && of_cities < 0.95 * all);
+
+        // By hand: one ends, another begins and gets a name, and some land is painted.
+        let city = a.society.settlements.iter().filter(|t| !founded.contains(&t.id.0)).max_by_key(|t| t.population).unwrap().id.0;
+        let mut e = w.params.alive.edits.clone();
+        e.set_religion(&w, founded[0], false);
+        e.set_religion(&w, city, true);
+        let mut now = settled(&w, &e);
+        rename(&mut now, Kind::Religion, city, typed("the Quiet Order").unwrap());
+        let b = now.alive.clone().unwrap();
+        let there = |a: &crate::alive::Alive, id: u32| a.religions.iter().find(|r| r.id == ReligionId(id)).cloned();
+        assert!(there(&b, founded[0]).is_none());
+        let new = there(&b, city).unwrap();
+        assert!(new.by_hand && new.people > 0.0 && b.religion_title(&new) == "the Quiet Order");
+        // Which people live where, and who rules them, is as before.
+        assert!(b.realms == a.realms && b.trade == a.trade);
+        let mut e = now.params.alive.edits.clone();
+        let far = b.society.settlements.iter().filter(|t| b.religion_at(t.id.cell_centre()).is_some_and(|r| r.id != new.id)).max_by_key(|t| t.population).unwrap().id.cell_centre();
+        let dab = |to| HandBorder { seed: w.params.tectonics.seed, what: BorderEdit::Religion(to), area: Shape::Brush { path: vec![far], radius_rad: 0.03 } };
+        e.borders.push(dab(To::Owner(new.id)));
+        let painted = settled(&now, &e);
+        assert_eq!(painted.alive.as_ref().unwrap().religion_at(far).unwrap().id, new.id);
+        // The way back: the old ways, then as it would be.
+        e.borders.push(dab(To::Nobody));
+        assert!(settled(&now, &e).alive.unwrap().religion_at(far).unwrap().id.city().is_none());
+        e.borders.push(dab(To::Generated));
+        assert_eq!(settled(&now, &e).alive.unwrap().religion_at(far).unwrap().id, b.religion_at(far).unwrap().id);
+
+        let back = crate::file::from_file(&crate::file::to_file(&painted)).unwrap();
+        assert!(back.alive == painted.alive && back.params.alive == painted.params.alive);
+        // Early farmers have only their old beliefs.
+        let mut early = w.params.alive.clone();
+        early.settle.tech = TechLevel::EarlyFarming;
+        assert!(settle_again(&w, &early, &|_| true).unwrap().religions.iter().all(|r| r.id.city().is_none()));
+    }
+}

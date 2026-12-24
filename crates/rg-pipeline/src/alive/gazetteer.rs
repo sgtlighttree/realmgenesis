@@ -807,7 +807,7 @@ fn direction(bearing: f64) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{populate, tests::small_world};
+    use super::super::{populate, tests::peopled_world};
     use super::*;
 
     #[test]
@@ -824,8 +824,7 @@ mod tests {
     /// north turns the directions only.
     #[test]
     fn a_gazetteer_makes_sense() {
-        let mut w = small_world();
-        w.alive = populate(&w, &|_| true);
+        let mut w = peopled_world();
         let a = w.alive.as_ref().unwrap();
         let read = |scope, north| -> serde_json::Value { serde_json::from_str(&gazetteer(&w, scope, north).unwrap()).unwrap() };
         let world = read(Scope::World, 0.0);

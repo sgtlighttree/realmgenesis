@@ -148,7 +148,7 @@ pub(crate) fn religion_colours(a: &super::Alive) -> Vec<Rgb> {
     let ids: Vec<u32> = a.religions.iter().map(|r| r.id.0).collect();
     let colour = |(r, hue): (&super::Religion, usize)| {
         let h = hue as f64 / HUES as f64;
-        if r.id.city().is_some() { hsv(h, 0.52, 0.72) } else { hsv(h, 0.14, 0.60) }
+        if r.id.city().is_some() { hsv(h, 0.46, 0.68) } else { hsv(h, 0.19, 0.62) }
     };
     a.religions.iter().zip(hues(&ids, &touch)).map(colour).collect()
 }
@@ -173,7 +173,7 @@ pub(crate) fn culture_colours(r: &Realms) -> Vec<Rgb> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::alive::{populate, tests::small_world};
+    use crate::alive::{populate, tests::peopled_world};
 
     #[test]
     fn colours_stay_when_one_goes() {
@@ -193,8 +193,7 @@ mod tests {
 
     #[test]
     fn colours_fill_what_the_borders_enclose() {
-        let mut w = small_world();
-        w.alive = populate(&w, &|_| true);
+        let mut w = peopled_world();
         let a = w.alive.as_ref().unwrap();
         let (width, height) = (1024, 512);
         for (borders, field) in [(&a.realms.state_borders, &a.realms.state), (&a.realms.culture_borders, &a.realms.culture)] {
