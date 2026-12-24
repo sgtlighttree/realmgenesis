@@ -64,7 +64,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: jetli/trunk-action@v0.5.0
         with:
-          version: latest
+          version: v0.22.3   # "latest" once resolved to v0.19.1, which rejects --release=true
       - run: trunk build --release=true --dist ../../dist --public-url ./ index.html
         working-directory: crates/rg-app
       - uses: actions/upload-artifact@v4

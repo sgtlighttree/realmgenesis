@@ -468,3 +468,9 @@ Picture: `docs/design/img/ages/inland-seas-before-after.jpg` (world 1 before and
 - Suite 06:24-06:33 (before fix 3): clippy clean, 263 passed, 0 failed; gates 0.909 / 0.030 / 0.782.
 
 **Questions for Matt from the specs, with my suggestion** (not urgent): may new worlds change for glaciers, rivers included (yes, in one go); Earth-like ice ages by default (yes); fjords on drawn coasts (off, with a switch); fjords first (yes); people in every new world (yes); do towns keep their names when borders move (yes); editing before coloured maps (yes); is 39 km fine enough for borders (yes, decide before real saves exist). The rest: §13 of the alive-world doc and §12 of the roads doc.
+
+## Checkpoint (2026-12-24)
+
+- Matt: "make a PR for everything you've done so far, then we can start with the alive bits". PR into `claude/peaceful-brahmagupta-rkl4y0` (the V2 branch this one grew from), not `main` (V1, unrelated history).
+- **Climate P1 and P3-P5 fixed and landed** (`53b1575`): one more round now moves yearly rain by 6 mm rms, was 430. On Earth: class 46%, group 68%, temperature 3.7 °C, rain factor 1.84. The `climate-coasts` agent works on dry east coasts and the Norwegian Sea on its own local branch and lands after the checkpoint.
+- CI: the web job failed because "latest" trunk resolved to v0.19.1; pinned to v0.22.3. The macOS job was cancelled for lack of a runner.
