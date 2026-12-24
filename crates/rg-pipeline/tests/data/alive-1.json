@@ -564,6 +564,25 @@
     "Drum"
   ],
   "settings": {
+    "edits": {
+      "names": [
+        {
+          "ascii": "Thi",
+          "id": 0,
+          "kind": "State",
+          "say": "",
+          "seed": 1,
+          "text": "Thî"
+        }
+      ],
+      "sounds": [
+        {
+          "culture": 0,
+          "preset": "Loom",
+          "seed": 1
+        }
+      ]
+    },
     "realms": {
       "cultures": null,
       "generated": true,

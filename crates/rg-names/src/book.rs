@@ -136,6 +136,23 @@ impl NameBook {
         propose(language, &mut rng, key.kind, key.id, attempt, &r.setting).filter(|n| is_acceptable(&n.ascii))
     }
 
+    /// The feature's next choice after the name `now` that nobody has; from the start when `now`
+    /// isn't one of its choices.
+    pub fn next_choice(&self, r: &Request, now: &str) -> Option<Name> {
+        let (mut first, mut passed) = (None, false);
+        for name in (0..400).filter_map(|attempt| self.choice(r, attempt)) {
+            if name.text == now {
+                passed = true;
+            } else if !self.taken.contains_key(&folded(&name.ascii)) {
+                if passed {
+                    return Some(name);
+                }
+                first.get_or_insert(name);
+            }
+        }
+        first
+    }
+
     /// Every name in the book, for saving.
     pub fn names(&self) -> impl Iterator<Item = (Key, &Name)> {
         self.names.iter().map(|(&(id, kind, culture), name)| (Key { culture, kind, id }, name))

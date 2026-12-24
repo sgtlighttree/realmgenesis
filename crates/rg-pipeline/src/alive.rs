@@ -3,6 +3,10 @@
 //! It runs after the terrain is finished and never changes it. Everything in [`Alive`] is
 //! committed: the world file stores it, nothing is worked out again on load.
 
+mod edits;
+
+pub use edits::{AliveEdits, HandName, HandSound, another_name, by_hand, names_again, rename, set_sound, typed, unname};
+
 use crate::{Hydrology, Progress, Stage, World};
 use glam::DVec3;
 use rg_geo::CubeField;
@@ -23,6 +27,7 @@ const REACH_RAD: f64 = 0.007;
 pub struct AliveParams {
     pub settle: SettleParams,
     pub realms: RealmParams,
+    pub edits: AliveEdits,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -56,8 +61,17 @@ pub struct Named {
 
 impl Alive {
     pub fn name(&self, kind: Kind, id: u32) -> Option<&Name> {
+        self.named(kind, id).map(|n| &n.name)
+    }
+
+    fn named(&self, kind: Kind, id: u32) -> Option<&Named> {
         let i = self.names.binary_search_by_key(&(kind, id as u64), |n| (n.kind, n.id)).ok()?;
-        Some(&self.names[i].name)
+        Some(&self.names[i])
+    }
+
+    fn name_mut(&mut self, kind: Kind, id: u32) -> Option<&mut Named> {
+        let i = self.names.binary_search_by_key(&(kind, id as u64), |n| (n.kind, n.id)).ok()?;
+        Some(&mut self.names[i])
     }
 
     /// The state that holds this place. Also answers up to two cells out to sea: ask only on land.
@@ -132,8 +146,10 @@ pub fn populate(w: &World, on: &dyn Fn(Progress) -> bool) -> Option<Alive> {
     if !begin(Stage::Names) {
         return None;
     }
-    let (mut book, tongues) = languages(seed, &realms.cultures);
-    let names = name_everything(&mut book, &society, &realms);
+    let edits = &w.params.alive.edits;
+    let tongues = tongues_of(&realms.cultures, &edits.presets(seed, &realms.cultures, radius_m));
+    let mut names = name_everything(&mut book_of(seed, &realms.cultures, &tongues), &society, &realms);
+    edits.apply(seed, &mut names, radius_m);
     if let (Some(_), Some(fine)) = (&w.normal, &w.hydrology) {
         move_towns(&mut society, &w.tectonics.height_m, fine, to_m3s);
         for s in &mut realms.states {
@@ -207,33 +223,51 @@ fn move_towns(society: &mut Society, height_m: &CubeField<f32>, hy: &Hydrology, 
     }
 }
 
-/// A language per culture: each family starts from a sound of its own, every other culture
-/// speaks a daughter of its parent's language. Parents come first in the list.
-fn languages(seed: u64, cultures: &[Culture]) -> (NameBook, Vec<Tongue>) {
-    let mut book = NameBook::new(seed);
+/// Where every culture's language comes from: each family starts from a sound of its own, every
+/// other culture speaks a daughter of its parent's language. `by_hand` lists cultures whose sound
+/// the user chose. Parents come first in the list.
+fn tongues_of(cultures: &[Culture], by_hand: &[(u32, Preset)]) -> Vec<Tongue> {
     let mut families = 0;
-    let mut tongues = Vec::new();
-    for c in cultures {
-        tongues.push(match c.parent {
+    let mut tongue = |c: &Culture| {
+        let own = match c.parent {
             None => {
-                let preset = Preset::ALL[families % Preset::ALL.len()];
                 families += 1;
-                book.add_culture(c.id.0, preset);
-                Tongue::Own { preset: preset.name().into() }
+                Tongue::Own { preset: Preset::ALL[(families - 1) % Preset::ALL.len()].name().into() }
             }
             Some(p) => {
                 let distance = match p.kinship {
-                    Kinship::Dialect => Distance::Dialect,
-                    Kinship::Sister => Distance::Sister,
-                    Kinship::Cousin => Distance::Cousin,
+                    Kinship::Dialect => "Dialect",
+                    Kinship::Sister => "Sister",
+                    Kinship::Cousin => "Cousin",
                 };
-                let parent = cultures[p.culture as usize].id.0;
-                book.add_related_culture(c.id.0, parent, distance);
-                Tongue::Daughter { parent, distance: format!("{distance:?}") }
+                Tongue::Daughter { parent: cultures[p.culture as usize].id.0, distance: distance.into() }
             }
-        });
+        };
+        match by_hand.iter().find(|h| h.0 == c.id.0) {
+            Some((_, p)) => Tongue::Own { preset: p.name().into() },
+            None => own,
+        }
+    };
+    cultures.iter().map(&mut tongue).collect()
+}
+
+/// The languages themselves, in a book without names.
+fn book_of(seed: u64, cultures: &[Culture], tongues: &[Tongue]) -> NameBook {
+    let mut book = NameBook::new(seed);
+    for (c, t) in cultures.iter().zip(tongues) {
+        match t {
+            Tongue::Own { preset } => book.add_culture(c.id.0, edits::preset(preset).expect("checked on load")),
+            Tongue::Daughter { parent, distance } => {
+                let distance = match distance.as_str() {
+                    "Dialect" => Distance::Dialect,
+                    "Sister" => Distance::Sister,
+                    _ => Distance::Cousin,
+                };
+                book.add_related_culture(c.id.0, *parent, distance)
+            }
+        };
     }
-    (book, tongues)
+    book
 }
 
 /// The culture living at a cell; where there is none, the one with the nearest hearth.
@@ -437,7 +471,7 @@ pub fn from_chunks(f: &WorldFile) -> Result<Option<Alive>, String> {
 mod tests {
     use super::*;
 
-    fn small_world() -> World {
+    pub(super) fn small_world() -> World {
         let mut p = crate::WorldParams::default();
         p.tectonics.res = 48;
         p.tectonics.seed = 7;
@@ -555,7 +589,7 @@ mod tests {
         let borders = Borders { lines: vec![border(BorderKind::Land), border(BorderKind::Frontier), border(BorderKind::Water)] };
         let detached = vec![Detached { cell: 7, dir: at, land_km2: 1.0, by_hand: true }];
         let state = State { id: StateId(0), seat: at, culture: 0, great: true, strength: 1.0, land_km2: 5.0, people: 6.0, overlord: Some(0), detached };
-        let (_, tongues) = languages(1, &cultures);
+        let tongues = tongues_of(&cultures, &[]);
         let name = |k: &Kind| NameRow { kind: format!("{k:?}"), id: 1, culture: 0, text: "Thî".into(), ascii: "Thi".into(), say: "THEE".into(), gloss: Some("water".into()) };
         let lists = Lists {
             version: VERSION,
@@ -570,10 +604,14 @@ mod tests {
             names: Kind::ALL.iter().map(name).collect(),
         };
         check(&lists).unwrap();
+        let edits = AliveEdits {
+            names: vec![HandName { seed: 1, kind: "State".into(), id: 0, text: "Thî".into(), ascii: "Thi".into(), say: String::new(), gloss: None }],
+            sounds: vec![HandSound { seed: 1, culture: 0, preset: "Loom".into() }],
+        };
         let tech = [TechLevel::EarlyFarming, TechLevel::Classical, TechLevel::Medieval, TechLevel::EarlyModern, TechLevel::EarlyIndustrial];
         serde_json::json!({
             "lists": lists,
-            "settings": AliveParams::default(),
+            "settings": AliveParams { edits, ..Default::default() },
             "technology": tech,
             "presets": Preset::ALL.map(|p| p.name()),
         })
