@@ -159,3 +159,19 @@ The town card uses the whole height of the window now and scrolls.
 **Religion edits are quick:** founding, ending or painting one took as long as settling everything (10 to 26 s); `believe_again` spreads only the religions again, under 5 s in the cloud app. Same result as the long way (test). The long way stays for finer worlds, for worlds where a generated town was removed or moved, for people made by an older build, and when nothing changed. A full settling of seed 1 takes 10 s here: towns 1.4, realms 1.7, seas and names 0.4, roads and boats 3.5, trade 2.1, the rest 0.8. Settling twice gives the same file, byte for byte.
 
 **Clicked in the app, all fine, with undo where tried:** found and end a religion, move and remove a landmark, dissolve a province. The status line at the bottom no longer runs into the coordinates.
+
+**Decided (Matt, 2026-12-24): seeds must give the same world everywhere.** All sims move to the pure Rust `libm` crate (through `rg_geo::DetMath`, and glam's `libm` feature); new worlds change once.
+
+**Review of stage 7 (fresh agent, read-only, `d7fe0ed..63cb5be`), to fix after that:**
+1. "End it" on a religion that split off: the next largest town founds the same one again (`religion.rs` `split`). Choose the city first, then look at `ended`.
+2. Moving a seat writes down derived province names ("Tesil Crownland") as given by hand (`edits.rs` `move_town`): only when `has_own_name`.
+3. Moving a founding city can make its religion vanish: store `HandReligion { exists: true }` for the new id.
+4. Paint for one province can make its neighbour a "ribbon" and drop it whole (`provinces.rs`): judge ribbons without paint.
+5. Paint for "Old Ways" is lost when that culture's hearth shifts; not reported as waiting (`of_religions`).
+6. Lighthouses count river boats as sea routes (`landmarks.rs`).
+7. Religion paint tests all cells against every stroke on one thread: use `Near` and `par_map` as `paint_locks` does.
+8. A damaged file with an old belief of an unknown culture panics at the first rename (`check`).
+9. `next_town` in `boats.rs` can loop forever on a stretch that ends where it starts.
+10. Gazetteer: "road and boat" is summed up as "on foot and by ship".
+11. Religion card looks up capitals by `seat`, all else by cell: they can disagree on finer worlds.
+Also: `believe_again` misses a kept town whose generator town now stands in another cell (very rare).
