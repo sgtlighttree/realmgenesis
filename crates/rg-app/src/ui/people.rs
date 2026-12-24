@@ -26,6 +26,8 @@ const INK: Color32 = Color32::from_rgb(246, 242, 230);
 /// The selected thing.
 const GOLD: Color32 = Color32::from_rgb(255, 206, 92);
 const PROVINCE_INK: Color32 = Color32::from_rgb(206, 200, 188);
+/// Dark, so that nobody takes it for a road.
+const PROVINCE_LINE: Color32 = Color32::from_black_alpha(150);
 const HALO: Color32 = Color32::from_black_alpha(170);
 /// More names than this at once is noise.
 const MAX_NAMES: usize = 150;
@@ -73,7 +75,7 @@ impl Default for PeopleView {
 struct Marks {
     states: Areas,
     cultures: Areas,
-    /// Only borders inside a state, and names where a state has more than one.
+    /// Here `frontier` means that the state ends there too. Names only where a state has more than one.
     provinces: Areas,
     /// In the order of `labels::towns`.
     towns: Vec<TownMark>,
@@ -140,10 +142,11 @@ fn marks(world: &World, terrain: &TerrainSampler) -> Marks {
     let states = areas(Kind::State, &r.state_borders, r.states.iter().map(|s| s.id.0).collect());
     let cultures = areas(Kind::People, &r.culture_borders, r.cultures.iter().map(|c| c.id.0).collect());
     let ids: Vec<u32> = r.provinces.iter().map(|p| p.id.0).collect();
-    let line = |b: &Border| BorderMark { line: b.line.iter().map(|&d| spot(d)).collect(), frontier: false, sides: [b.left, b.right].map(|o| ids.get(o as usize).copied()) };
+    let state_of = |o: u16| r.provinces.get(o as usize).map(|p| p.state);
+    let line = |b: &Border| BorderMark { line: b.line.iter().map(|&d| spot(d)).collect(), frontier: state_of(b.left) != state_of(b.right), sides: [b.left, b.right].map(|o| ids.get(o as usize).copied()) };
     let area = |p: labels::Area| AreaMark { id: p.id, name: name(Kind::Region, p.id).to_uppercase(), at: spot(p.at), room_km: p.room_km };
     let provinces = Areas {
-        borders: r.inner_province_borders().map(line).collect(),
+        borders: r.province_borders.lines.iter().filter(|b| b.kind != BorderKind::Water).map(line).collect(),
         names: labels::areas(a, Kind::Region, terrain.radius_m / 1000.0).into_iter().filter(|p| a.shares_state(p.id)).map(area).collect(),
     };
     let town = |(t, look): (&Settlement, Look)| TownMark { id: t.id.0, name: name(Kind::Settlement, t.id.0), at: spot(t.dir), look };
@@ -435,9 +438,10 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     }
     let provinces = v.provinces && kind == Kind::State && v.km_per_pt <= labels::PROVINCE_KM;
     if provinces {
-        let selected = v.selected.filter(|t| t.kind == Kind::Region).map(|t| t.id);
-        for b in &v.marks.provinces.borders {
-            draw_dotted(&painter, &screen, b, if selected.is_some() && b.sides.contains(&selected) { GOLD } else { PROVINCE_INK }, half_world);
+        for b in v.marks.provinces.borders.iter().filter(|b| !b.frontier) {
+            for run in runs(&screen, &b.line, half_world) {
+                painter.extend(Shape::dashed_line(&run, Stroke::new(1.3, PROVINCE_LINE), 7.0, 3.0));
+            }
         }
     }
     if v.borders {
@@ -448,6 +452,13 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         let selected = v.selected.filter(|t| t.kind == kind).map(|t| t.id);
         for b in areas.borders.iter().filter(|b| selected.is_some() && b.sides.contains(&selected)) {
             draw_border(&painter, &screen, b, GOLD, half_world);
+        }
+    }
+    if let Some(Thing { kind: Kind::Region, id }) = v.selected {
+        for b in v.marks.provinces.borders.iter().filter(|b| b.sides.contains(&Some(id))) {
+            for run in runs(&screen, &b.line, half_world) {
+                painter.add(Shape::line(run, Stroke::new(1.8, GOLD)));
+            }
         }
     }
     if let Some(m) = v.marks.nature.iter().find(|m| v.selected == Some(m.thing)) {
@@ -523,13 +534,6 @@ fn draw_border(painter: &Painter, screen: &Screen, b: &BorderMark, ink: Color32,
             painter.add(Shape::line(run.clone(), Stroke::new(3.4, HALO)));
             painter.add(Shape::line(run, Stroke::new(1.6, ink)));
         }
-    }
-}
-
-fn draw_dotted(painter: &Painter, screen: &Screen, b: &BorderMark, ink: Color32, half_world: f32) {
-    for run in runs(screen, &b.line, half_world) {
-        painter.extend(Shape::dashed_line(&run, Stroke::new(2.4, HALO), 1.5, 4.0));
-        painter.extend(Shape::dashed_line(&run, Stroke::new(1.4, ink), 1.5, 4.0));
     }
 }
 
@@ -695,7 +699,7 @@ pub fn switches(app: &mut RealmApp, ui: &mut egui::Ui) {
                 ui.checkbox(&mut app.people.borders, "Borders")
                     .on_hover_text("Solid: between two states. Dashed: the edge of land nobody holds.");
                 ui.checkbox(&mut app.people.provinces, "Provinces")
-                    .on_hover_text("Dotted lines inside the states. They appear as you zoom in. Click a state, then again for the province there.");
+                    .on_hover_text("Dark dashed lines inside the states. They appear as you zoom in. Click a state, then again for the province there.");
             });
             ui.horizontal(|ui| {
                 ui.checkbox(&mut app.people.towns, "Towns")

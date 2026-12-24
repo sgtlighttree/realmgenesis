@@ -379,7 +379,8 @@ fn nameless(s: &Society, r: &Realms, nature: &[Place]) -> Vec<Named> {
         rows.extend(c.map(|c| row(Kind::State, t.id.0, c, Setting::default())));
     }
     for p in &r.provinces {
-        rows.extend(culture_of(r, p.id.0 as usize, p.seat).map(|c| row(Kind::Region, p.id.0, c, Setting::default())));
+        let place = s.settlements.iter().find(|t| t.id.0 == p.id.0).map(setting).unwrap_or_default();
+        rows.extend(culture_of(r, p.id.0 as usize, p.seat).map(|c| row(Kind::Region, p.id.0, c, place)));
     }
     rows.extend(r.cultures.iter().map(|c| row(Kind::People, c.id.0, c, Setting::default())));
     rows.extend(nature.iter().map(|p| Named { kind: p.what.kind(), id: p.id as u64, culture: p.culture, setting: Setting::default(), name: empty.clone() }));
@@ -410,13 +411,13 @@ impl Before<'_> {
 }
 
 /// The one place where things get their names. In this order: the names given by hand; what
-/// had a generated name in the same language keeps it; the rest get new ones. A province is
-/// called after its seat.
+/// had a generated name in the same language keeps it; the rest get new ones. Some provinces are
+/// called after their seat.
 fn give_names(seed: u64, radius_m: f64, edits: &AliveEdits, realms: &Realms, tongues: &[Tongue], mut rows: Vec<Named>, before: Option<Before>) -> Vec<Named> {
     let cultures = &realms.cultures;
     let mut book = book_of(seed, cultures, tongues);
     let by_hand = edits.placed(seed, &rows, radius_m);
-    let after_seat = |n: &Named| n.kind == Kind::Region && !by_hand.iter().any(|(_, id)| *id == (n.kind, n.id));
+    let after_seat = |n: &Named| n.kind == Kind::Region && !has_own_name(realms, n.id) && !by_hand.iter().any(|(_, id)| *id == (n.kind, n.id));
     for (i, id) in &by_hand {
         let e = &edits.names[*i];
         if let Some(n) = rows.iter().find(|n| (n.kind, n.id) == *id) {
@@ -426,7 +427,7 @@ fn give_names(seed: u64, radius_m: f64, edits: &AliveEdits, realms: &Realms, ton
     if let Some(b) = before {
         let same: Vec<u32> = cultures.iter().map(|c| c.id.0).filter(|&c| b.same_language(c, cultures, tongues)).collect();
         let not_generated: Vec<(Kind, u64)> = b.edits.placed(seed, b.names, radius_m).iter().chain(&by_hand).map(|p| p.1).collect();
-        for n in rows.iter().filter(|n| n.kind != Kind::Region) {
+        for n in rows.iter().filter(|n| !after_seat(n)) {
             let id = (n.kind, n.id);
             let Ok(i) = b.names.binary_search_by_key(&id, |o| (o.kind, o.id)) else { continue };
             if b.names[i].culture == n.culture && same.contains(&n.culture) && !not_generated.contains(&id) {
@@ -440,6 +441,13 @@ fn give_names(seed: u64, radius_m: f64, edits: &AliveEdits, realms: &Realms, ton
         rows[i].name = if after_seat(&rows[i]) { province_name(realms, &rows, rows[i].id) } else { names.next().expect("one for each") };
     }
     rows
+}
+
+/// About as many are called after their town (Utrecht) as have a name of their own (Brabant). The
+/// id alone decides, so that a border that moves doesn't rename them.
+fn has_own_name(realms: &Realms, province: u64) -> bool {
+    let is_crownland = realms.states.iter().any(|s| s.id.0 as u64 == province);
+    !is_crownland && ((province as u32).wrapping_mul(0x9E37_79B9) >> 16).is_multiple_of(2)
 }
 
 /// "March of Tesil". The towns and states in `rows` have their names already.

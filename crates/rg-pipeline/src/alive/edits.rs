@@ -736,7 +736,7 @@ mod tests {
         let mut with = again(&w, &|e, w| e.set_province(w, small.id.0, true));
         let a = with.alive.as_ref().unwrap();
         assert!(rules(&with, small.id.0) && a.realms.state == first.realms.state);
-        assert!(a.name(Kind::Region, small.id.0).unwrap().text.contains(&a.name(Kind::Settlement, small.id.0).unwrap().text));
+        assert!(!a.name(Kind::Region, small.id.0).unwrap().text.is_empty());
         rename(&mut with, Kind::Region, small.id.0, typed("The Vale").unwrap());
         rename(&mut with, Kind::Settlement, mine.id.0, typed("Newhall").unwrap());
         let a = with.alive.as_ref().unwrap();
