@@ -435,7 +435,11 @@ A click selects; a drag still moves the view. egui tells them apart (`Response::
 
 - **Every edit carries the world seed it was made in** (like coast strokes). On another seed it waits.
 - An edit keeps the whole name (`text`, `ascii`, `say`, `gloss`), so a chosen "new name" keeps its pronunciation and meaning.
-- Undo entries hold the edits, all names and languages before the change. After the people were made again only the edits are taken from an entry, and the names are made from them. Instead of `UndoOrder`, every edit of both histories gets a number from one counter (`history::next_edit`): undo takes the highest, redo the lowest that is newer than the last edit.
+- **One function gives names, `alive::give_names`**, for generating, settling again and every edit (`set_edits`). Order: names by hand; what had a generated name in the same language keeps it; the rest get new ones. So an edit never changes anything else, and settling again with the same settings changes nothing.
+- A thing keeps its name when it is settled again, unless its culture or that culture's language changed ("cultures ×" does that). Generate still names everything anew.
+- Every name row stores what the name may refer to (`place`: "coast hills"), as it was at naming. Finer worlds move towns afterwards, and names made again there would otherwise differ.
+- Undo entries hold the edits, all names and languages before the change. After the people were made again, or on a world without people, only the edits are taken from an entry. Instead of `UndoOrder`, every edit of both histories gets a number from one counter (`history::next_edit`): undo takes the highest, redo the lowest. A new edit of either kind ends both redo lists.
+- `header.alive` carries the version as well, because a world without people has settings and edits too. `behind` in the lists: the climate was made again and the people haven't followed.
 - Settling again is one job (`UpdatePeople` without `From`): 5 s in the cloud at Normal. Climate reruns use it as well.
 - Edits go to the same id first, then to the closest thing of their kind (towns and states 60 km, cultures 300 km); without one they are listed in the panel and stay.
 

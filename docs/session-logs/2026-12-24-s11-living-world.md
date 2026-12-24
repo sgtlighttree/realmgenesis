@@ -19,4 +19,8 @@ What was built and where it differs from the spec: alive-world.md §6.3a.
 
 Tried in the real app under Xvfb with xdotool (seed 1, Normal, loaded from a saved world): click a state, click a town, type a name, undo, redo, follow a link, change a culture's sound and undo it, drag "towns ×" (2344 → 4884 towns, 5.2 s, panel greyed out meanwhile). Found that way: after ⌘Z the card was right but the map kept the old names until the mouse moved (no frame was asked for); fixed.
 
-Not tried by hand: a coast stroke and a rename undone in turn (unit test only), a climate rerun with people, Ultra.
+A coast stroke and a rename undone and redone in turn: right order, seen on screen.
+
+### Review of stage 2 (fresh context), all ten findings fixed (`d7e8e48`, `9381b8b`)
+
+The worst: ⌘Z got stuck for good on a world without people (Draft); names were worked out in two places, so finer worlds would have renamed unrelated towns; typing "25" for cultures settled the world with 2; a damaged id in the file crashed the app; redo could bring back a dead edit. The cure for most of them was one function that gives all names (§6.3a). Keys and clicks are now handled before the map is drawn, so card and map change together.
