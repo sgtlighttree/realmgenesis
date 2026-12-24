@@ -234,7 +234,8 @@ fn reasons(a: &Alive, seed: u64, p: usize, q: usize, shared: &Shared) -> Vec<(Re
 /// starts no war.
 fn luck(seed: u64, ids: [StateId; 2]) -> i32 {
     let [p, q] = pair(ids[0], ids[1]);
-    let mut z = seed ^ ((p.0 as u64) << 32 | q.0 as u64) ^ 0x5354_414E_4345_u64.rotate_left(17);
+    // Multiplied, or a seed and an id that are alike would cancel out.
+    let mut z = seed.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ ((p.0 as u64) << 32 | q.0 as u64);
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^= z >> 31;
@@ -276,5 +277,109 @@ impl Alive {
             Reason::Overlord(id) => return format!("follows {} into war", state(*id)),
         };
         format!("{words} ({}{})", if reason.1 > 0 { "+" } else { "\u{2212}" }, reason.1.abs())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::alive::{AliveEdits, set_names, settle_again, tests::peopled_world};
+
+    #[test]
+    fn relations_have_reasons() {
+        let w = peopled_world();
+        let a = w.alive.as_ref().unwrap();
+        let states = &a.realms.states;
+        assert!(!a.relations.is_empty());
+        assert!(a.relations.is_sorted_by(|p, q| p.states < q.states));
+        let of = |id: StateId| states.iter().find(|s| s.id == id).unwrap();
+        for r in &a.relations {
+            let [p, q] = r.states.map(of);
+            let lord = |s: &rg_realms::State| s.overlord.map(|o| states[o as usize].id);
+            assert!(lord(p) != Some(q.id) && lord(q) != Some(p.id));
+            if lord(p).is_none() && lord(q).is_none() {
+                assert_eq!(r.stance, Stance::of(r.reasons.iter().map(|x| x.1).sum()));
+            } else if r.stance == Stance::War {
+                assert!(matches!(r.reasons[0].0, Reason::Overlord(_)), "a vassal began a war");
+            }
+            assert!(r.reasons.iter().all(|x| !a.reason_words(x).contains('?')));
+            for (reason, _) in &r.reasons {
+                if let Reason::Claim { by, provinces } = reason {
+                    let holder = states.iter().position(|s| Some(s.id) == r.with(*by)).unwrap();
+                    assert!(provinces.iter().all(|id| a.realms.provinces.iter().any(|v| v.id.0 == *id && v.state as usize == holder)));
+                }
+            }
+        }
+        // Whoever shares a border on land is on the list.
+        for b in a.realms.state_borders.lines.iter().filter(|b| b.kind == BorderKind::Land && b.left != NOBODY && b.right != NOBODY && b.left != b.right) {
+            let (p, q) = (&states[b.left as usize], &states[b.right as usize]);
+            let bound = p.overlord == Some(b.right) || q.overlord == Some(b.left);
+            assert_eq!(a.relation(p.id, q.id).is_none(), bound);
+        }
+    }
+
+    #[test]
+    fn a_stance_by_hand_changes_only_that_pair() {
+        let mut w = peopled_world();
+        let before = w.alive.clone().unwrap();
+        let states = &before.realms.states;
+        let free = |r: &&Relation| r.states.iter().all(|id| states.iter().enumerate().all(|(k, s)| s.id != *id || s.overlord.is_none() && states.iter().all(|t| t.overlord != Some(k as u16))));
+        let old = before.relations.iter().filter(free).find(|r| r.stance != Stance::War).unwrap();
+        let [p, q] = old.states;
+        let mut edits = AliveEdits::default();
+        assert!(edits.set_relation(&w, [p, p], Some(Stance::War)).is_err());
+        assert!(edits.set_relation(&w, [p, StateId(1)], Some(Stance::War)).is_err());
+        // Either order is the same pair, and the last word counts.
+        edits.set_relation(&w, [p, q], Some(Stance::Allied)).unwrap();
+        edits.set_relation(&w, [q, p], Some(Stance::War)).unwrap();
+        assert_eq!(edits.relations.len(), 1);
+        set_names(&mut w, &edits);
+        w.params.alive.edits = edits.clone();
+        let a = w.alive.as_ref().unwrap();
+        let new = a.relation(q, p).unwrap();
+        assert!(new.by_hand && new.stance == Stance::War && new.reasons == old.reasons);
+        assert!(a.names == before.names && a.routes == before.routes);
+        let others = |a: &Alive| a.relations.iter().filter(|r| r.states != old.states).cloned().collect::<Vec<_>>();
+        assert!(others(a) == others(&before));
+        // The same from the whole way round, and from the file.
+        assert!(settle_again(&w, &w.params.alive, &|_| true).unwrap().relations == a.relations);
+        let back = crate::file::from_file(&crate::file::to_file(&w)).unwrap();
+        assert!(back.alive.unwrap().relations == a.relations && back.params.alive.edits.relations == edits.relations);
+        // Taken back.
+        edits.set_relation(&w, [p, q], None).unwrap();
+        assert!(edits.relations.is_empty());
+        set_names(&mut w, &edits);
+        assert!(w.alive.unwrap().relations == before.relations);
+    }
+
+    #[test]
+    fn vassals_follow_their_overlord_into_war() {
+        let w = peopled_world();
+        let mut a = w.alive.clone().unwrap();
+        // Two neighbours, one of them the vassal of a third that is at war with the other.
+        a.realms.states.iter_mut().for_each(|s| s.overlord = None);
+        let r = relations(&a, 1, 6.371e6, &[]);
+        let at = |id: StateId| a.realms.states.iter().position(|s| s.id == id).unwrap();
+        let [p, q] = r[0].states.map(at);
+        let lord = (0..a.realms.states.len()).find(|&k| k != p && k != q).unwrap();
+        a.realms.states[p].overlord = Some(lord as u16);
+        let id = |k: usize| a.realms.states[k].id;
+        let stances = |stance| relations(&a, 1, 6.371e6, &[(pair(id(lord), id(q)), stance)]);
+        let find = |r: &[Relation]| r.iter().find(|r| r.states == pair(id(p), id(q))).cloned().unwrap();
+        let war = find(&stances(Stance::War));
+        assert!(war.stance == Stance::War && war.reasons[0] == (Reason::Overlord(id(lord)), 0) && !war.by_hand);
+        assert!(find(&stances(Stance::Allied)).stance > Stance::War);
+        // It isn't at war with its own overlord, even when asked to be.
+        assert!(!relations(&a, 1, 6.371e6, &[(pair(id(lord), id(p)), Stance::War)]).iter().any(|r| r.states == pair(id(p), id(lord))));
+    }
+
+    #[test]
+    fn luck_is_even() {
+        let mut count = [0; 5];
+        (0..9000).for_each(|k| count[(luck(k, [StateId(5 + k as u32), StateId(77)]) + 2) as usize] += 1);
+        assert_eq!(luck(3, [StateId(5), StateId(9)]), luck(3, [StateId(9), StateId(5)]));
+        for (n, want) in count.into_iter().zip([1000i32, 2000, 3000, 2000, 1000]) {
+            assert!((n - want).abs() < 200, "{count:?}");
+        }
     }
 }

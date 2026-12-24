@@ -1020,7 +1020,7 @@ mod tests {
         let a = populate(&coarse, &|_| true).unwrap();
         fine.alive = populate(&fine, &|_| true);
         let b = fine.alive.as_ref().unwrap();
-        assert!(a.names == b.names && a.tongues == b.tongues);
+        assert!(a.names == b.names && a.tongues == b.tongues && a.relations == b.relations);
         assert!(a.realms.state == b.realms.state && a.realms.state_borders == b.realms.state_borders);
         // Towns may move, but only onto dry land close by.
         let (mut dry, mut river, mut on_river) = (0, 0, 0);

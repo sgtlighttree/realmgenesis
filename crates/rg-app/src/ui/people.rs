@@ -638,7 +638,11 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         let stands = chosen.filter(|_| kind == Kind::State).and_then(|c| app.world.as_ref()?.alive.as_ref()?.relation(c, StateId(s.id)));
         if let (Some(r), Some((_, above))) = (stands, names.written.last().copied()) {
             let label = Label { thing, text: r.stance.word(), size: (size * 0.62).max(11.0), spacing: 0.0, ink: stance_ink(r.stance), strength };
-            names.put(&label, f32::INFINITY, &[(above.center_bottom(), Align2::CENTER_TOP), (above.center_top(), Align2::CENTER_BOTTOM)]);
+            // The name keeps 3 points around it free, of this too.
+            let gap = Vec2::new(0.0, 3.5);
+            let (low, high) = (above.translate(gap), above.translate(-gap));
+            let places = [(low.center_bottom(), Align2::CENTER_TOP), (low.left_bottom(), Align2::LEFT_TOP), (low.right_bottom(), Align2::RIGHT_TOP), (high.center_top(), Align2::CENTER_BOTTOM), (high.left_top(), Align2::LEFT_BOTTOM), (high.right_top(), Align2::RIGHT_BOTTOM)];
+            names.put(&label, f32::INFINITY, &places);
         }
     }
     for (t, p) in towns.iter().filter(|(t, _)| v.names && v.km_per_pt <= t.look.name_km) {
