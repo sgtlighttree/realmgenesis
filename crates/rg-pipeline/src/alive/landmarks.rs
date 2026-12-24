@@ -583,7 +583,7 @@ mod tests {
         let title = |w: &World, k: u32| w.alive.as_ref().unwrap().landmark(k).map(|l| w.alive.as_ref().unwrap().landmark_title(l));
         assert!(title(&w, ruin).is_some_and(|t| !t.is_empty()));
         assert!(edits.add_landmark(&w, LandmarkKind::Ruin, town).is_err());
-        edits.write_note(&w, ruin, "  Haunted. ");
+        edits.write_note(&w, Kind::Landmark, ruin, "  Haunted. ");
         // A generated one taken away, another one moved: it keeps its name.
         let volcano: Vec<u32> = first.landmarks.iter().filter(|l| l.kind == LandmarkKind::Volcano).map(Landmark::key).collect();
         edits.remove_landmark(&w, volcano[0]);
@@ -645,7 +645,7 @@ mod tests {
 
         // A note from when the landmark stood in the next cell can be cleared.
         let mut edits = super::super::AliveEdits::default();
-        edits.write_note(&w, other, "Old note");
+        edits.write_note(&w, Kind::Landmark, other, "Old note");
         let beside = cells(first.cell).find(|&c| c != beside).unwrap();
         edits.landmarks[0].cell = beside;
         edits.landmarks[0].at = super::super::rg_settle::SettlementId(beside).cell_centre();
@@ -653,7 +653,7 @@ mod tests {
         let note = |w: &World| w.alive.as_ref().unwrap().landmarks.iter().map(|l| l.note.clone()).collect::<String>();
         assert_eq!(note(&w), "Old note");
         let l = w.alive.as_ref().unwrap().landmarks.iter().find(|l| !l.note.is_empty()).unwrap().key();
-        edits.write_note(&w, l, "");
+        edits.write_note(&w, Kind::Landmark, l, "");
         set_names(&mut w, &edits);
         assert_eq!((note(&w).as_str(), edits.landmarks.len()), ("", 0));
 

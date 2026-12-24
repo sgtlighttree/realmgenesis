@@ -1,5 +1,5 @@
-//! Tools that change the people with the mouse: paint borders, claim land, place and move towns
-//! (alive-world.md §6). A finished gesture becomes a `Command::EditPeople`.
+//! Tools that change the people with the mouse: paint borders, claim land, place and move towns,
+//! build roads (alive-world.md §6). A finished gesture becomes a `Command::EditPeople`.
 
 use super::brush::{self, Canvas};
 use crate::app::RealmApp;
@@ -9,7 +9,9 @@ use egui::{Color32, Rect};
 use glam::DVec3;
 use rg_pipeline::alive::rg_names::Kind;
 use rg_pipeline::alive::rg_realms::{CultureId, ProvinceId, Shape, StateId, To};
-use rg_pipeline::alive::{BorderEdit, LandmarkKind, ReligionId, colour_of};
+use rg_pipeline::World;
+use rg_pipeline::alive::rg_routes::{RoadClass, RoadEdit};
+use rg_pipeline::alive::{BorderEdit, HandRoad, LandmarkKind, ReligionId, colour_of};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tool {
@@ -21,6 +23,10 @@ pub enum Tool {
     Town { moving: Option<u32> },
     /// The next click puts a landmark there: a new one, or this one.
     Landmark { kind: LandmarkKind, moving: Option<u32> },
+    /// Click two towns to build a road between them; `from` is the first.
+    Road { class: RoadClass, from: Option<u32> },
+    /// Click a road to take it away.
+    NoRoad { class: RoadClass },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,6 +52,9 @@ impl Default for Hand {
 }
 
 const FREE: [u8; 3] = [200, 200, 190];
+const ROAD: [u8; 3] = [255, 206, 92];
+/// A road that is being taken away.
+const LEAVING: Color32 = Color32::from_rgb(255, 92, 80);
 
 /// Pick up a tool, or put it down.
 pub fn take(app: &mut RealmApp, tool: Option<Tool>) {
@@ -60,6 +69,7 @@ pub fn take(app: &mut RealmApp, tool: Option<Tool>) {
         match tool {
             Some(Tool::Town { .. }) => app.people.towns = true,
             Some(Tool::Landmark { .. }) => app.people.landmarks = true,
+            Some(Tool::Road { .. } | Tool::NoRoad { .. }) => (app.people.towns, app.people.roads) = (true, true),
             _ => app.people.borders = true,
         }
     }
@@ -68,6 +78,8 @@ pub fn take(app: &mut RealmApp, tool: Option<Tool>) {
 pub fn keys(app: &mut RealmApp, esc: bool, enter: bool) {
     if esc && !app.people.hand.drawing.is_empty() {
         app.people.hand.drawing.clear(); // first the area, then the tool
+    } else if esc && let Some(Tool::Road { class, from: Some(_) }) = app.people.tool {
+        take(app, Some(Tool::Road { class, from: None }));
     } else if esc {
         take(app, None);
     } else if enter && matches!(app.people.tool, Some(Tool::Claim { .. })) {
@@ -95,7 +107,7 @@ fn what(tool: Tool) -> BorderEdit {
             PaintTo::Generated => To::Generated,
         }),
         Tool::Claim { state } => BorderEdit::Claim(StateId(state)),
-        Tool::Town { .. } | Tool::Landmark { .. } => unreachable!("towns aren't drawn"),
+        Tool::Town { .. } | Tool::Landmark { .. } | Tool::Road { .. } | Tool::NoRoad { .. } => unreachable!("towns aren't drawn"),
     }
 }
 
@@ -141,8 +153,41 @@ pub fn click(app: &mut RealmApp, lat: f64, lon: f64, twice: bool) {
             Some(key) => LandmarkEdit::Move { key, to: d },
             None => LandmarkEdit::Add { kind, at: d },
         })),
+        Some(Tool::Road { class, from }) => match (from, super::people::town_at(app, d)) {
+            (_, None) => app.people.hand.refused = Some("No town there. Zoom in to see more of them.".into()),
+            (Some(from), Some((to, _))) if from != to => {
+                app.push(Command::EditPeople(PeopleEdit::BuildRoad { from, to, class }));
+                app.people.tool = Some(Tool::Road { class, from: None });
+            }
+            (_, Some((id, _))) => app.people.tool = Some(Tool::Road { class, from: Some(id) }),
+        },
+        Some(Tool::NoRoad { .. }) => match road_at(app, d) {
+            Some(road) => app.push(Command::EditPeople(PeopleEdit::RemoveRoad(road))),
+            None => app.people.hand.refused = Some("No road there. Zoom in to see the smaller ones.".into()),
+        },
         None => {}
     }
+}
+
+/// The road under the pointer, unless it is on its way out already.
+fn road_at(app: &RealmApp, d: DVec3) -> Option<usize> {
+    super::people::road_at(app, d).filter(|k| !leaving(app).contains(k))
+}
+
+/// The roads that go away once the world has caught up with the edits.
+fn leaving(app: &RealmApp) -> Vec<usize> {
+    let Some((w, a)) = app.world.as_ref().and_then(|w| Some((w, w.alive.as_ref()?))) else { return Vec::new() };
+    let road = |r: &HandRoad| match &r.what {
+        RoadEdit::Remove { at, .. } => a.routes.roads.iter().position(|r| r.line.contains(at)),
+        RoadEdit::Build { .. } => None,
+    };
+    pending(app, w).filter_map(road).collect()
+}
+
+/// Edits of roads that the world hasn't caught up with.
+fn pending<'a>(app: &'a RealmApp, w: &'a World) -> impl Iterator<Item = &'a HandRoad> {
+    let (done, seed) = (&w.params.alive.edits.roads, w.params.tectonics.seed);
+    app.params.alive.edits.roads.iter().filter(move |r| r.seed == seed && !done.contains(r))
 }
 
 /// Like a pen tool, a claim also closes on its first corner.
@@ -193,6 +238,17 @@ pub fn overlay(app: &RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, hover: Op
         for b in app.params.alive.edits.borders.iter().filter(|b| b.seed == seed && !done.contains(b)) {
             area(b.what, &b.area);
         }
+        if let Some(a) = &w.alive {
+            let at = |id: u32| a.society.settlements.iter().find(|t| t.id.0 == id).map(|t| t.dir);
+            for r in pending(app, w) {
+                if let RoadEdit::Build { from, to, .. } = r.what && let (Some(p), Some(q)) = (at(from), at(to)) {
+                    claim_line(&canvas, &[p, q], false, ROAD);
+                }
+            }
+            for k in leaving(app) {
+                canvas.line(&a.routes.roads[k].line, false, 3.0, LEAVING);
+            }
+        }
     }
     let Some(tool) = app.people.tool else { return };
     let hover = hover.map(|(lat, lon)| direction(lat, lon));
@@ -223,10 +279,28 @@ pub fn overlay(app: &RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, hover: Op
                 canvas.dot(d, 3.5, Color32::WHITE);
             }
         }
+        Tool::Road { from, .. } => {
+            let near = hover.and_then(|d| super::people::town_at(app, d));
+            let first = from.and_then(|id| app.world.as_ref()?.alive.as_ref()?.society.settlements.iter().find(|t| t.id.0 == id));
+            if let (Some(t), Some(d)) = (first, hover) {
+                claim_line(&canvas, &[t.dir, near.map_or(d, |n| n.1)], false, ROAD);
+            }
+            for d in [first.map(|t| t.dir), near.map(|n| n.1)].into_iter().flatten() {
+                canvas.dot(d, 7.0, Color32::BLACK);
+                canvas.dot(d, 5.5, Color32::WHITE);
+            }
+        }
+        Tool::NoRoad { .. } => {
+            let a = app.world.as_ref().and_then(|w| w.alive.as_ref());
+            if let (Some(a), Some(k)) = (a, hover.and_then(|d| road_at(app, d))) {
+                canvas.line(&a.routes.roads[k].line, false, 5.0, Color32::from_black_alpha(160));
+                canvas.line(&a.routes.roads[k].line, false, 3.0, LEAVING);
+            }
+        }
     }
 }
 
-/// The outline of a claim, along the ground.
+/// The outline of a claim, or a straight way, along the ground.
 fn claim_line(canvas: &Canvas, ring: &[DVec3], closed: bool, [r, g, b]: [u8; 3]) {
     let n = ring.len();
     let mut line = Vec::new();
@@ -250,6 +324,8 @@ pub fn bar(app: &mut RealmApp, ui: &egui::Ui, view: Rect) {
         Tool::Paint { thing, .. } => name(app, thing).is_none(),
         Tool::Claim { state } => name(app, Thing { kind: Kind::State, id: state }).is_none(),
         Tool::Town { moving } => moving.is_some_and(|id| name(app, Thing { kind: Kind::Settlement, id }).is_none()),
+        Tool::Road { from, .. } => from.is_some_and(|id| name(app, Thing { kind: Kind::Settlement, id }).is_none()),
+        Tool::NoRoad { .. } => false,
         Tool::Landmark { moving, .. } => moving.is_some_and(|id| name(app, Thing { kind: Kind::Landmark, id }).is_none()),
     };
     // It can vanish while the tool is in hand (undo, new settings).
@@ -299,6 +375,24 @@ pub fn bar(app: &mut RealmApp, ui: &egui::Ui, view: Rect) {
                             }
                         });
                         ui.label("Click where it should be");
+                    }
+                    Tool::Road { class, .. } | Tool::NoRoad { class } => {
+                        let (now, mut takes_away) = (*class, matches!(tool, Tool::NoRoad { .. }));
+                        let mut picked = now;
+                        for (c, word, tip) in [(RoadClass::Main, "Main road", "For carts, with bridges and inns. Seen from far away."), (RoadClass::Side, "Road", "For carts, with bridges."), (RoadClass::Trail, "Path", "On foot and on horseback only.")] {
+                            if ui.selectable_label(!takes_away && now == c, word).on_hover_text(tip).clicked() {
+                                (picked, takes_away) = (c, false);
+                            }
+                        }
+                        takes_away |= ui.selectable_label(takes_away, "Take away").on_hover_text("Click a road: it goes, up to the next town or fork on both sides.").clicked();
+                        let from = if let Tool::Road { from, .. } = tool { from } else { None };
+                        let first = from.and_then(|id| name(app, Thing { kind: Kind::Settlement, id }));
+                        ui.label(match first {
+                            _ if takes_away => "Click the road that should go".into(),
+                            Some(town) => format!("From {town}: click the other town"),
+                            None => "Click the first town".into(),
+                        });
+                        tool = if takes_away { Tool::NoRoad { class: picked } } else { Tool::Road { class: picked, from } };
                     }
                 }
                 if let Some(why) = &app.people.hand.refused {

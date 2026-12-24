@@ -11,10 +11,11 @@ use rg_pipeline::Layer;
 use rg_pipeline::World;
 use rg_pipeline::alive::rg_names::{Kind, Preset};
 use rg_pipeline::alive::rg_realms::{BorderKind, Kinship, NOBODY, ProvinceKind, WayOfLife};
+use rg_pipeline::alive::rg_routes::RoadClass;
 use rg_pipeline::alive::rg_settle::{PortKind, Settlement, SettlementClass, SettlementId, Site, TechLevel};
 use rg_pipeline::alive::religion::sacred;
 use rg_pipeline::alive::trade::{Deal, listed};
-use rg_pipeline::alive::{Alive, Good, LandmarkKind, NamedAfter, Scope, Tongue, by_hand, climate_words, sound_by_hand};
+use rg_pipeline::alive::{Alive, Good, LandmarkKind, NamedAfter, Scope, Tongue, by_hand, climate_words, note, sound_by_hand};
 
 /// What the card says. Made once when something is selected or changed.
 #[derive(Default)]
@@ -32,8 +33,8 @@ pub struct Card {
     /// For a religion: the town (`SettlementId`) where it was founded.
     ends_religion: Option<u32>,
     town: Option<TownCard>,
-    /// For a landmark: the note in the text field.
-    note: Option<String>,
+    /// What the user wrote about it: in the text field, and stored.
+    note: String,
     stored_note: String,
     trade: Option<TradeCard>,
     /// For a town: the nearest ones over land, and by ship.
@@ -71,13 +72,13 @@ impl Card {
         (self.typing != self.name).then_some(self.typing.as_str())
     }
 
-    /// Notes about a landmark that aren't stored yet.
+    /// Notes that aren't stored yet.
     pub fn unsent_note(&self) -> Option<&str> {
-        self.note.as_ref().filter(|n| n.trim() != self.stored_note).map(|n| n.as_str())
+        (self.note.trim() != self.stored_note).then_some(self.note.as_str())
     }
 
     pub fn keep_note(&mut self, text: String) {
-        self.note = Some(text);
+        self.note = text;
     }
 
     pub fn keep_typing(&mut self, text: String) {
@@ -89,6 +90,8 @@ pub fn make(w: &World, thing: Thing) -> Option<Card> {
     let a = w.alive.as_ref()?;
     let n = a.name(thing.kind, thing.id)?;
     let mut card = Card { thing: Some(thing), typing: n.text.clone(), name: n.text.clone(), by_hand: by_hand(w, thing.kind, thing.id), ..Card::default() };
+    card.stored_note = note(w, thing.kind, thing.id).into();
+    card.note = card.stored_note.clone();
     let mut meaning = String::new();
     if !n.say.is_empty() {
         meaning = format!("“{}”", n.say);
@@ -277,8 +280,6 @@ fn landmark(w: &World, a: &Alive, key: u32, card: &mut Card) -> Option<()> {
     if let Some(s) = a.state_at(cell) {
         card.links.push(("In", vec![link(a, Kind::State, s.id.0)]));
     }
-    card.note = Some(l.note.clone());
-    card.stored_note = l.note.clone();
     Some(())
 }
 
@@ -357,6 +358,7 @@ fn go(app: &mut RealmApp, thing: Thing) {
 /// What doesn't fit into this height scrolls.
 fn scrolling(ui: &mut egui::Ui, height: f32, add: impl FnOnce(&mut egui::Ui)) {
     ui.set_max_height(height); // or the height the window had at first would be the limit for good
+    ui.spacing_mut().scroll.floating_allocated_width = 10.0; // beside the text, not on it
     egui::ScrollArea::vertical().max_height(height).show(ui, add);
 }
 
@@ -424,6 +426,102 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
                 }
             });
         }
+        if let Some((word, chosen)) = &card.sound {
+            ui.horizontal(|ui| {
+                ui.weak("Sounds");
+                let mut pick = None;
+                egui::ComboBox::from_id_salt("sound").selected_text(word).show_ui(ui, |ui| {
+                    if ui.selectable_label(!chosen, "As generated").clicked() {
+                        pick = Some(None);
+                    }
+                    for p in Preset::ALL {
+                        if ui.selectable_label(*chosen && p.name() == word, p.name()).on_hover_text(p.sound()).clicked() {
+                            pick = Some(Some(p.name()));
+                        }
+                    }
+                });
+                if let Some(sound) = pick {
+                    app.push(Command::SetSound { culture: thing.id, sound });
+                }
+            });
+            ui.label(egui::RichText::new("A new sound renames everything in this language and its daughters, except names you gave.").small().color(theme::MUTED));
+        }
+        ui.add_space(4.0);
+        let r = ui.add(egui::TextEdit::multiline(&mut card.note).desired_rows(1).desired_width(f32::INFINITY).hint_text("Your notes about it"));
+        if r.lost_focus() && card.unsent_note().is_some() {
+            app.push(Command::WriteNote { thing, text: card.note.clone() });
+        }
+        if thing.kind == Kind::Landmark {
+            ui.horizontal(|ui| {
+                if ui.button("Move").on_hover_text("Click a new place for it. It keeps its name and your notes.").clicked()
+                    && let Some((kind, ..)) = rg_pipeline::alive::landmarks::of_key(thing.id)
+                {
+                    app.push(Command::TakeTool(Some(Tool::Landmark { kind, moving: Some(thing.id) })));
+                }
+                if ui.button("Remove").on_hover_text("Undo with ⌘Z.").clicked() {
+                    app.push(Command::EditLandmark(LandmarkEdit::Remove(thing.id)));
+                }
+            });
+        }
+        if let Some(t) = &mut card.town {
+            town_buttons(app, ui, thing.id, t);
+        }
+        let paint = |app: &mut RealmApp, layer| {
+            app.push(Command::TakeTool(Some(Tool::Paint { thing, to: PaintTo::Thing })));
+            // The borders that change should be the ones on the map.
+            if app.layer != layer && (layer != Layer::States || app.layer.is_people()) {
+                app.push(Command::SetLayer(layer));
+            }
+        };
+        let scope = match thing.kind {
+            Kind::Settlement => Some((Scope::Around { town: thing.id, km: 300.0 }, "all towns within 300 km of here")),
+            Kind::State => Some((Scope::State(thing.id), "all towns of this state")),
+            _ => None,
+        };
+        if let Some((scope, which)) = scope {
+            let tip = format!("Writes a file for stories: {which}, with travel times, directions, climate and rivers. Made to be read by a language model. It goes to the export folder.");
+            ui.horizontal(|ui| {
+                if ui.button("Write gazetteer").on_hover_text(tip).clicked() {
+                    app.push(Command::ExportGazetteer(scope));
+                }
+                let turn = egui::DragValue::new(&mut app.people.north_deg).range(-180.0..=180.0).speed(1.0).max_decimals(0).prefix("north at ").suffix("°");
+                ui.add(turn).on_hover_text("For a story whose map is turned: directions in the file count from here, clockwise from true north.");
+            });
+        }
+        if thing.kind == Kind::State {
+            ui.horizontal(|ui| {
+                if ui.button("Paint land").on_hover_text("Give it land with a brush, or take land from it").clicked() {
+                    paint(app, Layer::States);
+                }
+                if ui.button("Claim land").on_hover_text("Draw around an area. Weaker than paint; where claims of two states overlap, the closer town decides.").clicked() {
+                    app.push(Command::TakeTool(Some(Tool::Claim { state: thing.id })));
+                }
+                if ui.button("Dissolve").on_hover_text("The state ends, its towns stay. Neighbours take the land they can reach.").clicked() {
+                    app.push(Command::EditPeople(PeopleEdit::State { id: thing.id, exists: false }));
+                }
+            });
+        } else if thing.kind == Kind::Region {
+            ui.horizontal(|ui| {
+                if ui.button("Paint land").on_hover_text("Move its borders with a brush, inside its state").clicked() {
+                    paint(app, Layer::States);
+                }
+                if ui.button("Dissolve").on_hover_text("Its neighbours in the state take the land. Its towns stay.").clicked() {
+                    app.push(Command::EditPeople(PeopleEdit::Province { id: thing.id, exists: false }));
+                }
+            });
+        } else if thing.kind == Kind::Religion {
+            ui.horizontal(|ui| {
+                if ui.button("Paint land").on_hover_text("Say where people follow it").clicked() {
+                    paint(app, Layer::Religions);
+                }
+                if let Some(id) = card.ends_religion && ui.button("End it").on_hover_text("It was never founded. Others spread over its land, or the old ways stay. Undo with ⌘Z.").clicked() {
+                    app.push(Command::EditPeople(PeopleEdit::Religion { id, exists: false }));
+                }
+            });
+        } else if thing.kind == Kind::People && ui.button("Paint land").on_hover_text("Say where this culture lives. Towns there get names in its language, except those you named.").clicked() {
+            paint(app, Layer::Cultures);
+        }
+        // Long, so at the end.
         if let Some(t) = &card.trade {
             ui.add_space(2.0);
             ui.weak(if t.rank <= 100 { format!("Trade: no. {} of the world's {} towns", t.rank, thousands(t.of as f64)) } else { "Trade".to_string() });
@@ -459,97 +557,6 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
                     ui.ctx().request_repaint();
                 }
             }
-        }
-        if let Some((word, chosen)) = &card.sound {
-            ui.horizontal(|ui| {
-                ui.weak("Sounds");
-                let mut pick = None;
-                egui::ComboBox::from_id_salt("sound").selected_text(word).show_ui(ui, |ui| {
-                    if ui.selectable_label(!chosen, "As generated").clicked() {
-                        pick = Some(None);
-                    }
-                    for p in Preset::ALL {
-                        if ui.selectable_label(*chosen && p.name() == word, p.name()).on_hover_text(p.sound()).clicked() {
-                            pick = Some(Some(p.name()));
-                        }
-                    }
-                });
-                if let Some(sound) = pick {
-                    app.push(Command::SetSound { culture: thing.id, sound });
-                }
-            });
-            ui.label(egui::RichText::new("A new sound renames everything in this language and its daughters, except names you gave.").small().color(theme::MUTED));
-        }
-        ui.add_space(4.0);
-        if let Some(note) = &mut card.note {
-            let r = ui.add(egui::TextEdit::multiline(note).desired_rows(2).desired_width(f32::INFINITY).hint_text("Your notes about it"));
-            if r.lost_focus() && note.trim() != card.stored_note {
-                app.push(Command::EditLandmark(LandmarkEdit::Note { key: thing.id, text: note.clone() }));
-            }
-            ui.horizontal(|ui| {
-                if ui.button("Move").on_hover_text("Click a new place for it. It keeps its name and your notes.").clicked()
-                    && let Some((kind, ..)) = rg_pipeline::alive::landmarks::of_key(thing.id)
-                {
-                    app.push(Command::TakeTool(Some(Tool::Landmark { kind, moving: Some(thing.id) })));
-                }
-                if ui.button("Remove").on_hover_text("Undo with ⌘Z.").clicked() {
-                    app.push(Command::EditLandmark(LandmarkEdit::Remove(thing.id)));
-                }
-            });
-        }
-        if let Some(t) = &mut card.town {
-            town_buttons(app, ui, thing.id, t);
-        }
-        let paint = |app: &mut RealmApp, layer| {
-            app.push(Command::TakeTool(Some(Tool::Paint { thing, to: PaintTo::Thing })));
-            // The borders that change should be the ones on the map.
-            if app.layer != layer && (layer != Layer::States || app.layer.is_people()) {
-                app.push(Command::SetLayer(layer));
-            }
-        };
-        let scope = match thing.kind {
-            Kind::Settlement => Some((Scope::Around { town: thing.id, km: 300.0 }, "all towns within 300 km of here")),
-            Kind::State => Some((Scope::State(thing.id), "all towns of this state")),
-            _ => None,
-        };
-        if let Some((scope, which)) = scope {
-            let tip = format!("Writes a file for stories: {which}, with travel times, directions, climate and rivers. Made to be read by a language model. It goes to the export folder.");
-            if ui.button("Write gazetteer").on_hover_text(tip).clicked() {
-                app.push(Command::ExportGazetteer(scope));
-            }
-        }
-        if thing.kind == Kind::State {
-            ui.horizontal(|ui| {
-                if ui.button("Paint land").on_hover_text("Give it land with a brush, or take land from it").clicked() {
-                    paint(app, Layer::States);
-                }
-                if ui.button("Claim land").on_hover_text("Draw around an area. Weaker than paint; where claims of two states overlap, the closer town decides.").clicked() {
-                    app.push(Command::TakeTool(Some(Tool::Claim { state: thing.id })));
-                }
-                if ui.button("Dissolve").on_hover_text("The state ends, its towns stay. Neighbours take the land they can reach.").clicked() {
-                    app.push(Command::EditPeople(PeopleEdit::State { id: thing.id, exists: false }));
-                }
-            });
-        } else if thing.kind == Kind::Region {
-            ui.horizontal(|ui| {
-                if ui.button("Paint land").on_hover_text("Move its borders with a brush, inside its state").clicked() {
-                    paint(app, Layer::States);
-                }
-                if ui.button("Dissolve").on_hover_text("Its neighbours in the state take the land. Its towns stay.").clicked() {
-                    app.push(Command::EditPeople(PeopleEdit::Province { id: thing.id, exists: false }));
-                }
-            });
-        } else if thing.kind == Kind::Religion {
-            ui.horizontal(|ui| {
-                if ui.button("Paint land").on_hover_text("Say where people follow it").clicked() {
-                    paint(app, Layer::Religions);
-                }
-                if let Some(id) = card.ends_religion && ui.button("End it").on_hover_text("It was never founded. Others spread over its land, or the old ways stay. Undo with ⌘Z.").clicked() {
-                    app.push(Command::EditPeople(PeopleEdit::Religion { id, exists: false }));
-                }
-            });
-        } else if thing.kind == Kind::People && ui.button("Paint land").on_hover_text("Say where this culture lives. Towns there get names in its language, except those you named.").clicked() {
-            paint(app, Layer::Cultures);
         }
     }));
     app.people.card = Some(card);
@@ -601,15 +608,20 @@ fn town_buttons(app: &mut RealmApp, ui: &mut egui::Ui, id: u32, t: &mut TownCard
             edit(app, PeopleEdit::RemoveTown(id));
         }
     });
-    if t.rules.is_none() && ui.button("Found a state here").on_hover_text("This town becomes the seat of a new state. A small town between strong neighbours gets little land: give it more people, or claim land for the state.").clicked() {
-        edit(app, PeopleEdit::State { id, exists: true });
-    }
-    if t.may_rule_province && ui.button("Make it a province").on_hover_text("This town becomes the seat of a province of its own, inside the state.").clicked() {
-        edit(app, PeopleEdit::Province { id, exists: true });
-    }
-    if t.may_found && ui.button("Found a religion here").on_hover_text("It spreads from here along the roads and sea routes. See the layer Religions.").clicked() {
-        edit(app, PeopleEdit::Religion { id, exists: true });
-    }
+    ui.horizontal_wrapped(|ui| {
+        if t.rules.is_none() && ui.button("Found a state here").on_hover_text("This town becomes the seat of a new state. A small town between strong neighbours gets little land: give it more people, or claim land for the state.").clicked() {
+            edit(app, PeopleEdit::State { id, exists: true });
+        }
+        if t.may_rule_province && ui.button("Make it a province").on_hover_text("This town becomes the seat of a province of its own, inside the state.").clicked() {
+            edit(app, PeopleEdit::Province { id, exists: true });
+        }
+        if t.may_found && ui.button("Found a religion here").on_hover_text("It spreads from here along the roads and sea routes. See the layer Religions.").clicked() {
+            edit(app, PeopleEdit::Religion { id, exists: true });
+        }
+        if ui.button("Road to…").on_hover_text("Build a road from here: click the other town.").clicked() {
+            app.push(Command::TakeTool(Some(Tool::Road { class: RoadClass::Side, from: Some(id) })));
+        }
+    });
 }
 
 /// The Peoples section of the sidebar.
@@ -667,12 +679,15 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
         let seed = app.world.as_ref().map(|w| w.params.tectonics.seed);
         let edits = &app.params.alive.edits;
         let borders = edits.borders.iter().filter(|b| Some(b.seed) == seed).count();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button("New town").on_hover_text("Then click where it should stand").clicked() {
                 app.push(Command::TakeTool(Some(Tool::Town { moving: None })));
             }
             if ui.button("New landmark").on_hover_text("A castle, a ruin, a mine or anything else. Choose what at the top of the view, then click where it should be.").clicked() {
                 app.push(Command::TakeTool(Some(Tool::Landmark { kind: LandmarkKind::Castle, moving: None })));
+            }
+            if ui.button("Roads").on_hover_text("Build a road between two towns, or take one away.").clicked() {
+                app.push(Command::TakeTool(Some(Tool::Road { class: RoadClass::Side, from: None })));
             }
             let what = if borders == 1 { "Clear 1 border edit".into() } else { format!("Clear {borders} border edits") };
             if borders > 0 && ui.button(what).on_hover_text("Everything you painted and claimed in this world. Undo with ⌘Z.").clicked() {
@@ -695,7 +710,7 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
     let waiting = &app.people.waiting;
     if !waiting.is_empty() {
         let text = format!("Without a place now: {}. They come back with it.", waiting.join(", "));
-        ui.label(egui::RichText::new(text).small().color(theme::MUTED)).on_hover_text("Names you gave to things that aren't in this version of the world.");
+        ui.label(egui::RichText::new(text).small().color(theme::MUTED)).on_hover_text("What you did to things that aren't in this version of the world.");
     }
 }
 

@@ -86,12 +86,12 @@ fn run(app: &mut RealmApp, c: &Command, rs: &egui_wgpu::RenderState) -> Result<S
             let seed = w.params.tectonics.seed;
             let folder = dir.join(format!("export-{seed}"));
             let msg = format!("Exporting maps to {}", folder.display());
-            app.export_job = Some(crate::exporting::ExportJob::spawn(w.clone(), crate::exporting::WIDTH, folder, format!("world-{seed}"))?);
+            app.export_job = Some(crate::exporting::ExportJob::spawn(w.clone(), crate::exporting::WIDTH, folder, format!("world-{seed}"), rg_pipeline::vector::VectorOptions { north_deg: app.people.north_deg, ..Default::default() })?);
             Ok(msg)
         }
         Command::ExportGazetteer(scope) => {
             let w = app.world.as_ref().ok_or("nothing to export yet")?;
-            let text = rg_pipeline::alive::gazetteer(w, *scope, 0.0)?;
+            let text = rg_pipeline::alive::gazetteer(w, *scope, app.people.north_deg)?;
             let what = match scope {
                 Scope::World => String::new(),
                 Scope::State(id) => format!("-state-{id}"),

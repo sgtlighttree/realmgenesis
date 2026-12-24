@@ -201,3 +201,13 @@ New tests: `religions_stay_with_their_town`, `paint_of_old_beliefs_follows_the_h
 Not covered by the fingerprints: the real sizes, imported heights, regional bakes, raster exports.
 
 **Seeds: proven on all three systems.** Workflow `same worlds` on `bb0a126`: Linux x64, Windows x64 and macOS arm64 (Apple Silicon) give the same 187 fingerprints, and so does this container (another glibc). Tests of the changed crates pass (35 `alive`, 15 realms, 11 settle, 32 erosion).
+
+## Polish after stage 7 (Matt: "polish what's there first, then do the rest")
+
+- **Clicked for the first time, all four fine:** Make it a province, Keep / Let go, Wilderness, Clear border edits.
+- **Card:** name, facts, notes and buttons first; trade and travel lists at the end (they pushed the buttons out of sight). The scrollbar stands beside the text.
+- **Notes on everything** (`AliveEdits::notes`, `HandNote`): towns, states, provinces, cultures, religions, seas, rivers, mountains. They follow their thing like names (`find`, `renumber`, `settle_ids`, `forget`), wait when it is gone, and are in the gazetteer and GeoJSON. Those of landmarks stay in `HandLandmark`.
+- **Roads by hand** (`rg_routes::RoadEdit`, `hand.rs`; `HandRoad`): Build { two towns, class } is searched like any road, but prefers the direct way over old roads (they cost 0.9 instead of 0.6 of open country). Remove takes the stretch up to the next town or fork, known by its towns, or by its place if it ends at a fork. Applied one after the other to the generator's finished network, so the rest of the network stays the same to the last bit (tested).
+- App: "Roads" in the sidebar, "Road to…" on a town's card, one tool with Main road / Road / Path / Take away. What isn't worked out yet is drawn in gold and red.
+- `north at …°` beside "Write gazetteer"; also used by "Export maps".
+- `alive.*` files are version 6 (sample `alive-6.json`).

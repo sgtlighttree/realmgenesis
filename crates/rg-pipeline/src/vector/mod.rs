@@ -13,7 +13,7 @@ pub(crate) use rivers::trace as trace_rivers;
 pub mod svg_out;
 
 use crate::export_raster::{Files, Ground};
-use crate::alive::atlas;
+use crate::alive::{atlas, notes};
 use crate::alive::symbols::Part;
 use crate::World;
 use extract::{contours, regions, sample_lattice, Region, Ring};
@@ -110,6 +110,8 @@ pub struct VectorOptions {
     pub contours_m: Vec<f64>,
     /// Also draw a map of one place, `<name>_region.svg`.
     pub region: Option<RegionalMap>,
+    /// What counts as north in the gazetteer, clockwise from true north.
+    pub north_deg: f64,
 }
 
 /// A rectangular map around a place, true to area.
@@ -123,7 +125,7 @@ pub struct RegionalMap {
 
 impl Default for VectorOptions {
     fn default() -> Self {
-        Self { spacing_km: 8.0, contours_m: vec![250.0, 500.0, 1000.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0, 7000.0], region: None }
+        Self { spacing_km: 8.0, contours_m: vec![250.0, 500.0, 1000.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0, 7000.0], region: None, north_deg: 0.0 }
     }
 }
 
@@ -195,7 +197,7 @@ fn with_people(world: &World, ground: &[MapLayer], kind: Kind, sheet: &Sheet, un
     let Some(a) = &world.alive else { return layers };
     // The coast again on top of the colours, which cover half of its line.
     let coast = MapLayer { name: "Coastline".into(), style: Style { fill: None, ..ground[0].style.clone() }, ..ground[0].clone() };
-    layers.splice(1..1, [atlas::areas(a, kind, land_of(ground)), coast]);
+    layers.splice(1..1, [atlas::areas(a, &notes(world), kind, land_of(ground)), coast]);
     layers.extend(atlas::ways(a));
     if kind == Kind::State {
         layers.push(atlas::province_borders(a));
@@ -203,7 +205,7 @@ fn with_people(world: &World, ground: &[MapLayer], kind: Kind, sheet: &Sheet, un
     layers.extend(atlas::borders(a, kind));
     if kind == Kind::State {
         layers.push(atlas::landmarks(a, unit, sheet.km_per_unit(world.params.tectonics.radius_m / 1000.0) * unit));
-        layers.push(atlas::towns(a, unit));
+        layers.push(atlas::towns(a, &notes(world), unit));
     }
     layers.push(atlas::names(world, a, kind, sheet, unit));
     layers
@@ -267,14 +269,14 @@ pub fn export_vectors(world: &World, options: &VectorOptions, extra: &[MapLayer]
                 put(format!("{name}_{file}.svg"), svg(&with_people(world, &ground, kind, &sheet, WORLD_POINT), &sheet, name))?;
             }
             layers.pop(); // the names: they belong to the sheet
-            layers.push(atlas::areas(a, Kind::People, land_of(&ground)));
-            layers.push(atlas::areas(a, Kind::Religion, land_of(&ground)));
-            layers.push(atlas::areas(a, Kind::Region, land_of(&ground)));
-            layers.push(atlas::places(a));
+            layers.push(atlas::areas(a, &notes(world), Kind::People, land_of(&ground)));
+            layers.push(atlas::areas(a, &notes(world), Kind::Religion, land_of(&ground)));
+            layers.push(atlas::areas(a, &notes(world), Kind::Region, land_of(&ground)));
+            layers.push(atlas::places(a, &notes(world)));
             // On the sheet are only the more notable ones.
             layers.retain(|l| l.name != "Landmarks");
             layers.push(atlas::landmarks(a, WORLD_POINT, 0.0));
-            if let Ok(text) = crate::alive::gazetteer(world, crate::alive::Scope::World, 0.0) {
+            if let Ok(text) = crate::alive::gazetteer(world, crate::alive::Scope::World, options.north_deg) {
                 put(format!("{name}_gazetteer.json"), text)?;
             }
         }

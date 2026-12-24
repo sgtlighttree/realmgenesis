@@ -26,21 +26,33 @@ pub struct Laid {
     pub class: Vec<Option<RoadClass>>,
 }
 
+impl Laid {
+    /// A road of at least this class along the path.
+    pub fn set(&mut self, land: &Land, path: &[usize], new: RoadClass) {
+        for w in path.windows(2) {
+            for (a, b) in [(w[0], w[1]), (w[1], w[0])] {
+                let e = edges(land, a).find(|&e| land.grid.adj[e] as usize == b).expect("neighbours");
+                self.class[e] = self.class[e].max(Some(new));
+            }
+        }
+    }
+}
+
 /// Dijkstra's search, with arrays that are kept between searches.
-struct Search {
+pub struct Search {
     time: Vec<u32>,
     from: Vec<u32>,
     touched: Vec<u32>,
 }
 
 impl Search {
-    fn new(n: usize) -> Self {
+    pub fn new(n: usize) -> Self {
         Search { time: vec![FAR; n], from: vec![u32::MAX; n], touched: Vec::new() }
     }
 
     /// The quickest way from `start` to the first cell for which `goal(cell, time)` holds, at
     /// most `limit` seconds away. `cost(a, b, e)`: seconds for entry `e` of `grid.adj`, `NO_WAY` = none.
-    fn run(&mut self, land: &Land, start: usize, limit: u32, cost: impl Fn(usize, u32) -> u32, mut goal: impl FnMut(usize, u32) -> bool) -> Option<(u32, Vec<usize>)> {
+    pub fn run(&mut self, land: &Land, start: usize, limit: u32, cost: impl Fn(usize, u32) -> u32, mut goal: impl FnMut(usize, u32) -> bool) -> Option<(u32, Vec<usize>)> {
         for a in self.touched.drain(..) {
             self.time[a as usize] = FAR;
         }
@@ -81,18 +93,18 @@ impl Search {
     }
 }
 
-fn edges(land: &Land, a: usize) -> std::ops::Range<usize> {
+pub fn edges(land: &Land, a: usize) -> std::ops::Range<usize> {
     land.grid.adj_start[a] as usize..land.grid.adj_start[a + 1] as usize
 }
 
 /// Off the road one walks at 0.6 of the pace (Tobler 1993).
-fn rough(road_s: u32) -> u32 {
+pub fn rough(road_s: u32) -> u32 {
     if road_s == NO_WAY { NO_WAY } else { (road_s as u64 * 5 / 3) as u32 }
 }
 
 struct Builder<'a> {
     land: &'a Land<'a>,
-    class: Vec<Option<RoadClass>>,
+    laid: Laid,
     /// Cells with a main road, or the seat of a state.
     joined: Vec<bool>,
     search: Search,
@@ -109,20 +121,15 @@ impl Builder<'_> {
     }
 
     fn join_to(&mut self, start: usize, limit: u32, new: RoadClass, goal: impl Fn(&[bool], usize) -> bool) {
-        let Builder { land, class, joined, search } = self;
+        let Builder { land, laid, joined, search } = self;
         // A main road is worth a small detour: it has inns and bridges.
-        let cost = |e: usize, _| match class[e] {
+        let cost = |e: usize, _| match laid.class[e] {
             Some(RoadClass::Main) => land.road_s[e] / 5 * 4,
             Some(_) => land.road_s[e],
             None => rough(land.road_s[e]),
         };
         let Some((_, path)) = search.run(land, start, limit, cost, |a, _| goal(joined, a)) else { return };
-        for w in path.windows(2) {
-            for (a, b) in [(w[0], w[1]), (w[1], w[0])] {
-                let e = edges(land, a).find(|&e| land.grid.adj[e] as usize == b).expect("neighbours");
-                class[e] = class[e].max(Some(new));
-            }
-        }
+        laid.set(land, &path, new);
         if new == RoadClass::Main {
             for &a in &path {
                 joined[a] = true;
@@ -138,7 +145,7 @@ pub fn lay(land: &Land, input: &RoutesInput, towns: &[TownAt]) -> Laid {
     for t in towns {
         town_at.entry(grid.nearest_node(t.dir)).or_insert(t);
     }
-    let mut b = Builder { land, class: vec![None; grid.adj.len()], joined: vec![false; grid.n], search: Search::new(grid.n) };
+    let mut b = Builder { land, laid: Laid { class: vec![None; grid.adj.len()] }, joined: vec![false; grid.n], search: Search::new(grid.n) };
 
     // 1. From town to neighbouring town, the shortest way first. Of three neighbours only the
     // two shorter ways are built, which still joins all that can be joined.
@@ -169,8 +176,8 @@ pub fn lay(land: &Land, input: &RoutesInput, towns: &[TownAt]) -> Laid {
             b.join_to_main(a);
         }
     }
-    without_triangles(land, &mut b.class);
-    Laid { class: b.class }
+    without_triangles(land, &mut b.laid.class, 0..grid.n);
+    b.laid
 }
 
 /// Which of these cells are neighbours in travel time: `(time, index, index)`, shortest first.
@@ -232,9 +239,10 @@ pub fn without_longest(ways: &BTreeMap<(u32, u32), u32>) -> Vec<(u32, usize, usi
 }
 
 /// Where roads meet on neighbouring cells they can form a tiny triangle: its longest side goes.
-fn without_triangles(land: &Land, class: &mut [Option<RoadClass>]) {
+/// Looks at these cells.
+pub fn without_triangles(land: &Land, class: &mut [Option<RoadClass>], cells: impl Iterator<Item = usize>) {
     let grid = land.grid;
-    for a in 0..grid.n {
+    for a in cells {
         for e in edges(land, a) {
             let b = grid.adj[e] as usize;
             if a > b || class[e].is_none() {

@@ -38,6 +38,19 @@ pub struct RoutesInput<'a> {
     pub states: &'a CubeField<u16>,
     /// `false`: nobody builds roads yet, only paths.
     pub roads: bool,
+    /// What the user built and took away, one after the other.
+    pub edits: &'a [RoadEdit],
+}
+
+/// A road by hand. Towns by `TownAt::id`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum RoadEdit {
+    /// The easiest way between two towns becomes a road of this class. Where one is that is
+    /// better, it stays.
+    Build { from: u32, to: u32, class: RoadClass },
+    /// A stretch is gone: the one that ran through `at` and ended at these towns. Where it ended
+    /// at a fork, there are fewer than two.
+    Remove { at: DVec3, towns: Vec<u32> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

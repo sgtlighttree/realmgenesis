@@ -7,6 +7,7 @@
 //! ```
 
 mod boats;
+mod hand;
 mod land;
 mod lines;
 mod network;
@@ -33,7 +34,8 @@ pub fn routes(input: &RoutesInput) -> Routes {
     towns.sort_by_key(|t| (std::cmp::Reverse(t.population), t.id)); // largest first
     let grid = Grid::new(ROAD_RES);
     let land = land::Land::new(input, &grid, &towns);
-    let laid = roads::lay(&land, input, &towns);
+    let mut laid = roads::lay(&land, input, &towns);
+    hand::apply(&land, input.edits, &towns, &mut laid);
     let mut routes = network::network(&land, &laid, &towns);
     let grid = Grid::new(SEA_RES);
     let sea = sea::Sea::new(input, &grid);

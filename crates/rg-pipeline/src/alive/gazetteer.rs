@@ -3,7 +3,7 @@
 //! Fixed sentence patterns, no AI; the same world gives the same bytes.
 
 use rg_geo::DetMath;
-use super::{Alive, Landmark, LandmarkKind, What, climate_words};
+use super::{Alive, Landmark, LandmarkKind, Notes, What, climate_words};
 use crate::World;
 use glam::DVec3;
 use rg_names::Kind;
@@ -96,6 +96,9 @@ struct Place {
     terrain: Terrain,
     climate: Climate,
     neighbours: Vec<Neighbour>,
+    /// What the author of the world wrote about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
     summary: String,
 }
 
@@ -195,6 +198,9 @@ struct State {
     culture: Option<String>,
     overlord: Option<String>,
     neighbours: Vec<String>,
+    /// What the author of the world wrote about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -205,6 +211,9 @@ struct Province {
     seat: String,
     people: f64,
     land_km2: f64,
+    /// What the author of the world wrote about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -215,6 +224,9 @@ struct Culture {
     people: f64,
     related_to: Option<String>,
     relation: Option<&'static str>,
+    /// What the author of the world wrote about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -230,6 +242,9 @@ struct Feature {
     summit_m: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     flows_into: Option<String>,
+    /// What the author of the world wrote about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -248,6 +263,9 @@ struct Religion {
     split_from: Option<String>,
     people: f64,
     land_km2: f64,
+    /// What the author of the world wrote about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
 }
 
 /// A landmark.
@@ -309,7 +327,7 @@ pub fn gazetteer(w: &World, scope: Scope, north_deg: f64) -> Result<String, Stri
     if a.has_no_roads() {
         return Err("these people have no roads yet: click Update under Peoples first".into());
     }
-    let g = Writer { w, a, travel: Travel::new(&a.routes), radius_km: w.params.tectonics.radius_m / 1000.0, north_deg };
+    let g = Writer { w, a, travel: Travel::new(&a.routes), radius_km: w.params.tectonics.radius_m / 1000.0, north_deg, notes: super::notes(w) };
     let town = |id: u32| a.society.settlements.iter().find(|t| t.id.0 == id);
     let (words, mut towns): (String, Vec<&Settlement>) = match scope {
         Scope::World => ("the whole world".into(), a.society.settlements.iter().collect()),
@@ -404,11 +422,16 @@ struct Writer<'a> {
     travel: Travel<'a>,
     radius_km: f64,
     north_deg: f64,
+    notes: Notes<'a>,
 }
 
 impl Writer<'_> {
     fn name(&self, kind: Kind, id: u32) -> String {
         self.a.name(kind, id).map_or(String::new(), |n| n.text.clone())
+    }
+
+    fn note(&self, kind: Kind, id: u32) -> Option<String> {
+        self.notes.get(&(kind, id)).map(|t| t.to_string())
     }
 
     fn title(&self, p: &super::Place) -> String {
@@ -502,6 +525,7 @@ impl Writer<'_> {
             terrain: Terrain { elevation_m: round(t.elevation_m.max(0.0) as f64, 0), land: self.land(t.dir), water, river: river.map(|r| self.feature_id(r)) },
             climate: self.climate(t),
             neighbours,
+            note: self.note(Kind::Settlement, id),
             summary: String::new(),
         };
         place.summary = self.summary(t, &place, river, state);
@@ -709,6 +733,7 @@ impl Writer<'_> {
             culture: r.cultures.get(s.culture as usize).map(|c| culture_id(c.id.0)),
             overlord: s.overlord.and_then(|o| r.states.get(o as usize)).map(|o| state_id(o.id.0)),
             neighbours: beside.into_iter().map(state_id).collect(),
+            note: self.note(Kind::State, s.id.0),
         }
     }
 
@@ -720,6 +745,7 @@ impl Writer<'_> {
             seat: town_id(p.id.0),
             people: round(p.people, -2),
             land_km2: round(p.land_km2, -2),
+            note: self.note(Kind::Region, p.id.0),
         }
     }
 
@@ -738,6 +764,7 @@ impl Writer<'_> {
                 Kinship::Sister => "sister",
                 Kinship::Cousin => "cousin",
             }),
+            note: self.note(Kind::People, c.id.0),
         }
     }
 
@@ -753,6 +780,7 @@ impl Writer<'_> {
             split_from: r.parent.map(|p| religion_id(self.a.religions[p as usize].id)),
             people: round(r.people, -3),
             land_km2: round(r.land_km2, -2),
+            note: self.note(Kind::Religion, r.id.0),
         }
     }
 
@@ -773,6 +801,7 @@ impl Writer<'_> {
             area_km2: (p.what != What::Mountains).then(|| round(p.area_km2, -1)),
             summit_m: (p.what == What::Mountains).then(|| round(p.summit_m, -1)),
             flows_into: p.into.and_then(|i| self.a.nature.get(i as usize)).map(|q| self.feature_id(q)),
+            note: self.note(p.what.kind(), p.id),
         }
     }
 }

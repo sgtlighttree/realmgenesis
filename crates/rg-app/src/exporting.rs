@@ -22,7 +22,7 @@ pub struct ExportJob {
 impl ExportJob {
     /// Write the maps of `world` (its own copy, so the app can go on to another world) into
     /// `folder` as `<name>_height.png` and so on.
-    pub fn spawn(world: Arc<World>, width: u32, folder: PathBuf, name: String) -> Result<Self, String> {
+    pub fn spawn(world: Arc<World>, width: u32, folder: PathBuf, name: String, vector: VectorOptions) -> Result<Self, String> {
         let (tx, rx) = channel();
         let (percent, stop) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)));
         let (shown, stop_flag, dir) = (Arc::clone(&percent), Arc::clone(&stop), folder.clone());
@@ -35,7 +35,7 @@ impl ExportJob {
                     !stop_flag.load(Ordering::Relaxed)
                 };
                 let images = export_rasters(&world, width, &dir, &name, &|share| report(share * 0.75));
-                let vectors = || export_vectors(&world, &VectorOptions::default(), &[], &dir, &name, &|share| report(0.75 + share * 0.25));
+                let vectors = || export_vectors(&world, &vector, &[], &dir, &name, &|share| report(0.75 + share * 0.25));
                 let files = images.and_then(|i| Ok(i.len() + vectors()?.len()));
                 let _ = tx.send(files);
             })

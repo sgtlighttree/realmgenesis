@@ -17,6 +17,7 @@ use rg_pipeline::alive::{Alive, Landmark, LandmarkKind, What};
 use rg_pipeline::alive::labels::{self, Boxes, Look};
 use rg_pipeline::alive::rg_names::Kind;
 use rg_pipeline::alive::rg_realms::{Border, BorderKind, Borders};
+use rg_pipeline::alive::rg_routes::RoadEdit;
 use rg_pipeline::alive::rg_settle::Settlement;
 use rg_render::ViewMode;
 use rg_render::graticule::GlobeProjector;
@@ -58,7 +59,9 @@ pub struct PeopleView {
     pub waiting: Vec<String>,
     /// Something that will exist once the people are settled again: open its card then.
     pub select_next: Option<Thing>,
-    /// The tool in hand for borders and towns.
+    /// What counts as north in gazetteers, clockwise from true north, for stories with a turned map.
+    pub north_deg: f64,
+    /// The tool in hand for borders, towns and roads.
     pub tool: Option<Tool>,
     pub hand: Hand,
     /// `RG_SELECT=lat,lon`: select what is there once a world is shown.
@@ -72,7 +75,7 @@ pub struct PeopleView {
 
 impl Default for PeopleView {
     fn default() -> Self {
-        Self { shown: true, borders: true, provinces: true, roads: true, trade: false, journey: Vec::new(), towns: true, landmarks: true, names: true, nature: true, selected: None, card: None, waiting: Vec::new(), select_next: None, tool: None, hand: Hand::default(), select_at: None, marks: Marks::default(), written: Vec::new(), km_per_pt: 0.0 }
+        Self { shown: true, borders: true, provinces: true, roads: true, trade: false, journey: Vec::new(), towns: true, landmarks: true, names: true, nature: true, selected: None, card: None, waiting: Vec::new(), select_next: None, north_deg: 0.0, tool: None, hand: Hand::default(), select_at: None, marks: Marks::default(), written: Vec::new(), km_per_pt: 0.0 }
     }
 }
 
@@ -254,6 +257,15 @@ fn refresh_card(app: &mut RealmApp) {
         };
         let mut out: Vec<String> = waits.names.iter().map(|n| n.text.clone()).collect();
         out.extend(count(waits.towns, "a town you placed", "towns you placed"));
+        out.extend(count(waits.notes.len(), "a note you wrote", "notes you wrote"));
+        out.extend(waits.roads.iter().filter_map(|r| {
+            let RoadEdit::Build { from, to, .. } = r.what else { return None };
+            let a = w.alive.as_ref()?;
+            Some(match (a.name(Kind::Settlement, from), a.name(Kind::Settlement, to)) {
+                (Some(p), Some(q)) => format!("a road from {} to {}: there is no way over land", p.text, q.text),
+                _ => "a road to a town that isn't there".into(),
+            })
+        }));
         out.extend(count(waits.landmarks, "a landmark you changed", "landmarks you changed"));
         out.extend(count(waits.borders, "a border you drew", "borders you drew"));
         out.extend(count(waits.founded, "a state or religion you founded", "states and religions you founded"));
@@ -267,6 +279,21 @@ fn refresh_card(app: &mut RealmApp) {
     if let (Some(note), Some(card)) = (note, &mut app.people.card) {
         card.keep_note(note);
     }
+}
+
+/// The town under the pointer, and where it stands: one that is shown at this zoom.
+pub fn town_at(app: &RealmApp, dir: DVec3) -> Option<(u32, DVec3)> {
+    let km_per_pt = app.people.km_per_pt;
+    let reach = 12.0 * km_per_pt * 1000.0 / app.style.radius_m;
+    let shown = app.people.marks.towns.iter().filter(|t| km_per_pt <= t.look.symbol_km);
+    let near = shown.map(|t| (t.at.dir.angle_between(dir), t)).filter(|t| t.0 < reach).min_by(|p, q| p.0.total_cmp(&q.0));
+    near.map(|(_, t)| (t.id, t.at.dir))
+}
+
+/// The road under the pointer: index into `Routes::roads`.
+pub fn road_at(app: &RealmApp, dir: DVec3) -> Option<usize> {
+    let km_per_pt = app.people.km_per_pt;
+    app.people.marks.ways.road_at(dir, 8.0 * km_per_pt * 1000.0 / app.style.radius_m, km_per_pt)
 }
 
 /// Open the card of a thing. Closes it when the thing doesn't exist (any more).
@@ -314,7 +341,7 @@ pub fn click(app: &mut RealmApp, at: Option<Pos2>, lat: f64, lon: f64) {
         crate::people_edits::apply(app, crate::commands::Command::Rename { thing, text });
     }
     if let (Some(thing), Some(text)) = (app.people.selected, app.people.card.as_ref().and_then(|c| c.unsent_note()).map(str::to_string)) {
-        crate::people_edits::edit_landmark(app, crate::people_edits::LandmarkEdit::Note { key: thing.id, text });
+        crate::people_edits::apply(app, crate::commands::Command::WriteNote { thing, text });
     }
     // It couldn't be taken over just now: the card stays, and says why.
     if app.people.card.as_ref().is_some_and(|c| c.unsent_note().is_some()) {

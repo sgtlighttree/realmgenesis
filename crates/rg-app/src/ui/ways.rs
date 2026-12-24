@@ -22,6 +22,17 @@ enum What {
     Boat,
 }
 
+impl What {
+    /// From how far away it is shown, km per point.
+    fn far(self) -> f64 {
+        match self {
+            What::Road(RoadClass::Main) | What::Ship => 16.0,
+            What::Road(RoadClass::Side) | What::Boat => 6.0,
+            What::Road(RoadClass::Trail) | What::Ferry => 4.0,
+        }
+    }
+}
+
 /// All roads, then all sea routes, in the order of `Routes`.
 #[derive(Default)]
 pub struct Ways {
@@ -70,12 +81,7 @@ impl Ways {
         }
         // Small ones first, so that main roads end up on top.
         for what in [What::Ship, What::Boat, What::Ferry, What::Road(RoadClass::Trail), What::Road(RoadClass::Side), What::Road(RoadClass::Main)] {
-            // From how far away it is shown.
-            let far = match what {
-                What::Road(RoadClass::Main) | What::Ship => 16.0,
-                What::Road(RoadClass::Side) | What::Boat => 6.0,
-                What::Road(RoadClass::Trail) | What::Ferry => 4.0,
-            };
+            let far = what.far();
             if km_per_pt > far {
                 continue;
             }
@@ -103,6 +109,20 @@ impl Ways {
                 painter.add(Shape::line(run, Stroke::new(width, ink)));
             }
         }
+    }
+
+    /// The nearest of the roads that are shown at this zoom, up to `reach` (radians) away.
+    pub fn road_at(&self, dir: DVec3, reach: f64, km_per_pt: f64) -> Option<usize> {
+        let far = |w: &Way| {
+            let piece = |q: &[Spot]| {
+                let (p, along) = (q[0].dir, q[1].dir - q[0].dir);
+                let t = ((dir - p).dot(along) / along.length_squared().max(1e-18)).clamp(0.0, 1.0);
+                (p + along * t).distance(dir)
+            };
+            w.line.windows(2).map(piece).fold(f64::INFINITY, f64::min)
+        };
+        let shown = self.ways[..self.roads].iter().enumerate().filter(|(_, w)| km_per_pt <= w.what.far() && w.centre.angle_between(dir) <= w.reach + reach);
+        shown.map(|(k, w)| (far(w), k)).filter(|w| w.0 <= reach).min_by(|p, q| p.0.total_cmp(&q.0)).map(|w| w.1)
     }
 
     /// The ways of a journey, on top of everything else.

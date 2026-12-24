@@ -16,7 +16,7 @@ pub mod trade;
 mod ways;
 
 use rg_geo::DetMath;
-pub use edits::{AliveEdits, BorderEdit, HandBorder, HandLandmark, HandName, HandReligion, HandSound, HandState, TownEdit, Waiting, another_name, by_hand, rename, set_names, set_sound, sound_by_hand, typed, unname};
+pub use edits::{AliveEdits, BorderEdit, HandBorder, HandLandmark, HandName, HandNote, HandReligion, HandRoad, HandSound, HandState, Notes, TownEdit, Waiting, another_name, by_hand, note, notes, rename, set_names, set_sound, sound_by_hand, typed, unname};
 pub use gazetteer::{Scope, gazetteer};
 pub use landmarks::{Landmark, LandmarkKind, NamedAfter};
 pub use map::{Areas, colour_of};
@@ -330,7 +330,7 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
     if !begin(Stage::Roads) {
         return None;
     }
-    let mut routes = ways::lay(w, &rivers, &society, &realms, params.settle.tech);
+    let mut routes = ways::lay(w, &rivers, &society, &realms, params);
     let trade = trade::trade(&trade::Input { seed, radius_km: radius_m / 1000.0, height_m, lake_depth_m: hy.map(|h| &h.lake_depth_m), climate, society: &society, routes: &routes });
     let (mut religions, religion, religion_borders) = beliefs(seed, params, &ground, &society, &realms, &routes);
     let (plate_id, crust, boundary) = match w.normal.as_ref().and_then(|n| n.plates.as_ref()) {
@@ -700,8 +700,8 @@ pub fn climate_words(koppen: u8) -> &'static str {
 /// Version of the `alive.*` chunks. Raise it for every new field, so that an older build refuses
 /// the file instead of dropping what it doesn't know when it saves.
 /// 2: rivers, seas, lakes and mountain ranges. 3: borders, states and towns by hand.
-/// 4: roads and sea routes. 5: provinces, landmarks, trade and religions.
-pub(crate) const VERSION: u32 = 5;
+/// 4: roads and sea routes. 5: provinces, landmarks, trade and religions. 6: notes and roads by hand.
+pub(crate) const VERSION: u32 = 6;
 
 /// The JSON in `alive.lists`. Keys and enum words are for ever (alive-world.md §2.6).
 #[derive(Serialize, Deserialize)]
@@ -906,6 +906,7 @@ pub fn from_chunks(f: &WorldFile) -> Result<Option<Alive>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rg_routes::{RoadClass, RoadEdit};
     use std::sync::OnceLock;
 
     /// The same for all tests, made once.
@@ -1096,6 +1097,8 @@ mod tests {
             landmarks: vec![HandLandmark { seed: 1, kind: LandmarkKind::Ruin, cell: 5, at, added: true, gone: false, note: "Haunted.".into() }],
             states: vec![HandState { seed: 1, id: StateId(6), exists: false }],
             religions: vec![HandReligion { seed: 1, town: 6, exists: true }],
+            notes: vec![HandNote { seed: 1, kind: "River".into(), id: 5, text: "Holy.".into() }],
+            roads: [RoadEdit::Build { from: 1, to: 2, class: RoadClass::Side }, RoadEdit::Remove { at, towns: vec![1] }].map(|what| HandRoad { seed: 1, what }).into(),
             towns: vec![TownEdit { seed: 1, town: HandTown { id: SettlementId(7), instead_of: Some(SettlementId(8)), at: Some(at), population: Some(9) } }],
         };
         let tech = [TechLevel::EarlyFarming, TechLevel::Classical, TechLevel::Medieval, TechLevel::EarlyModern, TechLevel::EarlyIndustrial];
@@ -1113,7 +1116,7 @@ mod tests {
     /// `BLESS=1` writes the sample again: only before real files of that version exist.
     #[test]
     fn the_words_in_the_file_stay() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/alive-5.json");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/alive-6.json");
         let now = serde_json::to_string_pretty(&one_of_each()).unwrap() + "\n";
         if std::env::var_os("BLESS").is_some() {
             std::fs::create_dir_all(std::path::Path::new(path).parent().unwrap()).unwrap();
@@ -1127,7 +1130,7 @@ mod tests {
         ways::from_chunks(kept["routes"].to_string().as_bytes(), &[0.6, 0.8, 0.0].repeat(8)).unwrap();
 
         // Older files. Version 1 has no rivers and seas: the app offers to make the people again.
-        for (version, text) in [(1, include_str!("../tests/data/alive-1.json")), (2, include_str!("../tests/data/alive-2.json")), (3, include_str!("../tests/data/alive-3.json")), (4, include_str!("../tests/data/alive-4.json"))] {
+        for (version, text) in [(1, include_str!("../tests/data/alive-1.json")), (2, include_str!("../tests/data/alive-2.json")), (3, include_str!("../tests/data/alive-3.json")), (4, include_str!("../tests/data/alive-4.json")), (5, include_str!("../tests/data/alive-5.json"))] {
             let old: serde_json::Value = serde_json::from_str(text).unwrap();
             check_version(&old["lists"]).unwrap();
             let lists: Lists = serde_json::from_value(old["lists"].clone()).unwrap();

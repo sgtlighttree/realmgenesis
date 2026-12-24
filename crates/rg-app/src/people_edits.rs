@@ -1,7 +1,7 @@
-//! Changing the people of the shown world: names, sounds, borders, states, towns, and their undo
+//! Changing the people of the shown world: names, notes, sounds, borders, states, towns, roads, and their undo
 //! (alive-world.md §6). The world itself is changed by `rg_pipeline::alive`.
 //!
-//! Names change the world at once. Borders, states and towns only change the settings
+//! Names and notes change the world at once. Borders, states, towns and roads only change the settings
 //! (`app.params.alive.edits`); then the people are settled again in the background and the world
 //! catches up.
 
@@ -13,6 +13,7 @@ use rg_pipeline::alive::rg_realms::Shape;
 use rg_pipeline::alive::rg_settle::Settlement;
 use rg_pipeline::alive::{self, AliveEdits, BorderEdit, HandBorder, Landmark, LandmarkKind, Named, Tongue};
 use rg_pipeline::alive::rg_names::{Kind, Preset};
+use rg_pipeline::alive::rg_routes::RoadClass;
 use std::sync::Arc;
 
 const MAX_ENTRIES: usize = 60;
@@ -31,7 +32,6 @@ pub enum LandmarkEdit {
     Add { kind: LandmarkKind, at: DVec3 },
     Move { key: u32, to: DVec3 },
     Remove(u32),
-    Note { key: u32, text: String },
 }
 
 /// An edit after which the people are settled again.
@@ -54,6 +54,10 @@ pub enum PeopleEdit {
     Province { id: u32, exists: bool },
     /// Let a religion begin in this town, or end the one that did.
     Religion { id: u32, exists: bool },
+    /// Between two towns.
+    BuildRoad { from: u32, to: u32, class: RoadClass },
+    /// Take a road away, up to the next town or fork (index into `Routes::roads`).
+    RemoveRoad(usize),
 }
 
 /// The edits, and what the world was called with them.
@@ -135,21 +139,21 @@ impl PeopleHistory {
         }
     }
 
-    /// Change names, sounds or landmarks. Returns whether anything changed.
+    /// Change names, notes, sounds or landmarks. Returns whether anything changed.
     fn edit(&mut self, w: &mut World, edits: &mut AliveEdits, change: impl FnOnce(&mut World)) -> bool {
         alive::set_names(w, edits); // names that a waiting edit brought along
         let before = self.state(w, edits);
         change(w);
         let now = &w.params.alive.edits;
-        if now.names == edits.names && now.sounds == edits.sounds && now.landmarks == edits.landmarks {
+        if now.names == edits.names && now.sounds == edits.sounds && now.landmarks == edits.landmarks && now.notes == edits.notes {
             return false;
         }
-        (edits.names, edits.sounds, edits.landmarks) = (now.names.clone(), now.sounds.clone(), now.landmarks.clone());
+        (edits.names, edits.sounds, edits.landmarks, edits.notes) = (now.names.clone(), now.sounds.clone(), now.landmarks.clone(), now.notes.clone());
         self.remember(before);
         true
     }
 
-    /// Change borders, states or towns. Returns whether anything changed.
+    /// Change borders, states, towns or roads. Returns whether anything changed.
     fn edit_places(&mut self, w: &World, edits: &mut AliveEdits, change: impl FnOnce(&mut AliveEdits) -> Result<(), String>) -> Result<bool, String> {
         let mut new = edits.clone();
         change(&mut new)?;
@@ -256,6 +260,11 @@ pub fn apply(app: &mut RealmApp, c: Command) {
             let preset = sound.and_then(|s| Preset::ALL.into_iter().find(|p| p.name() == s));
             h.edit(w, edits, |w| alive::set_sound(w, culture, preset))
         }
+        Command::WriteNote { thing, text } => h.edit(w, edits, |w| {
+            let mut edits = w.params.alive.edits.clone();
+            edits.write_note(w, thing.kind, thing.id, &text);
+            alive::set_names(w, &edits);
+        }),
         _ => false,
     };
     if done {
@@ -266,8 +275,7 @@ pub fn apply(app: &mut RealmApp, c: Command) {
 
 /// Landmarks need nobody to be settled again.
 pub fn edit_landmark(app: &mut RealmApp, e: LandmarkEdit) {
-    // A note is like a name: the new world takes it over.
-    if app.generating() && !matches!(e, LandmarkEdit::Note { .. }) {
+    if app.generating() {
         return refuse(app, "A world is being generated. Try again once that's done.".into());
     }
     if busy(app) {
@@ -282,10 +290,6 @@ pub fn edit_landmark(app: &mut RealmApp, e: LandmarkEdit) {
             LandmarkEdit::Move { key, to } => edits.move_landmark(w, *key, *to).map(Some),
             LandmarkEdit::Remove(key) => {
                 edits.remove_landmark(w, *key);
-                Ok(None)
-            }
-            LandmarkEdit::Note { key, text } => {
-                edits.write_note(w, *key, text);
                 Ok(None)
             }
         };
@@ -307,7 +311,7 @@ pub fn edit_landmark(app: &mut RealmApp, e: LandmarkEdit) {
     crate::ui::people::relabel(app);
 }
 
-/// Borders, states and towns.
+/// Borders, states, towns and roads.
 pub fn edit(app: &mut RealmApp, e: PeopleEdit) {
     if app.generating() {
         return refuse(app, "A world is being generated. Try again once that's done.".into());
@@ -342,6 +346,8 @@ pub fn edit(app: &mut RealmApp, e: PeopleEdit) {
                 town(id)?;
                 edits.set_religion(w, id, exists);
             }
+            PeopleEdit::BuildRoad { from, to, class } => edits.build_road(w, from, to, class)?,
+            PeopleEdit::RemoveRoad(road) => edits.remove_road(w, road)?,
         }
         Ok(())
     });

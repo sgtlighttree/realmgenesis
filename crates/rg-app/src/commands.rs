@@ -47,11 +47,13 @@ pub enum Command {
     NewName(Thing),
     /// Let a culture's language sound like this preset (`None` = as generated).
     SetSound { culture: u32, sound: Option<&'static str> },
+    /// What the user writes about a thing. Empty: no note.
+    WriteNote { thing: Thing, text: String },
     /// Put a landmark on the map, or change one.
     EditLandmark(LandmarkEdit),
-    /// Change borders, states or towns by hand, then settle the people again.
+    /// Change borders, states, towns or roads by hand, then settle the people again.
     EditPeople(PeopleEdit),
-    /// Take a tool for borders or towns in hand, or put it down.
+    /// Take a tool for borders, towns or roads in hand, or put it down.
     TakeTool(Option<Tool>),
     /// Settle the people again with the current settings.
     UpdatePeople,

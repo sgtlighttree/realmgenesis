@@ -20,7 +20,11 @@ const BENDS_KM: f64 = 40.0;
 /// A town on a river has its own bridge: none is noted this near to it, km.
 const IN_TOWN_KM: f64 = 1.0;
 
-pub fn network(land: &Land, laid: &Laid, towns: &[TownAt]) -> Routes {
+/// The knots (cells where roads begin, end or meet, and every town), and the roads between them as
+/// cells: each once, in a fixed order.
+type Stretches = (BTreeMap<usize, Option<u32>>, Vec<(Vec<usize>, RoadClass)>);
+
+pub fn stretches(land: &Land, laid: &Laid, towns: &[TownAt]) -> Stretches {
     let grid = land.grid;
     let mut town_at: BTreeMap<usize, u32> = BTreeMap::new();
     for t in towns {
@@ -32,36 +36,46 @@ pub fn network(land: &Land, laid: &Laid, towns: &[TownAt]) -> Routes {
         let two = (around.next(), around.next(), around.next());
         !matches!(two, (Some(p), Some(q), None) if p.1 == q.1) || town_at.contains_key(&a)
     };
-    let mut knots = Vec::new();
-    let mut knot_at: BTreeMap<usize, u32> = BTreeMap::new();
-    for a in (0..grid.n).filter(|&a| town_at.contains_key(&a) || (edges(a).next().is_some() && is_knot(a))) {
-        knot_at.insert(a, knots.len() as u32);
-        knots.push(Knot { at: land.at[a].expect("roads run where they can"), town: town_at.get(&a).copied() });
-    }
+    let knots: BTreeMap<usize, Option<u32>> = (0..grid.n).filter(|&a| town_at.contains_key(&a) || (edges(a).next().is_some() && is_knot(a))).map(|a| (a, town_at.get(&a).copied())).collect();
 
     // From every knot along each road to the next one; each stretch is met from both ends.
     let mut chains: Vec<(Vec<usize>, RoadClass)> = Vec::new();
-    for &start in knot_at.keys() {
+    for &start in knots.keys() {
         for (first, class) in edges(start) {
             let mut chain = vec![start, first];
-            while !knot_at.contains_key(&chain[chain.len() - 1]) {
+            while !knots.contains_key(&chain[chain.len() - 1]) {
                 let [.., before, here] = chain[..] else { unreachable!() };
                 chain.push(edges(here).find(|n| n.0 != before).expect("a road goes on where it is no knot").0);
             }
             let end = chain[chain.len() - 1];
             // Once only; a loop back to its own knot is a detour to nowhere.
-            if start < end || (start == end && chain[1] < chain[chain.len() - 2]) {
+            if start < end {
                 chains.push((chain, class));
             }
         }
     }
-    chains.retain(|(c, _)| c[0] != c[c.len() - 1]);
+    (knots, chains)
+}
 
+/// The corners of the road through these cells.
+fn corners(land: &Land, chain: &[usize]) -> Vec<DVec3> {
+    let path: Vec<DVec3> = chain.iter().map(|&a| land.at[a].expect("roads run where they can")).collect();
+    pulled(&path, |p, q| land.effort(p, q), 1.0, 3)
+}
+
+/// The road through these cells as it is drawn.
+pub fn drawn(land: &Land, chain: &[usize]) -> Vec<DVec3> {
+    rounded(&corners(land, chain), land.radius_km, |d| land.is_dry(d))
+}
+
+pub fn network(land: &Land, laid: &Laid, towns: &[TownAt]) -> Routes {
+    let (knot_at, chains) = stretches(land, laid, towns);
+    let knots: Vec<Knot> = knot_at.iter().map(|(&a, &town)| Knot { at: land.at[a].expect("roads run where they can"), town }).collect();
+    let knot_at: BTreeMap<usize, u32> = knot_at.keys().zip(0..).map(|(&a, k)| (a, k)).collect();
     let made = par_map(chains.len(), |k| {
         let (chain, class) = &chains[k];
         let ends = [knot_at[&chain[0]], knot_at[&chain[chain.len() - 1]]];
-        let path: Vec<DVec3> = chain.iter().map(|&a| land.at[a].expect("roads run where they can")).collect();
-        let points = pulled(&path, |p, q| land.effort(p, q), 1.0, 3);
+        let points = corners(land, chain);
         let line = rounded(&points, land.radius_km, |d| land.is_dry(d));
         let walk_h: f64 = points.windows(2).map(|w| land.road_h(w[0], w[1]).expect("a step that can be walked")).sum();
         let walk_h = if *class == RoadClass::Trail { walk_h / 0.6 } else { walk_h };

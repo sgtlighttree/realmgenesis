@@ -3,7 +3,7 @@
 use rg_geo::DetMath;
 use super::labels::{self, Boxes, upright};
 use super::map::{culture_colours, religion_colours, state_colours};
-use super::{Alive, Landmark, Place, What, rg_names::Kind, symbols};
+use super::{Alive, Landmark, Notes, Place, What, rg_names::Kind, symbols};
 use crate::World;
 use crate::palette::Rgb;
 use crate::vector::extract::Region;
@@ -38,18 +38,24 @@ fn text(a: &Alive, kind: Kind, id: u32) -> String {
     a.name(kind, id).map_or(String::new(), |n| n.text.clone())
 }
 
+/// What the user wrote about a thing, as a property.
+fn note_of(notes: &Notes, kind: Kind, id: u32) -> Option<(String, serde_json::Value)> {
+    notes.get(&(kind, id)).map(|t| ("note".into(), json!(t)))
+}
+
 /// The land of every state, culture (`Kind::People`), religion or province (`Kind::Region`), cut at
 /// the coast.
-pub fn areas(a: &Alive, kind: Kind, land: Arc<Vec<Region>>) -> MapLayer {
+pub fn areas(a: &Alive, notes: &Notes, kind: Kind, land: Arc<Vec<Region>>) -> MapLayer {
     let r = &a.realms;
     // Paler than on the globe: names and rivers have to be readable on top.
     let pale = |c: Rgb| Some(c.map(|v| (v as f64 * 0.5 + 250.0 * 0.5).round() as u8));
     let mut features = Vec::new();
-    let mut add = |borders: &rg_realms::Borders, owner: usize, name: String, colour: Rgb, props: Vec<(String, serde_json::Value)>| {
+    let mut add = |borders: &rg_realms::Borders, owner: usize, id: u32, colour: Rgb, mut props: Vec<(String, serde_json::Value)>| {
+        props.extend(note_of(notes, kind, id));
         let rings = borders.rings(owner as u16);
         if !rings.is_empty() {
             let shape = Shape::Area(Region { rings });
-            features.push(Feature { fill: pale(colour), props, ..Feature::new(name, shape) });
+            features.push(Feature { fill: pale(colour), props, ..Feature::new(text(a, kind, id), shape) });
         }
     };
     let name = if kind == Kind::Region {
@@ -62,13 +68,13 @@ pub fn areas(a: &Alive, kind: Kind, land: Arc<Vec<Region>>) -> MapLayer {
                 ("people".into(), json!(p.people.round())),
                 ("land_km2".into(), json!(p.land_km2.round())),
             ];
-            add(&r.province_borders, k, text(a, kind, p.id.0), [200, 200, 200], props);
+            add(&r.province_borders, k, p.id.0, [200, 200, 200], props);
         }
         "Provinces"
     } else if kind == Kind::People {
         for (k, (c, colour)) in r.cultures.iter().zip(culture_colours(r)).enumerate() {
             let props = vec![("id".into(), json!(c.id.0)), ("people".into(), json!(c.people.round())), ("land_km2".into(), json!(c.land_km2.round()))];
-            add(&r.culture_borders, k, text(a, kind, c.id.0), colour, props);
+            add(&r.culture_borders, k, c.id.0, colour, props);
         }
         "Cultures"
     } else if kind == Kind::Religion {
@@ -81,7 +87,7 @@ pub fn areas(a: &Alive, kind: Kind, land: Arc<Vec<Region>>) -> MapLayer {
             ];
             props.extend(r.id.city().map(|t| ("founded_in".into(), json!(text(a, Kind::Settlement, t)))));
             props.extend(r.parent.map(|p| ("split_from".into(), json!(text(a, kind, a.religions[p as usize].id.0)))));
-            add(&a.religion_borders, k, text(a, kind, r.id.0), colour, props);
+            add(&a.religion_borders, k, r.id.0, colour, props);
         }
         "Religions"
     } else {
@@ -98,7 +104,7 @@ pub fn areas(a: &Alive, kind: Kind, land: Arc<Vec<Region>>) -> MapLayer {
             if let Some(o) = s.overlord.and_then(|o| r.states.get(o as usize)) {
                 props.push(("overlord".into(), json!(text(a, Kind::State, o.id.0))));
             }
-            add(&r.state_borders, k, text(a, kind, s.id.0), colour, props);
+            add(&r.state_borders, k, s.id.0, colour, props);
         }
         "States"
     };
@@ -185,7 +191,7 @@ pub fn ways(a: &Alive) -> [MapLayer; 4] {
 }
 
 /// Every town, as a symbol. `unit` is the length of a point in units of the SVG.
-pub fn towns(a: &Alive, unit: f64) -> MapLayer {
+pub fn towns(a: &Alive, notes: &Notes, unit: f64) -> MapLayer {
     let mut features: Vec<Feature> = labels::towns(a).into_iter().map(|(t, look)| {
         let state = a.state_at(t.id.cell_centre()).map(|s| text(a, Kind::State, s.id.0));
         let province = a.province_at(t.id.cell_centre()).map(|p| text(a, Kind::Region, p.id.0));
@@ -193,7 +199,7 @@ pub fn towns(a: &Alive, unit: f64) -> MapLayer {
         let religion = a.religion_at(t.id.cell_centre()).map(|r| a.religion_title(r));
         let market = a.market(t.id.0);
         let known_for = market.map(|m| m.sells.iter().map(|d| d.good.word()).collect::<Vec<_>>());
-        let props = vec![
+        let mut props = vec![
             ("id".into(), json!(t.id.0)),
             ("people".into(), json!(t.population)),
             ("seat".into(), json!(look.square)),
@@ -203,6 +209,7 @@ pub fn towns(a: &Alive, unit: f64) -> MapLayer {
             ("known_for".into(), json!(known_for)),
             ("trade_rank".into(), json!(market.map(|m| m.rank))),
         ];
+        props.extend(note_of(notes, Kind::Settlement, t.id.0));
         let group = match t.class {
             _ if look.square => "Seats",
             SettlementClass::GreatCity => "Great cities",
@@ -234,7 +241,7 @@ pub fn landmarks(a: &Alive, unit: f64, km_per_pt: f64) -> MapLayer {
 }
 
 /// Seas, lakes, ranges and rivers as points, for tools that place their own labels.
-pub fn places(a: &Alive) -> MapLayer {
+pub fn places(a: &Alive, notes: &Notes) -> MapLayer {
     let point = |p: &Place| {
         let mut f = Feature::new(p.what.title(&text(a, p.what.kind(), p.id)), Shape::Point { at: p.at, size: 1.0, square: false });
         f.props = vec![("kind".into(), json!(p.what)), ("area_km2".into(), json!(p.area_km2.round()))];
@@ -244,6 +251,7 @@ pub fn places(a: &Alive) -> MapLayer {
         if let Some(q) = p.into.and_then(|i| a.nature.get(i as usize)) {
             f.props.push(("flows_into".into(), json!(q.what.title(&text(a, q.what.kind(), q.id)))));
         }
+        f.props.extend(note_of(notes, p.what.kind(), p.id));
         f
     };
     MapLayer::new("Places", Style::default(), a.nature.iter().map(point).collect())
@@ -493,7 +501,7 @@ mod tests {
         let a = w.alive.as_ref().unwrap();
         let dir = std::env::temp_dir().join(format!("rg-atlas-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let options = VectorOptions { spacing_km: 60.0, contours_m: vec![1000.0], region: None };
+        let options = VectorOptions { spacing_km: 60.0, contours_m: vec![1000.0], ..VectorOptions::default() };
         export_vectors(&w, &options, &[], &dir, "w", &|_| true).unwrap();
         export_rasters(&w, 1024, &dir, "w", &|_| true).unwrap();
         let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
@@ -549,7 +557,7 @@ mod tests {
         let km2 = 2.0 * std::f64::consts::PI.powi_det(2) / (1024.0 * 512.0) * (w.params.tectonics.radius_m / 1000.0).powi_det(2);
         let world = crate::vector::world_layers(&w, &options);
         let land: Vec<Region> = world[0].features.iter().filter_map(|f| if let Shape::Area(r) = &f.shape { Some(r.clone()) } else { None }).collect();
-        let layer = areas(a, Kind::State, Arc::new(land));
+        let layer = areas(a, &Notes::new(), Kind::State, Arc::new(land));
         let within = Within::new(&layer, Projection::Equirect);
         let (mut all, mut off) = (0.0, [0.0; 2]);
         for (k, f) in layer.features.iter().enumerate() {

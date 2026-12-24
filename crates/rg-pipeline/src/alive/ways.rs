@@ -1,5 +1,6 @@
 //! Roads and sea routes between the towns of a world.
 
+use super::AliveParams;
 use crate::World;
 use rg_realms::{Realms, RiverStretch, WayOfLife};
 use glam::Vec3;
@@ -9,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use rg_settle::{PortKind, Society, TechLevel};
 
 /// Lay the roads. Like the towns, always on Normal's ground.
-pub(super) fn lay(w: &World, rivers: &[RiverStretch], society: &Society, realms: &Realms, tech: TechLevel) -> Routes {
+pub(super) fn lay(w: &World, rivers: &[RiverStretch], society: &Society, realms: &Realms, params: &AliveParams) -> Routes {
     let (height_m, hydrology, climate) = match &w.normal {
         Some(n) => (&n.height_m, Some(&n.hydrology), &n.climate),
         None => (&w.tectonics.height_m, w.hydrology.as_ref(), &w.climate),
@@ -31,7 +32,8 @@ pub(super) fn lay(w: &World, rivers: &[RiverStretch], society: &Society, realms:
         climate,
         towns: &towns,
         states: &realms.state,
-        roads: tech > TechLevel::EarlyFarming,
+        roads: params.settle.tech > TechLevel::EarlyFarming,
+        edits: &params.edits.of_roads(w.params.tectonics.seed, society, w.params.tectonics.radius_m),
     })
 }
 
@@ -62,7 +64,7 @@ pub fn rivers(w: &World) -> Vec<RiverStretch> {
 /// Lay the roads of a world that has people, for tools.
 pub fn routes_of(w: &World) -> Option<Routes> {
     let a = w.alive.as_ref()?;
-    Some(lay(w, &rivers(w), &a.society, &a.realms, w.params.alive.settle.tech))
+    Some(lay(w, &rivers(w), &a.society, &a.realms, &w.params.alive))
 }
 
 /// The JSON in `alive.routes`. The points of the lines are in `alive.route_points`: x, y, z in

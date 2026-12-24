@@ -1,23 +1,26 @@
-//! What the user changed by hand: names, how a culture's language sounds, borders, states and
-//! towns (alive-world.md §6).
+//! What the user changed by hand: names, notes, how a culture's language sounds, borders, states,
+//! towns and roads (alive-world.md §6).
 //!
 //! An edit belongs to a world seed and to a place: ids are cells of the society grid. When the
 //! terrain or the settings change, it goes to the nearest thing of its kind; with none close by
 //! it waits, and takes effect again when its place comes back. Edits are never thrown away.
 //!
-//! Names, sounds and landmarks change a finished world at once ([`set_names`]). The others need the people to
+//! Names, notes, sounds and landmarks change a finished world at once ([`set_names`]). The others need the people to
 //! be settled again: change `AliveEdits` with its methods, then call `settle_again`.
 
 use super::landmarks::{self, Landmark, LandmarkKind};
 use super::religion::{self, ReligionId};
-use super::{Before, Named, Tongue, book_of, find_cultures, give_names, has_own_name, landmark_rows, society_grid, tongues_of};
+use super::{Alive, Before, Named, Tongue, book_of, find_cultures, give_names, has_own_name, landmark_rows, society_grid, tongues_of};
 use crate::World;
 use glam::DVec3;
 use rg_geo::CubeField;
 use rg_names::{Kind, Name, Preset};
+use rg_routes::travel::{By, Leg, Travel};
+use rg_routes::{RoadClass, RoadEdit};
 use rg_realms::{Claim, Culture, CultureId, Edits, Paint, ProvinceId, Shape, StateId, To};
 use rg_settle::{HandTown, SOCIETY_RES, Settlement, SettlementId, Society, TOWN_REACH_KM, places};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// How far an edit looks for its place, km.
 const HEARTH_REACH_KM: f64 = 300.0;
@@ -37,6 +40,27 @@ pub struct AliveEdits {
     pub towns: Vec<TownEdit>,
     pub landmarks: Vec<HandLandmark>,
     pub religions: Vec<HandReligion>,
+    /// Those of landmarks are in `landmarks`.
+    pub notes: Vec<HandNote>,
+    /// In the order they were made: a road can be built where one was taken away.
+    pub roads: Vec<HandRoad>,
+}
+
+/// What the user wrote about a town, state, river…
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HandNote {
+    pub seed: u64,
+    /// `Kind` as a word.
+    pub kind: String,
+    pub id: u64,
+    pub text: String,
+}
+
+/// A road built or taken away. Its towns are `SettlementId`s.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HandRoad {
+    pub seed: u64,
+    pub what: RoadEdit,
 }
 
 /// A landmark put there, taken away or written about by hand.
@@ -126,17 +150,26 @@ pub struct HandSound {
 impl AliveEdits {
     /// (index of the edit, id of the thing it names) for one kind; `None` = waiting.
     fn names_of(&self, seed: u64, kind: Kind, names: &[Named], radius_m: f64) -> Vec<(usize, Option<u64>)> {
+        self.find(seed, kind, self.names.iter().map(|n| (n.seed, n.kind.as_str(), n.id)), names, radius_m)
+    }
+
+    /// The same for the notes.
+    fn notes_of(&self, seed: u64, kind: Kind, names: &[Named], radius_m: f64) -> Vec<(usize, Option<u64>)> {
+        self.find(seed, kind, self.notes.iter().map(|n| (n.seed, n.kind.as_str(), n.id)), names, radius_m)
+    }
+
+    /// Which things of one kind the user spoke of. `said`: seed, kind and id in every edit.
+    fn find<'a>(&self, seed: u64, kind: Kind, said: impl Iterator<Item = (u64, &'a str, u64)>, names: &[Named], radius_m: f64) -> Vec<(usize, Option<u64>)> {
         let word = format!("{kind:?}");
         // The name of a town or landmark that the user took away goes with it, not to one nearby.
         let gone = |id: u64| match kind {
             Kind::Landmark => self.landmarks_of(seed).iter().any(|e| !e.added && e.gone && landmarks::key(e.kind, e.cell, false) as u64 == id),
             _ => SEATS.contains(&kind) && self.removed(seed, id),
         };
-        let mine: Vec<usize> = (0..self.names.len()).filter(|&i| self.names[i].seed == seed && self.names[i].kind == word && !gone(self.names[i].id)).collect();
+        let (mine, ids): (Vec<usize>, Vec<u64>) = said.enumerate().filter(|(_, e)| e.0 == seed && e.1 == word && !gone(e.2)).map(|(i, e)| (i, e.2)).unzip();
         if mine.is_empty() {
             return Vec::new();
         }
-        let ids: Vec<u64> = mine.iter().map(|&i| self.names[i].id).collect();
         let things: Vec<u64> = names.iter().filter(|n| n.kind == kind).map(|n| n.id).collect();
         if kind == Kind::Landmark {
             return mine.into_iter().zip(landmark_places(&ids, &things, LANDMARK_REACH_KM * 1000.0 / radius_m)).collect();
@@ -182,6 +215,7 @@ impl AliveEdits {
         let Some(a) = &w.alive else { return Waiting::default() };
         let (seed, radius_m) = (w.params.tectonics.seed, w.params.tectonics.radius_m);
         let names = Kind::ALL.into_iter().flat_map(|k| self.names_of(seed, k, &a.names, radius_m));
+        let notes = Kind::ALL.into_iter().flat_map(|k| self.notes_of(seed, k, &a.names, radius_m));
         let there = |id: SettlementId| a.society.settlements.iter().any(|t| t.id == id);
         let now = self.owners_now(seed, &a.society, radius_m);
         let known = |id: u32| now.iter().any(|n| n.0 == id && n.1.is_some());
@@ -194,6 +228,8 @@ impl AliveEdits {
         let founded = states.chain(self.religions.iter().filter(|r| r.seed == seed && r.exists).map(|r| r.town));
         Waiting {
             names: names.filter(|(_, id)| id.is_none()).map(|(i, _)| &self.names[i]).collect(),
+            notes: notes.filter(|(_, id)| id.is_none()).map(|(i, _)| &self.notes[i]).collect(),
+            roads: self.roads_waiting(seed, a, radius_m),
             towns: self.towns_of(seed).iter().filter(|t| t.at.is_some() && !there(t.id)).count(),
             landmarks: landmarks::waiting(&a.landmarks, &self.landmarks_of(seed), LANDMARK_REACH_KM * 1000.0 / radius_m),
             borders: self.borders.iter().filter(|b| b.seed == seed && is_lost(b.what)).count(),
@@ -257,7 +293,23 @@ impl AliveEdits {
         }
     }
 
-    pub fn write_note(&mut self, w: &World, key: u32, note: &str) {
+    /// Write about a thing. An empty text takes the note away.
+    pub fn write_note(&mut self, w: &World, kind: Kind, id: u32, text: &str) {
+        if kind == Kind::Landmark {
+            return self.write_landmark_note(w, id, text);
+        }
+        let Some(a) = w.alive.as_ref().filter(|a| a.name(kind, id).is_some()) else { return };
+        let (seed, text) = (w.params.tectonics.seed, text.trim().to_string());
+        let old = self.notes_of(seed, kind, &a.names, w.params.tectonics.radius_m).into_iter().find(|n| n.1 == Some(id as u64));
+        match (old, text.is_empty()) {
+            (Some((i, _)), true) => _ = self.notes.remove(i),
+            (Some((i, _)), false) => self.notes[i].text = text,
+            (None, true) => {}
+            (None, false) => self.notes.push(HandNote { seed, kind: format!("{kind:?}"), id: id as u64, text }),
+        }
+    }
+
+    fn write_landmark_note(&mut self, w: &World, key: u32, note: &str) {
         let Some(l) = w.alive.as_ref().and_then(|a| a.landmark(key)) else { return };
         self.settle_landmarks(w);
         self.landmark_edit(w.params.tectonics.seed, l).note = note.trim().to_string();
@@ -291,6 +343,82 @@ impl AliveEdits {
         &mut self.landmarks[i]
     }
 
+    /// The roads by hand, for the towns there are now.
+    pub(super) fn of_roads(&self, seed: u64, society: &Society, radius_m: f64) -> Vec<RoadEdit> {
+        let owners = self.owners_now(seed, society, radius_m);
+        let town = |id: u32| owners.iter().find(|o| o.0 == id).and_then(|o| o.1);
+        let now = |e: &RoadEdit| match e {
+            RoadEdit::Build { from, to, class } => Some(RoadEdit::Build { from: town(*from)?, to: town(*to)?, class: *class }),
+            RoadEdit::Remove { at, towns } => Some(RoadEdit::Remove { at: *at, towns: towns.iter().filter_map(|&t| town(t)).collect() }),
+        };
+        self.roads.iter().filter(|r| r.seed == seed).filter_map(|r| now(&r.what)).collect()
+    }
+
+    fn roads_waiting(&self, seed: u64, a: &Alive, radius_m: f64) -> Vec<&HandRoad> {
+        let built: Vec<&HandRoad> = self.roads.iter().filter(|r| r.seed == seed && matches!(r.what, RoadEdit::Build { .. })).collect();
+        if built.is_empty() {
+            return built;
+        }
+        let owners = self.owners_now(seed, &a.society, radius_m);
+        let networks = Travel::networks(&a.routes);
+        let network = |id: u32| {
+            let id = owners.iter().find(|o| o.0 == id)?.1;
+            a.routes.knots.iter().position(|k| k.town == id).filter(|_| id.is_some()).map(|k| networks[k])
+        };
+        let is_lost = |r: &&HandRoad| match r.what {
+            // Where the user took the town away, nothing waits.
+            RoadEdit::Build { from, to, .. } if !self.removed(seed, from as u64) && !self.removed(seed, to as u64) => network(from).is_none() || network(from) != network(to),
+            _ => false,
+        };
+        built.into_iter().filter(is_lost).collect()
+    }
+
+    /// Build a road between two towns. The error is a sentence for the user.
+    pub fn build_road(&mut self, w: &World, from: u32, to: u32, class: RoadClass) -> Result<(), String> {
+        let a = w.alive.as_ref().ok_or("Nobody lives here.")?;
+        let name = |id: u32| a.name(Kind::Settlement, id).map(|n| n.text.as_str()).ok_or("That town isn't there any more.");
+        let (p, q) = (name(from)?, name(to)?);
+        if from == to {
+            return Err("A road needs two towns.".into());
+        }
+        let travel = Travel::new(&a.routes);
+        let way = travel.from_town(from, By::Land, |t, _| t == to).pop().filter(|j| j.to == to);
+        let is_direct = |j: &rg_routes::travel::Journey| {
+            let good = |l: &Leg| matches!(l, Leg::Road(k, _) if travel.road(*k).class >= class);
+            let towns = j.legs.iter().filter_map(|l| if let Leg::Road(k, _) = l { Some(travel.road(*k).ends) } else { None }).flatten().filter_map(|e| a.routes.knots[e as usize].town);
+            j.legs.iter().all(good) && towns.into_iter().all(|t| t == from || t == to)
+        };
+        // Unless it was taken away and the world hasn't caught up with that yet.
+        let seed = w.params.tectonics.seed;
+        if way.as_ref().is_some_and(is_direct) && self.roads == w.params.alive.edits.roads {
+            return Err(format!("There is such a road between {p} and {q} already."));
+        }
+        self.settle_ids(w);
+        let what = RoadEdit::Build { from, to, class };
+        // Unless something was taken away since: then it is built again.
+        let there = self.roads.iter().rposition(|r| r.seed == seed && r.what == what);
+        if there.is_some_and(|i| self.roads[i..].iter().all(|r| r.seed != seed || matches!(r.what, RoadEdit::Build { .. }))) {
+            return Err(format!("You have built that road between {p} and {q} already. It goes the easiest way."));
+        }
+        self.roads.retain(|r| r.seed != seed || r.what != what);
+        self.roads.push(HandRoad { seed, what });
+        Ok(())
+    }
+
+    /// Take a road away (index into `Routes::roads`), up to the next town or fork on both sides.
+    pub fn remove_road(&mut self, w: &World, road: usize) -> Result<(), String> {
+        let a = w.alive.as_ref().ok_or("Nobody lives here.")?;
+        let r = a.routes.roads.get(road).ok_or("That road isn't there any more.")?;
+        self.settle_ids(w);
+        let towns = r.ends.iter().filter_map(|&e| a.routes.knots[e as usize].town).collect();
+        let what = RoadEdit::Remove { at: r.line[r.line.len() / 2], towns };
+        let seed = w.params.tectonics.seed;
+        if self.roads.last().is_none_or(|last| last.seed != seed || last.what != what) {
+            self.roads.push(HandRoad { seed, what });
+        }
+        Ok(())
+    }
+
     /// The towns by hand in this world.
     pub(super) fn towns_of(&self, seed: u64) -> Vec<HandTown> {
         self.towns.iter().filter(|t| t.seed == seed).map(|t| t.town).collect()
@@ -301,7 +429,8 @@ impl AliveEdits {
     fn owners_now(&self, seed: u64, society: &Society, radius_m: f64) -> Vec<(u32, Option<u32>)> {
         let painted = self.borders.iter().filter(|b| b.seed == seed).filter_map(|b| b.what.seat());
         let ids = painted.chain(self.states.iter().filter(|s| s.seed == seed).map(|s| s.id.0));
-        let mut ids: Vec<u32> = ids.chain(self.religions.iter().filter(|r| r.seed == seed).map(|r| r.town)).collect();
+        let ids = ids.chain(self.religions.iter().filter(|r| r.seed == seed).map(|r| r.town));
+        let mut ids: Vec<u32> = ids.chain(self.roads.iter().filter(|r| r.seed == seed).flat_map(|r| r.towns())).collect();
         // A state whose seat the user took away is gone; no town nearby takes over its paint.
         ids.retain(|&id| !self.removed(seed, id as u64));
         ids.sort_unstable();
@@ -409,9 +538,9 @@ impl AliveEdits {
         list(self) == list(other)
     }
 
-    /// The same, but not names, sounds and landmarks, which don't need the people to be settled again.
+    /// The same, but not names, notes, sounds and landmarks, which don't need the people to be settled again.
     pub fn same_places(&self, other: &AliveEdits) -> bool {
-        self.borders == other.borders && self.states == other.states && self.towns == other.towns && self.religions == other.religions
+        self.borders == other.borders && self.states == other.states && self.towns == other.towns && self.religions == other.religions && self.roads == other.roads
     }
 
     /// Let the edits speak of `new` where they spoke of `old`: a town has moved.
@@ -419,6 +548,12 @@ impl AliveEdits {
         let kinds = SEATS.map(|k| format!("{k:?}"));
         for n in self.names.iter_mut().filter(|n| n.seed == seed && n.id == old as u64 && kinds.contains(&n.kind)) {
             n.id = new as u64;
+        }
+        for n in self.notes.iter_mut().filter(|n| n.seed == seed && n.id == old as u64 && kinds.contains(&n.kind)) {
+            n.id = new as u64;
+        }
+        for r in self.roads.iter_mut().filter(|r| r.seed == seed) {
+            r.of(|id| if id == old { new } else { id });
         }
         for b in self.borders.iter_mut().filter(|b| b.seed == seed && b.what.seat() == Some(old)) {
             b.what = b.what.of(|_| new);
@@ -447,6 +582,10 @@ impl AliveEdits {
         for (i, id) in now {
             self.names[i].id = id;
         }
+        let notes: Vec<_> = SEATS.into_iter().flat_map(|kind| self.notes_of(seed, kind, &a.names, radius_m)).collect();
+        for (i, id) in notes {
+            self.notes[i].id = id.unwrap_or(self.notes[i].id);
+        }
         let owners = self.owners_now(seed, &a.society, radius_m);
         let now = |id: u32| owners.iter().find(|o| o.0 == id).and_then(|o| o.1).unwrap_or(id);
         for b in self.borders.iter_mut().filter(|b| b.seed == seed) {
@@ -457,6 +596,9 @@ impl AliveEdits {
         }
         for r in self.religions.iter_mut().filter(|r| r.seed == seed) {
             r.town = now(r.town);
+        }
+        for r in self.roads.iter_mut().filter(|r| r.seed == seed) {
+            r.of(now);
         }
         let old = self.old_beliefs_now(seed, &a.realms.cultures, radius_m);
         for b in self.borders.iter_mut().filter(|b| b.seed == seed) {
@@ -471,6 +613,8 @@ impl AliveEdits {
     fn forget(&mut self, seed: u64, id: SettlementId) {
         let kinds = SEATS.map(|k| format!("{k:?}"));
         self.names.retain(|n| n.seed != seed || n.id != id.0 as u64 || !kinds.contains(&n.kind));
+        self.notes.retain(|n| n.seed != seed || n.id != id.0 as u64 || !kinds.contains(&n.kind));
+        self.roads.retain(|r| r.seed != seed || r.towns().all(|t| t != id.0));
         let about = |b: &HandBorder| b.what.seat() == Some(id.0) || matches!(b.what, BorderEdit::Province(_)) && b.area == own_cell(id.0);
         self.borders.retain(|b| b.seed != seed || !about(b));
         self.states.retain(|s| s.seed != seed || s.id != StateId(id.0));
@@ -600,6 +744,24 @@ impl AliveEdits {
     }
 }
 
+impl HandRoad {
+    fn towns(&self) -> impl Iterator<Item = u32> {
+        let towns = match &self.what {
+            RoadEdit::Build { from, to, .. } => vec![*from, *to],
+            RoadEdit::Remove { towns, .. } => towns.clone(),
+        };
+        towns.into_iter()
+    }
+
+    /// The same for other towns.
+    fn of(&mut self, other: impl Fn(u32) -> u32) {
+        match &mut self.what {
+            RoadEdit::Build { from, to, .. } => (*from, *to) = (other(*from), other(*to)),
+            RoadEdit::Remove { towns, .. } => towns.iter_mut().for_each(|t| *t = other(*t)),
+        }
+    }
+}
+
 /// A dab of the brush on just this town's cell.
 fn own_cell(town: u32) -> Shape {
     Shape::Brush { path: vec![SettlementId(town).cell_centre()], radius_rad: 0.6 * CubeField::<u8> { res: SOCIETY_RES, data: Vec::new() }.spacing_rad() }
@@ -673,6 +835,9 @@ pub(super) fn landmark_places(edits: &[u64], things: &[u64], reach_rad: f64) -> 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Waiting<'a> {
     pub names: Vec<&'a HandName>,
+    pub notes: Vec<&'a HandNote>,
+    /// Roads that can't be built: a town isn't there, or no way over land leads to the other one.
+    pub roads: Vec<&'a HandRoad>,
     pub towns: usize,
     pub borders: usize,
     /// States and religions founded by hand.
@@ -730,6 +895,28 @@ pub fn by_hand(w: &World, kind: Kind, id: u32) -> bool {
     index_of(w, kind, id).is_some()
 }
 
+/// Notes by hand, by kind and id of the thing.
+pub type Notes<'a> = BTreeMap<(Kind, u32), &'a str>;
+
+/// What the user wrote about this thing. Empty if nothing.
+pub fn note(w: &World, kind: Kind, id: u32) -> &str {
+    let Some(a) = &w.alive else { return "" };
+    if kind == Kind::Landmark {
+        return a.landmark(id).map_or("", |l| &l.note);
+    }
+    let p = &w.params;
+    let placed = p.alive.edits.notes_of(p.tectonics.seed, kind, &a.names, p.tectonics.radius_m);
+    placed.into_iter().find(|n| n.1 == Some(id as u64)).map_or("", |(i, _)| &p.alive.edits.notes[i].text)
+}
+
+/// All notes that have a place now, but not those of landmarks.
+pub fn notes(w: &World) -> Notes<'_> {
+    let (p, Some(a)) = (&w.params, &w.alive) else { return BTreeMap::new() };
+    let edits = &p.alive.edits;
+    let of = |kind| edits.notes_of(p.tectonics.seed, kind, &a.names, p.tectonics.radius_m).into_iter().filter_map(move |(i, id)| Some(((kind, id? as u32), edits.notes[i].text.as_str())));
+    Kind::ALL.into_iter().flat_map(of).collect()
+}
+
 /// Did the user choose how this culture sounds?
 pub fn sound_by_hand(w: &World, culture: u32) -> bool {
     sound_index_of(w, culture).is_some()
@@ -748,7 +935,7 @@ fn sound_index_of(w: &World, culture: u32) -> Option<usize> {
     placed.into_iter().find(|s| s.1 == culture).map(|(i, _)| i)
 }
 
-/// Take over the names, sounds and landmarks of these edits. Only what they change gets another name. Works
+/// Take over the names, notes, sounds and landmarks of these edits. Only what they change gets another name. Works
 /// without people too. The other edits of the world stay: they need `settle_again`.
 pub fn set_names(w: &mut World, edits: &AliveEdits) {
     let (seed, radius_m) = (w.params.tectonics.seed, w.params.tectonics.radius_m);
@@ -756,6 +943,7 @@ pub fn set_names(w: &mut World, edits: &AliveEdits) {
     w.params.alive.edits.names = edits.names.clone();
     w.params.alive.edits.sounds = edits.sounds.clone();
     w.params.alive.edits.landmarks = edits.landmarks.clone();
+    w.params.alive.edits.notes = edits.notes.clone();
     let edits = &w.params.alive.edits;
     let Some(a) = w.alive.as_mut().filter(|_| before != *edits) else { return };
     let (realms, cultures) = (&a.realms, &a.realms.cultures);
@@ -830,7 +1018,8 @@ pub(super) fn preset(name: &str) -> Option<Preset> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::alive::{populate, settle_again, tests::peopled_world};
+    use crate::alive::{AliveParams, populate, settle_again, tests::peopled_world};
+    use std::collections::BTreeSet;
 
     #[test]
     fn typed_names_are_cleaned() {
@@ -1193,5 +1382,94 @@ mod tests {
         if ids.contains(&kept) {
             assert_eq!(name_of(&now, Kind::Region, kept), name_of(&w, Kind::Region, keeps));
         }
+    }
+
+    /// Notes belong to things: they follow them, wait for them, and are in the gazetteer.
+    #[test]
+    fn notes_stay_with_their_things() {
+        let mut w = peopled_world();
+        let a = w.alive.clone().unwrap();
+        let seat = a.realms.states[0].id.0;
+        let town = a.society.settlements.iter().find(|t| t.id.0 == seat).unwrap();
+        let river = a.nature.iter().find(|p| p.what.kind() == Kind::River).unwrap().id;
+        let things = [(Kind::Settlement, seat, "Smells of fish."), (Kind::State, seat, "Proud."), (Kind::River, river, "Holy."), (Kind::People, a.realms.cultures[0].id.0, "Tall.")];
+        let mut edits = w.params.alive.edits.clone();
+        for (kind, id, text) in things {
+            edits.write_note(&w, kind, id, &format!(" {text} \n"));
+        }
+        edits.write_note(&w, Kind::State, 1, "There is no such state.");
+        assert_eq!(edits.notes.len(), 4);
+        set_names(&mut w, &edits);
+        assert!(things.iter().all(|&(kind, id, text)| note(&w, kind, id) == text));
+        assert!(w.alive.as_ref().unwrap().names == a.names);
+        let book = super::super::gazetteer(&w, super::super::Scope::World, 0.0).unwrap();
+        assert!(things.iter().all(|t| book.contains(&format!("\"note\":\"{}\"", t.2))));
+        // Changed, and taken away.
+        edits.write_note(&w, Kind::State, seat, "Prouder.");
+        edits.write_note(&w, Kind::People, things[3].1, "");
+        assert_eq!((edits.notes.len(), edits.notes[1].text.as_str()), (3, "Prouder."));
+
+        // The seat moves with its state, and the notes with both.
+        let grid = society_grid();
+        let free = |d: DVec3| edits.clone().move_town(&w, seat, d).is_ok_and(|id| id != seat);
+        let to = grid.neighbors(grid.nearest_node(town.dir)).iter().map(|&n| grid.dir[n as usize]).find(|&d| free(d)).unwrap();
+        let new = edits.move_town(&w, seat, to).unwrap();
+        w.alive = settle_again(&w, &AliveParams { edits: edits.clone(), ..w.params.alive.clone() }, &|_| true);
+        w.params.alive.edits = edits.clone();
+        assert_eq!([Kind::Settlement, Kind::State].map(|k| note(&w, k, new)), ["Smells of fish.", "Prouder."]);
+        // Without its state a note waits; that of a town taken away is gone with it.
+        edits.set_state(&w, new, false);
+        let now = settle_again(&w, &AliveParams { edits: edits.clone(), ..w.params.alive.clone() }, &|_| true).unwrap();
+        let t = now.society.settlements.iter().find(|t| t.id.0 == new).unwrap().clone();
+        (w.alive, w.params.alive.edits) = (Some(now), edits.clone());
+        if w.alive.as_ref().unwrap().realms.states.iter().all(|s| s.seat.angle_between(t.dir) * 6371.0 > TOWN_REACH_KM) {
+            assert_eq!(edits.waiting(&w).notes, [&edits.notes[1]]);
+        }
+        edits.remove_town(w.params.tectonics.seed, &t);
+        assert!(edits.waiting(&w).notes.is_empty());
+    }
+
+    #[test]
+    fn roads_by_hand_follow_their_towns() {
+        let mut w = peopled_world();
+        let a = w.alive.clone().unwrap();
+        let town = |r: &rg_routes::Routes, e: u32| r.knots[e as usize].town;
+        let joined = |a: &Alive, p: u32, q: u32| a.routes.roads.iter().find(|r| BTreeSet::from(r.ends.map(|e| town(&a.routes, e))) == BTreeSet::from([Some(p), Some(q)])).map(|r| r.class);
+        let settle = |w: &mut World, edits: &AliveEdits| {
+            w.alive = settle_again(w, &AliveParams { edits: edits.clone(), ..w.params.alive.clone() }, &|_| true);
+            w.params.alive.edits = edits.clone();
+        };
+        let seats: BTreeSet<u32> = a.realms.states.iter().map(|s| s.id.0).collect();
+        let (k, p, q) = a.routes.roads.iter().enumerate().find_map(|(k, r)| Some((k, town(&a.routes, r.ends[0])?, town(&a.routes, r.ends[1])?)).filter(|t| r.class == RoadClass::Side && !seats.contains(&t.1))).unwrap();
+        let mut edits = AliveEdits::default();
+        assert!(edits.build_road(&w, p, q, RoadClass::Trail).unwrap_err().contains("already"));
+        assert!(edits.build_road(&w, p, p, RoadClass::Main).is_err() && edits.build_road(&w, p, 1, RoadClass::Main).is_err() && edits.remove_road(&w, 1 << 20).is_err());
+        edits.remove_road(&w, k).unwrap();
+        settle(&mut w, &edits);
+        assert_eq!(joined(w.alive.as_ref().unwrap(), p, q), None);
+        // One of its towns gets another id, and it is still gone. Then it is built again.
+        let from = a.society.settlements.iter().find(|t| t.id.0 == p).unwrap().dir;
+        let grid = society_grid();
+        let to = grid.neighbors(grid.nearest_node(from)).iter().map(|&n| grid.dir[n as usize]).find(|&d| edits.clone().move_town(&w, p, d).is_ok_and(|id| id != p)).unwrap();
+        let p = edits.move_town(&w, p, to).unwrap();
+        settle(&mut w, &edits);
+        assert_eq!(joined(w.alive.as_ref().unwrap(), p, q), None);
+        edits.build_road(&w, p, q, RoadClass::Main).unwrap();
+        assert!(edits.build_road(&w, p, q, RoadClass::Main).unwrap_err().contains("already"));
+        settle(&mut w, &edits);
+        // There may be a fork on the way.
+        let routes = &w.alive.as_ref().unwrap().routes;
+        let travel = Travel::new(routes);
+        let way = travel.from_town(p, By::Land, |t, _| t == q).pop().unwrap();
+        assert!(way.to == q && way.legs.iter().all(|l| matches!(l, Leg::Road(k, _) if travel.road(*k).class == RoadClass::Main)));
+        assert!(edits.waiting(&w).roads.is_empty());
+        // Towns that no way joins: the road waits.
+        let networks = Travel::networks(&w.alive.as_ref().unwrap().routes);
+        let knots = &w.alive.as_ref().unwrap().routes.knots;
+        let here = knots.iter().position(|k| k.town == Some(p)).unwrap();
+        let over_there = knots.iter().zip(&networks).find(|(k, n)| k.town.is_some() && **n != networks[here]).unwrap().0.town.unwrap();
+        edits.build_road(&w, p, over_there, RoadClass::Main).unwrap();
+        assert_eq!(edits.waiting(&w).roads.len(), 1);
+        assert!(!edits.same_places(&w.params.alive.edits) && edits.same_towns(&w.params.alive.edits));
     }
 }
