@@ -320,7 +320,7 @@ pub(crate) mod tests {
     /// The test world's layers, traced once.
     pub fn ground() -> &'static [MapLayer] {
         static LAYERS: OnceLock<Vec<MapLayer>> = OnceLock::new();
-        LAYERS.get_or_init(|| ground_layers(eroded_world(), &VectorOptions { spacing_km: 20.0, contours_m: vec![500.0, 2000.0], region: None }))
+        LAYERS.get_or_init(|| ground_layers(eroded_world(), &VectorOptions { spacing_km: 20.0, contours_m: vec![500.0, 2000.0], region: None, north_deg: 0.0 }))
     }
 
     pub fn layer<'a>(layers: &'a [MapLayer], name: &str) -> &'a MapLayer {
@@ -365,7 +365,7 @@ pub(crate) mod tests {
     fn export_writes_all_files_or_none() {
         let dir = std::env::temp_dir().join(format!("rg-vector-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let options = VectorOptions { spacing_km: 80.0, contours_m: vec![1000.0], region: Some(RegionalMap { centre_deg: [0.0, 0.0], size_km: [3000.0, 2000.0] }) };
+        let options = VectorOptions { spacing_km: 80.0, contours_m: vec![1000.0], region: Some(RegionalMap { centre_deg: [0.0, 0.0], size_km: [3000.0, 2000.0] }), north_deg: 0.0 };
         let stopped = export_vectors(eroded_world(), &options, &[], &dir, "w", &|share| share < 0.7);
         assert!(stopped.is_err());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);

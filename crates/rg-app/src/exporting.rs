@@ -73,7 +73,7 @@ mod tests {
         p.tectonics.res = 32;
         p.erosion.enabled = false;
         let dir = std::env::temp_dir().join(format!("rg-export-test-{}", std::process::id()));
-        let job = ExportJob::spawn(Arc::new(rg_pipeline::generate(&p)), 256, dir.clone(), "world-1".into()).unwrap();
+        let job = ExportJob::spawn(Arc::new(rg_pipeline::generate(&p)), 256, dir.clone(), "world-1".into(), VectorOptions::default()).unwrap();
         let files = loop {
             if let Some(r) = job.poll() {
                 break r.unwrap();

@@ -1420,7 +1420,7 @@ mod tests {
         // Without its state a note waits; that of a town taken away is gone with it.
         edits.set_state(&w, new, false);
         let now = settle_again(&w, &AliveParams { edits: edits.clone(), ..w.params.alive.clone() }, &|_| true).unwrap();
-        let t = now.society.settlements.iter().find(|t| t.id.0 == new).unwrap().clone();
+        let t = *now.society.settlements.iter().find(|t| t.id.0 == new).unwrap();
         (w.alive, w.params.alive.edits) = (Some(now), edits.clone());
         if w.alive.as_ref().unwrap().realms.states.iter().all(|s| s.seat.angle_between(t.dir) * 6371.0 > TOWN_REACH_KM) {
             assert_eq!(edits.waiting(&w).notes, [&edits.notes[1]]);

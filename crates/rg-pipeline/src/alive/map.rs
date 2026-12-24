@@ -113,7 +113,9 @@ fn hues(ids: &[u32], touch: &[BTreeSet<usize>]) -> Vec<usize> {
             touch[k].iter().filter_map(|&o| hue[o]).map(|o| [9, 3, 1, 0, 0, 0][gap(o).min(HUES - gap(o))]).sum()
         };
         let own = (mixed(k) >> 8) as usize;
-        hue[k] = (0..HUES).map(|h| (h * 4 + own) % HUES).min_by_key(|&h| clash(h));
+        // Two hues apart is far enough: rather the own hue than an even clearer one, which would
+        // change with every neighbour that comes or goes.
+        hue[k] = (0..HUES).map(|h| (h * 4 + own) % HUES).min_by_key(|&h| if clash(h) < 3 { 0 } else { clash(h) });
     }
     hue.into_iter().map(|h| h.unwrap_or(0)).collect()
 }

@@ -1,5 +1,6 @@
 //! Do towns keep their coast, lake or river when a world is made finer than Normal?
 //! `cargo run --release -p rg-pipeline --example probe_people -- <cells per face> <seed>…`
+//! `RG_SAVE=<folder>`: also save each world there.
 
 use rg_pipeline::alive::{populate, rg_settle::PortKind};
 
@@ -10,7 +11,14 @@ fn main() {
         p.tectonics.res = args[0] as u32;
         p.tectonics.seed = seed;
         let mut w = rg_pipeline::generate(&p);
+        let start = std::time::Instant::now();
         let fine = populate(&w, &|_| true).unwrap();
+        println!("people in {:.1} s", start.elapsed().as_secs_f64());
+        if let Some(folder) = std::env::var_os("RG_SAVE") {
+            w.alive = Some(fine.clone());
+            let path = std::path::Path::new(&folder).join(format!("world-{seed}.rgworld"));
+            rg_pipeline::file::to_file(&w).write_to(std::fs::File::create(path).unwrap()).unwrap();
+        }
         // The same people on the ground they were settled on.
         if let Some(n) = w.normal.take() {
             w.tectonics.height_m = n.height_m;
