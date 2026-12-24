@@ -2765,6 +2765,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rg-arms"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "png",
+ "rg-geo",
+ "serde",
+]
+
+[[package]]
 name = "rg-climate"
 version = "0.1.0"
 dependencies = [
