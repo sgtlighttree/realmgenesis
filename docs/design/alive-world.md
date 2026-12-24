@@ -335,3 +335,165 @@ Still to do in this stage, all seen in the screenshots:
 5. Draft shows the sentence in 3.4 and nothing else.
 6. On the M1, the frame time with people on is at most 2 ms above people off.
 
+## 4. What runs when
+
+Order: terrain → climate → **towns → realms → names** → features (stage 3) → roads (5) → provinces, markers (6) → religions, trade (7). Each step reads only what stands before it, so a change starts the chain at one place:
+
+| What changed | Starts at | Costs now |
+|---|---|---|
+| Generate, new seed, coast edits | terrain | everything |
+| Climate sliders | climate | climate + 3.3 s |
+| Technology, town density, a pinned or removed town | towns | 3.3 s |
+| Number of cultures, small states, reach, painted borders | realms | 1.8 s |
+| A culture's sound | names | under 0.1 s |
+| One name | nothing | at once |
+
+**One entry point** (stage 2 widens stage 1's `populate`):
+
+```rust
+pub enum From { Towns, Realms, Names }
+/// `old`: the people now on the same terrain. Steps before `from` are taken from it, and
+/// whatever keeps its id keeps its name.
+pub fn populate(w: &World, from: From, old: Option<&Alive>, on: &dyn Fn(Progress) -> bool) -> Option<Alive>;
+```
+
+- **Names stay when a border moves.** Painting a border changes a town's culture. The town keeps its name, as real towns do. "New name" in the panel gives it one in the new language. After **Generate**, `old` is `None` and all names are new, except those given by hand.
+- **Thread:** `PeopleJob` in `rg-app/src/worldgen.rs`, the same pattern as `ExportJob`: it gets a clone of the world, sends back an `Alive`. The app shows the old people until it arrives. A second change while it runs sets the stop flag and starts again. A job whose world has been replaced meanwhile is dropped: the app counts worlds, and the job carries the number it started from.
+- **When:** when a slider or brush is let go (`drag_stopped`), as the climate sliders do.
+- **Cancel:** Esc. The old people stay, and the slider keeps its new position. The panel then says `Settings changed. [Update]`.
+
+## 5. When the terrain changes underneath
+
+Generated things are simply made again. Only **edits** need care. They hold ids, and an id is a cell, so its position is known even when nothing stands there any more. `society_grid()` gives the direction.
+
+After the towns step, once per edit:
+
+1. **Same id exists** → done. It is the same place by definition.
+2. **Otherwise the nearest thing of the same kind** that no other edit holds, within 60 km for towns and state seats, 300 km for hearths, one basin for rivers. The edit gets the new id. Pairs are made in order of distance, ties by lower id, so the result doesn't depend on the order of the edits.
+3. **Otherwise the edit waits.** It stays in the file, is listed in the panel under `Without a place`, and takes effect again when its place comes back.
+
+| Edit | Then |
+|---|---|
+| Name of a town | moves with step 2; waiting towns offer `Put the town here` (makes a pinned town) |
+| Pinned town, now under water | waits; the console says `Thisin lies under the sea now.` |
+| Painted border, claim | the shape stays where it was drawn; the `StateId` in it is mapped by steps 1-2 **before** `realms` runs. Without that, a seat that moved by one cell would come back as a second state beside the new one (`cultures-and-states.md` §9) |
+| A state id that finds no seat | `realms` founds the state again at its cell, as it does today. On water: it waits |
+| Name of a river | by the cell of its mouth |
+
+Nothing is thrown away silently. After Generate the console says `12 of 14 edits found their place, 2 are waiting (Peoples panel).`
+
+**Why not move the shapes with the land?** It would need to know which land is "the same" after a new seed, and there is no answer to that. Coast edits keep their positions too, so both behave alike. This also covers tcotg's lesson that lines lost their pins: roads store the ids at their ends and are made again (roads doc).
+
+## 6. Editing
+
+### 6.1 Edits
+
+```rust
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AliveEdits {
+    pub names: Vec<HandName>,            // stage 2
+    pub sounds: Vec<(u32, String)>,      // stage 2: CultureId, Preset::name()
+    pub borders: rg_realms::Edits,       // stage 4: paint and claims (needs serde there)
+    pub towns: Vec<TownEdit>,            // stage 4
+    pub next_id: u32,                    // stage 4: ids for hand-made things, from 2^31
+}
+pub struct HandName { pub kind: String, pub id: u64, pub text: String }
+pub enum TownEdit {
+    /// Kept whatever the generator thinks. `population` None = let the generator decide.
+    Pin { id: u32, dir: DVec3, population: Option<u32> },
+    /// No town in this cell.
+    Remove { id: u32 },
+}
+```
+
+`TownEdit` needs one addition to `rg-settle`: `SettleInput::fixed: &[Fixed { id, dir, population }]` and `SettleInput::empty: &[u32]`. Pinned towns are placed before the generator's own, which then keep their usual distance from them. Until that exists, stage 4 can ship with borders only.
+
+A pinned town's id is its cell's id. Two pinned towns can't share a cell; the app then says `Thisin already stands there.`
+
+### 6.2 Undo
+
+`history.rs` holds snapshots of `Conditioning`. People get a second history of the same kind, holding `AliveEdits` (a few KB each, 200 entries). Both share ⌘Z:
+
+```rust
+enum Edited { Coast, People }
+struct UndoOrder { done: Vec<Edited>, undone: Vec<Edited> }
+```
+
+Each gesture pushes its kind; ⌘Z pops the last one and tells that history to step back; a new edit clears `undone`. So ⌘Z always takes back the last thing done, whichever tool did it. When a history drops its oldest entry, the oldest entry of its kind leaves `done` as well.
+
+An undo runs the chain from the first step that differs: names at once, borders in 1.8 s on the thread. Settings are not undoable, like the terrain sliders.
+
+### 6.3 Commands
+
+```rust
+/// Run the people steps again from here (settings or edits changed).
+UpdatePeople(From),
+/// Click in the view. None = nothing selected.
+Select(Option<Thing>),                    // Thing { kind: Kind, id: u64 }
+Rename { thing: Thing, text: String },    // empty text = back to the generated name
+NewName(Thing),                           // next choice nobody else has (NameBook::choice)
+SetSound { culture: u32, preset: String },
+EditBorders(BorderEdit),                  // stage 4: Paint | Claim | RemoveLast
+EditTown(TownEdit),                       // stage 4
+ExportGazetteer(Scope),                   // stage 5: World | State(StateId) | Around(SettlementId, km)
+```
+
+A click selects; a drag still moves the view. egui tells them apart (`Response::clicked`). Click order: town within 10 points, else the state at the place, else nothing. While a brush is active the brush has the click.
+
+### 6.4 Names of natural features (stage 3)
+
+| | What counts as one | Id | Named in the language of |
+|---|---|---|---|
+| River | a line of `vector/rivers.rs` (the larger basin goes on at a confluence), basin over 50,000 km² | cell of its mouth | the culture holding most of its length |
+| Sea, bay | sea cells grow downhill in "distance from coast" to a peak; two basins merge when the strait between them is wider than 60% of the smaller one's peak distance | cell of the peak | the culture with the longest coast on it |
+| Lake | connected `shown_lakes` over 2,000 km² | its lowest cell id | the culture around it |
+| Range | connected cells more than 1,000 m above the mean height within 200 km, over 30,000 km² | its highest cell | the culture holding most of it |
+| Region | a culture's land cut by ranges and climate groups | cell farthest from its edge | that culture |
+
+`rg-names` gives the name; the generic word is added at drawing time and stays out of the data: `Orrun`, shown as `River Orrun`, `Orrun Sea`, `Orrun Mountains`. The numbers are first guesses to be tuned by eye, not sourced.
+
+### 6.5 Panels
+
+Section in the sidebar, stage 2 (`crates/rg-app/src/ui/people.rs`):
+
+```
+PEOPLES
+  409 M people · 2,410 towns · 72 states · 26 cultures
+  technology  [Medieval           ▾]
+  towns ×       ───●──── 1.00
+  cultures      ───●──── auto
+  small states  ───●──── 1.00     how many states below the great ones
+  reach ×       ───●──── 1.00     less = more unclaimed land
+  Settings changed.  [Update]                          (only after a cancel)
+  Without a place (2)  ▸
+```
+
+Technology words: `Early farming`, `Classical`, `Medieval`, `Early modern`, `Early industrial`.
+
+Selection, a small window at the right edge of the view:
+
+```
+┌ Thisin ─────────────────── ✕ ┐   ┌ Inmér ──────────────────── ✕ ┐
+│ [Thisin           ] [New name]│   │ [Inmér            ] [New name]│
+│ "THEE-seen" · clear spring    │   │ "een-MEHR"                    │
+│ City, 48,000 people           │   │ 50 M people · 3.1 M km²       │
+│ Seat of Inmér ›               │   │ Seat: Thisin ›                │
+│ River mouth, sea port         │   │ Culture: Laurin ›             │
+│ 12 m · oceanic                │   │ Overlord of Veshti ›, Orl ›   │
+│ [Pin] [Move] [Remove]    (st4)│   │ Neighbours: Tetis ›, Ethil ›  │
+└───────────────────────────────┘   │ [Paint] [Claim]          (st4)│
+                                    └───────────────────────────────┘
+  Culture: name · way of life · sound [Brook ▾] (tooltip Preset::sound) · related to Tetis (sister)
+```
+
+`›` selects that thing and turns the camera to it. The window's names, numbers and words are examples.
+
+Border brush, stage 4, built on the coast brush (`coasts::paint`, circle cursor, Esc ends it):
+
+```
+  Painting land for Inmér     size ──●── 300 km     [Inmér] [Nobody]     Esc to finish
+```
+
+The stroke becomes `Paint { area: Shape::Brush { path, radius_rad }, owner }`. During the stroke only the stroke itself is shown, tinted; the border moves when the brush is let go. `Claim` draws a polygon by clicks; double-click closes it.
+
