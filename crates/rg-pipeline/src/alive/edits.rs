@@ -10,12 +10,12 @@
 
 use super::landmarks::{self, Landmark, LandmarkKind};
 use super::religion::{self, ReligionId};
-use super::{Before, Named, Tongue, book_of, find_cultures, give_names, landmark_rows, society_grid, tongues_of};
+use super::{Before, Named, Tongue, book_of, find_cultures, give_names, has_own_name, landmark_rows, society_grid, tongues_of};
 use crate::World;
 use glam::DVec3;
 use rg_geo::CubeField;
 use rg_names::{Kind, Name, Preset};
-use rg_realms::{Claim, CultureId, Edits, Paint, ProvinceId, Shape, StateId, To};
+use rg_realms::{Claim, Culture, CultureId, Edits, Paint, ProvinceId, Shape, StateId, To};
 use rg_settle::{HandTown, SOCIETY_RES, Settlement, SettlementId, Society, TOWN_REACH_KM, places};
 use serde::{Deserialize, Serialize};
 
@@ -185,11 +185,21 @@ impl AliveEdits {
         let there = |id: SettlementId| a.society.settlements.iter().any(|t| t.id == id);
         let now = self.owners_now(seed, &a.society, radius_m);
         let known = |id: u32| now.iter().any(|n| n.0 == id && n.1.is_some());
+        let religions: Vec<u64> = a.religions.iter().map(|r| r.id.0 as u64).collect();
+        let old = self.old_beliefs_now(seed, &religions, radius_m);
+        let is_lost = |what: BorderEdit| match what {
+            BorderEdit::Religion(To::Owner(id)) if id.people().is_some() => old.contains(&(id, None)),
+            _ => what.seat().is_some_and(|id| !known(id)),
+        };
+        let states = self.states.iter().filter(|s| s.seed == seed && s.exists).map(|s| s.id.0);
+        let founded = states.chain(self.religions.iter().filter(|r| r.seed == seed && r.exists).map(|r| r.town));
         Waiting {
             names: names.filter(|(_, id)| id.is_none()).map(|(i, _)| &self.names[i]).collect(),
             towns: self.towns_of(seed).iter().filter(|t| t.at.is_some() && !there(t.id)).count(),
             landmarks: landmarks::waiting(&a.landmarks, &self.landmarks_of(seed), LANDMARK_REACH_KM * 1000.0 / radius_m),
-            borders: self.borders.iter().filter(|b| b.seed == seed && b.what.seat().is_some_and(|id| !known(id))).count(),
+            borders: self.borders.iter().filter(|b| b.seed == seed && is_lost(b.what)).count(),
+            // Where the user took the town away, nothing waits.
+            founded: founded.filter(|&id| !known(id) && !self.removed(seed, id as u64)).count(),
         }
     }
 
@@ -338,8 +348,10 @@ impl AliveEdits {
     }
 
     /// The edits of religions, for the towns there are now.
-    pub(super) fn of_religions(&self, seed: u64, society: &Society, radius_m: f64) -> religion::Edits {
+    pub(super) fn of_religions(&self, seed: u64, society: &Society, cultures: &[Culture], radius_m: f64) -> religion::Edits {
         let owners = self.owners_now(seed, society, radius_m);
+        let old: Vec<u64> = cultures.iter().map(|c| ReligionId::old(c.id.0).0 as u64).collect();
+        let old = self.old_beliefs_now(seed, &old, radius_m);
         let town = |id: u32| owners.iter().find(|o| o.0 == id).and_then(|o| o.1);
         let mut out = religion::Edits::default();
         for r in self.religions.iter().filter(|r| r.seed == seed) {
@@ -349,11 +361,27 @@ impl AliveEdits {
             let BorderEdit::Religion(to) = b.what else { continue };
             let to = match to {
                 To::Owner(id) if id.city().is_some() => id.city().and_then(town).map(|t| To::Owner(ReligionId(t))),
+                To::Owner(id) => old.iter().find(|o| o.0 == id).and_then(|o| o.1).map(To::Owner),
                 same => Some(same),
             };
             out.paint.extend(to.map(|to| Paint { area: b.area.clone(), to }));
         }
         out
+    }
+
+    /// The old beliefs that paint speaks of, and which of `things` (religions) each is now: the
+    /// hearth of a people can have shifted.
+    fn old_beliefs_now(&self, seed: u64, things: &[u64], radius_m: f64) -> Vec<(ReligionId, Option<ReligionId>)> {
+        let of = |b: &HandBorder| match b.what {
+            BorderEdit::Religion(to) => to.owner().filter(|id| id.people().is_some()),
+            _ => None,
+        };
+        let mut ids: Vec<ReligionId> = self.borders.iter().filter(|b| b.seed == seed).filter_map(of).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let wanted: Vec<u64> = ids.iter().map(|id| id.0 as u64).collect();
+        let now = religion_places(&wanted, things, radius_m).into_iter().map(|n| n.map(|id| ReligionId(id as u32)));
+        ids.into_iter().zip(now).collect()
     }
 
     /// The edit of the town with this id, if there is one. A new town can stand where another was
@@ -431,6 +459,13 @@ impl AliveEdits {
         for r in self.religions.iter_mut().filter(|r| r.seed == seed) {
             r.town = now(r.town);
         }
+        let there: Vec<u64> = a.religions.iter().map(|r| r.id.0 as u64).collect();
+        let old = self.old_beliefs_now(seed, &there, radius_m);
+        for b in self.borders.iter_mut().filter(|b| b.seed == seed) {
+            if let BorderEdit::Religion(To::Owner(id)) = &mut b.what {
+                *id = old.iter().find(|o| o.0 == *id).and_then(|o| o.1).unwrap_or(*id);
+            }
+        }
     }
 
     /// Another town comes to this cell: what the edits said about an earlier one there (its
@@ -479,7 +514,9 @@ impl AliveEdits {
             let named = self.placed(seed, &a.names, w.params.tectonics.radius_m);
             for kind in SEATS {
                 let is_by_hand = named.iter().any(|n| n.1 == (kind, id as u64));
-                if let Some(name) = a.name(kind, id).filter(|_| !is_by_hand) {
+                // "March of Tesil" goes on following the town's name.
+                let is_own = kind != Kind::Region || has_own_name(&a.realms, id as u64);
+                if let Some(name) = a.name(kind, id).filter(|_| is_own && !is_by_hand) {
                     self.names.push(HandName::new(seed, kind, id, name.clone()));
                 }
             }
@@ -636,6 +673,8 @@ pub struct Waiting<'a> {
     pub names: Vec<&'a HandName>,
     pub towns: usize,
     pub borders: usize,
+    /// States and religions founded by hand.
+    pub founded: usize,
     pub landmarks: usize,
 }
 

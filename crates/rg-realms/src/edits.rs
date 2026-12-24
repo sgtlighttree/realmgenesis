@@ -146,18 +146,24 @@ pub fn open_start(ground: &Ground, locks: &[u16], owner: u16, start: usize) -> u
 }
 
 /// Paint as locks: per cell [`FREE`], [`NOBODY`] or an owner's index.
-pub fn paint_locks<Id: Copy + Sync>(ground: &Ground, paint: &[Paint<Id>], index: impl Fn(Id) -> u16 + Sync) -> Vec<u16> {
+pub fn paint_locks<Id: Copy + Send + Sync>(ground: &Ground, paint: &[Paint<Id>], index: impl Fn(Id) -> u16 + Sync) -> Vec<u16> {
+    let lock = |to| match to {
+        Some(To::Owner(id)) => index(id),
+        Some(To::Nobody) => NOBODY,
+        Some(To::Generated) | None => FREE,
+    };
+    painted(&ground.grid.dir, paint).into_iter().map(lock).collect()
+}
+
+/// What the last paint over each of these places says; `None` where there is none.
+pub fn painted<Id: Copy + Send + Sync>(places: &[DVec3], paint: &[Paint<Id>]) -> Vec<Option<To<Id>>> {
     if paint.is_empty() {
-        return vec![FREE; ground.grid.n];
+        return vec![None; places.len()];
     }
     let near: Vec<Near> = paint.iter().map(|p| Near::new(&p.area)).collect();
-    par_map(ground.grid.n, |a| {
-        let d = ground.grid.dir[a];
-        match paint.iter().zip(&near).rev().find(|(p, near)| near.has(d) && p.area.contains(d)).map(|(p, _)| p.to) {
-            Some(To::Owner(id)) => index(id),
-            Some(To::Nobody) => NOBODY,
-            Some(To::Generated) | None => FREE,
-        }
+    par_map(places.len(), |a| {
+        let d = places[a];
+        paint.iter().zip(&near).rev().find(|(p, near)| near.has(d) && p.area.contains(d)).map(|(p, _)| p.to)
     })
 }
 

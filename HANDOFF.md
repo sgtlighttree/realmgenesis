@@ -18,7 +18,7 @@ Log: `docs/session-logs/2026-12-24-s11-living-world.md`. Branch `claude/determin
 - **Stage 6 is built:** provinces (`rg-realms/src/provinces.rs`) and landmarks (`alive/landmarks.rs`), both with cards, edits, layers in SVG and GeoJSON, and in the gazetteer; alive-world-roads-and-provinces.md §5, §6.
 - **Stage 7 is built:** river boats (`rg-routes/src/boats.rs`), trade (`alive/trade.rs`, switch "Trade", what a town sells and buys), religions (`alive/religion.rs`, layer "Religions", found, end, paint, rename), all in the exports and the gazetteer; same document §7, §8. The 11 findings of the stage 6 review are fixed; provinces are no longer strips along rivers. Next: fresh review of stage 7, then polish. Stage 8 (armies, diplomacy, arms) needs a design first.
 - **Seeds are portable now (Matt's decision):** sims use `rg_geo::DetMath` (`x.sin_det()`), never `x.sin()`; clippy enforces it, CI's `same-worlds` job proves it (ARCHITECTURE §5). New worlds changed once.
-- **Next: the 11 findings of the stage 7 review** (end of the s11 log), then polish.
+- The 11 findings of the stage 7 review are fixed (end of the s11 log). Next: polish, then stage 8 needs a design.
 - People in world files are version 5. Older ones open; the Peoples section offers "Update".
 - Tools: `resettle <world>` settles a saved world again and lists its landmarks.
 - **Waiting for Matt's look, and for a try of the SVG in Illustrator.** 

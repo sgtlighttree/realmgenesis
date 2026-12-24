@@ -29,14 +29,18 @@ const TRIES: usize = 4;
 /// The provinces, those of one state together with the state's own seat first, and the province
 /// of each cell ([`NOBODY`] where no state rules).
 pub fn provinces(ground: &Ground, towns: &[Town], states: &[State], state_of: &[u16], paint: &[Paint<ProvinceId>]) -> (Vec<Province>, Vec<u16>) {
-    let is_free = |id: u32| !states.iter().any(|s| s.id.0 == id) && !paint.iter().any(|p| p.to.owner() == Some(ProvinceId(id)));
+    let is_seat = |id: u32| states.iter().any(|s| s.id.0 == id);
     let mut passed: Vec<u32> = Vec::new();
+    // Judged without the paint: otherwise land painted for one province could end its neighbour.
     for _ in 0..TRIES {
-        let (list, owner) = divide(ground, towns, states, state_of, paint, &passed);
+        let (list, owner) = divide(ground, towns, states, state_of, &[], &passed);
         let before = passed.len();
-        passed.extend(ribbons(ground, &list, state_of, &owner).into_iter().filter(|&id| is_free(id)));
-        if passed.len() == before {
+        passed.extend(ribbons(ground, &list, state_of, &owner).into_iter().filter(|&id| !is_seat(id)));
+        if passed.len() == before && paint.is_empty() {
             return (list, owner);
+        }
+        if passed.len() == before {
+            break;
         }
     }
     divide(ground, towns, states, state_of, paint, &passed)

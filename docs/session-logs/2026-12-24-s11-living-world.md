@@ -177,3 +177,13 @@ The town card uses the whole height of the window now and scrolls.
 Also: `believe_again` misses a kept town whose generator town now stands in another cell (very rare).
 
 **Seeds are the same everywhere (built):** `rg-geo/src/det.rs`, about 700 calls in 96 files replaced, `clippy.toml`, `world_hash --same`, CI job `same-worlds`. Here: glibc 2.39 and 2.43 give 134 of 134 identical fingerprints (two worlds, people, SVG, GeoJSON, gazetteer). Time of a 128 world: 11.7 and 12.3 s against 11.9 and 11.4 s before. Mac and Windows: see that CI job.
+
+**Seeds: proven on CI for Windows and Linux** (run on `e20acf9`: all 134 fingerprints equal those made here). The Mac runner was still queued.
+
+**The 11 findings are fixed.** What changed in behaviour:
+- Founding cities are chosen among the towns as the generator had them (`founding_cities`, like states). Moving a founding city takes its religion along (same belief, same name); adding, resizing or removing a town no longer redraws the world's religions. Removing a founding city ends its religion and no other takes the place; the button's tip says so.
+- `believe_again` makes the generator's towns again when towns were edited, so the short way is exact there too (it used to give up on moved or removed towns).
+- Ribbons are judged without paint (one more `divide` when there is paint).
+- Derived province names ("March of Tesil") are not written down on a move. A moved seat can still switch between a derived name and one of its own, because the id decides (`has_own_name`).
+- `Waiting::founded`: states and religions founded by hand whose town is gone are listed too.
+New tests: `religions_stay_with_their_town`, `paint_of_old_beliefs_follows_the_hearth`, more in `provinces_can_be_painted`.

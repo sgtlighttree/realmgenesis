@@ -447,6 +447,18 @@ fn provinces_can_be_painted() {
     let plain = p.towns.iter().find(|t| owner_at(&before.state, t.dir) == k && !there(before, ProvinceId(t.id))).unwrap();
     let r = run(vec![(plain.dir, To::Owner(ProvinceId(plain.id)))]);
     assert_eq!(holder(&r, plain.dir), Some(ProvinceId(plain.id)));
+    // Most of a province is painted over to its neighbour, all but the land around its seat: what
+    // is left is narrow, and still a province.
+    let victim = before.provinces.iter().filter(|q| q.state == k && q.id != first.id).max_by(|a, b| a.land_km2.total_cmp(&b.land_km2)).unwrap();
+    let grid = Grid::new(p.people.res);
+    let v = before.provinces.iter().position(|q| q.id == victim.id).unwrap() as u16;
+    let held = |a: usize| before.province.data[grid.node_sample[a] as usize] == v;
+    let rest: Vec<(DVec3, To<ProvinceId>)> = (0..grid.n).filter(|&a| held(a) && grid.dir[a].angle_between(victim.seat) > 0.03).map(|a| (grid.dir[a], To::Owner(first.id))).collect();
+    assert!(!rest.is_empty());
+    let r = run(rest);
+    assert!(there(&r, victim.id));
+    let ids = |r: &Realms| r.provinces.iter().map(|q| q.id).collect::<Vec<_>>();
+    assert_eq!(ids(&r), ids(before), "no province goes because of paint beside its seat");
     // Nobody paints in another state.
     let foreign = before.states.iter().find(|s| s.id != big.id).unwrap();
     assert!(run(vec![(foreign.seat, To::Owner(first.id))]).province == before.province);

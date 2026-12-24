@@ -680,7 +680,7 @@ impl Writer<'_> {
         if let Some((n, r)) = first {
             let (days, how) = match (r.days.walk, r.days.ship) {
                 (Some(d), None) => (d, "on foot"),
-                (Some(d), Some(_)) => (d, "on foot and by ship"),
+                (Some(d), Some(_)) => (d, if r.by == "road and boat" { "on foot and by river boat" } else { "on foot and by ship" }),
                 (None, d) => (d.unwrap_or(0.0), if r.by == "boat" { "by river boat" } else { "by ship" }),
             };
             let time = if days < 0.75 { "Less than a day".into() } else if days < 1.5 { "A day".to_string() } else { format!("About {days:.0} days") };

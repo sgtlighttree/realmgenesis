@@ -256,6 +256,7 @@ fn refresh_card(app: &mut RealmApp) {
         out.extend(count(waits.towns, "a town you placed", "towns you placed"));
         out.extend(count(waits.landmarks, "a landmark you changed", "landmarks you changed"));
         out.extend(count(waits.borders, "a border you drew", "borders you drew"));
+        out.extend(count(waits.founded, "a state or religion you founded", "states and religions you founded"));
         out
     };
     app.people.waiting = app.world.as_ref().map_or(Vec::new(), |w| waiting(w));

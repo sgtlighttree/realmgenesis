@@ -209,9 +209,7 @@ pub fn settle_again(w: &World, params: &AliveParams, on: &dyn Fn(Progress) -> bo
 }
 
 /// Is what the user did about religions the only thing that changes? Then the rest can stay. Not
-/// on a finer world: there the towns and roads have moved since the religions spread. And not when
-/// one of the generator's towns has gone or moved: the cell of a town always counts as land, and
-/// where such a town stood isn't stored.
+/// on a finer world: there the towns and roads have moved since the religions spread.
 fn only_religions_differ(w: &World, params: &AliveParams) -> bool {
     let rest = |p: &AliveParams| {
         let mut p = p.clone();
@@ -219,12 +217,10 @@ fn only_religions_differ(w: &World, params: &AliveParams) -> bool {
         p.edits.borders.retain(|b| !matches!(b.what, BorderEdit::Religion(_)));
         p
     };
-    let in_place = |t: &rg_settle::HandTown| t.instead_of.is_none_or(|old| old == t.id && t.at.is_some());
-    let in_place = params.edits.towns_of(w.params.tectonics.seed).iter().all(in_place);
     let up_to_date = w.alive.as_ref().is_some_and(|a| !a.behind && !a.is_incomplete());
     // Settled again without any change: someone wants all of it made anew.
     let changed = w.params.alive != *params;
-    in_place && w.normal.is_none() && up_to_date && changed && rest(&w.params.alive) == rest(params)
+    w.normal.is_none() && up_to_date && changed && rest(&w.params.alive) == rest(params)
 }
 
 /// The same people, but their religions spread again: a second instead of the whole time.
@@ -235,7 +231,15 @@ fn believe_again(w: &World, a: &Alive, params: &AliveParams, before: Option<Befo
     }
     let (seed, radius_m) = (w.params.tectonics.seed, w.params.tectonics.radius_m);
     let (height_m, hy) = (&w.tectonics.height_m, w.hydrology.as_ref());
-    let rivers = ways::rivers_of(hy, crate::water_balance(&w.params.planet, &w.climate, height_m).mean_land_runoff_mm);
+    let mean_runoff_mm = crate::water_balance(&w.params.planet, &w.climate, height_m).mean_land_runoff_mm;
+    let rivers = ways::rivers_of(hy, mean_runoff_mm);
+    // What the generator had before the user changed towns isn't stored: make it again.
+    let towns = if params.edits.towns_of(seed).is_empty() {
+        towns_for_realms(&a.society, &a.society.settlements, &[])
+    } else {
+        let s = settle_towns(w, height_m, hy, &w.climate, &w.climate_heights, params);
+        towns_for_realms(&s.society, &s.generated, &s.moved)
+    };
     let ground = RealmsInput {
         radius_m,
         height_m,
@@ -244,7 +248,7 @@ fn believe_again(w: &World, a: &Alive, params: &AliveParams, before: Option<Befo
         koppen: &w.climate.koppen,
         people: &a.society.people_per_cell(),
         habitability: &a.society.habitability,
-        towns: &towns_for_realms(&a.society, &a.society.settlements, &[]),
+        towns: &towns,
     };
     let (religions, religion, religion_borders) = beliefs(seed, params, &ground, &a.society, &a.realms, &a.routes);
     let rows = nameless(&a.society, &a.realms, &a.nature, &a.landmarks, &religions);
@@ -254,10 +258,27 @@ fn believe_again(w: &World, a: &Alive, params: &AliveParams, before: Option<Befo
 
 /// Which religions there are, who follows them, and where they end.
 fn beliefs(seed: u64, params: &AliveParams, ground: &RealmsInput, society: &Society, realms: &Realms, routes: &Routes) -> (Vec<Religion>, CubeField<u16>, Borders) {
-    let edits = params.edits.of_religions(seed, society, ground.radius_m);
-    let (religions, field) = religion::religions(&religion::Input { seed, radius_km: ground.radius_m / 1000.0, society, realms, routes, tech: params.settle.tech, edits: &edits });
+    let edits = params.edits.of_religions(seed, society, &realms.cultures, ground.radius_m);
+    let (religions, field) = religion::religions(&religion::Input { seed, radius_km: ground.radius_m / 1000.0, society, towns: ground.towns, realms, routes, tech: params.settle.tech, edits: &edits });
     let (field, borders) = rg_realms::outline(ground, seed, &field);
     (religions, field, borders)
+}
+
+/// The towns, on the ground given: the world's own or Normal's.
+fn settle_towns(w: &World, height_m: &CubeField<f32>, hy: Option<&Hydrology>, climate: &rg_climate::ClimateFields, climate_heights: &rg_climate::LatLonGrid<f32>, params: &AliveParams) -> Settled {
+    let input = SettleInput {
+        radius_m: w.params.tectonics.radius_m,
+        height_m,
+        lake_depth_m: hy.map(|h| &h.lake_depth_m),
+        drainage_km2: hy.map(|h| &h.drainage_km2),
+        flow_dir: hy.map(|h| &h.flow_dir),
+        mean_runoff_mm: crate::water_balance(&w.params.planet, climate, height_m).mean_land_runoff_mm,
+        climate,
+        climate_heights: Some(climate_heights),
+        axial_tilt_deg: w.params.planet.axial_tilt_deg,
+    };
+    let seed = w.params.tectonics.seed;
+    rg_settle::settle_by_hand(&input, &SettleParams { seed, ..params.settle }, &params.edits.towns_of(seed))
 }
 
 fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(Progress) -> bool) -> Option<Alive> {
@@ -274,19 +295,7 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
         return None;
     }
     let mean_runoff_mm = crate::water_balance(&w.params.planet, climate, height_m).mean_land_runoff_mm;
-    let input = SettleInput {
-        radius_m,
-        height_m,
-        lake_depth_m: hy.map(|h| &h.lake_depth_m),
-        drainage_km2: hy.map(|h| &h.drainage_km2),
-        flow_dir: hy.map(|h| &h.flow_dir),
-        mean_runoff_mm,
-        climate,
-        climate_heights: Some(climate_heights),
-        axial_tilt_deg: w.params.planet.axial_tilt_deg,
-    };
-    let hand_towns = params.edits.towns_of(seed);
-    let Settled { mut society, generated, moved, .. } = rg_settle::settle_by_hand(&input, &SettleParams { seed, ..params.settle }, &hand_towns);
+    let Settled { mut society, generated, moved, .. } = settle_towns(w, height_m, hy, climate, climate_heights, params);
 
     if !begin(Stage::Realms) {
         return None;
@@ -331,7 +340,7 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
     let names = give_names(seed, radius_m, edits, &realms, &landmarks, &tongues, nameless(&society, &realms, &nature, &landmarks, &religions), before);
     if let (Some(_), Some(fine)) = (&w.normal, &w.hydrology) {
         nature::follow_finer(&mut nature, fine);
-        let pinned: Vec<SettlementId> = hand_towns.iter().filter(|t| t.at.is_some()).map(|t| t.id).collect();
+        let pinned: Vec<SettlementId> = edits.towns_of(seed).iter().filter(|t| t.at.is_some()).map(|t| t.id).collect();
         move_towns(&mut society, &pinned, &w.tectonics.height_m, fine, ways::to_m3s(mean_runoff_mm));
         let seats = realms.states.iter_mut().map(|s| (s.id.0, &mut s.seat)).chain(realms.provinces.iter_mut().map(|p| (p.id.0, &mut p.seat)));
         for (id, seat) in seats {
@@ -606,7 +615,9 @@ fn give_names(seed: u64, radius_m: f64, edits: &AliveEdits, realms: &Realms, lan
             _ if !borrowed(n) => names.next().expect("one for each"),
             Kind::Landmark | Kind::Religion => {
                 let after = old_people(n).filter(|_| n.kind == Kind::Religion).unwrap_or_else(|| named_after[&n.id]);
-                rows[rows.binary_search_by_key(&after, |n| (n.kind, n.id)).expect("it is there")].name.clone()
+                // Only in a damaged file it isn't there.
+                let i = rows.binary_search_by_key(&after, |n| (n.kind, n.id));
+                i.map_or(Name { text: String::new(), ascii: String::new(), say: String::new(), gloss: None }, |i| rows[i].name.clone())
             }
             _ => province_name(realms, &rows, n.id),
         };
@@ -803,7 +814,7 @@ fn check(l: &Lists) -> Result<(), String> {
         })),
         ("rivers, seas and mountains", l.nature.iter().all(|p| cell(p.id) && known(&p.culture) && p.into.is_none_or(|i| (i as usize) < l.nature.len()) && p.line.len() >= match p.what { What::River | What::Mountains => 2, _ => 0 })),
         ("landmarks", l.landmarks.iter().all(|m| cell(m.cell) && known(&m.culture) && (m.at.length() - 1.0).abs() < 1e-3) && l.landmarks.is_sorted_by_key(|m| m.key())),
-        ("religions", l.religions.iter().enumerate().all(|(i, r)| cell(r.id.city().or(r.id.people()).unwrap_or(u32::MAX)) && known(&r.culture) && r.parent.is_none_or(|p| (p as usize) < i)) && borders(&l.religion_borders, l.religions.len())),
+        ("religions", l.religions.iter().enumerate().all(|(i, r)| cell(r.id.city().or(r.id.people()).unwrap_or(u32::MAX)) && r.id.people().is_none_or(|c| known(&c)) && known(&r.culture) && r.parent.is_none_or(|p| (p as usize) < i)) && borders(&l.religion_borders, l.religions.len())),
         ("goods", l.trade.markets.is_empty() || l.trade.markets.len() == l.settlements.len() && l.trade.markets.iter().zip(&l.settlements).all(|(m, t)| m.town == t.id.0)),
         ("names", l.names.iter().all(|n| known(&n.culture))),
     ];

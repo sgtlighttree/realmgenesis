@@ -427,7 +427,7 @@ impl Finder<'_> {
         let knot = |id: u32| self.input.routes.knots.iter().position(|k| k.town == Some(id));
         for t in ports {
             let Some(knot) = knot(t.id.0) else { continue };
-            let lines: Vec<&Vec<DVec3>> = self.input.routes.sea.iter().filter(|s| s.ends.contains(&(knot as u32))).map(|s| &s.line).collect();
+            let lines: Vec<&Vec<DVec3>> = self.input.routes.sea.iter().filter(|s| !s.river && s.ends.contains(&(knot as u32))).map(|s| &s.line).collect();
             if lines.len() < 2 {
                 continue;
             }

@@ -255,7 +255,7 @@ fn religion(a: &Alive, id: u32, card: &mut Card) -> Option<()> {
     let of = |k: usize| link(a, Kind::Religion, a.religions[k].id.0);
     card.links.push((if r.id.city().is_some() { "Split from" } else { "Grew out of" }, r.parent.map(|p| of(p as usize)).into_iter().collect()));
     card.links.push(("Later split off", (0..a.religions.len()).filter(|&k| a.religions[k].parent == Some(at as u16)).map(of).collect()));
-    let mut states: Vec<&rg_pipeline::alive::rg_realms::State> = a.realms.states.iter().filter(|s| a.religion_at(s.seat).is_some_and(|q| q.id == r.id)).collect();
+    let mut states: Vec<&rg_pipeline::alive::rg_realms::State> = a.realms.states.iter().filter(|s| a.religion_at(SettlementId(s.id.0).cell_centre()).is_some_and(|q| q.id == r.id)).collect();
     states.sort_by(|p, q| q.people.total_cmp(&p.people));
     card.links.push(("Followed in the capitals of", states.iter().map(|s| link(a, Kind::State, s.id.0)).collect()));
     Some(())
@@ -593,7 +593,10 @@ fn town_buttons(app: &mut RealmApp, ui: &mut egui::Ui, id: u32, t: &mut TownCard
         if t.by_hand && t.generated && ui.button("Let go").on_hover_text("You changed this town. Click to give it back to the generator: its old place and size.").clicked() {
             edit(app, PeopleEdit::ReleaseTown(id));
         }
-        let tip = t.rules.as_ref().map_or("The town is gone.".to_string(), |s| format!("The town is gone, and {s} with it: this is its seat."));
+        let mut tip = t.rules.as_ref().map_or("The town is gone.".to_string(), |s| format!("The town is gone, and {s} with it: this is its seat."));
+        if !t.may_found {
+            tip += " So is the religion that began here.";
+        }
         if ui.button("Remove").on_hover_text(tip + " Undo with ⌘Z.").clicked() {
             edit(app, PeopleEdit::RemoveTown(id));
         }

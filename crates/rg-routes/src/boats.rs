@@ -78,8 +78,8 @@ pub fn add_routes(input: &RoutesInput, grid: &Grid, towns: &[TownAt], routes: &m
 }
 
 impl Rivers<'_> {
-    /// Down the river to the next town: the way, and the town's knot. `None`: rapids or the sea
-    /// come first.
+    /// Down the river to the next town: the way, and the town's knot. `None`: rapids, the sea or
+    /// the river's end come first.
     fn next_town(&self, start: DVec3, towns: &BTreeMap<[u32; 3], u32>, radius_km: f64) -> Option<(Vec<DVec3>, u32)> {
         // Rivers run through the samples of the height field, so the nearest one is the river's own.
         let height = |d: DVec3| (self.input.height_m.nearest(d) as f64).max(0.0);
@@ -89,7 +89,7 @@ impl Rivers<'_> {
             let here = path[path.len() - 1];
             let (next, _) = *self.down.get(&key(here))?;
             let along = km[km.len() - 1] + here.distance(next) * radius_km;
-            if along > LONGEST_KM {
+            if along > LONGEST_KM || next == here {
                 return None;
             }
             path.push(next);
