@@ -58,8 +58,13 @@ impl Layer {
     }
 }
 
-/// Lapse rate used for downscaling, °C per metre.
-const LAPSE: f32 = 0.0065;
+/// How much cooler it gets with height inside one climate cell, °C per metre: Earth's, from
+/// WorldClim's 10' normals against their 1° means (s10). Less than the air's own 6.5 °C/km.
+const LAPSE: f32 = 0.0049;
+/// The same for rain: this share more per metre where it is dry, fading to none where the year
+/// brings [`WET_MM`] (wet lowlands get as much as the hills above them).
+const RAIN_WITH_HEIGHT: f32 = 0.00034;
+const WET_MM: f32 = 1200.0;
 
 /// An equirectangular raster of the world at display resolution, with fine heights
 /// cached (they're needed by every layer).
@@ -329,6 +334,11 @@ impl ClimateSample {
             for v in &mut t {
                 *v += dt;
             }
+            let dry = (1.0 - p.iter().sum::<f32>() / WET_MM).max(0.0);
+            let more = (RAIN_WITH_HEIGHT * dry * (fine_h - coarse_h).clamp(-2000.0, 2000.0)).exp();
+            for v in &mut p {
+                *v *= more;
+            }
         }
         let mean_t = t.iter().sum::<f32>() / 12.0;
         let w = polar_weight(mean_t);
@@ -372,7 +382,42 @@ pub fn satellite_base(k: Koppen) -> Rgb {
     }
 }
 
-/// Satellite-like albedo: biome colour from the downscaled Köppen class, nudged by
+/// Colour of the ground and what grows on it. Vegetation changes gradually, so this blends
+/// between the [`satellite_base`] tones by warmth and moisture: the Köppen classes themselves
+/// have sharp limits, and drawing one tone per class put a hard line at every one.
+fn ground_tone(s: &ClimateSample, lat: f64, coldest: f32, warmest: f32, mean_t: f32) -> Rgb {
+    use Koppen::*;
+    let step = |a: f32, b: f32, x: f32| {
+        let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let tone = |k: Koppen| satellite_base(k).map(|c| c as f32);
+    let blend = |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] { std::array::from_fn(|c| a[c] + (b[c] - a[c]) * t) };
+
+    // Rain against what plants need: Köppen's limit for dry climates, but without its jumps.
+    // Below 0.5 is desert, below 1 steppe.
+    let annual: f32 = s.p.iter().sum();
+    let summer: f32 = (0..12).filter(|m| (3..=8).contains(m) == (lat >= 0.0)).map(|m| s.p[m]).sum();
+    let need = (10.0 * (2.0 * mean_t + 28.0 * summer / annual.max(1.0))).max(80.0);
+    let moist = annual / need;
+    // Share of the year with less rain than plants use (Gaussen: under 2 mm per °C).
+    let drought = (0..12).map(|m| ((2.0 * s.t[m] - s.p[m]) / (s.t[m].max(5.0) + 10.0)).clamp(0.0, 1.0)).sum::<f32>() / 12.0;
+
+    let hot = step(13.0, 22.0, mean_t);
+    let desert = blend(tone(BWk), tone(BWh), hot);
+    let steppe = blend(tone(BSk), tone(BSh), hot);
+    let tropical = blend(tone(Af), tone(Aw), step(0.05, 0.45, drought));
+    let mild = blend(blend(tone(Cfb), tone(Cfa), hot), tone(Csa), step(0.12, 0.42, drought));
+    let cool = blend(tone(Dfc), tone(Dfb), step(13.0, 19.0, warmest));
+    let green = blend(blend(cool, mild, step(-8.0, 4.0, coldest)), tropical, step(10.0, 19.0, coldest));
+    let mut c = blend(desert, steppe, step(0.25, 0.8, moist));
+    c = blend(c, green, step(0.7, 1.7, moist));
+    c = blend(tone(ET), c, step(8.0, 13.0, warmest));
+    c = blend(tone(EF), c, step(-1.0, 1.5, warmest));
+    c.map(|v| v.round() as u8)
+}
+
+/// Satellite-like albedo: ground and vegetation from the downscaled climate, nudged by
 /// rainfall, with snow, ice and bare rock.
 pub(crate) fn satellite(s: &ClimateSample, h: f32, lat: f64) -> Rgb {
     if h < 0.0 {
@@ -390,8 +435,8 @@ pub(crate) fn satellite(s: &ClimateSample, h: f32, lat: f64) -> Rgb {
     let mean_t = s.t.iter().sum::<f32>() / 12.0;
     // Snow patches get half the fine noise the sea ice gets.
     let snow_fine = 0.5 * s.ice_fine;
-    let k = s.koppen(lat);
-    let base = satellite_base(k);
+    let coldest = s.t.iter().copied().fold(f32::MAX, f32::min);
+    let base = ground_tone(s, lat, coldest, warmest, mean_t);
     // Wetter = greener within a class; dry edges fade towards the steppe tone.
     let wet = ((annual_p - 400.0) / 1600.0).clamp(-1.0, 1.0);
     let mut c = if wet < 0.0 { palette::mix(base, [150, 136, 96], -wet * 0.35) } else { palette::mix(base, [36, 72, 34], wet * 0.25) };
@@ -400,7 +445,7 @@ pub(crate) fn satellite(s: &ClimateSample, h: f32, lat: f64) -> Rgb {
         c = palette::mix(c, [120, 112, 106], ((h - 2200.0) / 1200.0).clamp(0.0, 0.8));
     }
     // Snow cover where the year is cold enough.
-    if !matches!(k, Koppen::EF) {
+    if warmest > 0.0 {
         let snow = ((-(mean_t + snow_fine) - 4.0) / 10.0)
             .clamp(0.0, 0.85)
             .max(((-(warmest + snow_fine) + 1.5) / 4.0).clamp(0.0, 1.0));

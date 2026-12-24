@@ -38,6 +38,9 @@ pub struct ClimateInput {
     /// Elevation in metres relative to sea level. Negative = ocean. Any resolution; the
     /// climate fields come out on the same grid.
     pub height_m: LatLonGrid<f32>,
+    /// Height air must climb to cross each cell, m (see [`ClimateInput::from_fine`]):
+    /// a cell's mean height hides its ridges. `None`: the mean height will do.
+    pub crest_m: Option<LatLonGrid<f32>>,
 }
 
 /// Monthly climate on the input grid. Month 0 is January; "January" is just the first twelfth

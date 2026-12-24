@@ -14,7 +14,7 @@
 //! were fitted on Earth's own relief against measured rain and temperature; see
 //! `docs/design/climate-physics.md`.
 
-use crate::circulation::{Cells, band_wind};
+use crate::circulation::{Cells, band_wind, piecewise_cos};
 use crate::ebm::{HEAT_CAPACITY_OCEAN, solve_zonal_ebm};
 use crate::geography::{box_blur, land_mask};
 use crate::grid::LatLonGrid;
@@ -35,6 +35,8 @@ pub struct Tune {
     pub air_heat: f32,
     /// Heat carried by currents, J/m²/K per (m/s of model current).
     pub sea_heat: f32,
+    /// Heat the deep sea takes from warm latitudes and gives back at cold ones, W/m².
+    pub sea_north: f32,
     /// Heat capacity of land with its air, and of the sea's top layer, J/m²/K.
     pub land_store: f32,
     pub sea_store: f32,
@@ -47,21 +49,41 @@ pub struct Tune {
     pub shine_ice: f32,
     /// Extra share reflected by bare dry ground.
     pub shine_desert: f32,
+    /// Extra share reflected by the low clouds over cold seas, at the poles.
+    pub shine_sea: f32,
     /// How much of the evaporation cools land, and shade per mm/day of rain, W/m².
     pub sweat: f32,
+    /// Wet ground above 12 °C puts extra heat into evaporation, W/m² per °C.
+    pub damp: f32,
     pub shade: f32,
     /// Land's head start in absorbing sunlight, W/m².
     pub land_warm: f32,
+    /// Heat sinking air brings down to land, and rising air takes, W/m².
+    pub sink_warm: f32,
     /// Cooling with height, °C/km, and how much less when it is freezing.
     pub lapse: f32,
     pub lapse_cold: f32,
+    /// Extra cold of the air near frozen ground (it sinks and stays), per °C below -5.
+    pub chill: f32,
     /// Cold water welling up at coasts.
     pub upwelling: f32,
+    /// Cold water welling up on the equator, W/m²/K at the far end of a wide ocean.
+    pub tongue: f32,
     // Wind.
     /// Share of the tilt the wind belts follow through the year.
     pub follow: f32,
-    /// Pressure per °C of warmth, hPa.
+    /// The same toward the warmest latitude of each longitude: how far of the way.
+    pub follow_land: f32,
+    /// Pressure per °C of warmth where it is hot and moist air rises high, hPa.
     pub warm_low: f32,
+    /// The same where it is freezing and the cold air is shallow.
+    pub cold_high: f32,
+    /// Pressure per mm/day of rain more than the rest of the latitude: rising air draws in more.
+    pub rain_low: f32,
+    /// How much of that wind is still there higher up, where the moisture travels.
+    pub aloft: f32,
+    /// The same for heat.
+    pub aloft_heat: f32,
     /// Surface friction, 1e-5/s.
     pub drag: f32,
     /// Westerlies aloft against those at the ground, and trades.
@@ -82,13 +104,23 @@ pub struct Tune {
     /// How much storms lower that threshold, and sun-heated land.
     pub storm_rain: f32,
     pub heat_rain: f32,
+    /// The same for places warmer than the rest of their latitude, per 10 °C.
+    pub warm_rain: f32,
     /// How much sinking air in the dry belts raises it.
     pub sink_dry: f32,
+    /// The dry belts are highs over the eastern oceans: how much weaker they are at the far, eastern end of a continent.
+    pub east_wet: f32,
+    /// How much air rising over the land lowers it.
+    pub uphill: f32,
+    /// The same for air moving toward the pole, which must rise as it turns (Sverdrup balance).
+    pub poleward: f32,
     /// Mixing of moist and dry air, m²/s times 1e6: everywhere, and by storms.
     pub mix: f32,
     pub mix_storm: f32,
     /// Height that lets 1/e of the moisture over a mountain, km.
     pub barrier: f32,
+    /// How much of the crests above a place's mean height counts.
+    pub crests: f32,
     /// Share of the year's rain (not the month's) that wets the ground.
     pub soil: f32,
 }
@@ -96,41 +128,57 @@ pub struct Tune {
 impl Default for Tune {
     fn default() -> Self {
         Self {
-            spread: 0.40,
-            air_heat: 3.0e6,
-            sea_heat: 1.0e8,
-            land_store: 1.3e7,
-            sea_store: 1.6e8,
-            glow: 205.0,
-            glow_per_k: 2.0,
-            shine: 0.275,
-            shine_pole: 0.10,
-            shine_ice: 0.25,
-            shine_desert: 0.04,
-            sweat: 0.4,
-            shade: 2.0,
-            land_warm: 15.0,
-            lapse: 5.5,
-            lapse_cold: 1.5,
-            upwelling: 1.0,
-            follow: 0.30,
-            warm_low: 0.7,
-            drag: 2.5,
-            westerlies: 1.4,
-            trades: 1.0,
-            overturn: 0.7,
-            sea_evap: 9.0,
-            land_evap: 0.6,
-            rain_days: 9.0,
-            rain_sharp: 8.0,
-            rain_full: 0.68,
-            storm_rain: 0.10,
-            heat_rain: 0.10,
-            sink_dry: 0.05,
-            mix: 0.3,
-            mix_storm: 1.2,
-            barrier: 2.0,
-            soil: 0.4,
+            spread: 0.0505,
+            air_heat: 2.40e6,
+            sea_heat: 1.70e9,
+            sea_north: 46.7,
+            land_store: 1.11e7,
+            sea_store: 1.61e8,
+            glow: 192.0,
+            glow_per_k: 4.29,
+            shine: 0.0202,
+            shine_pole: 0.377,
+            shine_ice: 0.0371,
+            shine_desert: 0.255,
+            shine_sea: 0.0281,
+            sweat: 0.272,
+            damp: 3.49,
+            shade: 6.08,
+            land_warm: 13.9,
+            sink_warm: 20.0,
+            lapse: 5.62,
+            lapse_cold: 0.499,
+            chill: 0.168,
+            upwelling: 1.11,
+            tongue: 19.2,
+            follow: 0.0346,
+            follow_land: 0.442,
+            warm_low: 1.15,
+            cold_high: 0.109,
+            rain_low: 0.0629,
+            aloft: 1.73,
+            aloft_heat: 0.945,
+            drag: 18.1,
+            westerlies: 0.384,
+            trades: 0.217,
+            overturn: 1.07,
+            sea_evap: 9.61,
+            land_evap: 0.143,
+            rain_days: 9.6,
+            rain_sharp: 6.45,
+            rain_full: 0.235,
+            storm_rain: 0.0894,
+            heat_rain: 0.0213,
+            warm_rain: 0.0655,
+            sink_dry: 0.418,
+            east_wet: 1.0,
+            uphill: 0.04,
+            poleward: 0.196,
+            mix: 2.2,
+            mix_storm: 2.38,
+            barrier: 3.5,
+            crests: 0.3,
+            soil: 0.6,
         }
     }
 }
@@ -142,6 +190,7 @@ impl Tune {
             ("spread", &mut self.spread),
             ("air_heat", &mut self.air_heat),
             ("sea_heat", &mut self.sea_heat),
+            ("sea_north", &mut self.sea_north),
             ("land_store", &mut self.land_store),
             ("sea_store", &mut self.sea_store),
             ("glow", &mut self.glow),
@@ -150,14 +199,24 @@ impl Tune {
             ("shine_pole", &mut self.shine_pole),
             ("shine_ice", &mut self.shine_ice),
             ("shine_desert", &mut self.shine_desert),
+            ("shine_sea", &mut self.shine_sea),
             ("sweat", &mut self.sweat),
+            ("damp", &mut self.damp),
             ("shade", &mut self.shade),
             ("land_warm", &mut self.land_warm),
+            ("sink_warm", &mut self.sink_warm),
             ("lapse", &mut self.lapse),
             ("lapse_cold", &mut self.lapse_cold),
+            ("chill", &mut self.chill),
             ("upwelling", &mut self.upwelling),
+            ("tongue", &mut self.tongue),
             ("follow", &mut self.follow),
+            ("follow_land", &mut self.follow_land),
             ("warm_low", &mut self.warm_low),
+            ("cold_high", &mut self.cold_high),
+            ("rain_low", &mut self.rain_low),
+            ("aloft", &mut self.aloft),
+            ("aloft_heat", &mut self.aloft_heat),
             ("drag", &mut self.drag),
             ("westerlies", &mut self.westerlies),
             ("trades", &mut self.trades),
@@ -169,10 +228,15 @@ impl Tune {
             ("rain_full", &mut self.rain_full),
             ("storm_rain", &mut self.storm_rain),
             ("heat_rain", &mut self.heat_rain),
+            ("warm_rain", &mut self.warm_rain),
             ("sink_dry", &mut self.sink_dry),
+            ("east_wet", &mut self.east_wet),
+            ("uphill", &mut self.uphill),
+            ("poleward", &mut self.poleward),
             ("mix", &mut self.mix),
             ("mix_storm", &mut self.mix_storm),
             ("barrier", &mut self.barrier),
+            ("crests", &mut self.crests),
             ("soil", &mut self.soil),
         ]
     }
@@ -201,7 +265,7 @@ pub fn climate_with(planet: &PlanetParams, input: &ClimateInput, tune: &Tune) ->
     let mut s = State::new(&m);
     for (round, years) in YEARS.into_iter().enumerate() {
         m.heat(&mut s, years);
-        let wind = by_month(|month| m.wind(month, &s.temp[month]));
+        let wind = by_month(|month| m.wind(month, &s.temp[month], &s.rain[month]));
         s.wind = wind;
         if round + 1 < ROUNDS {
             m.currents(&mut s);
@@ -211,6 +275,32 @@ pub fn climate_with(planet: &PlanetParams, input: &ClimateInput, tune: &Tune) ->
         m.wet_ground(&mut s);
     }
     m.finish(planet, s)
+}
+
+impl ClimateInput {
+    /// From heights on a grid `k` times as fine: a cell is land if most of it is, and then as
+    /// high as its land; its crest is the highest point along every line through it, averaged.
+    pub fn from_fine(fine: &LatLonGrid<f32>, k: usize) -> Self {
+        let (w, h) = (fine.width as usize / k, fine.height as usize / k);
+        let (mut height, mut crest) = (vec![0.0f32; w * h], vec![0.0f32; w * h]);
+        for i in 0..w * h {
+            let (x0, y0) = (i % w * k, i / w * k);
+            let at = |a: usize, b: usize| fine.data[(y0 + b) * w * k + x0 + a];
+            let (mut land, mut sea) = ((0.0f32, 0usize), (0.0f32, 0usize));
+            for j in 0..k * k {
+                let v = at(j % k, j / k);
+                let side = if v >= 0.0 { &mut land } else { &mut sea };
+                *side = (side.0 + v, side.1 + 1);
+            }
+            let (sum, count) = if land.1 >= sea.1 { land } else { sea };
+            height[i] = sum / count as f32;
+            let rows: f32 = (0..k).map(|b| (0..k).map(|a| at(a, b)).fold(0.0, f32::max)).sum();
+            let columns: f32 = (0..k).map(|a| (0..k).map(|b| at(a, b)).fold(0.0, f32::max)).sum();
+            crest[i] = (rows + columns) / (2 * k) as f32;
+        }
+        let grid = |data| LatLonGrid::from_vec(w as u32, h as u32, data);
+        Self { height_m: grid(height), crest_m: Some(grid(crest)) }
+    }
 }
 
 /// A field over the grid.
@@ -252,6 +342,11 @@ struct Wind {
     v: Field,
     carry_u: Field,
     carry_v: Field,
+    heat_u: Field,
+    heat_v: Field,
+    /// Sinking air (above 0) keeps rain away, rising air (below 0) invites it: by how much the
+    /// filling at which it rains goes up.
+    sinks: Field,
 }
 
 struct State {
@@ -276,7 +371,7 @@ impl State {
     fn new(m: &Model) -> Self {
         let n = m.w * m.h;
         let zero = vec![0.0; n];
-        let wind = by_month(|month| m.wind(month, &zero));
+        let wind = by_month(|month| m.wind(month, &zero, &zero));
         Self {
             now: (0..n).map(|i| m.start[i / m.w]).collect(),
             temp: vec![zero.clone(); 12],
@@ -299,9 +394,12 @@ struct Model<'a> {
     cells: Cells,
     tilt: f64,
     land: Vec<bool>,
-    /// Height of land, km.
+    /// Height of land, km, and how far its crests stand above it.
     high: Field,
+    crest: Field,
     lat: Vec<f64>,
+    /// 0 at a west coast to 1 at an east coast, and back to 0 across the sea.
+    east: Field,
     /// Size of a cell, m; `cos` of the latitude at the row's middle and at its northern edge.
     dx: Vec<f32>,
     dy: f32,
@@ -321,13 +419,31 @@ impl<'a> Model<'a> {
         let (w, h) = (input.height_m.width as usize, input.height_m.height as usize);
         assert!(w >= 8 && h >= 4, "climate grid too small");
         let land = land_mask(&input.height_m);
-        let high = input.height_m.data.iter().map(|&e| (e / 1000.0).max(0.0)).collect();
+        let high: Field = input.height_m.data.iter().map(|&e| (e / 1000.0).max(0.0)).collect();
         let lat: Vec<f64> = (0..h).map(|y| PI / 2.0 - (y as f64 + 0.5) * PI / h as f64).collect();
         let radius = planet.radius_m as f32;
         let cos: Vec<f32> = lat.iter().map(|l| l.cos() as f32).collect();
         let omega = 2.0 * PI / (planet.rotation_hours.abs().max(0.5) * 3600.0);
         let tilt = planet.axial_tilt_deg.to_radians();
         let zonal = solve_zonal_ebm(planet, HEAT_CAPACITY_OCEAN);
+        let mut east = vec![0.5f32; w * h];
+        for y in 0..h {
+            // Go around once, stretch by stretch of land or sea.
+            let is_land = |x: usize| land[y * w + x % w];
+            let Some(coast) = (0..w).find(|&x| is_land(x) != is_land(x + w - 1)) else { continue };
+            let mut from = coast;
+            while from < coast + w {
+                let to = (from..coast + w).find(|&x| is_land(x) != is_land(from)).unwrap_or(coast + w);
+                for x in from..to {
+                    let part = (x - from) as f32 / (to - from).max(2) as f32;
+                    east[y * w + x % w] = if is_land(from) { part } else { 1.0 - part };
+                }
+                from = to;
+            }
+        }
+        // Rows disagree where coasts are ragged.
+        let reach = ((h as f64 / 180.0 * 3.0).round() as usize).max(1);
+        let east = box_blur(&box_blur(&east, w, h, reach), w, h, reach);
         let sun = (0..12 * STEPS)
             .map(|s| {
                 let decl = declination((s as f64 + 0.5) * 365.0 / (12 * STEPS) as f64, tilt);
@@ -341,6 +457,10 @@ impl<'a> Model<'a> {
             cells: Cells::new(planet),
             tilt,
             land,
+            crest: match &input.crest_m {
+                Some(c) => c.data.iter().zip(&high).map(|(&c, h)| (c / 1000.0 - h).max(0.0)).collect(),
+                None => vec![0.0; w * h],
+            },
             high,
             dx: cos.iter().map(|c| radius * c * (2.0 * PI / w as f64) as f32).collect(),
             dy: radius * (PI / h as f64) as f32,
@@ -350,6 +470,7 @@ impl<'a> Model<'a> {
             start: lat.iter().map(|&l| zonal.at(l, 11) as f32).collect(),
             lat,
             sun,
+            east,
             radius,
         }
     }
@@ -392,7 +513,7 @@ impl<'a> Model<'a> {
         // What moves the heat, and what a month's rain does to it.
         let mut moved = by_month(|m| {
             let mut b = Balance::new(w, h);
-            let (u, v) = (c.down(&s.wind[m].carry_u), c.down(&s.wind[m].carry_v));
+            let (u, v) = (c.down(&s.wind[m].heat_u), c.down(&s.wind[m].heat_v));
             for i in 0..w * h {
                 let y = i / w;
                 let k = t.spread * self.radius * self.radius;
@@ -409,27 +530,33 @@ impl<'a> Model<'a> {
             let dry: Field = (0..self.w * self.h).map(|i| if self.land[i] { 1.0 - s.wet[m][i] } else { 0.0 }).collect();
             let sweat: Field = (0..self.w * self.h).map(|i| if self.land[i] { s.evap[m][i] } else { 0.0 }).collect();
             let shade: Field = s.rain[m].iter().map(|r| r.min(12.0)).collect();
-            (b, c.down(&dry), c.down(&sweat), c.down(&shade))
+            let wet: Field = (0..self.w * self.h).map(|i| if self.land[i] { s.wet[m][i] } else { 0.0 }).collect();
+            let sinks: Field = (0..self.w * self.h).map(|i| if self.land[i] { s.wind[m].sinks[i] / 0.1 } else { 0.0 }).collect();
+            (b, c.down(&dry), c.down(&sweat), c.down(&shade), c.down(&wet), c.down(&sinks))
         });
         let mut stack = Stack::new(w, h);
         let mut means = vec![vec![0.0f32; w * h]; 12];
         for year in 0..years {
             for step in 0..12 * STEPS {
                 let m = step / STEPS;
-                let (b, dry, sweat, shade) = &mut moved[m];
+                let (b, dry, sweat, shade, wet, sinks) = &mut moved[m];
                 for i in 0..w * h {
                     let y = i / w;
                     let here = now[i];
                     let ice = ((-here - 3.0) / 12.0).clamp(0.0, 1.0);
                     let sea = 1.0 - share[i];
-                    let shine = t.shine + t.shine_pole * sin2[y] + t.shine_ice * ice + t.shine_desert * dry[i];
+                    let shine = t.shine + t.shine_pole * sin2[y] + t.shine_ice * ice + t.shine_desert * dry[i] + t.shine_sea * sea * sin2[y];
+                    let damp = if here > 12.0 { t.damp * wet[i] } else { 0.0 };
                     // Ice keeps the sea's warmth in.
                     let sea_store = t.sea_store + (1.5 * t.land_store - t.sea_store) * ice;
                     let store = (share[i] * t.land_store + sea * sea_store) / dt;
                     let gain = sun[step][y] * (1.0 - shine) - t.glow - t.shade * shade[i] + share[i] * t.land_warm
                         - t.sweat * EVAPORATE_W * sweat[i]
-                        + well[i] * (start[y] - 8.0);
-                    b.diag[i] = b.west[i] + b.east[i] + b.north[i] + b.south[i] + t.glow_per_k + well[i] + store;
+                        + well[i] * (start[y] - 8.0)
+                        + damp * 12.0
+                        + t.sink_warm * sinks[i]
+                        + t.sea_north * sea * (1.0 - ice) * (3.0 * sin2[y] - 1.0);
+                    b.diag[i] = b.west[i] + b.east[i] + b.north[i] + b.south[i] + t.glow_per_k + well[i] + damp + store;
                     b.rhs[i] = gain + store * here;
                 }
                 b.solve(&mut now, &mut stack, 1);
@@ -446,34 +573,84 @@ impl<'a> Model<'a> {
 
     /// Temperature at the ground's own height.
     fn at_ground(&self, i: usize, sea_level: f32) -> f32 {
-        sea_level - self.high[i] * (self.t.lapse - self.t.lapse_cold * (-sea_level / 20.0).clamp(0.0, 1.0))
+        let chill = if self.land[i] { self.t.chill * (-5.0 - sea_level).max(0.0) } else { 0.0 };
+        sea_level - chill - self.high[i] * (self.t.lapse - self.t.lapse_cold * (-sea_level / 20.0).clamp(0.0, 1.0))
     }
 
     // ---------------------------------------------------------------------------------- wind
 
-    fn wind(&self, month: usize, temp: &[f32]) -> Wind {
+    /// How far north the wind belts sit at each longitude, degrees: they follow the sun a month
+    /// late, and lean toward the warmest latitude.
+    fn belts(&self, month: usize, temp: &[f32]) -> Vec<f64> {
+        let (w, h) = (self.w, self.h);
+        let sun = declination(month_mid_day(month) - 30.0, self.tilt).to_degrees();
+        let reach = (self.tilt.to_degrees().abs() + 15.0).min(70.0);
+        let rows: Vec<usize> = (0..h).filter(|&y| self.lat[y].to_degrees().abs() < reach).collect();
+        let warmest: Vec<f64> = (0..w)
+            .map(|x| {
+                let top = rows.iter().map(|&y| temp[y * w + x]).fold(f32::MIN, f32::max);
+                let (mut sum, mut all) = (0.0, 0.0);
+                for &y in &rows {
+                    let k = ((temp[y * w + x] - top) / 1.5).exp() as f64 * self.cos[y] as f64;
+                    sum += k * self.lat[y].to_degrees();
+                    all += k;
+                }
+                sum / all.max(1e-9)
+            })
+            .collect();
+        // Over about 25 degrees of longitude.
+        let r = (w / 28).max(1);
+        (0..w)
+            .map(|x| {
+                let near = (0..=2 * r).map(|k| warmest[(x + w + k - r) % w]).sum::<f64>() / (2 * r + 1) as f64;
+                self.t.follow as f64 * sun + self.t.follow_land as f64 * near
+            })
+            .collect()
+    }
+
+    fn wind(&self, month: usize, temp: &[f32], rain: &[f32]) -> Wind {
         let (w, h, t) = (self.w, self.h, self.t);
-        // The belts follow the sun a month late.
-        let shift = t.follow as f64 * declination(month_mid_day(month) - 30.0, self.tilt).to_degrees();
-        // Warmer than the rest of its latitude: low pressure.
-        let mut warm = temp.to_vec();
-        for row in warm.chunks_exact_mut(w) {
-            let mean = row.iter().sum::<f32>() / w as f32;
-            row.iter_mut().for_each(|v| *v -= mean);
+        let shift = self.belts(month, temp);
+        // Warmer or wetter than the rest of its latitude: low pressure (hPa, upside down).
+        let mut low = vec![0.0f32; w * h];
+        for y in 0..h {
+            let row = y * w..(y + 1) * w;
+            let mean = |f: &[f32]| f[row.clone()].iter().sum::<f32>() / w as f32;
+            let (mt, mr) = (mean(temp), mean(rain));
+            let per_deg = t.cold_high + (t.warm_low - t.cold_high) * smooth(0.0, 22.0, mt);
+            for i in row {
+                low[i] = per_deg * (temp[i] - mt) + t.rain_low * (rain[i] - mr).clamp(-8.0, 8.0);
+            }
         }
         let reach = ((300_000.0 / self.dy).round() as usize).max(1);
-        let warm = box_blur(&box_blur(&warm, w, h, reach), w, h, reach);
+        let low = box_blur(&box_blur(&low, w, h, reach), w, h, reach);
+        // The westerlies are as strong as the contrast between warm and cold latitudes
+        // (thermal wind): winter storms, quiet summers.
+        let at = |lat: f64| {
+            let y = (((90.0 - lat) / 180.0 * h as f64) as usize).min(h - 1);
+            temp[y * w..(y + 1) * w].iter().sum::<f32>() / w as f32
+        };
+        let edge = self.cells.hadley_deg;
+        let west = [1.0, -1.0].map(|side| ((at(side * 0.8 * edge) - at(side * (edge + 40.0).min(80.0))) / 28.0).clamp(0.3, 2.0));
         let drag = t.drag * 1e-5;
-        let mut out = Wind { u: vec![0.0; w * h], v: vec![0.0; w * h], carry_u: vec![0.0; w * h], carry_v: vec![0.0; w * h] };
+        let mut out = Wind { u: vec![0.0; w * h], v: vec![0.0; w * h], carry_u: vec![0.0; w * h], carry_v: vec![0.0; w * h], sinks: vec![0.0; w * h], heat_u: vec![0.0; w * h], heat_v: vec![0.0; w * h] };
         for i in 0..w * h {
             let y = i / w;
             let [we, ea, no, so] = self.around(i);
-            let (u0, v0) = band_wind(self.lat[y].to_degrees(), shift, &self.cells);
+            let (u0, v0) = band_wind(self.lat[y].to_degrees(), shift[i % w], &self.cells);
             let (u0, v0) = (u0 as f32, v0 as f32 * t.overturn);
-            let push = t.warm_low * 100.0 / 1.2; // Pa over the density of air
+            let west = west[(self.lat[y] < 0.0) as usize];
+            let u0 = if u0 > 0.0 { u0 * west } else { u0 };
+            // Higher up, where heat and moisture travel, it blows from the west all the way from
+            // the dry belt to the pole: the polar easterlies are a thin layer on the ground.
+            let from_belt = (self.lat[y].to_degrees() - shift[i % w]).abs();
+            let (h_edge, f_edge) = (self.cells.hadley_deg, self.cells.ferrel_deg);
+            let high = piecewise_cos(from_belt, &[(0.75 * h_edge, 0.0), (0.5 * (h_edge + f_edge), 7.0), (90.0, 0.0)]) as f32 * west;
+            let polar = smooth(f_edge as f32 - 8.0, f_edge as f32 + 4.0, from_belt as f32);
+            let push = 100.0 / 1.2; // hPa to Pa, over the density of air
             let dx = self.dx[y].max(self.dy * 0.2);
-            let gx = push * (warm[ea] - warm[we]) / (2.0 * dx);
-            let gy = push * (warm[no] - warm[so]) / (2.0 * self.dy);
+            let gx = push * (low[ea] - low[we]) / (2.0 * dx);
+            let gy = push * (low[no] - low[so]) / (2.0 * self.dy);
             let f = self.spin[y];
             let k = 1.0 / (drag * drag + f * f);
             let (mut u1, mut v1) = (k * (drag * gx + f * gy), k * (drag * gy - f * gx));
@@ -482,8 +659,14 @@ impl<'a> Model<'a> {
             v1 *= calm;
             out.u[i] = u0 + u1;
             out.v[i] = v0 + v1;
-            out.carry_u[i] = u0 * if u0 > 0.0 { t.westerlies } else { t.trades } + u1;
-            out.carry_v[i] = v0 + v1;
+            out.carry_u[i] = t.westerlies * high + if from_belt < h_edge { t.trades * u0.min(0.0) } else { 0.0 } + t.aloft * u1;
+            out.carry_v[i] = v0 * (1.0 - polar) + t.aloft * v1;
+            out.heat_u[i] = out.carry_u[i] + (t.aloft_heat - t.aloft) * u1;
+            out.heat_v[i] = out.carry_v[i] + (t.aloft_heat - t.aloft) * v1;
+            let lat = self.lat[y].to_degrees();
+            let ridge = (-(((lat - shift[i % w]).abs() - self.cells.hadley_deg * 0.85) / (0.4 * self.cells.hadley_deg)).powi(2)).exp() as f32;
+            let away = out.v[i] * lat.signum() as f32;
+            out.sinks[i] = t.sink_dry * ridge * (1.0 - t.east_wet.min(1.0) * self.east[i]) - t.poleward * away / (2.0 + away.abs()) * smooth(5.0, 20.0, lat.abs() as f32);
         }
         out
     }
@@ -506,7 +689,7 @@ impl<'a> Model<'a> {
         for i in 0..n {
             let y = i / w;
             if self.land[i] {
-                b.diag[i] = 1.0;
+                b.diag[i] = 1e-14; // far more than the couplings: psi stays 0 here
                 continue;
             }
             let [we, ea, no, so] = self.around(i);
@@ -516,7 +699,7 @@ impl<'a> Model<'a> {
             b.east[i] = GYRE_DRAG * ew + beta / self.dx[y];
             b.north[i] = if y > 0 { GYRE_DRAG * n } else { 0.0 };
             b.south[i] = if y + 1 < h { GYRE_DRAG * so_ } else { 0.0 };
-            b.diag[i] = b.west[i] + b.east[i] + b.north[i] + b.south[i] + 1e-14;
+            b.diag[i] = b.west[i] + b.east[i] + b.north[i] + b.south[i] + 1e-19;
             let curl = (pull_y[ea] - pull_y[we]) / (2.0 * self.dx[y]) - (pull_x[no] - pull_x[so]) / (2.0 * self.dy);
             b.rhs[i] = -curl / (1025.0 * GYRE_DEPTH_M);
         }
@@ -542,11 +725,32 @@ impl<'a> Model<'a> {
             }
             s.well[i] = off;
         }
+        // On the equator the trades part the surface water and cold water comes up, most at the
+        // end the wind comes from: there the warm layer has been blown away.
+        let mut tongue = vec![0.0f32; n];
+        for y in (0..h).filter(|&y| self.lat[y].to_degrees().abs() < 9.0) {
+            let row = y * w;
+            let strength = self.t.tongue * (-(self.lat[y].to_degrees() / 3.5).powi(2)).exp() as f32;
+            let Some(coast) = (0..w).find(|&x| self.land[row + x]) else { continue };
+            // Go around once from a coast, basin by basin.
+            let mut from = 1;
+            while from < w {
+                let to = (from..w).find(|&k| self.land[row + (coast + k) % w]).unwrap_or(w);
+                let wide = ((to - from) as f32 * self.dx[y] / 1.2e7).min(1.0);
+                let wind = (from..to).map(|k| s.wind.iter().map(|m| m.u[row + (coast + k) % w]).sum::<f32>() / 12.0).sum::<f32>() / (to - from).max(1) as f32;
+                for k in from..to {
+                    let east = (k - from) as f32 / (to - from) as f32;
+                    let upwind = if wind < 0.0 { east } else { 1.0 - east };
+                    tongue[row + (coast + k) % w] = strength * wide * upwind * (wind.abs() / 4.0).min(1.5);
+                }
+                from = to + 1;
+            }
+        }
         // Spread over ~200 km of sea; m²/s of water, a tenth of which comes up here, times its heat.
         let reach = ((120_000.0 / self.dy).round() as usize).max(1);
         let spread = box_blur(&box_blur(&s.well, w, h, reach), w, h, reach);
         for i in 0..n {
-            s.well[i] = if self.land[i] { 0.0 } else { self.t.upwelling * spread[i] * 4.1e6 / self.dy };
+            s.well[i] = if self.land[i] { 0.0 } else { self.t.upwelling * spread[i] * 4.1e6 / self.dy + tongue[i] };
         }
     }
 
@@ -564,17 +768,21 @@ impl<'a> Model<'a> {
         let (w, h, t) = (self.w, self.h, self.t);
         let n = w * h;
         let (temp, wind) = (&s.temp[month], &s.wind[month]);
-        // Storms live on the contrast between warm and cold latitudes.
-        let zonal: Vec<f32> = temp.chunks_exact(w).map(|r| r.iter().sum::<f32>() / w as f32).collect();
-        let reach = (h / 36).max(1);
-        let storm: Vec<f32> = (0..h)
-            .map(|y| {
-                let (a, b) = (y.saturating_sub(reach), (y + reach).min(h - 1));
-                let per_deg = (zonal[a] - zonal[b]).abs() * h as f32 / 180.0 / (b - a) as f32;
-                (per_deg / 0.7).min(1.6) * smooth(12.0, 28.0, self.lat[y].to_degrees().abs() as f32)
+        // Storms live on the contrast between warm and cold, wherever that is sharp.
+        let reach = ((250_000.0 / self.dy).round() as usize).max(1);
+        let even = box_blur(temp, w, h, reach);
+        let contrast: Field = (0..n)
+            .map(|i| {
+                let y = i / w;
+                let [we, ea, no, so] = self.around(i);
+                let gx = (even[ea] - even[we]) / (2.0 * self.dx[y].max(self.dy * 0.3));
+                let gy = (even[no] - even[so]) / (2.0 * self.dy);
+                (gx.hypot(gy) * 111_000.0 / 0.7).min(2.0) * smooth(12.0, 28.0, self.lat[y].to_degrees().abs() as f32)
             })
             .collect();
-        let shift = t.follow as f64 * declination(month_mid_day(month) - 30.0, self.tilt).to_degrees();
+        let reach = ((500_000.0 / self.dy).round() as usize).max(1);
+        let storm = box_blur(&box_blur(&contrast, w, h, reach), w, h, reach);
+        let zonal: Vec<f32> = temp.chunks_exact(w).map(|r| r.iter().sum::<f32>() / w as f32).collect();
         let sun: Vec<f32> = (0..h).map(|y| (0..STEPS).map(|k| self.sun[month * STEPS + k][y]).sum::<f32>() / STEPS as f32).collect();
 
         let mut hold = vec![0.0f32; n];
@@ -586,9 +794,7 @@ impl<'a> Model<'a> {
             let y = i / w;
             let ground = self.at_ground(i, temp[i]);
             hold[i] = Self::room_for_water(ground);
-            let lat = self.lat[y].to_degrees();
-            let sinking = (-(((lat - shift).abs() - self.cells.hadley_deg * 0.85) / (0.4 * self.cells.hadley_deg)).powi(2)).exp() as f32;
-            full[i] = t.rain_full - t.storm_rain * storm[y] + t.sink_dry * sinking;
+            full[i] = t.rain_full - t.storm_rain * storm[i] + wind.sinks[i] - t.warm_rain * ((temp[i] - zonal[y]) / 10.0).clamp(-1.0, 1.0);
             if self.land[i] {
                 // Sun on the ground makes the air rise by itself.
                 full[i] -= t.heat_rain * smooth(8.0, 28.0, ground);
@@ -600,12 +806,23 @@ impl<'a> Model<'a> {
                 let speed = wind.u[i].hypot(wind.v[i]);
                 evap[i] = t.sea_evap * (1.0 - ice) * hold[i] / 66.0 * (speed + 4.0) / 10.0;
             }
+            {
+                // Air pushed up a slope cools and rains, air coming down dries (km of rise a day).
+                let [we, ea, no, so] = self.around(i);
+                let gx = (self.high[ea] - self.high[we]) / (2.0 * self.dx[y].max(self.dy * 0.3));
+                let gy = (self.high[no] - self.high[so]) / (2.0 * self.dy);
+                let rise = (wind.carry_u[i] * gx + wind.carry_v[i] * gy) * DAY_S;
+                full[i] -= t.uphill * rise / (0.5 + rise.abs());
+            }
             // Flow through the eastern and the southern side, both ways.
             let [_, ea, _, so] = self.around(i);
-            let mix = |y: usize| 1e6 * (t.mix + t.mix_storm * storm[y]);
-            // Only the air above the higher of the two gets across.
-            let over = |from: usize, to: usize| (-(self.high[to] - self.high[from]).max(0.0) / t.barrier).exp();
-            let k = mix(y) / (self.dx[y] * self.dx[y]);
+            let mix = |j: usize| 1e6 * (t.mix + t.mix_storm * 0.5 * (storm[i] + storm[j]));
+            // Only the air above the higher of the two, and above the crests, gets across.
+            let over = |from: usize, to: usize| {
+                let climb = (self.high[to] - self.high[from]).max(0.0) + 0.5 * t.crests * (self.crest[from] + self.crest[to]);
+                (-climb / t.barrier).exp()
+            };
+            let k = mix(ea) / (self.dx[y] * self.dx[y]);
             let u = 0.5 * (wind.carry_u[i] + wind.carry_u[ea]) / self.dx[y];
             let (go, back) = ((k + u.max(0.0)) * over(i, ea), (k + (-u).max(0.0)) * over(ea, i));
             out[i] += go;
@@ -614,7 +831,7 @@ impl<'a> Model<'a> {
             b.east[i] += back;
             if y + 1 < h {
                 let edge = self.cos_edge[y + 1];
-                let k = 0.5 * (mix(y) + mix(y + 1)) / (self.dy * self.dy);
+                let k = mix(so) / (self.dy * self.dy);
                 let v = 0.5 * (wind.carry_v[i] + wind.carry_v[so]) / self.dy;
                 let (go, back) = ((k + (-v).max(0.0)) * over(i, so), (k + v.max(0.0)) * over(so, i));
                 out[i] += go * edge / self.cos[y];
@@ -655,7 +872,8 @@ impl<'a> Model<'a> {
             let year = s.rain.iter().map(|m| m[i]).sum::<f32>() / 12.0;
             for m in 0..12 {
                 let could = (s.evap[m][i] / s.wet[m][i].max(0.02)).max(0.05);
-                let rain = self.t.soil * year + (1.0 - self.t.soil) * 0.5 * (s.rain[m][i] + s.rain[(m + 11) % 12][i]);
+                let soil = self.t.soil.min(1.0);
+                let rain = soil * year + (1.0 - soil) * 0.5 * (s.rain[m][i] + s.rain[(m + 11) % 12][i]);
                 let x = rain / could;
                 s.wet[m][i] = (x / (1.0 + x * x).sqrt()).max(0.02);
             }

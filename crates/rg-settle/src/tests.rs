@@ -23,7 +23,7 @@ impl Planet {
             let centre = height.iter_samples().filter(|s| s.4.z.abs() < 0.4).max_by(|p, q| height.data[p.0].total_cmp(&height.data[q.0])).unwrap().4;
             let lake = CubeField::from_fn(160, |d| if d.distance(centre) < LAKE_RADIUS { 50.0 } else { 0.0 });
             let seen = LatLonGrid::from_cube_field(&height, 180, 90);
-            let climate = rg_climate::tier_a(&PlanetParams::default(), &ClimateInput { height_m: seen });
+            let climate = rg_climate::climate(&PlanetParams::default(), &ClimateInput { height_m: seen, crest_m: None });
             Planet { height, lake, climate }
         })
     }

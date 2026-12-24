@@ -56,7 +56,7 @@ pub fn to_file(w: &World) -> WorldFile {
             "land_fraction": w.tectonics.land_fraction,
             "plates": plates,
         },
-        "climate": {"width": w.climate.width, "height": w.climate.height, "model": "tier_a"},
+        "climate": {"width": w.climate.width, "height": w.climate.height, "model": "physics"},
         "erosion": {
             "params": serde_json::to_value(&w.params.erosion).expect("plain numbers"),
             "hydrology_res": w.hydrology.as_ref().map(|h| h.drainage_km2.res),

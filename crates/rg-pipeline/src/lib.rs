@@ -384,8 +384,11 @@ pub fn rerun_climate(world: &mut World, planet: &PlanetParams) {
 
 fn run_climate(planet: &PlanetParams, t: &TectonicSnapshot) -> (LatLonGrid<f32>, ClimateFields, f64) {
     let t0 = web_time::Instant::now();
-    let heights = LatLonGrid::from_cube_field(&t.height_m, CLIMATE_W, CLIMATE_H);
-    let climate = rg_climate::tier_a(planet, &ClimateInput { height_m: heights.clone() });
+    // Six samples per cell each way, as for Earth when the model was fitted.
+    let fine = LatLonGrid::from_cube_field(&t.height_m, 6 * CLIMATE_W, 6 * CLIMATE_H);
+    let input = ClimateInput::from_fine(&fine, 6);
+    let heights = input.height_m.clone();
+    let climate = rg_climate::climate(planet, &input);
     (heights, climate, t0.elapsed().as_secs_f64() * 1000.0)
 }
 

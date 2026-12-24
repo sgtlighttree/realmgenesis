@@ -16,10 +16,11 @@ pub mod koppen;
 pub mod synthetic;
 pub mod physics;
 pub mod sweep;
-pub mod tier_a;
+#[cfg(test)]
+mod tests;
 pub mod types;
 
 pub use grid::LatLonGrid;
 pub use koppen::Koppen;
-pub use tier_a::tier_a;
+pub use physics::climate;
 pub use types::{ClimateFields, ClimateInput, PlanetParams};

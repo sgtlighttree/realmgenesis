@@ -93,7 +93,7 @@ struct Climate {
 impl Climate {
     fn on(p: &rg_pipeline::WorldParams, t: &TectonicSnapshot) -> Self {
         let heights = rg_climate::LatLonGrid::from_cube_field(&t.height_m, rg_pipeline::CLIMATE_W, rg_pipeline::CLIMATE_H);
-        let c = rg_climate::tier_a(&p.planet, &rg_climate::ClimateInput { height_m: heights });
+        let c = rg_climate::climate(&p.planet, &rg_climate::ClimateInput { height_m: heights, crest_m: None });
         let wb = rg_pipeline::water_balance(&p.planet, &c, &t.height_m);
         let mean = wb.mean_land_runoff_mm.max(1.0) as f32;
         let rel_runoff = CubeField { res: wb.runoff_mm.res, data: wb.runoff_mm.data.iter().map(|v| v / mean).collect() };

@@ -8,7 +8,7 @@ use rg_tectonics::grid::Grid;
 use rg_tectonics::util::{par_map, smoothstep};
 
 /// Standard lapse rate, °C per metre (the climate model's own value).
-const LAPSE_C_PER_M: f64 = 6.5e-3;
+const LAPSE_C_PER_M: f64 = 4.9e-3;
 /// Points per side sampled inside each cell to measure its land share and mean height.
 const SUB: i32 = 4;
 
