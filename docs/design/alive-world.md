@@ -574,6 +574,15 @@ Two things are missing in the exporter. Filled areas run two cells out to sea an
 
 ### 8.1 Gazetteer (stage 5)
 
+**Built (2026-12-24, s11):** `rg-pipeline/src/alive/gazetteer.rs`. "Export maps" writes the whole world (`world-<seed>_gazetteer.json`, 5 MB for seed 1); the cards of towns (300 km around) and states have "Write gazetteer". Example: `gazetteer <world> <out> [state <id> | town <id> <km>]`. It differs from the example below:
+
+- One place, state, culture or feature per line: half the size of indented JSON.
+- A route has `through` (the towns on the way) and `passes_m` (heights) in place of `along`. Without a list `routes` at the end: roads are lines in `..._roads.geojson`.
+- `outside`: id and name of everything mentioned that lies outside the scope.
+- `days` are whole journeys. On a way by land and water, `ship` says how many of the days are aboard.
+- `terrain.land` is judged by the relief within about 25 km (plain below 150 m, mountains from 600 m); no `relief_10km_m`. A named river counts for towns up to 30 km away.
+- `north_deg` works, but has no field in the app yet. `fly` waits for Matt's speed, `province` for stage 6.
+
 A JSON file that a story engine can read without seeing a map. It is made from the world each time, never kept by hand (tcotg's lesson). File: `~/RealmGenesis/export-<seed>/gazetteer.json`. Scopes: whole world, one state, or everything within N km of a town. A language model can't take in 2,410 towns at about 1.5 KB each, so the scopes matter.
 
 ```json
@@ -656,7 +665,7 @@ Every stage ends with something Matt can see in the app and with a version that 
 | **2** | Peoples panel; click a town or state to read about it; rename, new name, undo | 4, 6.1-6.3, 6.5; `PeopleJob` | medium |
 | **3** | Coloured map of states and of cultures (two new layers); names of rivers, seas, ranges; all of it in the SVG for Illustrator and as masks for Blender | `Layer::{States, Cultures}` with the colours of `realms_map.rs`, cut at the real coast; 6.4, 7, 8 | medium |
 | **4** | Paint borders, claim land, pin and remove towns | 6.1, 5, brush | medium |
-| **5** | Roads, sea routes, travel times; gazetteer | roads doc §2-4, 8.1 | large |
+| **5** (built) | Roads, sea routes, travel times; gazetteer | roads doc §2-4, 8.1 | large |
 | **6** | Provinces; volcanoes, waterfalls, passes, bridges, lighthouses | roads doc §5-6 | medium |
 | **7** | Trade and religions | roads doc §7-8 | medium |
 | **8** | Armies, diplomacy, coats of arms | outline only; own design first | large |

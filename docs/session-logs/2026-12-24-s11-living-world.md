@@ -91,3 +91,11 @@ New crate `rg-routes`. What differs from the design, and why:
 - Rivers are crossed where the line really crosses a river's course, not "from cell to cell"; a road that swings over a river and back has no bridge. Test against trying every river: `no_crossing_is_missed` (it found one missed at the corner of two cells).
 - File version 4: `alive.routes` (JSON) and `alive.route_points` (single precision). Older files load without roads and offer Update.
 - On finer worlds, towns move up to 45 km onto the real coast; the last 60 km of their roads give way (`Routes::follow`).
+
+**In the app and in files (stage 5b).** Drawing: `ui/ways.rs`, by class from 16, 6 and 4 km per point; every fourth point from far away. Names and roads are made at the same time (`join`), so the stage "names and roads" costs little more than roads alone.
+
+The gazetteer's test found a real flaw: ship routes were measured from harbour water to harbour water, so 316 of 18,000 trips were shorter than the straight line. They run from town to town now.
+
+Two yardsticks in `rg-routes/src/tests.rs` changed: the road through a gap is now checked to be in the gap (before: longer than the one over the wall, which held only by luck of the ground), and the ship's distance includes the harbours.
+
+An edit stays local: one town less changes 6 of 4,193 roads, all within 2,000 km.

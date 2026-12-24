@@ -11,7 +11,7 @@ use rg_routes::travel::{By, CART_KM, HORSE_KM, Journey, Leg, Travel, WALK_KM, ta
 use rg_routes::{CrossingKind, RoadClass};
 use rg_settle::{PortKind, Settlement, SettlementClass, Site};
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Neighbours listed for each town, by travel time.
 const NEIGHBOURS: usize = 6;
@@ -38,6 +38,9 @@ struct File {
     states: Vec<State>,
     cultures: Vec<Culture>,
     features: Vec<Feature>,
+    /// Names of everything mentioned above that has no entry of its own, because it lies outside
+    /// the scope.
+    outside: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -235,7 +238,7 @@ pub fn gazetteer(w: &World, scope: Scope, north_deg: f64) -> Option<String> {
     let near = |p: &super::Place| towns.iter().any(|t| t.dir.angle_between(p.at) * g.radius_km <= 300.0 + p.room_km);
     let mut features: Vec<Feature> = a.nature.iter().filter(|p| all || rivers.contains(&g.feature_id(p)) || (p.what != What::River && near(p))).map(|p| g.feature(p)).collect();
     features.sort_by(|p, q| p.id.cmp(&q.id));
-    let file = File {
+    let mut file = File {
         format: "realmgenesis.gazetteer",
         version: 1,
         world: Header { seed: w.params.tectonics.seed, radius_km: round(g.radius_km, 0), north_deg, scope: words },
@@ -249,8 +252,26 @@ pub fn gazetteer(w: &World, scope: Scope, north_deg: f64) -> Option<String> {
         cultures: a.realms.cultures.iter().map(|c| g.culture(c)).filter(|c| all || cultures.contains(&c.id)).collect(),
         features,
         places,
+        outside: BTreeMap::new(),
     };
+    file.outside = g.outside(&file);
     text(&file).ok()
+}
+
+/// All ids in a place, state, culture or feature: its own, and those it mentions.
+fn mentioned(v: &serde_json::Value, found: &mut BTreeSet<String>) {
+    match v {
+        serde_json::Value::String(s) => {
+            // "river:123 by bridge"
+            let id = s.split(' ').next().unwrap_or("");
+            if id.split_once(':').is_some_and(|(_, n)| n.parse::<u32>().is_ok()) {
+                found.insert(id.to_string());
+            }
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|i| mentioned(i, found)),
+        serde_json::Value::Object(fields) => fields.values().for_each(|i| mentioned(i, found)),
+        _ => {}
+    }
 }
 
 /// One place, state, culture or feature per line: a third of the size of the usual indented JSON.
@@ -268,6 +289,7 @@ fn text(file: &File) -> serde_json::Result<String> {
         ("states", list(&file.states)?),
         ("cultures", list(&file.cultures)?),
         ("features", list(&file.features)?),
+        ("outside", serde_json::to_string(&file.outside)?),
     ];
     let parts: Vec<String> = parts.iter().map(|(key, value)| format!("\"{key}\":{value}")).collect();
     Ok(format!("{{\n{}\n}}\n", parts.join(",\n")))
@@ -288,6 +310,29 @@ impl Writer<'_> {
 
     fn title(&self, p: &super::Place) -> String {
         p.what.title(&self.name(p.what.kind(), p.id))
+    }
+
+    fn outside(&self, file: &File) -> BTreeMap<String, String> {
+        let mut ids = BTreeSet::new();
+        for v in [serde_json::to_value(&file.places), serde_json::to_value(&file.states), serde_json::to_value(&file.cultures), serde_json::to_value(&file.features)] {
+            mentioned(&v.unwrap_or_default(), &mut ids);
+        }
+        let here = file.places.iter().map(|p| &p.id).chain(file.states.iter().map(|s| &s.id)).chain(file.cultures.iter().map(|c| &c.id)).chain(file.features.iter().map(|f| &f.id));
+        for id in here {
+            ids.remove(id);
+        }
+        let name = |id: String| {
+            let (kind, n) = id.split_once(':')?;
+            let n = n.parse().ok()?;
+            let name = match kind {
+                "settlement" => self.name(Kind::Settlement, n),
+                "state" => self.name(Kind::State, n),
+                "culture" => self.name(Kind::People, n),
+                _ => self.title(self.a.nature.iter().find(|p| p.id == n && feature_kind(p.what) == kind)?),
+            };
+            Some((id, name))
+        };
+        ids.into_iter().filter_map(name).collect()
     }
 
     fn feature_id(&self, p: &super::Place) -> String {
@@ -642,7 +687,19 @@ mod tests {
             }
         }
         let state = a.realms.states[0].id.0;
-        assert!(list(&read(Scope::State(state), 0.0), "places").iter().all(|p| p["state"] == format!("state:{state}")));
+        let small = read(Scope::State(state), 0.0);
+        assert!(list(&small, "places").iter().all(|p| p["state"] == format!("state:{state}")));
+        // Whatever is mentioned has an entry, or at least a name.
+        assert!(world["outside"].as_object().unwrap().is_empty() && !small["outside"].as_object().unwrap().is_empty());
+        for file in [&some, &small] {
+            let mut ids = BTreeSet::new();
+            let own = |k: &str| list(file, k).iter().map(|p| p["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+            let known: BTreeSet<String> = ["places", "states", "cultures", "features"].iter().flat_map(|k| own(k)).collect();
+            mentioned(file, &mut ids);
+            for id in ids.difference(&known) {
+                assert!(file["outside"][id].as_str().is_some_and(|n| !n.is_empty()), "{id}");
+            }
+        }
         assert_eq!(gazetteer(&w, Scope::State(u32::MAX), 0.0), None);
         assert_eq!(gazetteer(&w, Scope::World, 0.0), gazetteer(&w, Scope::World, 0.0));
     }

@@ -108,6 +108,31 @@ pub(super) mod tests {
     use super::*;
     use glam::DVec3;
     use rg_routes::{Crossing, CrossingKind, Knot, Pass, Road, RoadClass, SeaRoute};
+    use std::collections::BTreeMap;
+
+    /// Taking one town away changes the roads around it, not those on the other side of the world.
+    #[test]
+    fn far_roads_stay_when_a_town_goes() {
+        let mut w = super::super::tests::small_world();
+        w.alive = super::super::populate(&w, &|_| true);
+        let before = w.alive.clone().unwrap();
+        let town = before.society.settlements.iter().find(|t| !before.realms.states.iter().any(|s| s.id.0 == t.id.0)).unwrap();
+        let mut p = w.params.alive.clone();
+        p.edits.remove_town(w.params.tectonics.seed, town);
+        let after = super::super::settle_again(&w, &p, &|_| true).unwrap();
+        assert!(after.society.settlements.iter().all(|t| t.id != town.id));
+        let key = |r: &rg_routes::Routes| -> BTreeMap<_, _> { r.roads.iter().map(|x| (x.ends.map(|e| r.knots[e as usize].town), (x.class, x.line[x.line.len() / 2]))).collect() };
+        let (old, new) = (key(&before.routes), key(&after.routes));
+        let mut shares = [[0u32; 2]; 6];
+        for (ends, (class, middle)) in &old {
+            let far = (middle.angle_between(town.dir) * 6.371 / 2.0) as usize;
+            let same = new.get(ends).is_some_and(|n| n.0 == *class && n.1.distance(*middle) < 1e-4);
+            shares[far.min(5)][same as usize] += 1;
+        }
+        println!("changed, same by distance (steps of 2,000 km): {shares:?}");
+        let (changed, same) = shares[1..].iter().fold((0, 0), |s, x| (s.0 + x[0], s.1 + x[1]));
+        assert!(changed * 50 <= same, "{shares:?}");
+    }
 
     /// One of everything that is stored as a word: two lines with two points each.
     pub fn one_of_each() -> serde_json::Value {

@@ -1,6 +1,6 @@
 # Roads, sea routes, provinces, markers, trade, religions
 
-2026-12-24. **Design only; nothing here is built or measured.** Stages 5-8 of `alive-world.md` (§10), which has the data model, ids, editing and file rules. FMG's methods are described in `docs/research/2026-11-02-alive-world-features.md` §4; here they are ideas only, no code is taken.
+2026-12-24. **§2-4 (roads, sea routes, travel times) are built; what differs from the text is in §1a. The rest is design only.** Stages 5-8 of `alive-world.md` (§10), which has the data model, ids, editing and file rules. FMG's methods are described in `docs/research/2026-11-02-alive-world-features.md` §4; here they are ideas only, no code is taken.
 
 **Marks:** [S] = from a source I read, listed in §10. [own] = chosen by us, to be tuned by eye.
 
@@ -12,6 +12,29 @@
 - **Provinces** are the realm method once more, inside each state.
 - **Markers** come from what the terrain model already knows: arcs, steps in rivers, saddles, headlands.
 - Everything runs on the 39 km society grid. It is right for *which* places are joined, and too coarse for the exact line. Lines are smoothed for drawing and are never offered as surveyed roads.
+
+## 1a. Built (2026-12-24, s11)
+
+Code: `crates/rg-routes` (`land`, `roads`, `network`, `lines`, `sea`, `travel`), `rg-pipeline/src/alive/ways.rs` (input, file), app `ui/ways.rs`. Where this section and §3-4 disagree, this one is right.
+
+| Design | Built | Why |
+|---|---|---|
+| 39 km grid | 20 km for roads (`ROAD_RES`), 39 km for ships (`SEA_RES`) | towns stand about 100 km apart: three steps per road were too few |
+| Main roads between seats first, towns joined to them | Neighbouring **towns** first (of three neighbours the two shorter ways; between states a way counts ×1.4), then main roads between seats of neighbouring states and from cities of 50,000 to the nearest main road, along what is there | on plains, seat to seat gave ruled lines of 900 km that passed the towns by |
+| Shortcuts for detours over 2.2 | not needed | the way to the six nearest towns is 1.09 × the straight line (median), 1.47 at the ninth tenth |
+| Existing road × 0.6 | main road × 0.8, off the road ÷ 0.6 | |
+| - | `Land::effort`: slow noise in the ground, about ± 30% | without it, roads over plains follow the grid's eight directions |
+| Ways over 40 days aren't built | 200 days for main roads | seats lie far apart |
+| Pieces shared between roads | roads end at `Knot`s (towns and junctions), so no stretch is stored twice | simpler, same result |
+| Crossing: from cell to cell over a river | where the drawn line crosses the river's own line; over and back again counts as none | |
+| Sea route from harbour to harbour | from town to town: the way up the bay or river to the town (up to 45 km) counts at 3 knots | 316 of 18,000 trips came out shorter than the straight line |
+| A route is dropped when changing ships takes < 15% longer | < 25% longer | |
+
+Seed 1 at Normal: 130,000 km of main roads, 333,000 km of side roads, 112,000 km of trails; 419 bridges, 34 fords, 72 river ferries, 114 passes; 514 sea routes; 10 of 2,344 towns without a road. Ships make 89 km a day (median), and the slower direction takes 1.54 times as long. Time: 5 s on the cloud machine (aim was 3; not measured on the M1); names are made at the same time.
+
+An edit changes the roads around it only: without one town, 6 of 4,193 roads differ, all within 2,000 km (`far_roads_stay_when_a_town_goes`).
+
+**Not built:** roads by hand (`Build`, `Remove`), river boats, names of passes (with the markers, stage 6).
 
 ## 2. How fast people travelled
 
