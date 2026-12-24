@@ -547,7 +547,7 @@ impl RealmApp {
             Command::Select(thing) => crate::ui::people::select(self, thing),
             Command::Rename { .. } | Command::NewName(_) | Command::SetSound { .. } => crate::people_edits::apply(self, c),
             Command::UpdatePeople if self.generating() => {}
-            Command::UpdatePeople => self.update_people(),
+            Command::UpdatePeople => self.update_people(rs),
             Command::ToggleConsole => self.console_open = !self.console_open,
             Command::CancelGeneration => {
                 if let Some(job) = &self.people_job {
@@ -653,7 +653,7 @@ impl RealmApp {
     }
 
     /// Settle the shown world again with the current settings.
-    fn update_people(&mut self) {
+    fn update_people(&mut self, _rs: &egui_wgpu::RenderState) {
         let Some(world) = &self.world else { return };
         self.people_params = self.params.alive.clone();
         #[cfg(not(target_arch = "wasm32"))]
@@ -664,19 +664,22 @@ impl RealmApp {
         #[cfg(target_arch = "wasm32")]
         {
             let made = rg_pipeline::alive::settle_again(world, &self.people_params, &|_| true);
-            self.take_people(made);
+            self.take_people(_rs, made);
         }
     }
 
-    fn take_people(&mut self, made: Option<rg_pipeline::alive::Alive>) {
+    fn take_people(&mut self, rs: &egui_wgpu::RenderState, made: Option<rg_pipeline::alive::Alive>) {
         let (Some(world), Some(alive)) = (&mut self.world, made) else { return };
         let w = Arc::make_mut(world);
         w.alive = Some(alive);
         w.params.alive = self.people_params.clone();
+        if matches!(self.layer, Layer::States | Layer::Cultures) {
+            self.bake_layer(rs);
+        }
         crate::ui::people::rebuild(self);
     }
 
-    fn poll_people(&mut self, ctx: &egui::Context) {
+    fn poll_people(&mut self, rs: &egui_wgpu::RenderState, ctx: &egui::Context) {
         let Some(job) = &mut self.people_job else { return };
         let started = job.started_s;
         let made = match job.poll().1 {
@@ -689,7 +692,7 @@ impl RealmApp {
             Some(_) => format!("People settled in {:.1} s", now_s() - started),
             None => "The people stay as they were.".into(),
         });
-        self.take_people(made);
+        self.take_people(rs, made);
     }
 
     /// Report a finished export (native).
@@ -719,7 +722,7 @@ impl RealmApp {
                 self.after_world_changed(rs, false);
                 // People follow the climate, a few seconds later.
                 if self.world.as_ref().is_some_and(|w| rg_pipeline::alive::can_populate(w)) {
-                    self.update_people();
+                    self.update_people(rs);
                 }
             }
             _ => {}
@@ -1044,7 +1047,7 @@ impl eframe::App for RealmApp {
         };
         self.poll_generation(&rs, ui.ctx());
         self.poll_export(ui.ctx());
-        self.poll_people(ui.ctx());
+        self.poll_people(&rs, ui.ctx());
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_normals(&rs, ui.ctx());
         // Deferred (slow) commands queued last frame run now, after their busy message

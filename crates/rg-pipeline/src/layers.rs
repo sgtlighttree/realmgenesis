@@ -6,6 +6,7 @@
 //! the height the climate model saw, and Köppen is re-classified per pixel. That's what
 //! gives sharp climate edges along coasts and mountain ranges.
 
+use crate::alive::Areas;
 use crate::palette::{self, Rgb};
 use crate::World;
 use glam::DVec3;
@@ -26,10 +27,13 @@ pub enum Layer {
     PrecipAnnual,
     /// False colours for finding flaws, see [`height_bands`].
     HeightBands,
+    /// Who rules the land, and who lives on it (`alive::Areas`).
+    States,
+    Cultures,
 }
 
 impl Layer {
-    pub const ALL: [Layer; 10] = [
+    pub const ALL: [Layer; 12] = [
         Layer::Satellite,
         Layer::Elevation,
         Layer::Plates,
@@ -40,6 +44,8 @@ impl Layer {
         Layer::TempJuly,
         Layer::PrecipAnnual,
         Layer::HeightBands,
+        Layer::States,
+        Layer::Cultures,
     ];
 
     pub fn label(self) -> &'static str {
@@ -54,6 +60,8 @@ impl Layer {
             Layer::TempJuly => "Temperature · July",
             Layer::PrecipAnnual => "Precipitation · year",
             Layer::HeightBands => "Height bands · check",
+            Layer::States => "States",
+            Layer::Cultures => "Cultures",
         }
     }
 }
@@ -103,6 +111,7 @@ impl Equirect {
     pub fn bake(&self, world: &World, layer: Layer) -> Vec<u8> {
         let (w, h) = (self.width, self.height);
         let lakes = shown_lakes(world);
+        let areas = world.alive.as_ref().and_then(|a| Areas::new(a, layer, w, h));
         let mut out = vec![0u8; (w * h * 4) as usize];
         par_rows(&mut out, w as usize * 4, |y, row| {
             let lat = lat_of_row(y as u32, h);
@@ -115,6 +124,8 @@ impl Equirect {
                     Layer::Plates => plates_color(world, lat, lon, hf),
                     Layer::Margins => margins_color(world, lat, lon, hf),
                     Layer::HeightBands => height_bands(&self.heights, w as usize, x, y),
+                    Layer::States | Layer::Cultures if hf <= 0.0 => PEOPLE_SEA,
+                    Layer::States | Layer::Cultures => areas.as_ref().and_then(|a| a.colour(x, y)).unwrap_or(NOBODYS_LAND),
                     _ => {
                         let s = ClimateSample::at_with_noise(world, lat, lon, hf, self.ragged[i]);
                         match layer {
@@ -130,13 +141,13 @@ impl Equirect {
                             Layer::TempJanuary => palette::temperature(s.t[0]),
                             Layer::TempJuly => palette::temperature(s.t[6]),
                             Layer::PrecipAnnual => palette::precipitation(s.p.iter().sum()),
-                            Layer::Elevation | Layer::Plates | Layer::Margins | Layer::HeightBands => unreachable!(),
+                            Layer::Elevation | Layer::Plates | Layer::Margins | Layer::HeightBands | Layer::States | Layer::Cultures => unreachable!(),
                         }
                     }
                 };
                 // Lakes: standing water in closed basins (from the erosion stage).
                 let rgb = match (&lakes, layer) {
-                    (Some(lk), Layer::Satellite | Layer::Elevation | Layer::PrecipAnnual) if hf > 0.0 => {
+                    (Some(lk), Layer::Satellite | Layer::Elevation | Layer::PrecipAnnual | Layer::States | Layer::Cultures) if hf > 0.0 => {
                         let depth = lk.sample(dir(lat, lon));
                         if depth <= 2.0 {
                             rgb
@@ -471,6 +482,10 @@ fn plates_color(world: &World, lat: f64, lon: f64, h: f32) -> Rgb {
 
 /// Margin colours (R3): active coasts (trench + cordillera or arc) and passive ones (wide
 /// shelf, sediment wedge).
+/// Sea, and land nobody holds, in [`Layer::States`] and [`Layer::Cultures`].
+const PEOPLE_SEA: Rgb = [38, 52, 68];
+pub const NOBODYS_LAND: Rgb = [136, 132, 124];
+
 /// Perfectly flat ground, and sea less than 2 m deep, in [`Layer::HeightBands`].
 pub const BANDS_FLAT: Rgb = [255, 0, 255];
 pub const BANDS_SHALLOW: Rgb = [255, 255, 0];
@@ -531,6 +546,7 @@ pub fn dir(lat: f64, lon: f64) -> DVec3 {
 
 pub(crate) fn lake_color(layer: Layer) -> Rgb {
     match layer {
+        Layer::States | Layer::Cultures => [52, 74, 98],
         Layer::Satellite => [44, 92, 124],
         _ => [120, 170, 214],
     }
@@ -540,6 +556,7 @@ pub(crate) fn lake_color(layer: Layer) -> Rgb {
 pub fn river_color(layer: Layer) -> Rgb {
     match layer {
         Layer::Satellite => [46, 96, 132],
+        Layer::States | Layer::Cultures => [58, 82, 108],
         _ => [60, 110, 200],
     }
 }
@@ -552,7 +569,7 @@ pub const RIVER_FIELD_BIAS: f64 = 2.0;
 
 /// Does this layer show rivers?
 pub fn layer_has_rivers(layer: Layer) -> bool {
-    matches!(layer, Layer::Satellite | Layer::Elevation | Layer::PrecipAnnual)
+    matches!(layer, Layer::Satellite | Layer::Elevation | Layer::PrecipAnnual | Layer::States | Layer::Cultures)
 }
 
 /// Bake the rivers into a one-byte-per-texel equirect image (`w` × `h`, row 0 = north,

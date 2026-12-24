@@ -81,6 +81,14 @@ pub fn legend(layer: Layer) -> Legend {
             ticks: vec![0.0, 50.0, 100.0, 150.0, 200.0],
             colour_at: palette::height_band,
         },
+        Layer::States => Legend::Swatches {
+            title: "States",
+            items: vec![(layers::NOBODYS_LAND, "nobody's land".into())],
+        },
+        Layer::Cultures => Legend::Swatches {
+            title: "Cultures",
+            items: vec![(layers::NOBODYS_LAND, "nobody lives here".into())],
+        },
         Layer::Plates => {
             Legend::Caption("Plate colours are arbitrary. Boundaries: red convergent, blue divergent, green transform.")
         }

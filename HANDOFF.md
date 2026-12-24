@@ -12,7 +12,8 @@ Log: `docs/session-logs/2026-12-24-s11-living-world.md`. Branch `claude/determin
 
 - **In the app: towns, cultures, states, borders and names** (B, or "Peoples"). `rg-pipeline/src/alive.rs`, `rg-app/src/ui/people.rs`, spec and what was built: `docs/design/alive-world.md` §3.6. World files are schema 7.
 - **Stage 2 is in the app too:** click a state or town for its card (rename, new name, links; a culture's sound), section "Peoples" with technology, towns, cultures, small states and reach, ⌘Z shared with the coast edits. `rg-pipeline/src/alive/edits.rs`, `rg-app/src/people_edits.rs`, `ui/people_card.rs`; alive-world.md §6.3a.
-- **Waiting for Matt's look at both stages.** Next: stage 3, names for rivers, seas, ranges and lakes (alive-world.md §6.4, §7).
+- **Stage 3, first part:** layers "States" and "Cultures" (`rg-pipeline/src/alive/map.rs`).
+- **Waiting for Matt's look.** Next in stage 3: names for rivers, seas, ranges and lakes (alive-world.md §6.4, §7), then names and areas in the exports (§8).
 - **Climate, unfinished:** the `climate-coasts` agent stopped at a usage limit. Its three commits are only local (`swarm/climate-coasts`); the last one (wind that turns along mountains) hasn't been scored.
 
 ## s10 (2026-12-22, cloud): terrain verdict, import fixes, agent swarm

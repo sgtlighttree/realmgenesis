@@ -1,0 +1,145 @@
+//! States and cultures as coloured areas on a flat map (the layers `States` and `Cultures`).
+
+use super::{Alive, rg_realms::Realms};
+use crate::layers::{Layer, dir, lat_of_row, lon_of_col};
+use crate::palette::Rgb;
+use rg_geo::CubeField;
+use rg_realms::{Borders, NOBODY};
+use std::f64::consts::PI;
+
+/// Who holds each pixel of an equirectangular map, and the owners' colours.
+pub struct Areas {
+    width: usize,
+    owner: Vec<u16>,
+    colours: Vec<Rgb>,
+}
+
+impl Areas {
+    /// `None` for layers that don't show people.
+    pub fn new(a: &Alive, layer: Layer, width: u32, height: u32) -> Option<Areas> {
+        let r = &a.realms;
+        let (borders, field, colours) = match layer {
+            Layer::States => (&r.state_borders, &r.state, state_colours(r)),
+            Layer::Cultures => (&r.culture_borders, &r.culture, culture_colours(r)),
+            _ => return None,
+        };
+        Some(Areas { width: width as usize, owner: owners(borders, field, width as usize, height as usize), colours })
+    }
+
+    /// The owner's colour; `None` on nobody's land.
+    pub fn colour(&self, x: usize, y: usize) -> Option<Rgb> {
+        self.colours.get(self.owner[y * self.width + x] as usize).copied()
+    }
+}
+
+/// Fills the areas between the border lines, so the colours meet exactly where the lines are
+/// drawn. Along a row the owner changes only where a line crosses it, and every line knows who
+/// lives on either side. `field` answers for rows that no line crosses, such as at the poles.
+fn owners(borders: &Borders, field: &CubeField<u16>, w: usize, h: usize) -> Vec<u16> {
+    let row_of = |lat: f64| (0.5 - lat / PI) * h as f64 - 0.5;
+    // Per row: where a line crosses it (in pixels), and who lives to the east.
+    let mut crossings: Vec<Vec<(f64, u16)>> = vec![Vec::new(); h];
+    for b in &borders.lines {
+        for p in b.line.windows(2) {
+            let (y0, y1) = (row_of(p[0].z.clamp(-1.0, 1.0).asin()), row_of(p[1].z.clamp(-1.0, 1.0).asin()));
+            let (x0, mut x1) = (p[0].y.atan2(p[0].x), p[1].y.atan2(p[1].x));
+            // The short way round, also across the map's edge.
+            x1 -= ((x1 - x0) / (2.0 * PI)).round() * 2.0 * PI;
+            // Rows count from north to south. Walking north, left is west.
+            let east = if y1 < y0 { b.right } else { b.left };
+            // A row through a point belongs to one of its two pieces, never to both.
+            let (first, end) = (y0.min(y1).ceil().max(0.0) as usize, y0.max(y1).ceil().max(0.0) as usize);
+            for (y, row) in crossings.iter_mut().enumerate().take(end).skip(first) {
+                let x = x0 + (x1 - x0) * (y as f64 - y0) / (y1 - y0);
+                row.push((((x / (2.0 * PI) + 0.5).rem_euclid(1.0)) * w as f64 - 0.5, east));
+            }
+        }
+    }
+    let mut out = vec![NOBODY; w * h];
+    for (y, (row, line)) in out.chunks_exact_mut(w).zip(&mut crossings).enumerate() {
+        line.sort_by(|p, q| p.0.total_cmp(&q.0));
+        // West of the first line it is whoever lives east of the last one: the row is a circle.
+        let mut owner = line.last().map_or_else(|| field.nearest(dir(lat_of_row(y as u32, h as u32), lon_of_col(0, w as u32))), |l| l.1);
+        let mut next = line.iter().peekable();
+        for (x, px) in row.iter_mut().enumerate() {
+            while let Some(l) = next.next_if(|l| l.0 <= x as f64) {
+                owner = l.1;
+            }
+            *px = owner;
+        }
+    }
+    out
+}
+
+/// `h` in turns, `s` and `v` 0..1.
+fn hsv(h: f64, s: f64, v: f64) -> Rgb {
+    [5.0, 3.0, 1.0].map(|n| {
+        let k = (n + h * 6.0).rem_euclid(6.0);
+        (255.0 * (v - v * s * k.min(4.0 - k).clamp(0.0, 1.0))).round() as u8
+    })
+}
+
+/// Neighbours differ: each state in turn takes the hue least like its neighbours'. Vassals wear
+/// their overlord's hue, paler.
+fn state_colours(r: &Realms) -> Vec<Rgb> {
+    const HUES: usize = 11;
+    let n = r.states.len();
+    let lord = |k: usize| r.states[k].overlord.map_or(k, |o| o as usize);
+    let mut touch = vec![std::collections::BTreeSet::new(); n];
+    for b in r.state_borders.lines.iter().filter(|b| b.left != NOBODY && b.right != NOBODY) {
+        let (p, q) = (lord(b.left as usize), lord(b.right as usize));
+        touch[p].insert(q);
+        touch[q].insert(p);
+    }
+    let mut hue: Vec<Option<usize>> = vec![None; n];
+    for k in (0..n).filter(|&k| r.states[k].overlord.is_none()) {
+        let clash = |h: usize| -> i32 {
+            let gap = |o: usize| (o as i32 - h as i32).unsigned_abs() as usize;
+            touch[k].iter().filter_map(|&o| hue[o]).map(|o| [9, 3, 1, 0, 0, 0][gap(o).min(HUES - gap(o))]).sum()
+        };
+        hue[k] = (0..HUES).map(|h| (h * 4 + k) % HUES).min_by_key(|&h| clash(h));
+    }
+    let colour = |k: usize| {
+        let h = hue[lord(k)].unwrap_or(0) as f64 / HUES as f64;
+        if r.states[k].overlord.is_some() { hsv(h, 0.22, 0.76) } else { hsv(h, 0.40, 0.68) }
+    };
+    (0..n).map(colour).collect()
+}
+
+/// A hue for each family; its cultures differ in strength and brightness.
+fn culture_colours(r: &Realms) -> Vec<Rgb> {
+    let families: Vec<u16> = (0..r.cultures.len() as u16).filter(|&k| r.cultures[k as usize].family == k).collect();
+    let mut members = vec![0usize; r.cultures.len()];
+    let mut colour = |family: u16| {
+        let f = families.iter().position(|&f| f == family).unwrap_or(0);
+        let m = members[family as usize];
+        members[family as usize] += 1;
+        hsv((f as f64 * 0.382 + 0.015 * m as f64).fract(), [0.50, 0.30, 0.60, 0.24, 0.42][m % 5], [0.70, 0.80, 0.56, 0.68, 0.46][m % 5])
+    };
+    r.cultures.iter().map(|c| colour(c.family)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::alive::{populate, tests::small_world};
+
+    #[test]
+    fn colours_fill_what_the_borders_enclose() {
+        let mut w = small_world();
+        w.alive = populate(&w, &|_| true);
+        let a = w.alive.as_ref().unwrap();
+        let (width, height) = (1024, 512);
+        for (borders, field) in [(&a.realms.state_borders, &a.realms.state), (&a.realms.culture_borders, &a.realms.culture)] {
+            let owner = owners(borders, field, width, height);
+            // The lines are smoothed, so only pixels beside one may differ from the grid.
+            let (mut same, mut held) = (0, 0);
+            for (i, &o) in owner.iter().enumerate() {
+                let d = dir(lat_of_row((i / width) as u32, height as u32), lon_of_col((i % width) as u32, width as u32));
+                same += usize::from(o == field.nearest(d));
+                held += usize::from(o != NOBODY);
+            }
+            assert!(held > 0 && same * 1000 >= owner.len() * 985, "{same} of {} pixels right", owner.len());
+        }
+    }
+}

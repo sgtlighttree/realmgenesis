@@ -24,3 +24,13 @@ A coast stroke and a rename undone and redone in turn: right order, seen on scre
 ### Review of stage 2 (fresh context), all ten findings fixed (`d7e8e48`, `9381b8b`)
 
 The worst: ⌘Z got stuck for good on a world without people (Draft); names were worked out in two places, so finer worlds would have renamed unrelated towns; typing "25" for cultures settled the world with 2; a damaged id in the file crashed the app; redo could bring back a dead edit. The cure for most of them was one function that gives all names (§6.3a). Keys and clicks are now handled before the map is drawn, so card and map change together.
+
+Suite on `9381b8b`: **green, 283 passed**, clippy clean, gates 0.909 / 0.030 / 0.782.
+
+Climate rerun with people, on screen: works in the background (5.6 s after the climate). With rainfall × 2.15 there are 28 cultures instead of 24 and nearly all names are new: a culture is known by the cell of its hearth, and the hearths moved. Open question whether a hearth that moves a few cells should keep its language.
+
+## Stage 3, first part: maps of states and cultures
+
+Two layers at the end of the list, `Layer::States` and `Layer::Cultures` (`rg-pipeline/src/alive/map.rs`). The areas are filled row by row between the border lines, which know their owners on both sides, so colours and lines meet exactly. Neighbouring states differ in hue, vassals are a paler shade of their overlord, cultures of one family share a hue. On the map of cultures the borders, names and clicks are the cultures'. State names have more places to go to when a town or a degree label is in the way (Faneshifas had none).
+
+Next in stage 3: names of rivers, seas, lakes and ranges (alive-world.md §6.4), then names and areas in the SVG and as masks.

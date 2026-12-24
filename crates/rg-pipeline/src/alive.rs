@@ -4,8 +4,10 @@
 //! committed: the world file stores it, nothing is worked out again on load.
 
 mod edits;
+mod map;
 
 pub use edits::{AliveEdits, HandName, HandSound, another_name, by_hand, rename, set_edits, set_sound, sound_by_hand, typed, unname};
+pub use map::Areas;
 
 use crate::{Hydrology, Progress, Stage, World};
 use glam::DVec3;

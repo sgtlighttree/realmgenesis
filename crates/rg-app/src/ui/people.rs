@@ -8,9 +8,10 @@ use crate::app::RealmApp;
 use crate::people_edits::Thing;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 use glam::DVec3;
-use rg_pipeline::World;
+use rg_geo::CubeField;
+use rg_pipeline::{Layer, World};
 use rg_pipeline::alive::rg_names::Kind;
-use rg_pipeline::alive::rg_realms::{Border, BorderKind, NOBODY, Realms};
+use rg_pipeline::alive::rg_realms::{Border, BorderKind, Borders, NOBODY};
 use rg_pipeline::alive::rg_settle::{SOCIETY_RES, SettlementClass, Society};
 use rg_render::ViewMode;
 use rg_render::graticule::GlobeProjector;
@@ -50,11 +51,18 @@ impl Default for PeopleView {
 
 #[derive(Default)]
 struct Marks {
-    borders: Vec<BorderMark>,
-    /// Most people first: the order in which names get their place.
-    states: Vec<StateMark>,
+    states: Areas,
+    cultures: Areas,
     /// Seats of large states, seats of small ones, then the rest, largest first.
     towns: Vec<TownMark>,
+}
+
+/// All states, or all cultures.
+#[derive(Default)]
+struct Areas {
+    borders: Vec<BorderMark>,
+    /// Most people first: the order in which names get their place.
+    names: Vec<AreaMark>,
 }
 
 #[derive(Clone, Copy)]
@@ -67,11 +75,11 @@ struct BorderMark {
     line: Vec<Spot>,
     /// Against land nobody holds.
     frontier: bool,
-    /// The states on both sides (ids).
-    states: [Option<u32>; 2],
+    /// Who is on both sides (ids).
+    sides: [Option<u32>; 2],
 }
 
-struct StateMark {
+struct AreaMark {
     id: u32,
     name: String,
     at: Spot,
@@ -115,16 +123,20 @@ fn marks(world: &World, terrain: &TerrainSampler) -> Marks {
     let Some(a) = &world.alive else { return Marks::default() };
     let spot = |dir: DVec3| Spot { dir, height_m: terrain.macro_height(dir) };
     let name = |kind, id| a.name(kind, id).map_or(String::new(), |n| n.text.clone());
-    let borders = a.realms.state_borders.lines.iter().filter(|b| b.kind != BorderKind::Water);
-    let id = |owner: u16| a.realms.states.get(owner as usize).map(|s| s.id.0);
-    let mark = |b: &Border| BorderMark { line: b.line.iter().map(|&d| spot(d)).collect(), frontier: b.kind == BorderKind::Frontier, states: [id(b.left), id(b.right)] };
-    let borders = borders.map(mark).collect();
-
-    let room = room_for_names(&a.realms, &a.society, terrain.radius_m / 1000.0);
-    let mut order: Vec<usize> = (0..a.realms.states.len()).collect();
-    order.sort_by(|&p, &q| a.realms.states[q].people.total_cmp(&a.realms.states[p].people));
-    let state = |k: usize| StateMark { id: a.realms.states[k].id.0, name: name(Kind::State, a.realms.states[k].id.0).to_uppercase(), at: spot(room[k].0), room_km: room[k].1 };
-    let states = order.into_iter().map(state).collect();
+    // `all`: id, seat or hearth, and people of each.
+    let areas = |kind: Kind, borders: &Borders, field: &CubeField<u16>, all: Vec<(u32, DVec3, f64)>| {
+        let id = |owner: u16| all.get(owner as usize).map(|s| s.0);
+        let mark = |b: &Border| BorderMark { line: b.line.iter().map(|&d| spot(d)).collect(), frontier: b.kind == BorderKind::Frontier, sides: [id(b.left), id(b.right)] };
+        let borders = borders.lines.iter().filter(|b| b.kind != BorderKind::Water).map(mark).collect();
+        let room = room_for_names(field, &a.society, all.iter().map(|s| s.1).collect(), terrain.radius_m / 1000.0);
+        let mut order: Vec<usize> = (0..all.len()).collect();
+        order.sort_by(|&p, &q| all[q].2.total_cmp(&all[p].2));
+        let area = |k: usize| AreaMark { id: all[k].0, name: name(kind, all[k].0).to_uppercase(), at: spot(room[k].0), room_km: room[k].1 };
+        Areas { borders, names: order.into_iter().map(area).collect() }
+    };
+    let r = &a.realms;
+    let states = areas(Kind::State, &r.state_borders, &r.state, r.states.iter().map(|s| (s.id.0, s.seat, s.people)).collect());
+    let cultures = areas(Kind::People, &r.culture_borders, &r.culture, r.cultures.iter().map(|c| (c.id.0, c.hearth, c.people)).collect());
 
     let mut towns: Vec<(u8, TownMark)> = Vec::new();
     for t in &a.society.settlements {
@@ -137,22 +149,22 @@ fn marks(world: &World, terrain: &TerrainSampler) -> Marks {
         towns.push((order, TownMark { id: t.id.0, name: name(Kind::Settlement, t.id.0), at: spot(t.dir), look }));
     }
     towns.sort_by_key(|t| t.0); // stable: largest first within each group
-    Marks { borders, states, towns: towns.into_iter().map(|t| t.1).collect() }
+    Marks { states, cultures, towns: towns.into_iter().map(|t| t.1).collect() }
 }
 
-/// For every state, the place on its land farthest from any border or coast, and how far (km).
-fn room_for_names(r: &Realms, s: &Society, radius_km: f64) -> Vec<(DVec3, f64)> {
+/// For every owner in `field`, the place on its land farthest from any border or coast, and how
+/// far (km). One too small to have an inside is named at its seat.
+fn room_for_names(field: &CubeField<u16>, s: &Society, seats: Vec<DVec3>, radius_km: f64) -> Vec<(DVec3, f64)> {
     let grid = rg_pipeline::alive::society_grid();
     debug_assert_eq!(grid.res, SOCIETY_RES);
     let owner = |n: usize| {
         let k = grid.node_sample[n] as usize;
-        if s.land_km2.data[k] > 0.0 { r.state.data[k] } else { NOBODY }
+        if s.land_km2.data[k] > 0.0 { field.data[k] } else { NOBODY }
     };
     let edge = |n: &usize| owner(*n) == NOBODY || grid.neighbors(*n).iter().any(|&m| owner(m as usize) != owner(*n));
     let edges: Vec<u32> = (0..grid.n).filter(edge).map(|n| n as u32).collect();
     let far = grid.nearest_source(&edges, 1.0);
-    // A state too small to have an inside is named at its seat.
-    let mut best: Vec<(DVec3, f64)> = r.states.iter().map(|t| (t.seat, 0.0)).collect();
+    let mut best: Vec<(DVec3, f64)> = seats.into_iter().map(|d| (d, 0.0)).collect();
     for n in 0..grid.n {
         let o = owner(n);
         if o != NOBODY && far.dist_rad[n] as f64 * radius_km > best[o as usize].1 {
@@ -180,10 +192,13 @@ pub fn rebuild(app: &mut RealmApp) {
 pub fn relabel(app: &mut RealmApp) {
     let Some(a) = app.world.as_ref().and_then(|w| w.alive.as_ref()) else { return refresh_card(app) };
     let name = |kind, id| a.name(kind, id).map_or(String::new(), |n| n.text.clone());
-    for s in &mut app.people.marks.states {
-        s.name = name(Kind::State, s.id).to_uppercase();
+    let marks = &mut app.people.marks;
+    for (kind, areas) in [(Kind::State, &mut marks.states), (Kind::People, &mut marks.cultures)] {
+        for s in &mut areas.names {
+            s.name = name(kind, s.id).to_uppercase();
+        }
     }
-    for t in &mut app.people.marks.towns {
+    for t in &mut marks.towns {
         t.name = name(Kind::Settlement, t.id);
     }
     refresh_card(app);
@@ -204,7 +219,8 @@ pub fn select(app: &mut RealmApp, thing: Option<Thing>) {
     app.people.card = card;
 }
 
-/// The town whose symbol is at most `reach` (radians) away and shown at this zoom, else the state.
+/// The town whose symbol is at most `reach` (radians) away and shown at this zoom, else the state, or on the map of
+/// cultures the culture.
 fn thing_at(app: &RealmApp, dir: DVec3, km_per_pt: f64) -> Option<Thing> {
     let a = app.world.as_ref()?.alive.as_ref()?;
     let reach = 10.0 * km_per_pt * 1000.0 / app.style.radius_m; // 10 points
@@ -212,6 +228,10 @@ fn thing_at(app: &RealmApp, dir: DVec3, km_per_pt: f64) -> Option<Thing> {
     let town = visible.map(|t| (t.at.dir.angle_between(dir), t.id)).min_by(|p, q| p.0.total_cmp(&q.0));
     match town {
         Some((d, id)) if d < reach => Some(Thing { kind: Kind::Settlement, id }),
+        _ if app.layer == Layer::Cultures => {
+            let c = a.realms.cultures.get(a.realms.culture.nearest(dir) as usize);
+            c.map(|c| Thing { kind: Kind::People, id: c.id.0 })
+        }
         _ => a.state_at(dir).map(|s| Thing { kind: Kind::State, id: s.id.0 }),
     }
 }
@@ -279,18 +299,20 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     let painter = ui.painter().with_clip_rect(rect);
     let globe = GlobeProjector::new(&app.camera, aspect);
     let screen = Screen { app, globe, rect, aspect, exaggeration: app.stats.exaggeration };
+    // The map of cultures has their borders and names instead of the states'.
+    let (kind, areas) = if app.layer == Layer::Cultures { (Kind::People, &v.marks.cultures) } else { (Kind::State, &v.marks.states) };
     if v.borders {
         // On the map, a line across the seam opposite the centre would jump a whole world.
         let half_world = match app.view {
             ViewMode::Globe => f32::INFINITY,
             ViewMode::Map => (PI / app.map.width_rad) as f32 * rect.width(),
         };
-        for b in &v.marks.borders {
+        for b in &areas.borders {
             draw_border(&painter, &screen, b, INK, half_world);
         }
-        // The selected state's on top, in another colour.
-        let selected = v.selected.filter(|t| t.kind == Kind::State).map(|t| t.id);
-        for b in v.marks.borders.iter().filter(|b| selected.is_some() && b.states.contains(&selected)) {
+        // The selected one's on top, in another colour.
+        let selected = v.selected.filter(|t| t.kind == kind).map(|t| t.id);
+        for b in areas.borders.iter().filter(|b| selected.is_some() && b.sides.contains(&selected)) {
             draw_border(&painter, &screen, b, GOLD, half_world);
         }
     }
@@ -315,7 +337,7 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         return;
     }
     let mut names = Names { painter: &painter, rect, taken, count: 0 };
-    for s in &v.marks.states {
+    for s in &areas.names {
         let room = (s.room_km / v.km_per_pt) as f32; // in points
         let Some(p) = screen.at(s.at) else { continue };
         if room < 10.0 {
@@ -323,7 +345,10 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         }
         let size = (room * 0.3).clamp(12.0, 26.0);
         let up = Vec2::new(0.0, size * 1.3);
-        names.put(&s.name, size, screen.strength(s.at), room * 3.6, &[(p, Align2::CENTER_CENTER), (p - up, Align2::CENTER_CENTER), (p + up, Align2::CENTER_CENTER)]);
+        // A little higher or lower when something is in the way, as far as there is room.
+        let lines = [0.0, -1.0, 1.0, -2.0, 2.0, -3.0, 3.0].into_iter().filter(|k: &f32| k.abs() < 1.5 || k.abs() * up.y < room * 0.7);
+        let places: Vec<_> = lines.map(|k| (p + up * k, Align2::CENTER_CENTER)).collect();
+        names.put(&s.name, size, screen.strength(s.at), room * 3.6, &places);
     }
     for (t, p) in towns.iter().filter(|(t, _)| v.km_per_pt <= t.look.name_km) {
         let gap = t.look.size * 0.5 + 4.0;
