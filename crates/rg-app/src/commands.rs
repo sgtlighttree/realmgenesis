@@ -33,6 +33,8 @@ pub enum Command {
     /// Write the maps for Blender and After Effects (`docs/design/exports-raster.md`): heights,
     /// colour and masks. Sent again while it runs, it stops the export.
     ExportMaps,
+    /// Show or hide borders, towns and names together (B).
+    TogglePeople,
     /// Save the planet view as a PNG in `~/RealmGenesis/shots/` (F12). Rendered by the app
     /// itself, so it needs no screen-recording permission.
     SaveScreenshot,

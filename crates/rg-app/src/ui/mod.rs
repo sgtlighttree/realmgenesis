@@ -2,6 +2,7 @@
 //! generation itself.
 
 pub mod coasts;
+pub mod people;
 pub mod theme;
 
 use crate::app::RealmApp;
@@ -51,6 +52,9 @@ fn shortcuts(app: &mut RealmApp, ui: &mut egui::Ui) {
         }
         if i.key_pressed(egui::Key::Escape) {
             v.push(Command::CancelGeneration);
+        }
+        if i.key_pressed(egui::Key::B) {
+            v.push(Command::TogglePeople);
         }
         if i.key_pressed(egui::Key::H) {
             v.push(Command::TogglePanel);
@@ -242,6 +246,7 @@ fn controls(app: &mut RealmApp, ui: &mut egui::Ui) {
         .on_hover_text("How much of the sea floor shows through the water. 0 is what a satellite sees.");
     ui.checkbox(&mut app.style.graticule, "Lat/lon grid")
         .on_hover_text("Latitude and longitude lines with degree labels. The spacing adapts to the zoom.");
+    people::switches(app, ui);
     ui.checkbox(&mut app.display.legend, "Legend").on_hover_text("Colour key for the active layer, bottom-left of the view.");
     ui.add(
         egui::Slider::new(&mut app.display.max_px_per_texel, 4.0..=512.0)
@@ -304,7 +309,7 @@ fn controls(app: &mut RealmApp, ui: &mut egui::Ui) {
     ui.add_space(4.0);
     ui.label(
         egui::RichText::new(
-            "G generate · Esc cancel · R random · H panel · M map/globe · 1–8 layers · drag to move · scroll to zoom · \
+            "G generate · Esc cancel · R random · H panel · M map/globe · B peoples · 1–8 layers · drag to move · scroll to zoom · \
              right-drag (or Shift+drag, or two fingers) to tilt and turn",
         )
             .small()
@@ -514,6 +519,7 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
         ll.and_then(|(lat, lon)| app.describe(lat, lon))
     });
 
+    app.view_rect = rect;
     let ppp = ui.ctx().pixels_per_point();
     let size_px = [(rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32];
     if let Some(id) = app.planet_texture(rs, size_px) {
@@ -524,8 +530,19 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
             egui::Color32::WHITE,
         );
     }
-    if app.style.graticule {
-        graticule_labels(app, ui, rect, size_px);
+    let degrees = if app.style.graticule { degree_labels(app, ui, rect, size_px) } else { Vec::new() };
+    let mut covered: Vec<egui::Rect> = degrees.iter().map(|(at, text)| egui::Rect::from_min_size(*at, text.size())).collect();
+    // The legend's place is last frame's: it is drawn later, over everything.
+    covered.extend(app.legend_rect);
+    covered.push(egui::Rect::from_min_size(rect.min, egui::vec2(52.0, 52.0))); // the sidebar button
+    if app.view == ViewMode::Globe {
+        covered.push(egui::Rect::from_min_max(rect.right_top() - egui::vec2(262.0, 0.0), rect.right_top() + egui::vec2(0.0, 48.0)));
+    }
+    people::draw(app, ui, rect, aspect, covered);
+    let painter = ui.painter().with_clip_rect(rect);
+    for (at, text) in degrees {
+        painter.galley_with_override_text_color(at + egui::vec2(1.0, 1.0), text.clone(), egui::Color32::from_black_alpha(190));
+        painter.galley(at, text, egui::Color32::WHITE);
     }
     // s06: the imported mask (tint + patch outline) before Generate.
     coasts::handle_keys(app, ui.ctx());
@@ -543,9 +560,11 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
         coasts::overlay(app, ui, rect, aspect, hover_ll);
     }
     coasts::handle_drops(app, ui, rect);
-    if app.display.legend {
-        legend_panel(app.layer, ui, rect);
+    // F12 with people on it: the planet with its names, without the buttons and the legend.
+    if app.taking_view_shot() {
+        return;
     }
+    app.legend_rect = app.display.legend.then(|| legend_panel(app.layer, ui, rect));
     // Sidebar toggle, top-left of the viewport. Added after the viewport's drag area so
     // it wins the click.
     let open = app.show_panel.unwrap_or(true);
@@ -583,14 +602,12 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
     }
 }
 
-/// Degree labels for the lat/lon grid, drawn over the planet image. `size_px` is the planet
-/// texture's size, which the lines' spacing was chosen for.
-fn graticule_labels(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, size_px: [u32; 2]) {
+/// Degree labels for the lat/lon grid and where they go. `size_px` is the planet texture's
+/// size, which the lines' spacing was chosen for.
+fn degree_labels(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, size_px: [u32; 2]) -> Vec<(egui::Pos2, std::sync::Arc<egui::Galley>)> {
     use rg_render::graticule::{LabelKind, labels};
-    let painter = ui.painter().with_clip_rect(rect);
     let font = egui::FontId::proportional(11.0);
-    let text_color = egui::Color32::from_white_alpha(225);
-    let shadow = egui::Color32::from_black_alpha(190);
+    let mut out = Vec::new();
     // Labels whose anchor is within this many points of an earlier one are skipped.
     let min_gap = 34.0;
     let mut placed: Vec<egui::Pos2> = Vec::new();
@@ -606,9 +623,10 @@ fn graticule_labels(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, size_px: [u
             (_, LabelKind::Parallel) => (at + egui::vec2(4.0, -2.0), egui::Align2::LEFT_BOTTOM),
             (_, LabelKind::Meridian) => (at + egui::vec2(3.0, 3.0), egui::Align2::LEFT_TOP),
         };
-        painter.text(pos + egui::vec2(1.0, 1.0), align, &l.text, font.clone(), shadow);
-        painter.text(pos, align, &l.text, font.clone(), text_color);
+        let text = ui.painter().layout_no_wrap(l.text.clone(), font.clone(), egui::Color32::from_white_alpha(225));
+        out.push((align.anchor_size(pos, text.size()).min, text));
     }
+    out
 }
 
 /// The red "stop background rendering" button, top-right of the viewport (the sidebar can
@@ -641,7 +659,8 @@ fn stop_tiles_button(app: &mut RealmApp, ui: &mut egui::Ui, rect: egui::Rect) {
 }
 
 /// Colour key for the active layer: a compact translucent panel, bottom-left of the view.
-fn legend_panel(layer: Layer, ui: &egui::Ui, rect: egui::Rect) {
+/// Returns the place it takes.
+fn legend_panel(layer: Layer, ui: &egui::Ui, rect: egui::Rect) -> egui::Rect {
     use rg_pipeline::legend::{Legend, legend};
     let painter = ui.painter().with_clip_rect(rect);
     let font = egui::FontId::proportional(11.0);
@@ -681,6 +700,7 @@ fn legend_panel(layer: Layer, ui: &egui::Ui, rect: egui::Rect) {
                 painter.line_segment([egui::pos2(x - 3.0, y), egui::pos2(x + 2.0, y)], (1.0, theme::TEXT));
                 painter.text(egui::pos2(x + 5.0, y), egui::Align2::LEFT_CENTER, text, font.clone(), theme::TEXT);
             }
+            r
         }
         Legend::Swatches { title, items } => {
             // Two columns when the list is long.
@@ -702,11 +722,13 @@ fn legend_panel(layer: Layer, ui: &egui::Ui, rect: egui::Rect) {
                 }
                 x += cw + 8.0;
             }
+            r
         }
         Legend::Caption(text) => {
             let galley = painter.layout(text.to_string(), font.clone(), theme::TEXT, 230.0);
             let r = draw_panel(galley.size() + egui::vec2(2.0 * pad, 2.0 * pad));
             painter.galley(r.min + egui::vec2(pad, pad), galley, theme::TEXT);
+            r
         }
     }
 }

@@ -29,10 +29,13 @@ fn run(app: &mut RealmApp, c: &Command, rs: &egui_wgpu::RenderState) -> Result<S
         Command::SaveWorld => {
             let w = app.world.as_ref().ok_or("nothing to save yet")?;
             let path = dir.join(format!("world-{}.rgworld", w.params.tectonics.seed));
-            let file = fs::File::create(&path).map_err(|e| e.to_string())?;
-            rg_pipeline::file::to_file(w)
-                .write_to(std::io::BufWriter::new(file))
-                .map_err(|e| e.to_string())?;
+            // Into a file beside it first, so that a crash or a full disk can't destroy the
+            // last good save.
+            let unfinished = path.with_extension("rgworld-unfinished");
+            let mut file = std::io::BufWriter::new(fs::File::create(&unfinished).map_err(|e| e.to_string())?);
+            rg_pipeline::file::to_file(w).write_to(&mut file).map_err(|e| e.to_string())?;
+            file.into_inner().map_err(|e| e.to_string())?.sync_all().map_err(|e| e.to_string())?;
+            fs::rename(&unfinished, &path).map_err(|e| e.to_string())?;
             Ok(format!("Saved {}", path.display()))
         }
         Command::LoadWorld => {

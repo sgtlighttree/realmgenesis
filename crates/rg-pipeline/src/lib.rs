@@ -4,6 +4,7 @@
 //! calls into stepped `Job`s (ARCHITECTURE §5b). For the MVP they're plain functions
 //! run between frames.
 
+pub mod alive;
 pub mod export_raster;
 pub mod file;
 pub mod import;
@@ -32,6 +33,8 @@ pub struct WorldParams {
     pub tectonics: TectonicsParams,
     pub erosion: ErosionParams,
     pub planet: PlanetParams,
+    /// Settings for towns, cultures, states and names.
+    pub alive: alive::AliveParams,
 }
 
 /// Wall-clock timings of the last run of each stage, for the HUD.
@@ -72,6 +75,8 @@ pub struct World {
     /// compare fine heights with what the climate model saw.
     pub climate_heights: LatLonGrid<f32>,
     pub climate: ClimateFields,
+    /// Towns, cultures, states and names. `generate` leaves this empty; see `alive::populate`.
+    pub alive: Option<alive::Alive>,
     pub timings: Timings,
 }
 
@@ -91,6 +96,10 @@ pub enum Stage {
     Climate,
     /// Detailing a finer world from the canonical one (`rg_erosion::refine`).
     Refine,
+    /// The three steps of `alive::populate`.
+    Towns,
+    Realms,
+    Names,
 }
 
 impl Stage {
@@ -101,6 +110,9 @@ impl Stage {
             Stage::Erosion => "erosion",
             Stage::Climate => "climate",
             Stage::Refine => "refine (detail)",
+            Stage::Towns => "people and towns",
+            Stage::Realms => "cultures and states",
+            Stage::Names => "names",
         }
     }
 }
@@ -194,6 +206,7 @@ pub fn generate_with_progress(params: &WorldParams, on: &dyn Fn(Progress) -> boo
         hydrology,
         climate_heights,
         climate,
+        alive: None,
         timings: Timings { tectonics_ms, erosion_ms, climate_ms },
     })
 }
@@ -302,7 +315,7 @@ fn generate_refined(params: WorldParams, canon: u32, on: &dyn Fn(Progress) -> bo
         return None;
     }
     let (climate_heights, climate, climate_ms) = run_climate(&params.planet, &fine);
-    Some(World { params, tectonics: fine, hydrology, climate_heights, climate, timings: Timings { tectonics_ms, erosion_ms, climate_ms } })
+    Some(World { params, tectonics: fine, hydrology, climate_heights, climate, alive: None, timings: Timings { tectonics_ms, erosion_ms, climate_ms } })
 }
 
 /// The displayed terrain surface of a world (the committed macro heights, smoothly

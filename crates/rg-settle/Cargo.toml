@@ -12,3 +12,4 @@ rg-tectonics = { path = "../rg-tectonics" }
 # Monthly climate in, Köppen classes, and the water balance (PET, runoff).
 rg-climate = { path = "../rg-climate" }
 glam.workspace = true
+serde = { version = "1", features = ["derive"] }

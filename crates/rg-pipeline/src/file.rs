@@ -21,7 +21,8 @@ use serde_json::json;
 /// erosion's uplift). Older files load without them (no Margins layer; uplift falls back to
 /// the plates' rotations).
 /// 6 (s10): `erosion.params` holds every erosion setting, `land` and `ages` included.
-pub const WORLD_SCHEMA: u32 = 6;
+/// 7: `alive.*` chunks (towns, cultures, states, names; alive-world.md §2.5). Optional.
+pub const WORLD_SCHEMA: u32 = 7;
 
 pub fn to_file(w: &World) -> WorldFile {
     let t = &w.params.tectonics;
@@ -65,6 +66,7 @@ pub fn to_file(w: &World) -> WorldFile {
     });
     // R3: how the coasts were made (R3.2 adds imports; absent in older files = procedural).
     header["conditioning"] = crate::import::conditioning_header(&t.conditioning);
+    header["alive"] = serde_json::to_value(&w.params.alive).expect("plain numbers");
     let c = &w.climate;
     let mut hydro_chunks = Vec::new();
     if let Some(h) = &w.hydrology {
@@ -104,6 +106,7 @@ pub fn to_file(w: &World) -> WorldFile {
             Chunk::u8s("climate.koppen", &c.koppen.data),
         ])
         .chain(hydro_chunks)
+        .chain(crate::alive::to_chunks(w))
         .collect(),
     }
 }
@@ -247,9 +250,14 @@ pub fn from_file(f: &WorldFile) -> Result<World, String> {
         }
         _ => None,
     };
+    let alive_params = match h.get("alive") {
+        Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("people settings: {e}"))?,
+        None => Default::default(), // schema < 7
+    };
     Ok(World {
         hydrology,
-        params: WorldParams { tectonics, erosion, planet },
+        alive: crate::alive::from_chunks(f)?,
+        params: WorldParams { tectonics, erosion, planet, alive: alive_params },
         tectonics: snapshot,
         climate_heights: LatLonGrid::from_vec(cw, chh, heights),
         climate,

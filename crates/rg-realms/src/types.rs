@@ -51,7 +51,8 @@ pub struct RealmsInput<'a> {
     pub towns: &'a [Town],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct RealmParams {
     /// Use the world seed.
     pub seed: u64,
@@ -72,15 +73,15 @@ impl Default for RealmParams {
 }
 
 /// Names a culture for good: the grid cell of its hearth.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct CultureId(pub u32);
 
 /// Names a state for good: the grid cell of its seat (the seat's `Town::id`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct StateId(pub u32);
 
 /// What a culture lives by. Decides which ground it spreads over easily.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum WayOfLife {
     Farmers,
     RiverPeople,
@@ -91,21 +92,21 @@ pub enum WayOfLife {
 }
 
 /// How closely a culture is related to its parent (the steps of `rg_names::Distance`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Kinship {
     Dialect,
     Sister,
     Cousin,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Parent {
     /// Index into `Realms::cultures`, always lower than the child's own.
     pub culture: u16,
     pub kinship: Kinship,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Culture {
     pub id: CultureId,
     /// Where it began (unit direction).
@@ -122,7 +123,7 @@ pub struct Culture {
 }
 
 /// A part of a state that land doesn't join to its seat.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Detached {
     /// A cell in it (sample index) and that cell's centre.
     pub cell: u32,
@@ -132,7 +133,7 @@ pub struct Detached {
     pub by_hand: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct State {
     pub id: StateId,
     pub seat: DVec3,

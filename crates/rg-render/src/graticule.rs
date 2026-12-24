@@ -5,6 +5,7 @@
 //! Screen positions here are viewport fractions: x and y in 0..1, y pointing down.
 
 use crate::earth_camera::dir;
+use glam::{DMat4, DVec3};
 use crate::{EarthCamera, MapView, ViewMode};
 
 /// Allowed line spacings in degrees, coarse to fine. All divide 360, so the shader's
@@ -74,24 +75,38 @@ pub fn format_lon(deg: i32) -> String {
     }
 }
 
-/// Project a point on the sea-level sphere to viewport fractions. `None` when it is on the
+/// Projects many points with one camera: borders, towns and labels over the globe.
+pub struct GlobeProjector {
+    view_proj: DMat4,
+    eye: DVec3,
+    radius_m: f64,
+}
+
+impl GlobeProjector {
+    pub fn new(cam: &EarthCamera, aspect: f64) -> Self {
+        Self { view_proj: cam.view_proj_f64(aspect, 1000.0), eye: cam.eye(), radius_m: cam.radius_m }
+    }
+
+    /// Viewport fractions of the point `lift_m` above sea level in the direction `up`. Points
+    /// outside the viewport are returned too, so that lines can run off the edge. `None` when
+    /// the point is beyond the horizon or behind the camera. (Mountains don't hide it.)
+    pub fn project(&self, up: DVec3, lift_m: f64) -> Option<[f64; 2]> {
+        let r = self.radius_m + lift_m.max(0.0);
+        let d = self.eye.length();
+        // The sight line touches the sea-level sphere at most this far round from the eye.
+        let reach = (self.radius_m / d).min(1.0).acos() + (self.radius_m / r).acos();
+        if up.dot(self.eye) <= d * reach.cos() {
+            return None;
+        }
+        let clip = self.view_proj * (up * r - self.eye).extend(1.0);
+        (clip.w > 0.0).then(|| [(clip.x / clip.w + 1.0) * 0.5, (1.0 - clip.y / clip.w) * 0.5])
+    }
+}
+
+/// Project one point on the sea-level sphere to viewport fractions. `None` when it is on the
 /// far side of the horizon, behind the camera or outside the viewport.
 pub fn project_globe(cam: &EarthCamera, aspect: f64, lat: f64, lon: f64) -> Option<[f64; 2]> {
-    let up = dir(lat, lon);
-    let eye = cam.eye();
-    // Visible side of a sphere: the point lies on the eye's side of its horizon circle.
-    if up.dot(eye) <= cam.radius_m {
-        return None;
-    }
-    let clip = cam.view_proj_f64(aspect, 1000.0) * (up * cam.radius_m - eye).extend(1.0);
-    if clip.w <= 0.0 {
-        return None;
-    }
-    let (x, y) = (clip.x / clip.w, clip.y / clip.w);
-    if x.abs() > 1.0 || y.abs() > 1.0 {
-        return None;
-    }
-    Some([(x + 1.0) * 0.5, (1.0 - y) * 0.5])
+    GlobeProjector::new(cam, aspect).project(dir(lat, lon), 0.0).filter(|p| p.iter().all(|v| (0.0..=1.0).contains(v)))
 }
 
 /// Labels for the globe: each parallel where it crosses the meridian through the view

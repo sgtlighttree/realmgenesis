@@ -1306,6 +1306,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54af5066834d6c2d404eb26ea036a15b15d9ff80db510b9a73ff95ab07f30831"
 dependencies = [
  "bytemuck",
+ "serde_core",
 ]
 
 [[package]]
@@ -2778,6 +2779,7 @@ dependencies = [
  "rg-tectonics",
  "rg-terrain",
  "rg-world",
+ "serde",
  "serde_json",
  "web-time",
 ]
@@ -2790,6 +2792,7 @@ dependencies = [
  "rg-climate",
  "rg-geo",
  "rg-tectonics",
+ "serde",
 ]
 
 [[package]]
@@ -2828,6 +2831,7 @@ dependencies = [
  "rg-climate",
  "rg-geo",
  "rg-tectonics",
+ "serde",
 ]
 
 [[package]]

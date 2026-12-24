@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 /// Territories reach this many cells into the water, so the real coastline can cut them.
 const COASTAL_CELLS: usize = 2;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum BorderKind {
     /// Between two owners, on land.
     Land,
@@ -24,7 +24,7 @@ pub enum BorderKind {
 }
 
 /// One stretch of border between two owners.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Border {
     /// Unit vectors, about one per half cell. A closed line repeats its first point.
     pub line: Vec<DVec3>,
@@ -36,7 +36,7 @@ pub struct Border {
     pub natural: f64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Borders {
     pub lines: Vec<Border>,
 }
@@ -144,6 +144,7 @@ pub fn trace(grid: &Grid, land: &[bool], owner: &[u16], ground: &Ground) -> Bord
         let a_left = (grid.dir[a] - grid.dir[b]).dot(left) > 0.0;
         let (left, right) = if a_left { (owner[a], owner[b]) } else { (owner[b], owner[a]) };
         let natural = natural as f64 / (line.len() - 1) as f64;
+        unfold(&mut line);
         lines.push(Border { line, left, right, kind: kind(c), natural });
     };
     for t in (0..at.len()).filter(|&t| begins(t)) {
@@ -159,6 +160,21 @@ pub fn trace(grid: &Grid, land: &[bool], owner: &[u16], ground: &Ground) -> Bord
         }
     }
     Borders { lines }
+}
+
+/// Drop points where the line turns back on itself. Two neighbours pulled to the same river from
+/// either side can end up in the wrong order. The ends stay: other lines begin there.
+fn unfold(line: &mut Vec<DVec3>) {
+    let mut i = 1;
+    while line.len() > 4 && i + 1 < line.len() {
+        let (before, after) = (line[i] - line[i - 1], line[i + 1] - line[i]);
+        if before.dot(after) < -0.5 * before.length() * after.length() {
+            line.remove(i);
+            i = i.saturating_sub(1).max(1); // the turn before it may be sharp now
+        } else {
+            i += 1;
+        }
+    }
 }
 
 /// The centres of all triangles that a border passes through, and the steps between them.
@@ -217,4 +233,23 @@ fn smooth(grid: &Grid, centres: &[DVec3], crossings: &[Crossing], at: &[Vec<usiz
         }
     }
     points
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_that_doubles_back_is_straightened() {
+        let p = |x: f64, y: f64| DVec3::new(x, y, 1.0);
+        // The third and fourth points are in the wrong order.
+        let mut line = vec![p(0.0, 0.0), p(1.0, 0.0), p(3.0, 0.1), p(2.0, 0.0), p(4.0, 0.0), p(5.0, 0.0)];
+        unfold(&mut line);
+        assert!(line.windows(3).all(|w| (w[1] - w[0]).dot(w[2] - w[1]) > 0.0), "{line:?}");
+        assert_eq!((line[0], line[line.len() - 1]), (p(0.0, 0.0), p(5.0, 0.0)));
+        // A right angle is a real corner.
+        let mut corner = vec![p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0), p(1.0, 2.0), p(2.0, 2.0)];
+        unfold(&mut corner);
+        assert_eq!(corner.len(), 5);
+    }
 }

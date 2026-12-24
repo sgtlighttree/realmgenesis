@@ -179,6 +179,10 @@ pub struct RealmApp {
     pub world_history: Vec<rg_pipeline::WorldParams>,
     /// Coast source / import / brush UI state (R3).
     pub coasts: crate::ui::coasts::CoastUi,
+    /// Borders, towns and names over the planet.
+    pub people: crate::ui::people::PeopleView,
+    /// Where the legend was drawn in the last frame.
+    pub legend_rect: Option<egui::Rect>,
     /// The surface-gradient bake in flight (per-pixel lighting; see `normals.rs`).
     #[cfg(not(target_arch = "wasm32"))]
     normals_job: Option<crate::normals::NormalsJob>,
@@ -198,8 +202,11 @@ pub struct RealmApp {
     /// instead of just the planet view. macOS blocks `screencapture` here, so this is how a
     /// session checks the UI.
     shot_ui: bool,
-    /// A whole-window screenshot to request this frame, and the flag its callback sets.
-    ui_shot_due: Option<std::path::PathBuf>,
+    /// A screenshot of the window to request this frame (the part to keep: all or just the
+    /// planet view), and the flag its callback sets.
+    ui_shot_due: Option<(std::path::PathBuf, ShotPart)>,
+    /// The planet view on screen, points.
+    pub view_rect: egui::Rect,
     ui_shot_done: std::sync::Arc<std::sync::atomic::AtomicBool>,
     close_requested: bool,
     /// World generation running on a background thread (native only; see `worldgen.rs`).
@@ -209,7 +216,7 @@ pub struct RealmApp {
     renderer: Option<PlanetRenderer>,
     feeder: TileFeeder,
     /// Terrain sampler for the current world (camera clearance, hover heights).
-    terrain: Option<TerrainSampler>,
+    pub(crate) terrain: Option<TerrainSampler>,
     equirect: Option<Equirect>,
     texture_id: Option<egui::TextureId>,
     pending: Vec<Command>,
@@ -239,6 +246,8 @@ impl RealmApp {
             console: Console::new(),
             console_open: false,
             coasts: Default::default(),
+            people: Default::default(),
+            legend_rect: None,
             world_history: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             normals_job: None,
@@ -250,6 +259,7 @@ impl RealmApp {
             close_requested: false,
             shot_ui: false,
             ui_shot_due: None,
+            view_rect: egui::Rect::ZERO,
             ui_shot_done: Default::default(),
             gen_job: None,
             export_job: None,
@@ -415,6 +425,9 @@ impl RealmApp {
             if let Some(v) = deg("RG_MAP_WIDTH") {
                 self.map = MapView { center_lon: self.camera.lon, center_lat: self.camera.lat, width_rad: v };
             }
+            if var("RG_PEOPLE").as_deref() == Some("0") {
+                self.people.shown = false;
+            }
             if var("RG_RIVER_LINES").as_deref() == Some("0") {
                 self.style.river_lines = false;
             }
@@ -490,7 +503,7 @@ impl RealmApp {
             Command::Regenerate | Command::RandomizeSeed => self.start_generation(c),
             // Slow commands: show the busy message this frame, run next frame.
             Command::RerunClimate if self.busy.is_none() => {
-                self.busy = Some("Simulating climate…");
+                self.busy = Some("Simulating climate and people…");
                 self.deferred.push(c);
             }
             Command::RerunClimate => self.deferred.push(c),
@@ -504,6 +517,7 @@ impl RealmApp {
                 self.feeder.set_paused(!self.feeder.paused());
                 self.log(if self.feeder.paused() { "Background rendering stopped." } else { "Background rendering resumed." });
             }
+            Command::TogglePeople => self.people.shown = !self.people.shown,
             Command::ToggleConsole => self.console_open = !self.console_open,
             Command::CancelGeneration => {
                 if let Some(job) = self.gen_job.as_ref().filter(|j| !j.cancelling()) {
@@ -617,6 +631,7 @@ impl RealmApp {
             Command::RerunClimate => {
                 if let Some(w) = self.world.as_mut() {
                     rg_pipeline::rerun_climate(w, &self.params.planet);
+                    repopulate(w);
                 }
                 self.after_world_changed(rs, false);
             }
@@ -624,8 +639,15 @@ impl RealmApp {
         }
     }
 
+    /// This frame is being saved as a picture of the planet view.
+    pub fn taking_view_shot(&self) -> bool {
+        self.ui_shot_due.as_ref().is_some_and(|s| s.1 == ShotPart::View)
+    }
+
     fn regenerate(&mut self, rs: &egui_wgpu::RenderState) {
-        self.world = Some(rg_pipeline::generate(&self.params));
+        let mut world = rg_pipeline::generate(&self.params);
+        repopulate(&mut world);
+        self.world = Some(world);
         self.after_world_changed(rs, true);
     }
 
@@ -650,6 +672,7 @@ impl RealmApp {
             self.build_river_lines(rs);
         }
         self.bake_layer(rs);
+        crate::ui::people::rebuild(self);
         let w = self.world.as_ref().unwrap();
         self.status = format!(
             "Seed {} · land {:.1}% · {} plates",
@@ -867,9 +890,12 @@ impl RealmApp {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((path, wait)) = self.pending_shot.clone() {
             let settled = self.world.is_some() && self.gen_job.is_none() && self.normals_job.is_none() && !self.streaming;
-            if (!wait || settled) && self.shot_ui {
+            // Borders and names are drawn over the planet by egui, so they are only in a picture
+            // of the window.
+            let people = self.people.shown && self.world.as_ref().is_some_and(|w| w.alive.is_some());
+            if (!wait || settled) && (self.shot_ui || people) {
                 self.pending_shot = None;
-                self.ui_shot_due = Some(path);
+                self.ui_shot_due = Some((path, if self.shot_ui { ShotPart::Window } else { ShotPart::View }));
             } else if !wait || settled {
                 self.pending_shot = None;
                 let msg = match r.read_output(&rs.device, &rs.queue) {
@@ -917,6 +943,9 @@ impl RealmApp {
         out += &format!(" · {mean_t:.1} °C · {p:.0} mm/yr");
         if h >= 0.0 {
             out += &format!(" · {}", s.koppen(lat).code());
+            if let Some(who) = crate::ui::people::describe(self, d) {
+                out += &format!(" · {who}");
+            }
         }
         Some(out)
     }
@@ -965,13 +994,19 @@ impl eframe::App for RealmApp {
         let pointer_down = ui.input(|i| i.pointer.any_down());
         self.coasts.history.track(&before, &self.params.tectonics.conditioning, pointer_down);
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(path) = self.ui_shot_due.take() {
+        if let Some((path, part)) = self.ui_shot_due.take() {
             let (done, ctx) = (self.ui_shot_done.clone(), ui.ctx().clone());
+            let view = self.view_rect;
+            self.log(format!("Screenshot: {}", path.display()));
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+                let img = match part {
+                    ShotPart::Window => (*img).clone(),
+                    ShotPart::View => img.region(&view, Some(ctx.pixels_per_point())),
+                };
                 let [w, h] = img.size;
                 match crate::files::write_png_rgba(&path, w as u32, h as u32, img.as_raw()) {
-                    Ok(()) => eprintln!("Window screenshot saved: {}", path.display()),
-                    Err(e) => eprintln!("⚠ window screenshot: {e}"),
+                    Ok(()) => eprintln!("Screenshot saved: {}", path.display()),
+                    Err(e) => eprintln!("⚠ screenshot: {e}"),
                 }
                 done.store(true, std::sync::atomic::Ordering::Relaxed);
                 ctx.request_repaint();
@@ -987,6 +1022,19 @@ impl eframe::App for RealmApp {
         let end = now_s();
         self.stats.frame_finished(end, ((end - frame_t0) * 1000.0) as f32);
     }
+}
+
+/// What a screenshot of the window keeps.
+#[derive(Clone, Copy, PartialEq)]
+enum ShotPart {
+    Window,
+    /// The planet with borders and names, without panels and buttons.
+    View,
+}
+
+/// People follow the climate: settle the world again, on this thread.
+fn repopulate(w: &mut World) {
+    w.alive = if rg_pipeline::alive::can_populate(w) { rg_pipeline::alive::populate(w, &|_| true) } else { None };
 }
 
 fn random_seed() -> u64 {

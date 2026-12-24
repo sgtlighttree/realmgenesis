@@ -2,6 +2,7 @@
 //! (s02). Native only: the web build has no threads and keeps the synchronous path in
 //! `app.rs`. (This module compiles everywhere; only the native code calls `spawn`.)
 
+use rg_pipeline::alive::{can_populate, populate};
 use rg_pipeline::{Progress, World, WorldParams};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -46,7 +47,13 @@ impl GenJob {
                     let _ = tx.send(Msg::Progress(p));
                     !stop_flag.load(Ordering::Relaxed)
                 };
-                let msg = match rg_pipeline::generate_with_progress(&params, &report) {
+                let made = rg_pipeline::generate_with_progress(&params, &report).and_then(|mut world| {
+                    if can_populate(&world) {
+                        world.alive = Some(populate(&world, &report)?);
+                    }
+                    Some(world)
+                });
+                let msg = match made {
                     Some(world) => Msg::Done(Box::new(world)),
                     None => Msg::Cancelled,
                 };

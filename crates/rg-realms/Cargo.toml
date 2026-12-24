@@ -12,3 +12,4 @@ rg-tectonics = { path = "../rg-tectonics" }
 # Köppen classes and the latitude/longitude grid they come on.
 rg-climate = { path = "../rg-climate" }
 glam.workspace = true
+serde = { version = "1", features = ["derive"] }

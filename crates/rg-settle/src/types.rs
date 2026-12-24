@@ -46,7 +46,7 @@ pub struct SettleInput<'a> {
 /// How well people can farm, move food and live in towns. Sets the carrying capacity, the
 /// planet's default population and the share of people in towns. The numbers and their sources
 /// are in `docs/design/settlements.md`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum TechLevel {
     /// First farmers (Earth about 5000 BCE).
     EarlyFarming,
@@ -61,7 +61,8 @@ pub enum TechLevel {
     EarlyIndustrial,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct SettleParams {
     /// Seeds the small random part of site choice. Use the world seed.
     pub seed: u64,
@@ -88,7 +89,7 @@ impl Default for SettleParams {
 /// other settlements, so names, edits and history can be keyed on it (for example as
 /// `rg_names::Key::id`). There is at most one settlement per cell. The value is the cell's
 /// sample index in any `CubeField` of `SOCIETY_RES`, so `habitability.data[id.index()]` works.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct SettlementId(pub u32);
 
 impl SettlementId {
@@ -113,7 +114,7 @@ impl SettlementId {
 }
 
 /// Size class, from population.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum SettlementClass {
     /// Under 5,000 people.
     SmallTown,
@@ -137,7 +138,7 @@ impl SettlementClass {
 }
 
 /// What the place itself offers: the strongest reason to build a town exactly here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum Site {
     /// Nothing special: the market of its farmland.
     Inland,
@@ -156,7 +157,7 @@ pub enum Site {
     RiverMouth,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum PortKind {
     Sea,
     Lake,
@@ -164,7 +165,7 @@ pub enum PortKind {
 }
 
 /// A settlement's access to navigable water.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Port {
     pub kind: PortKind,
     /// A point on the water next to the settlement (unit direction): where a sea route starts.
@@ -176,7 +177,7 @@ pub struct Port {
     pub sea: Option<u32>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Settlement {
     pub id: SettlementId,
     /// Where it stands (unit direction). Always on dry land.
