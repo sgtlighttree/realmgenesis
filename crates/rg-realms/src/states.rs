@@ -115,16 +115,18 @@ pub fn states(ground: &Ground, towns: &[Town], cultures: &[Culture], culture_of:
 }
 
 /// Found the states: every capital, lesser seats between them, and states that only an edit names.
+/// The seats are chosen as if nobody had edited anything; then the edits take some away and add
+/// others. So an edit changes the country around it and nothing on the other side of the world.
 fn seats(ground: &Ground, towns: &[Town], culture_of: &[u16], params: &RealmParams, edits: &Edits) -> Vec<State> {
     let grid = ground.grid;
     let node = |id: u32| grid.sample_node[id as usize] as usize;
-    let capitals: Vec<&Town> = towns.iter().filter(|t| t.capital).collect();
-    let mut sizes: Vec<f64> = capitals.iter().map(|t| t.population as f64).collect();
+    let capitals: Vec<(&Town, u32)> = towns.iter().filter(|t| t.capital).filter_map(|t| Some((t, t.generated?))).collect();
+    let mut sizes: Vec<f64> = capitals.iter().map(|t| t.1 as f64).collect();
     sizes.sort_by(f64::total_cmp);
     let ordinary = sizes.get(sizes.len() / 2).copied().unwrap_or(1.0).max(1.0);
     let found = |id: u32, seat: DVec3, population: f64, great: bool| {
         let size = (population.max(500.0) / ordinary).powf(0.25).clamp(0.4, 1.6);
-        let luck = (0.3 * ground.luck(seat, 5)).exp();
+        let luck = (0.3 * ground.luck(grid.dir[node(id)], 5)).exp();
         State {
             id: StateId(id),
             seat,
@@ -140,7 +142,7 @@ fn seats(ground: &Ground, towns: &[Town], culture_of: &[u16], params: &RealmPara
 
     let mut out: Vec<State> = Vec::new();
     if params.generated {
-        out.extend(capitals.iter().map(|t| found(t.id, t.dir, t.population as f64, true)));
+        out.extend(capitals.iter().map(|(t, _)| found(t.id, t.dir, t.population as f64, true)));
         let count = (capitals.len() as f64 * params.lesser_states.max(0.0)).round() as usize;
         // Travel time to the nearest seat so far.
         let mut near = vec![FAR; grid.n];
@@ -152,11 +154,15 @@ fn seats(ground: &Ground, towns: &[Town], culture_of: &[u16], params: &RealmPara
                 *n = (*n).min(t);
             }
         };
-        for t in &capitals {
+        for (t, _) in &capitals {
             mark(&mut near, node(t.id));
         }
         // Independence is mostly luck and distance from the great; size helps a little.
-        let mut rest: Vec<(f64, &Town)> = towns.iter().filter(|t| !t.capital).map(|t| (0.35 * (t.population.max(1) as f64).ln() + 0.7 * ground.luck(t.dir, 6), t)).collect();
+        let mut rest: Vec<(f64, &Town)> = towns
+            .iter()
+            .filter(|t| !t.capital)
+            .filter_map(|t| Some((0.35 * (t.generated?.max(1) as f64).ln() + 0.7 * ground.luck(grid.dir[node(t.id)], 6), t)))
+            .collect();
         for _ in 0..count {
             let score = |s: f64, t: &Town| {
                 let hours = near[node(t.id)] as f64 / 3600.0;
@@ -169,13 +175,20 @@ fn seats(ground: &Ground, towns: &[Town], culture_of: &[u16], params: &RealmPara
             mark(&mut near, node(t.id));
         }
     }
+    // A seat that was moved rules from its new place.
+    for s in &mut out {
+        if let Some(t) = towns.iter().find(|t| t.instead_of == Some(s.id.0)) {
+            *s = found(t.id, t.dir, t.population as f64, s.great);
+        }
+    }
+    out.retain(|s| !edits.dissolved.contains(&s.id) && !towns.iter().any(|t| t.gone && t.id == s.id.0));
     // States that an edit names although nothing founded them. The id is the seat.
-    let mut named: Vec<u32> = edits.state_paint.iter().filter_map(|p| p.owner).chain(edits.claims.iter().map(|c| c.state)).map(|s| s.0).collect();
+    let mut named: Vec<u32> = edits.named_states().map(|s| s.0).collect();
     named.sort_unstable();
     named.dedup();
     for id in named {
         if !out.iter().any(|s| s.id.0 == id) {
-            let town = towns.iter().find(|t| t.id == id);
+            let town = towns.iter().find(|t| t.id == id && !t.gone);
             out.push(found(id, town.map_or(grid.dir[node(id)], |t| t.dir), town.map_or(0.0, |t| t.population as f64), town.is_some_and(|t| t.capital)));
         }
     }
@@ -188,12 +201,11 @@ const SPECK_CELLS: usize = 8;
 
 fn drop_specks(ground: &Ground, list: &mut Vec<State>, owner: &mut [u16], seat_of: &mut Vec<usize>, painted: &[bool], edits: &Edits) {
     let lands = Landmasses::new(ground);
-    let named = |id: StateId| edits.state_paint.iter().any(|p| p.owner == Some(id)) || edits.claims.iter().any(|c| c.state == id);
     let (all, piece_of) = pieces(ground, |a| (ground.cells[a].is_land && owner[a] != NOBODY).then_some(owner[a]));
     let stays: Vec<bool> = (0..list.len())
         .map(|k| {
             let home = piece_of[seat_of[k]];
-            list[k].great || named(list[k].id) || home != u32::MAX && (all[home as usize].cells.len() >= SPECK_CELLS || lands.is_whole(&all[home as usize]))
+            list[k].great || edits.names(list[k].id) || home != u32::MAX && (all[home as usize].cells.len() >= SPECK_CELLS || lands.is_whole(&all[home as usize]))
         })
         .collect();
     let gone = |o: u16| o != NOBODY && !stays[o as usize];

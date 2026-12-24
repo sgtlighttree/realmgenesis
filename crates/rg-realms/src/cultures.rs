@@ -37,8 +37,11 @@ fn sail(way: WayOfLife) -> Sail {
 
 /// The cultures, and the culture index of every cell.
 pub fn cultures(ground: &Ground, params: &RealmParams, edits: &Edits) -> (Vec<Culture>, Vec<u16>) {
-    let mut list = found(ground, params, edits);
-    let index = |id: CultureId| list.iter().position(|c| c.id == id).expect("painted cultures are founded") as u16;
+    let (mut list, moved) = found(ground, params, edits);
+    let index = |id: CultureId| {
+        let id = moved.iter().find(|m| m.0 == id).map_or(id, |m| m.1);
+        list.iter().position(|c| c.id == id).expect("painted cultures are founded") as u16
+    };
     let locks = paint_locks(ground, &edits.culture_paint, index);
 
     let sources: Vec<(usize, u16)> = list.iter().enumerate().map(|(k, c)| (ground.grid.nearest_node(c.hearth), k as u16)).collect();
@@ -91,8 +94,13 @@ pub fn cultures(ground: &Ground, params: &RealmParams, edits: &Edits) -> (Vec<Cu
     (list, owner)
 }
 
-/// Choose the hearths and work out who descends from whom.
-fn found(ground: &Ground, params: &RealmParams, edits: &Edits) -> Vec<Culture> {
+/// How far a hearth may have shifted (other terrain or settings) and still be the culture that
+/// was painted, km.
+const SAME_HEARTH_KM: f64 = 300.0;
+
+/// Choose the hearths and work out who descends from whom. Also returns which culture a painted
+/// one is now, where its hearth has shifted.
+fn found(ground: &Ground, params: &RealmParams, edits: &Edits) -> (Vec<Culture>, Vec<(CultureId, CultureId)>) {
     let grid = ground.grid;
     let good_land = |c: &Cell| c.land_km2 * c.habitability;
     let count = params.cultures.unwrap_or_else(|| (ground.cells.iter().map(good_land).sum::<f64>() / LAND_PER_CULTURE).round().max(1.0) as u32);
@@ -101,11 +109,12 @@ fn found(ground: &Ground, params: &RealmParams, edits: &Edits) -> Vec<Culture> {
     let mut score: Vec<f64> = (0..grid.n).map(|a| if ground.cells[a].is_land { district[a] * (0.35 * ground.luck(grid.dir[a], 2)).exp() } else { 0.0 }).collect();
 
     // Hearths wanted by an edit but not chosen by the generator come last, in order of id.
-    let mut painted: Vec<u32> = edits.culture_paint.iter().filter_map(|p| p.owner).map(|id| id.0).collect();
+    let mut painted: Vec<u32> = edits.culture_paint.iter().filter_map(|p| p.to.owner()).map(|id| id.0).collect();
     painted.sort_unstable();
     painted.dedup();
 
     let mut out: Vec<Culture> = Vec::new();
+    let mut moved: Vec<(CultureId, CultureId)> = Vec::new();
     let mut family_size: Vec<usize> = Vec::new();
     // Travel hours from each hearth so far, to later hearths.
     let mut reached: Vec<Vec<u32>> = Vec::new();
@@ -114,11 +123,16 @@ fn found(ground: &Ground, params: &RealmParams, edits: &Edits) -> Vec<Culture> {
         let cell = if out.len() < count && score[best] > 0.0 {
             best
         } else {
-            let known = |id: &u32| out.iter().any(|c| c.id.0 == *id);
-            match painted.iter().find(|id| !known(id)) {
-                Some(&id) => grid.sample_node[id as usize] as usize,
-                None => break,
+            let known = |id: &u32| out.iter().any(|c| c.id.0 == *id) || moved.iter().any(|m| m.0.0 == *id);
+            let Some(&id) = painted.iter().find(|id| !known(id)) else { break };
+            let cell = grid.sample_node[id as usize] as usize;
+            let km = |c: &Culture| c.hearth.angle_between(grid.dir[cell]) * ground.radius_km;
+            let free = |c: &&Culture| !painted.contains(&c.id.0) && !moved.iter().any(|m| m.1 == c.id) && km(c) <= SAME_HEARTH_KM;
+            if let Some(c) = out.iter().filter(free).min_by(|p, q| km(p).total_cmp(&km(q))) {
+                moved.push((CultureId(id), c.id));
+                continue;
             }
+            cell
         };
         let id = CultureId(grid.node_sample[cell]);
         let hearth = grid.dir[cell];
@@ -163,7 +177,7 @@ fn found(ground: &Ground, params: &RealmParams, edits: &Edits) -> Vec<Culture> {
             people: 0.0,
         });
     }
-    out
+    (out, moved)
 }
 
 /// What the land around a hearth makes of its people.

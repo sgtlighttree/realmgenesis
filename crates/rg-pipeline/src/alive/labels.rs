@@ -175,6 +175,12 @@ impl Boxes {
     }
 }
 
+/// `to`, or the same place once more around the world, whichever is closer to `from`. `around` is
+/// the width of the whole world.
+pub fn short_way(from: f64, to: f64, around: f64) -> f64 {
+    from + (to - from + 0.5 * around).rem_euclid(around) - 0.5 * around
+}
+
 /// The angle for a text along `d`: never upside down.
 pub fn upright(d: DVec2) -> f64 {
     if d.x < 0.0 { (-d).to_angle() } else { d.to_angle() }
@@ -204,5 +210,12 @@ mod tests {
         assert!(at.y < 60.0 && at.y > 40.0, "above the line: {at}");
         assert!(along.x < 0.0 && upright(along).abs() < 1e-9);
         assert!(beside(&course[..3], 50.0, 10.0).is_empty());
+    }
+
+    #[test]
+    fn the_short_way_crosses_the_edge() {
+        assert_eq!(short_way(350.0, 10.0, 360.0), 370.0);
+        assert_eq!(short_way(10.0, 350.0, 360.0), -10.0);
+        assert_eq!(short_way(10.0, 40.0, 360.0), 40.0);
     }
 }

@@ -5,6 +5,7 @@
 //! s06 (Matt): an imported PNG gets a quick adjust panel (preview, threshold, invert,
 //! channel, crop), and a regional patch can be dragged across the globe or map.
 
+use super::brush::{Canvas, projector};
 use crate::app::RealmApp;
 use glam::{DQuat, DVec3};
 use rg_pipeline::import;
@@ -815,6 +816,8 @@ pub fn handle_keys(app: &mut RealmApp, ctx: &egui::Context) {
     } else if esc && app.coasts.brush.is_some() {
         app.coasts.brush = None;
         app.coasts.drawing.clear();
+    } else if app.people.tool.is_some() {
+        super::people_tools::keys(app, esc, enter);
     }
 }
 
@@ -884,11 +887,7 @@ pub fn paint(app: &mut RealmApp, dragging_primary: bool, released: bool, at: Opt
     let Some(op) = app.coasts.brush else { return false };
     if dragging_primary && let Some((lat, lon)) = at {
         let d = DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
-        // Keep points ~a fifth of the brush apart.
-        let min_rad = app.coasts.brush_km * 0.2 * 1000.0 / app.params.tectonics.radius_m;
-        if app.coasts.drawing.last().is_none_or(|q| q.dot(d).clamp(-1.0, 1.0).acos() > min_rad) {
-            app.coasts.drawing.push(d);
-        }
+        super::brush::extend(&mut app.coasts.drawing, d, app.coasts.brush_km * 1000.0 / app.params.tectonics.radius_m);
     }
     if released && !app.coasts.drawing.is_empty() {
         let c = &mut app.params.tectonics.conditioning;
@@ -1014,176 +1013,20 @@ fn op_colour(op: StrokeOp) -> [u8; 3] {
     }
 }
 
-/// Point at angular distance `a` from `c` in the direction `t` (unit, tangent at `c`).
-fn offset(c: DVec3, t: DVec3, a: f64) -> DVec3 {
-    c * a.cos() + t * a.sin()
-}
-
-/// Some unit vector perpendicular to `c`.
-fn any_tangent(c: DVec3) -> DVec3 {
-    let helper = if c.z.abs() < 0.9 { DVec3::Z } else { DVec3::X };
-    c.cross(helper).normalize()
-}
-
-/// A stroke's footprint on the sphere: a band `a` radians wide on each side of the path,
-/// with round caps, as triangles to fill and a ring to outline.
-struct Band {
-    /// Triangles on the sphere (three points each).
-    tris: Vec<[DVec3; 3]>,
-    /// The closed outline.
-    ring: Vec<DVec3>,
-}
-
-fn band(path: &[DVec3], a: f64) -> Band {
-    const CAP: usize = 12;
-    let mut tris = Vec::new();
-    if path.len() == 1 {
-        let c = path[0];
-        let e1 = any_tangent(c);
-        let e2 = c.cross(e1);
-        let ring: Vec<DVec3> = (0..CAP * 2)
-            .map(|k| {
-                let th = k as f64 / (CAP * 2) as f64 * std::f64::consts::TAU;
-                offset(c, e1 * th.cos() + e2 * th.sin(), a)
-            })
-            .collect();
-        for k in 0..ring.len() {
-            tris.push([c, ring[k], ring[(k + 1) % ring.len()]]);
-        }
-        return Band { tris, ring };
-    }
-    // Per-point forward tangent and left normal.
-    let n = path.len();
-    let frames: Vec<(DVec3, DVec3)> = (0..n)
-        .map(|i| {
-            let d = path[i];
-            let raw = path[(i + 1).min(n - 1)] - path[i.saturating_sub(1)];
-            let t = raw - d * d.dot(raw);
-            let t = if t.length_squared() > 1e-24 { t.normalize() } else { any_tangent(d) };
-            (t, d.cross(t))
-        })
-        .collect();
-    let left: Vec<DVec3> = (0..n).map(|i| offset(path[i], frames[i].1, a)).collect();
-    let right: Vec<DVec3> = (0..n).map(|i| offset(path[i], -frames[i].1, a)).collect();
-    for i in 0..n - 1 {
-        tris.push([left[i], right[i], right[i + 1]]);
-        tris.push([left[i], right[i + 1], left[i + 1]]);
-    }
-    // Half-disc caps, so they don't overlap the band (overlaps would read darker).
-    let cap = |c: DVec3, t: DVec3, nrm: DVec3| -> Vec<DVec3> {
-        (0..=CAP)
-            .map(|k| {
-                let th = k as f64 / CAP as f64 * std::f64::consts::PI;
-                offset(c, nrm * th.cos() + t * th.sin(), a)
-            })
-            .collect()
-    };
-    let end = cap(path[n - 1], frames[n - 1].0, frames[n - 1].1); // left → forward → right
-    let start = cap(path[0], -frames[0].0, -frames[0].1); // right → backward → left
-    for w in end.windows(2) {
-        tris.push([path[n - 1], w[0], w[1]]);
-    }
-    for w in start.windows(2) {
-        tris.push([path[0], w[0], w[1]]);
-    }
-    let mut ring = left;
-    ring.extend(end);
-    ring.extend(right.into_iter().rev());
-    ring.extend(start);
-    Band { tris, ring }
-}
-
 /// Viewport overlay while a brush is active: every stroke (painted but maybe not generated
 /// yet) as a translucent band, the stroke in progress, and a circle cursor at the brush
 /// radius. `hover` is the (lat, lon) under the pointer.
 pub fn overlay(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, aspect: f64, hover: Option<(f64, f64)>) {
     let Some(op) = app.coasts.brush else { return };
-    let r_m = app.params.tectonics.radius_m;
-    let painter = ui.painter().with_clip_rect(rect);
-    let project = projector(app, rect, aspect);
-    // On the map, an edge longer than a quarter of the view wraps around the antimeridian.
-    let max_jump = rect.width() * 0.25;
-    let ok = |p: egui::Pos2, q: egui::Pos2| (p.x - q.x).abs() < max_jump && (p.y - q.y).abs() < max_jump;
-
-    let draw_band = |path: &[DVec3], radius_km: f64, op: StrokeOp, strong: bool| {
-        if path.is_empty() {
-            return;
-        }
-        let [cr, cg, cb] = op_colour(op);
-        let fill = egui::Color32::from_rgba_unmultiplied(cr, cg, cb, if strong { 110 } else { 80 });
-        let line = egui::Color32::from_rgba_unmultiplied(cr, cg, cb, 220);
-        let b = band(path, radius_km * 1000.0 / r_m);
-        let mut mesh = egui::Mesh::default();
-        for t in &b.tris {
-            let (Some(p0), Some(p1), Some(p2)) = (project(t[0]), project(t[1]), project(t[2])) else { continue };
-            if !(ok(p0, p1) && ok(p1, p2) && ok(p0, p2)) {
-                continue;
-            }
-            let i = mesh.vertices.len() as u32;
-            for p in [p0, p1, p2] {
-                mesh.colored_vertex(p, fill);
-            }
-            mesh.add_triangle(i, i + 1, i + 2);
-        }
-        painter.add(egui::Shape::mesh(mesh));
-        let pts: Vec<Option<egui::Pos2>> = b.ring.iter().map(|&d| project(d)).collect();
-        for k in 0..pts.len() {
-            if let (Some(p), Some(q)) = (pts[k], pts[(k + 1) % pts.len()])
-                && ok(p, q)
-            {
-                painter.line_segment([p, q], (1.2, line));
-            }
-        }
-    };
+    let canvas = Canvas::new(app, ui, rect, aspect);
+    let rad = |km: f64| km * 1000.0 / app.params.tectonics.radius_m;
     let seed = app.params.tectonics.seed;
     for st in app.params.tectonics.conditioning.strokes.iter().filter(|st| st.applies(seed)) {
-        draw_band(&st.path, st.radius_km, st.op, false);
+        canvas.band(&st.path, rad(st.radius_km), op_colour(st.op), 80);
     }
-    draw_band(&app.coasts.drawing, app.coasts.brush_km, op, true);
-
-    // Circle cursor at the brush radius.
+    canvas.band(&app.coasts.drawing, rad(app.coasts.brush_km), op_colour(op), 110);
     if let Some((lat, lon)) = hover {
-        let c = rg_render::earth_camera::dir(lat, lon);
-        let a = app.coasts.brush_km * 1000.0 / r_m;
-        let e1 = any_tangent(c);
-        let e2 = c.cross(e1);
-        let ring: Vec<Option<egui::Pos2>> = (0..64)
-            .map(|k| {
-                let th = k as f64 / 64.0 * std::f64::consts::TAU;
-                project(offset(c, e1 * th.cos() + e2 * th.sin(), a))
-            })
-            .collect();
-        let [cr, cg, cb] = op_colour(op);
-        for k in 0..ring.len() {
-            if let (Some(p), Some(q)) = (ring[k], ring[(k + 1) % ring.len()])
-                && ok(p, q)
-            {
-                painter.line_segment([p, q], (3.0, egui::Color32::from_black_alpha(140)));
-                painter.line_segment([p, q], (1.5, egui::Color32::from_rgb(cr, cg, cb)));
-            }
-        }
-        if let Some(p) = project(c) {
-            painter.circle_filled(p, 2.0, egui::Color32::WHITE);
-        }
-    }
-}
-
-/// Screen position of a direction in the current view (globe or map), `None` when hidden.
-fn projector(app: &RealmApp, rect: egui::Rect, aspect: f64) -> impl Fn(DVec3) -> Option<egui::Pos2> + '_ {
-    use rg_render::ViewMode;
-    let to_screen = move |fx: f64, fy: f64| egui::pos2(rect.left() + fx as f32 * rect.width(), rect.top() + fy as f32 * rect.height());
-    move |d: DVec3| {
-        let lat = d.z.clamp(-1.0, 1.0).asin();
-        let lon = d.y.atan2(d.x);
-        match app.view {
-            ViewMode::Globe => rg_render::graticule::project_globe(&app.camera, aspect, lat, lon).map(|[fx, fy]| to_screen(fx, fy)),
-            ViewMode::Map => {
-                use std::f64::consts::{PI, TAU};
-                let m = &app.map;
-                let dlon = (lon - m.center_lon + PI).rem_euclid(TAU) - PI;
-                Some(to_screen(0.5 + dlon / m.width_rad, 0.5 - (lat - m.center_lat) / (m.width_rad / aspect)))
-            }
-        }
+        canvas.cursor(rg_render::earth_camera::dir(lat, lon), rad(app.coasts.brush_km), op_colour(op));
     }
 }
 

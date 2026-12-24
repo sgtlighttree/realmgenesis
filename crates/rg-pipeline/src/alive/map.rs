@@ -84,6 +84,16 @@ fn hsv(h: f64, s: f64, v: f64) -> Rgb {
     })
 }
 
+/// The colour of a state or culture on its map.
+pub fn colour_of(a: &super::Alive, kind: rg_names::Kind, id: u32) -> Option<Rgb> {
+    let r = &a.realms;
+    if kind == rg_names::Kind::People {
+        r.cultures.iter().position(|c| c.id.0 == id).map(|k| culture_colours(r)[k])
+    } else {
+        r.states.iter().position(|s| s.id.0 == id).map(|k| state_colours(r)[k])
+    }
+}
+
 /// Neighbours differ: each state in turn takes the hue least like its neighbours'. Vassals wear
 /// their overlord's hue, paler.
 pub(crate) fn state_colours(r: &Realms) -> Vec<Rgb> {

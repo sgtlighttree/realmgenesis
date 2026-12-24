@@ -546,6 +546,8 @@ impl RealmApp {
             Command::TogglePeople => self.people.shown = !self.people.shown,
             Command::Select(thing) => crate::ui::people::select(self, thing),
             Command::Rename { .. } | Command::NewName(_) | Command::SetSound { .. } => crate::people_edits::apply(self, c),
+            Command::EditPeople(e) => crate::people_edits::edit(self, e),
+            Command::TakeTool(t) => crate::ui::people_tools::take(self, t),
             Command::UpdatePeople if self.generating() => {}
             Command::UpdatePeople => self.update_people(rs),
             Command::ToggleConsole => self.console_open = !self.console_open,
@@ -629,7 +631,7 @@ impl RealmApp {
                 let mut world = *world;
                 if world.params.alive.edits != self.params.alive.edits {
                     // Something was renamed while this world was being made.
-                    rg_pipeline::alive::set_edits(&mut world, self.params.alive.edits.clone());
+                    rg_pipeline::alive::set_names(&mut world, &self.params.alive.edits);
                 }
                 self.world = Some(Arc::new(world));
                 self.after_world_changed(rs, true);

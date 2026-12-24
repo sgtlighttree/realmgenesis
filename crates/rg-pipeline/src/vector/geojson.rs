@@ -5,7 +5,7 @@
 //! tools will measure lengths on it as if it had Earth's size. The areas and lengths among the
 //! properties are the planet's own.
 
-use super::project::{Projection, Within};
+use super::project::{DEGREE_STEPS, Projection, Within};
 use super::{MapLayer, Shape};
 use glam::DVec2;
 use serde_json::{Map, Value};
@@ -54,12 +54,11 @@ fn one_or_many(kind: &str, mut parts: Vec<String>) -> Option<String> {
     }
 }
 
-/// Five decimals: about a metre.
 fn positions(points: &[DVec2]) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(points.len() + 1);
     for p in points {
         // Through a rounded number, so that there is no "-0.00000" and no trailing zeros.
-        let round = |v: f64| (v * 1e5).round() / 1e5 + 0.0;
+        let round = |v: f64| (v * DEGREE_STEPS).round() / DEGREE_STEPS + 0.0;
         let text = format!("[{},{}]", round(p.x), round(p.y));
         if out.last() != Some(&text) {
             out.push(text);

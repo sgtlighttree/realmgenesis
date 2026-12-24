@@ -30,7 +30,7 @@ impl Planet {
     fn town(&self, d: DVec3, population: u32, capital: bool) -> Town {
         let grid = Grid::new(self.people.res);
         let node = grid.nearest_node(d.normalize());
-        Town { id: grid.node_sample[node], dir: grid.dir[node], population, capital }
+        Town { id: grid.node_sample[node], dir: grid.dir[node], population, capital, generated: Some(population), gone: false, instead_of: None }
     }
 
     fn input(&self) -> RealmsInput<'_> {
@@ -237,9 +237,10 @@ fn edits_win_and_survive_regeneration() {
     let north = DVec3::Z.cross(b.seat).normalize().cross(b.seat) * -1.0;
     let stroke = Shape::Brush { path: vec![b.seat, (b.seat + north * 0.05).normalize()], radius_rad: 0.04 };
     let edits = Edits {
-        state_paint: vec![Paint { area: stroke, owner: Some(a.id) }, Paint { area: square(a.seat, 0.05), owner: None }],
+        state_paint: vec![Paint { area: stroke, to: To::Owner(a.id) }, Paint { area: square(a.seat, 0.05), to: To::Nobody }],
         claims: vec![Claim { area: square(b.seat, 0.12), state: b.id }],
-        culture_paint: vec![Paint { area: square(a.seat, 0.1), owner: Some(CultureId(b.id.0)) }],
+        culture_paint: vec![Paint { area: square(a.seat, 0.1), to: To::Owner(CultureId(b.id.0)) }],
+        ..Default::default()
     };
     let coarse = Planet { towns: Vec::new(), ..Planet::continents(48) };
     for (planet, seed) in [(p, 1), (p, 77)] {
@@ -255,7 +256,7 @@ fn edits_win_and_survive_regeneration() {
         assert_eq!(r.cultures[culture].id, CultureId(b.id.0), "an edit can found a culture");
     }
     // Another grid: ids name cells of the old one, but shapes still hold, here for free land.
-    let free = Edits { state_paint: vec![Paint { area: square(a.seat, 0.08), owner: None }], ..Default::default() };
+    let free = Edits { state_paint: vec![Paint { area: square(a.seat, 0.08), to: To::Nobody }], ..Default::default() };
     let r = realms(&coarse.input(), &RealmParams::default(), &free);
     assert_eq!(owner_at(&r.state, a.seat), NOBODY);
 }
@@ -291,4 +292,64 @@ fn shapes_know_their_inside() {
     }
     let dab = Shape::Brush { path: vec![d], radius_rad: 0.05 };
     assert!(dab.contains((d + east * 0.04).normalize()) && !dab.contains((d + east * 0.06).normalize()));
+}
+
+/// Taking a seat away, or a state, or founding one, changes the neighbourhood only.
+#[test]
+fn edits_of_states_stay_local() {
+    let (p, before) = (Planet::get(), divided());
+    let ids = |r: &Realms| r.states.iter().map(|s| s.id).collect::<std::collections::BTreeSet<_>>();
+    let run = |towns: &[Town], edits: &Edits| realms(&RealmsInput { towns, ..p.input() }, &RealmParams::default(), edits);
+    // How much land has another owner, and how far from `d` the furthest of it is.
+    let changed = |r: &Realms, d: DVec3| {
+        let id = |r: &Realms, k: usize| r.states.get(r.state.data[k] as usize).map(|s| s.id);
+        let cells: Vec<f64> = before.state.iter_samples().filter(|s| id(before, s.0) != id(r, s.0)).map(|s| s.4.angle_between(d)).collect();
+        (cells.len(), cells.into_iter().fold(0.0, f64::max))
+    };
+    let lesser = before.states.iter().find(|s| !s.great).unwrap();
+    let great = before.states.iter().find(|s| s.great).unwrap();
+    for lost in [lesser, great] {
+        let mut towns = p.towns.clone();
+        towns.iter_mut().find(|t| t.id == lost.id.0).unwrap().gone = true;
+        let gone = run(&towns, &Edits::default());
+        let dissolved = run(&p.towns, &Edits { dissolved: vec![lost.id], ..Default::default() });
+        for r in [&gone, &dissolved] {
+            let mut rest = ids(before);
+            rest.remove(&lost.id);
+            assert!(ids(r).is_subset(&ids(before)) && rest.difference(&ids(r)).count() <= 1, "no new state appears");
+            let (n, far) = changed(r, lost.seat);
+            assert!(n > 0 && far < 1.0, "{n} cells, up to {far:.2} rad away");
+        }
+    }
+    // The other way round: a town that wasn't a seat, and one put there by hand.
+    let plain = *p.towns.iter().find(|t| !ids(before).contains(&StateId(t.id))).unwrap();
+    let mut towns = p.towns.clone();
+    towns.iter_mut().find(|t| t.id == plain.id).unwrap().generated = None;
+    for towns in [&p.towns, &towns] {
+        let r = run(towns, &Edits { founded: vec![StateId(plain.id)], ..Default::default() });
+        let new = r.states.iter().find(|s| s.id.0 == plain.id).unwrap();
+        assert!(new.land_km2 > 0.0 && new.seat == plain.dir);
+        assert!(changed(&r, plain.dir).1 < 1.0);
+    }
+    // A moved seat takes its state along.
+    for seat in [lesser, great] {
+        let mut towns = p.towns.clone();
+        let k = towns.iter().position(|t| t.id == seat.id.0).unwrap();
+        let to = Planet::town(p, (seat.seat + DVec3::Z.cross(seat.seat) * 0.05).normalize(), towns[k].population, towns[k].capital);
+        towns[k].gone = true;
+        towns.push(Town { generated: None, instead_of: Some(seat.id.0), ..to });
+        let r = run(&towns, &Edits::default());
+        let new = r.states.iter().find(|s| s.id.0 == to.id).unwrap();
+        assert!(new.great == seat.great && r.states.iter().all(|s| s.id != seat.id));
+        assert!(changed(&r, seat.seat).1 < 1.0);
+    }
+}
+
+#[test]
+fn paint_can_be_rubbed_out() {
+    let (p, r) = (Planet::get(), divided());
+    let seat = r.states[0].seat;
+    let paint = |radius: f64, to| Paint { area: Shape::Brush { path: vec![seat], radius_rad: radius }, to };
+    let edits = Edits { state_paint: vec![paint(0.1, To::Nobody), paint(0.2, To::Generated)], ..Default::default() };
+    assert!(realms(&p.input(), &RealmParams::default(), &edits).state == r.state);
 }

@@ -53,7 +53,7 @@ fn populate(w: &World) -> (Society, Realms) {
         },
         &SettleParams { seed, ..SettleParams::default() },
     );
-    let towns: Vec<Town> = society.settlements.iter().map(|s| Town { id: s.id.0, dir: s.dir, population: s.population, capital: s.capital }).collect();
+    let towns: Vec<Town> = society.settlements.iter().map(|s| Town { id: s.id.0, dir: s.dir, population: s.population, capital: s.capital, generated: Some(s.population), gone: false, instead_of: None }).collect();
     let to_m3s = mean_runoff_mm * 1e3 / 3.156e7;
     let rivers: Vec<RiverStretch> = hy.iter().flat_map(|h| &h.rivers).map(|r| RiverStretch { from: r.from, to: r.to, discharge_m3s: (r.area_km2 as f64 * to_m3s) as f32 }).collect();
     let input = RealmsInput {

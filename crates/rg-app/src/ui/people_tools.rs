@@ -1,0 +1,260 @@
+//! Tools that change the people with the mouse: paint borders, claim land, place and move towns
+//! (alive-world.md §6). A finished gesture becomes a `Command::EditPeople`.
+
+use super::brush::{self, Canvas};
+use crate::app::RealmApp;
+use crate::commands::Command;
+use crate::people_edits::{PeopleEdit, Thing};
+use egui::{Color32, Rect};
+use glam::DVec3;
+use rg_pipeline::alive::rg_names::Kind;
+use rg_pipeline::alive::rg_realms::{CultureId, Shape, StateId, To};
+use rg_pipeline::alive::{BorderEdit, colour_of};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tool {
+    /// Give land to a state or a culture (`thing`), or take it away.
+    Paint { thing: Thing, to: PaintTo },
+    /// Clicks go around an area that this state claims.
+    Claim { state: u32 },
+    /// The next click puts a town there: a new one, or this one.
+    Town { moving: Option<u32> },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PaintTo {
+    Thing,
+    Nobody,
+    Generated,
+}
+
+/// What the hand is doing.
+pub struct Hand {
+    /// The stroke in progress, or the corners of the claim so far.
+    drawing: Vec<DVec3>,
+    brush_km: f64,
+}
+
+impl Default for Hand {
+    fn default() -> Self {
+        Self { drawing: Vec::new(), brush_km: 250.0 }
+    }
+}
+
+const FREE: [u8; 3] = [200, 200, 190];
+
+/// Pick up a tool, or put it down.
+pub fn take(app: &mut RealmApp, tool: Option<Tool>) {
+    app.people.tool = tool;
+    app.people.hand.drawing.clear();
+    if tool.is_some() {
+        // One tool at a time; and what it changes should be visible.
+        app.coasts.brush = None;
+        app.coasts.placing = false;
+        app.people.shown = true;
+        match tool {
+            Some(Tool::Town { .. }) => app.people.towns = true,
+            _ => app.people.borders = true,
+        }
+    }
+}
+
+pub fn keys(app: &mut RealmApp, esc: bool, enter: bool) {
+    if esc && !app.people.hand.drawing.is_empty() {
+        app.people.hand.drawing.clear(); // first the area, then the tool
+    } else if esc {
+        take(app, None);
+    } else if enter && matches!(app.people.tool, Some(Tool::Claim { .. })) {
+        close_claim(app);
+    }
+}
+
+fn what(tool: Tool) -> BorderEdit {
+    match tool {
+        Tool::Paint { thing, to } if thing.kind == Kind::People => BorderEdit::Culture(match to {
+            PaintTo::Thing => To::Owner(CultureId(thing.id)),
+            PaintTo::Nobody => To::Nobody,
+            PaintTo::Generated => To::Generated,
+        }),
+        Tool::Paint { thing, to } => BorderEdit::State(match to {
+            PaintTo::Thing => To::Owner(StateId(thing.id)),
+            PaintTo::Nobody => To::Nobody,
+            PaintTo::Generated => To::Generated,
+        }),
+        Tool::Claim { state } => BorderEdit::Claim(StateId(state)),
+        Tool::Town { .. } => unreachable!("towns aren't drawn"),
+    }
+}
+
+fn direction(lat: f64, lon: f64) -> DVec3 {
+    DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin())
+}
+
+/// A drag in the view. Returns true when the brush used it.
+pub fn drag(app: &mut RealmApp, dragging: bool, released: bool, at: Option<(f64, f64)>) -> bool {
+    let Some(tool @ Tool::Paint { .. }) = app.people.tool else { return false };
+    let radius_rad = app.people.hand.brush_km * 500.0 / app.style.radius_m;
+    if dragging && let Some((lat, lon)) = at {
+        brush::extend(&mut app.people.hand.drawing, direction(lat, lon), radius_rad);
+    }
+    if released && !app.people.hand.drawing.is_empty() {
+        let path = std::mem::take(&mut app.people.hand.drawing);
+        app.push(Command::EditPeople(PeopleEdit::Draw { what: what(tool), area: Shape::Brush { path, radius_rad } }));
+    }
+    dragging || released
+}
+
+/// A click in the view with a tool in hand. `twice`: a double click.
+pub fn click(app: &mut RealmApp, lat: f64, lon: f64, twice: bool) {
+    let d = direction(lat, lon);
+    match app.people.tool {
+        Some(tool @ Tool::Paint { .. }) => {
+            let radius_rad = app.people.hand.brush_km * 500.0 / app.style.radius_m;
+            app.push(Command::EditPeople(PeopleEdit::Draw { what: what(tool), area: Shape::Brush { path: vec![d], radius_rad } }));
+        }
+        // The first click of the two has already put the last corner there.
+        Some(Tool::Claim { .. }) if twice => close_claim(app),
+        Some(Tool::Claim { .. }) => app.people.hand.drawing.push(d),
+        Some(Tool::Town { moving }) => {
+            app.push(Command::EditPeople(match moving {
+                Some(id) => PeopleEdit::MoveTown { id, to: d },
+                None => PeopleEdit::AddTown(d),
+            }));
+        }
+        None => {}
+    }
+}
+
+fn close_claim(app: &mut RealmApp) {
+    let Some(tool) = app.people.tool else { return };
+    let ring = std::mem::take(&mut app.people.hand.drawing);
+    if ring.len() < 3 {
+        app.log("A claim needs at least three corners: click around the land, then double-click.");
+        return;
+    }
+    // Both sides of a ring on a globe are finite; an area over half of it can't be told apart.
+    let middle = ring.iter().sum::<DVec3>().normalize_or(DVec3::X);
+    if ring.iter().any(|p| p.dot(middle) < 0.1) {
+        app.log("That area is too large for one claim. Draw it in parts.");
+        return;
+    }
+    app.push(Command::EditPeople(PeopleEdit::Draw { what: what(tool), area: Shape::Polygon(ring) }));
+}
+
+fn colour(app: &RealmApp, edit: BorderEdit) -> [u8; 3] {
+    let Some(a) = app.world.as_ref().and_then(|w| w.alive.as_ref()) else { return FREE };
+    let thing = match edit {
+        BorderEdit::State(to) => to.owner().map(|s| (Kind::State, s.0)),
+        BorderEdit::Claim(s) => Some((Kind::State, s.0)),
+        BorderEdit::Culture(to) => to.owner().map(|c| (Kind::People, c.0)),
+    };
+    thing.and_then(|(kind, id)| colour_of(a, kind, id)).unwrap_or(FREE)
+}
+
+/// What is being drawn, and what is drawn but not yet worked out.
+pub fn overlay(app: &RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, hover: Option<(f64, f64)>) {
+    let canvas = Canvas::new(app, ui, rect, aspect);
+    let area = |edit: BorderEdit, shape: &Shape| match shape {
+        Shape::Brush { path, radius_rad } => canvas.band(path, *radius_rad, colour(app, edit), 110),
+        Shape::Polygon(ring) => claim_line(&canvas, ring, true, colour(app, edit)),
+    };
+    if app.people.shown && let Some(w) = &app.world {
+        let done = &w.params.alive.edits.borders;
+        let seed = w.params.tectonics.seed;
+        for b in app.params.alive.edits.borders.iter().filter(|b| b.seed == seed && !done.contains(b)) {
+            area(b.what, &b.area);
+        }
+    }
+    let Some(tool) = app.people.tool else { return };
+    let hover = hover.map(|(lat, lon)| direction(lat, lon));
+    let hand = &app.people.hand;
+    match tool {
+        Tool::Paint { .. } => {
+            let radius_rad = hand.brush_km * 500.0 / app.style.radius_m;
+            canvas.band(&hand.drawing, radius_rad, colour(app, what(tool)), 110);
+            if let Some(d) = hover {
+                canvas.cursor(d, radius_rad, colour(app, what(tool)));
+            }
+        }
+        Tool::Claim { .. } => {
+            let mut ring = hand.drawing.clone();
+            ring.extend(hover);
+            claim_line(&canvas, &ring, ring.len() > 2, colour(app, what(tool)));
+            for &d in &hand.drawing {
+                canvas.dot(d, 3.5, Color32::WHITE);
+            }
+        }
+        Tool::Town { .. } => {
+            if let Some(d) = hover {
+                canvas.dot(d, 5.0, Color32::BLACK);
+                canvas.dot(d, 3.5, Color32::WHITE);
+            }
+        }
+    }
+}
+
+/// The outline of a claim, along the ground.
+fn claim_line(canvas: &Canvas, ring: &[DVec3], closed: bool, [r, g, b]: [u8; 3]) {
+    let n = ring.len();
+    let mut line = Vec::new();
+    for k in 0..n.saturating_sub(usize::from(!closed)) {
+        let (p, q) = (ring[k], ring[(k + 1) % n]);
+        let steps = (p.angle_between(q) / 0.03).ceil().max(1.0) as usize;
+        line.extend((0..steps).map(|i| p.lerp(q, i as f64 / steps as f64).normalize_or(p)));
+    }
+    if !closed {
+        line.extend(ring.last());
+    }
+    canvas.line(&line, closed, 4.0, Color32::from_black_alpha(140));
+    canvas.line(&line, closed, 2.0, Color32::from_rgb(r, g, b));
+}
+
+/// The bar at the top of the view while a tool is in hand.
+pub fn bar(app: &mut RealmApp, ui: &egui::Ui, view: Rect) {
+    let Some(mut tool) = app.people.tool else { return };
+    let name = |app: &RealmApp, t: Thing| app.world.as_ref().and_then(|w| Some(w.alive.as_ref()?.name(t.kind, t.id)?.text.clone()));
+    let gone = match tool {
+        Tool::Paint { thing, .. } => name(app, thing).is_none(),
+        Tool::Claim { state } => name(app, Thing { kind: Kind::State, id: state }).is_none(),
+        Tool::Town { moving } => moving.is_some_and(|id| name(app, Thing { kind: Kind::Settlement, id }).is_none()),
+    };
+    // It can vanish while the tool is in hand (undo, new settings).
+    if gone && app.people_job.is_none() {
+        return take(app, None);
+    }
+    let mut done = false;
+    let at = egui::pos2(view.center().x, view.top() + 8.0);
+    egui::Area::new(egui::Id::unique("people-tool")).pivot(egui::Align2::CENTER_TOP).fixed_pos(at).constrain_to(view).show(ui.ctx(), |ui| {
+        egui::Frame::window(ui.style()).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                match &mut tool {
+                    Tool::Paint { thing, to } => {
+                        ui.label("Paint land for");
+                        let who = name(app, *thing).unwrap_or_default();
+                        let none = if thing.kind == Kind::People { "Wilderness" } else { "Nobody" };
+                        ui.selectable_value(to, PaintTo::Thing, who);
+                        ui.selectable_value(to, PaintTo::Nobody, none);
+                        ui.selectable_value(to, PaintTo::Generated, "Rub out").on_hover_text("Take your paint away: the land goes to whoever would have it without.");
+                        ui.add(egui::Slider::new(&mut app.people.hand.brush_km, 80.0..=3000.0).logarithmic(true).suffix(" km")).on_hover_text("Width of the brush. The map of states is made of squares of 39 km.");
+                    }
+                    Tool::Claim { state } => {
+                        let who = name(app, Thing { kind: Kind::State, id: *state }).unwrap_or_default();
+                        ui.label(format!("Claim land for {who}: click around it, double-click to finish"));
+                    }
+                    Tool::Town { moving: None } => {
+                        ui.label("Click where the new town should stand");
+                    }
+                    Tool::Town { moving: Some(id) } => {
+                        let who = name(app, Thing { kind: Kind::Settlement, id: *id }).unwrap_or_default();
+                        ui.label(format!("Click where {who} should stand"));
+                    }
+                }
+                done = ui.button("Done").on_hover_text("Esc").clicked();
+            });
+        });
+    });
+    app.people.tool = Some(tool);
+    if done {
+        take(app, None);
+    }
+}

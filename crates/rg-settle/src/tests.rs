@@ -230,3 +230,55 @@ fn rivers_make_the_right_sites() {
     assert_eq!(at(MID + 10, MID + 10).site, Site::Inland);
     assert_eq!(at(MID, MID + 15).pull, 0.0, "no town on the lake");
 }
+
+/// An edit changes one town and nothing else.
+#[test]
+fn towns_by_hand() {
+    let (p, before) = (Planet::get(), Planet::settled());
+    let grid = Grid::new(SOCIETY_RES);
+    let run = |edits: &[HandTown]| settle_by_hand(&p.input(), &SettleParams::default(), edits);
+    let town = before.settlements[20];
+    let keep = HandTown { id: town.id, instead_of: Some(town.id), at: Some(town.dir), population: None };
+    // Pinned: the very same world.
+    let same = run(&[keep]);
+    assert!(same.society == *before && same.waiting.is_empty() && same.generated == before.settlements);
+    // Larger, removed, moved, and a new one.
+    let others = |s: &Society, ids: &[SettlementId]| s.settlements.iter().filter(|t| !ids.contains(&t.id)).map(|t| (t.id, t.dir, t.population, t.capital)).collect::<Vec<_>>();
+    let big = run(&[HandTown { population: Some(9_000_000), ..keep }]).society;
+    assert!(big.settlements[0].id == town.id && big.settlements[0].rank == 1 && big.settlements[0].class == SettlementClass::GreatCity);
+    assert_eq!(others(&big, &[town.id]), others(before, &[town.id]));
+    assert!((big.total_population - before.total_population - (9_000_000 - town.population) as f64).abs() < 1.0);
+    let gone = run(&[HandTown { at: None, ..keep }]);
+    assert!(gone.society.settlements.iter().all(|t| t.id != town.id) && gone.generated == before.settlements);
+    assert_eq!(others(&gone.society, &[]), others(before, &[town.id]));
+
+    let empty = (0..grid.n).find(|&a| {
+        let id = SettlementId(grid.node_sample[a]);
+        before.habitability.data[id.index()] > 0.1 && p.height.sample(grid.dir[a]) > 100.0 && before.settlements.iter().all(|t| t.dir.distance(grid.dir[a]) > 0.012)
+    });
+    let d = grid.dir[empty.unwrap()];
+    let new = HandTown { id: SettlementId::at(&grid, d), instead_of: None, at: Some(d), population: None };
+    let moved = run(&[HandTown { instead_of: Some(town.id), ..new }]);
+    assert_eq!(moved.moved, [(town.id, new.id)]);
+    let moved = moved.society;
+    let t = moved.settlements.iter().find(|t| t.id == new.id).unwrap();
+    assert!(t.dir == d && t.population == town.population && t.capital == town.capital);
+    assert_eq!(moved.settlements.len(), before.settlements.len());
+    let more = run(&[new]).society;
+    assert_eq!(others(&more, &[new.id]), others(before, &[]));
+    assert!(more.settlements.iter().any(|t| t.id == new.id && t.population > 500 && !t.capital));
+    assert!(more.settlements.windows(2).all(|w| w[0].population >= w[1].population));
+
+    // The generator's town has shifted by a cell: the edit still finds it.
+    let beside = SettlementId(grid.node_sample[grid.neighbors(grid.nearest_node(town.id.cell_centre()))[0] as usize]);
+    let gone = run(&[HandTown { id: beside, instead_of: Some(beside), at: None, population: None }]);
+    assert!(gone.society.settlements.iter().all(|t| t.id != town.id));
+    // In the sea, twice in one cell, damaged: they wait, and nothing breaks.
+    let sea = grid.dir[(0..grid.n).find(|&a| p.height.sample(grid.dir[a]) < -1000.0).unwrap()];
+    let wet = HandTown { id: SettlementId::at(&grid, sea), instead_of: None, at: Some(sea), population: None };
+    let broken = HandTown { id: SettlementId(u32::MAX), instead_of: Some(SettlementId(u32::MAX)), at: Some(d), population: None };
+    let lost = HandTown { id: wet.id, instead_of: Some(wet.id), at: None, population: None };
+    let r = run(&[wet, new, new, broken, lost]);
+    assert_eq!(r.waiting, [0, 2, 3, 4]);
+    assert_eq!(r.society.settlements.len(), before.settlements.len() + 1);
+}

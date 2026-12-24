@@ -1,10 +1,12 @@
 //! The egui front end. It reads `RealmApp` state and pushes `Command`s; it never runs
 //! generation itself.
 
+pub mod brush;
 pub mod coasts;
 pub mod nature;
 pub mod people;
 pub mod people_card;
+pub mod people_tools;
 pub mod theme;
 
 use crate::app::RealmApp;
@@ -43,7 +45,7 @@ fn shortcuts(app: &mut RealmApp, ui: &mut egui::Ui) {
     if ui.ctx().egui_wants_keyboard_input() {
         return;
     }
-    let (view, selected) = (app.view, app.people.selected.is_some());
+    let (view, selected, tool) = (app.view, app.people.selected.is_some(), app.people.tool.is_some());
     let keys = ui.input(|i| {
         let mut v = Vec::new();
         if i.key_pressed(egui::Key::G) {
@@ -52,8 +54,8 @@ fn shortcuts(app: &mut RealmApp, ui: &mut egui::Ui) {
         if i.key_pressed(egui::Key::R) {
             v.push(Command::RandomizeSeed);
         }
-        if i.key_pressed(egui::Key::Escape) {
-            // First the open card, then the work in the background.
+        if i.key_pressed(egui::Key::Escape) && !tool {
+            // First the tool in hand (`people_tools::keys`), then the open card, then the work in the background.
             v.push(if selected { Command::Select(None) } else { Command::CancelGeneration });
         }
         if i.key_pressed(egui::Key::B) {
@@ -475,7 +477,12 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
         rect,
         aspect,
     );
-    let painting = placing || coasts::paint(app, primary, response.drag_stopped(), brush_at);
+    if app.coasts.brush.is_some() || app.coasts.placing {
+        app.people.tool = None; // one tool at a time
+    }
+    let painting = placing
+        || coasts::paint(app, primary, response.drag_stopped(), brush_at)
+        || people_tools::drag(app, primary, response.drag_stopped(), brush_at);
     if painting {
         // The brush owns this drag.
     } else if let (ViewMode::Globe, Some(mt)) = (app.view, multi) {
@@ -552,7 +559,11 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
         && !app.coasts.placing
         && let Some((lat, lon)) = brush_at
     {
-        people::click(app, response.interact_pointer_pos(), lat, lon);
+        if app.people.tool.is_some() {
+            people_tools::click(app, lat, lon, response.double_clicked());
+        } else {
+            people::click(app, response.interact_pointer_pos(), lat, lon);
+        }
     }
     people::draw(app, ui, rect, aspect, covered);
     let painter = ui.painter().with_clip_rect(rect);
@@ -567,11 +578,12 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
         coasts::place_cursor(app, ui, rect, aspect, response.hover_pos(), response.dragged());
     }
     // R3.3: strokes, the stroke in progress and the circle cursor while a brush is active.
+    let hover_ll = response.hover_pos().or(response.interact_pointer_pos()).and_then(|p| lat_lon_at(app, p));
+    if hover_ll.is_some() && (app.coasts.brush.is_some() || app.people.tool.is_some()) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+    }
+    people_tools::overlay(app, ui, rect, aspect, hover_ll);
     if app.coasts.brush.is_some() {
-        let hover_ll = response.hover_pos().or(response.interact_pointer_pos()).and_then(|p| lat_lon_at(app, p));
-        if hover_ll.is_some() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-        }
         coasts::overlay(app, ui, rect, aspect, hover_ll);
     }
     coasts::handle_drops(app, ui, rect);
@@ -581,6 +593,7 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
         return;
     }
     people_card::show(app, ui, rect);
+    people_tools::bar(app, ui, rect);
     app.legend_rect = app.display.legend.then(|| legend_panel(app.layer, ui, rect));
     // Sidebar toggle, top-left of the viewport. Added after the viewport's drag area so
     // it wins the click.

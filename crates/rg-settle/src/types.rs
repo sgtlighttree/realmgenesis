@@ -99,6 +99,11 @@ impl SettlementId {
         Self(grid.node_sample[grid.nearest_node(dir)])
     }
 
+    /// Is this the id of a cell? (A damaged file can hold any number.)
+    pub fn is_cell(id: u64) -> bool {
+        id < 6 * (SOCIETY_RES as u64 + 1).pow(2)
+    }
+
     /// Sample index in a `CubeField` of `SOCIETY_RES`.
     pub fn index(self) -> usize {
         self.0 as usize

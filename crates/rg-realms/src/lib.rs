@@ -17,7 +17,7 @@ mod states;
 pub mod types;
 
 pub use borders::{Border, BorderKind, Borders};
-pub use edits::{Claim, Edits, Paint, Shape};
+pub use edits::{Claim, Edits, Paint, Shape, To};
 pub use types::*;
 
 use rg_tectonics::grid::Grid;

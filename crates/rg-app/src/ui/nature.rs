@@ -72,7 +72,10 @@ pub fn draw_rest(names: &mut Names, screen: &Screen, marks: &[NatureMark], km_pe
             }
             What::Mountains => {
                 let ends = (screen.at(m.line[0]), screen.at(m.line[1]), screen.at(m.at));
-                let (Some(a), Some(b), Some(p)) = ends else { continue };
+                let (Some(a), Some(mut b), Some(p)) = ends else { continue };
+                if let Some(around) = screen.around() {
+                    b.x = labels::short_way(a.x as f64, b.x as f64, around) as f32;
+                }
                 let size = labels::range_size(room as f64) as f32;
                 let label = label(size, size * 0.12, ROCK_INK);
                 let side = (b - a).normalized().rot90() * size * 1.4;

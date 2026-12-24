@@ -6,6 +6,7 @@ use super::{Alive, Place, What, rg_names::Kind};
 use crate::World;
 use crate::palette::Rgb;
 use crate::vector::extract::Region;
+use crate::vector::project::Projection;
 use crate::vector::svg_out::Sheet;
 use crate::vector::{Feature, MapLayer, Shape, Style};
 use glam::{DVec2, DVec3};
@@ -244,7 +245,10 @@ impl Writer<'_> {
                 self.put(&Writing { text: title, group: "Lakes", size, spacing: 0.0, ink: WATER_INK }, f64::INFINITY, [at, at + below, at - below], 0.0);
             }
             What::Mountains => {
-                let (Some(from), Some(to), Some(at)) = (self.at(p.line[0]), self.at(p.line[1]), self.at(p.at)) else { return };
+                let (Some(from), Some(mut to), Some(at)) = (self.at(p.line[0]), self.at(p.line[1]), self.at(p.at)) else { return };
+                if self.sheet.projection == Projection::Equirect {
+                    to.x = labels::short_way(from.x, to.x, self.boxes.frame[1].x);
+                }
                 let size = labels::range_size(room);
                 let side = (to - from).normalize_or(DVec2::X).perp() * size * 1.4;
                 let places = [0.0, 1.0, -1.0, 2.0, -2.0].map(|k| at + side * k);
@@ -309,7 +313,7 @@ pub fn key(a: &Alive) -> serde_json::Value {
     let states: Vec<_> = r.states.iter().zip(state_colours(r)).enumerate().map(|(k, (s, c))| {
         let mut v = row(k, Kind::State, s.id.0, c, s.seat, s.people, s.land_km2);
         v["seat"] = json!(text(a, Kind::Settlement, s.id.0));
-        v["culture_grey"] = json!(grey(s.culture as usize));
+        v["culture_grey"] = json!(r.cultures.get(s.culture as usize).map(|_| grey(s.culture as usize)));
         v["overlord_grey"] = json!(s.overlord.map(|o| grey(o as usize)));
         v
     }).collect();
@@ -329,7 +333,7 @@ mod tests {
     use super::*;
     use crate::alive::{populate, tests::small_world};
     use crate::export_raster::export_rasters;
-    use crate::vector::project::{Projection, Within};
+    use crate::vector::project::Within;
     use crate::vector::{VectorOptions, export_vectors};
 
     #[test]

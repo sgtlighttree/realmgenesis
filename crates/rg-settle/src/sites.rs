@@ -42,6 +42,21 @@ pub struct Sites {
     pub best: Vec<Spot>,
     /// Largest discharge in every society node, m³/s.
     pub discharge: Vec<f64>,
+    /// Every spot of the world's own grid.
+    fine: Grid,
+    all: Vec<Spot>,
+    /// Köppen class of every society node.
+    pub koppen: Vec<u8>,
+}
+
+impl Sites {
+    /// What a town at `d` would have: the spot there, or a dry one right beside it.
+    pub fn near(&self, d: DVec3) -> Option<&Spot> {
+        let a = self.fine.nearest_node(d);
+        let dry = |a: usize| (self.all[a].pull > 0.0).then_some(&self.all[a]);
+        let beside = || self.fine.neighbors(a).iter().filter_map(|&b| dry(b as usize)).min_by(|p, q| p.dir.distance_squared(d).total_cmp(&q.dir.distance_squared(d)));
+        dry(a).or_else(beside)
+    }
 }
 
 /// Find the best spot in every cell of the society grid.
@@ -150,7 +165,7 @@ pub fn find(input: &SettleInput, society: &Grid) -> Sites {
             best[s] = spots[a];
         }
     }
-    Sites { best, discharge }
+    Sites { best, discharge, fine, all: spots, koppen: Vec::new() }
 }
 
 /// Number the seas: connected water, largest first. `u32::MAX` on land and in puddles.

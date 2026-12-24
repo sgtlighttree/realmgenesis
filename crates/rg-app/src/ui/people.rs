@@ -5,11 +5,13 @@
 
 use super::nature::{self, NatureMark};
 use super::people_card::Card;
+use super::people_tools::{Hand, Tool};
 use crate::app::RealmApp;
 use crate::people_edits::Thing;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 use glam::{DVec2, DVec3};
 use rg_pipeline::{Layer, World};
+use rg_pipeline::alive::What;
 use rg_pipeline::alive::labels::{self, Boxes, Look};
 use rg_pipeline::alive::rg_names::Kind;
 use rg_pipeline::alive::rg_realms::{Border, BorderKind, Borders};
@@ -39,6 +41,11 @@ pub struct PeopleView {
     pub card: Option<Card>,
     /// Names given by hand that have no place in this world now.
     pub waiting: Vec<String>,
+    /// Something that will exist once the people are settled again: open its card then.
+    pub select_next: Option<Thing>,
+    /// The tool in hand for borders and towns.
+    pub tool: Option<Tool>,
+    pub hand: Hand,
     /// `RG_SELECT=lat,lon`: select what is there once a world is shown.
     pub select_at: Option<(f64, f64)>,
     marks: Marks,
@@ -50,7 +57,7 @@ pub struct PeopleView {
 
 impl Default for PeopleView {
     fn default() -> Self {
-        Self { shown: true, borders: true, towns: true, names: true, nature: true, selected: None, card: None, waiting: Vec::new(), select_at: None, marks: Marks::default(), written: Vec::new(), km_per_pt: 0.0 }
+        Self { shown: true, borders: true, towns: true, names: true, nature: true, selected: None, card: None, waiting: Vec::new(), select_next: None, tool: None, hand: Hand::default(), select_at: None, marks: Marks::default(), written: Vec::new(), km_per_pt: 0.0 }
     }
 }
 
@@ -136,6 +143,9 @@ pub fn rebuild(app: &mut RealmApp) {
         let found = thing_at(app, DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()), f64::INFINITY);
         app.people.selected = found;
     }
+    if let Some(next) = app.people.select_next.take() {
+        app.people.selected = Some(next);
+    }
     refresh_card(app);
 }
 
@@ -161,7 +171,18 @@ pub fn relabel(app: &mut RealmApp) {
 
 /// The people or their names changed.
 fn refresh_card(app: &mut RealmApp) {
-    let waiting = |w: &World| w.params.alive.edits.waiting(w).iter().map(|n| n.text.clone()).collect();
+    let waiting = |w: &World| {
+        let waits = w.params.alive.edits.waiting(w);
+        let count = |n: usize, one: &str, many: &str| match n {
+            0 => None,
+            1 => Some(one.to_string()),
+            n => Some(format!("{n} {many}")),
+        };
+        let mut out: Vec<String> = waits.names.iter().map(|n| n.text.clone()).collect();
+        out.extend(count(waits.towns, "a town you placed", "towns you placed"));
+        out.extend(count(waits.borders, "a border you drew", "borders you drew"));
+        out
+    };
     app.people.waiting = app.world.as_ref().map_or(Vec::new(), |w| waiting(w));
     let selected = app.people.selected;
     select(app, selected);
@@ -205,10 +226,12 @@ pub fn click(app: &mut RealmApp, at: Option<Pos2>, lat: f64, lon: f64) {
     if named.is_some() {
         return select(app, named);
     }
-    let water = app.world.as_ref().and_then(|w| w.alive.as_ref()?.water_at(dir)).map(|w| Thing { kind: w.what.kind(), id: w.id });
     let dry = app.terrain.as_ref().is_some_and(|t| t.macro_height(dir) > 0.0);
+    // `water` knows only the middle of each cell: on a coast, the ground decides.
+    let water = app.world.as_ref().and_then(|w| w.alive.as_ref()?.water_at(dir)).map(|w| Thing { kind: w.what.kind(), id: w.id });
+    let water = water.filter(|w| !dry || w.kind == Kind::Lake);
     let found = thing_at(app, dir, app.people.km_per_pt).filter(|t| dry && water.is_none() || t.kind == Kind::Settlement);
-    select(app, found.or(water.filter(|w| !dry || w.kind == Kind::Lake)));
+    select(app, found.or(water));
 }
 
 /// From a place on the planet to the screen, for this frame.
@@ -233,6 +256,11 @@ impl Screen<'_> {
             }
         };
         Some(self.rect.min + Vec2::new(fx as f32 * self.rect.width(), fy as f32 * self.rect.height()))
+    }
+
+    /// On the flat map: how many points the whole world is wide.
+    pub fn around(&self) -> Option<f64> {
+        (self.app.view == ViewMode::Map).then(|| self.rect.width() as f64 * TAU / self.app.map.width_rad)
     }
 
     /// What is under a point of the screen.
@@ -554,15 +582,26 @@ impl Names<'_> {
     }
 }
 
-/// For the readout under the cursor: the state and the town there, or the sea.
+/// For the readout under the cursor: the state (or on the map of cultures the culture) and the
+/// town there, or the lake or sea.
 pub fn describe(app: &RealmApp, dir: DVec3) -> Option<String> {
     let a = app.world.as_ref()?.alive.as_ref()?;
     if app.terrain.as_ref()?.macro_height(dir) < 0.0 {
         return a.water_at(dir).map(|w| nature::plain_title(a, w));
     }
-    let mut out = match a.state_at(dir) {
-        Some(s) => a.name(Kind::State, s.id.0)?.text.clone(),
-        None => "unclaimed".to_string(),
+    if let Some(lake) = a.water_at(dir).filter(|w| w.what == What::Lake) {
+        return Some(nature::plain_title(a, lake));
+    }
+    let mut out = if app.layer == Layer::Cultures {
+        match a.realms.cultures.get(a.realms.culture.nearest(dir) as usize) {
+            Some(c) => a.name(Kind::People, c.id.0)?.text.clone(),
+            None => "wilderness".to_string(),
+        }
+    } else {
+        match a.state_at(dir) {
+            Some(s) => a.name(Kind::State, s.id.0)?.text.clone(),
+            None => "unclaimed".to_string(),
+        }
     };
     let reach = 10.0 * app.people.km_per_pt * 1000.0 / app.style.radius_m; // 10 points, in radians
     let near = a.society.settlements.iter().max_by(|p, q| p.dir.dot(dir).total_cmp(&q.dir.dot(dir)))?;

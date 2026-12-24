@@ -9,16 +9,16 @@ pub mod labels;
 mod map;
 mod nature;
 
-pub use edits::{AliveEdits, HandName, HandSound, another_name, by_hand, rename, set_edits, set_sound, sound_by_hand, typed, unname};
-pub use map::Areas;
+pub use edits::{AliveEdits, BorderEdit, HandBorder, HandName, HandSound, HandState, TownEdit, Waiting, another_name, by_hand, rename, set_names, set_sound, sound_by_hand, typed, unname};
+pub use map::{Areas, colour_of};
 pub use nature::{Place, What};
 
 use crate::{Hydrology, Progress, Stage, World};
 use glam::DVec3;
 use rg_geo::CubeField;
 use rg_names::{Distance, Key, Kind, Name, NameBook, Preset, Request, Setting};
-use rg_realms::{Borders, Culture, Edits, Kinship, RealmParams, Realms, RealmsInput, RiverStretch, State, Town, NOBODY};
-use rg_settle::{Port, PortKind, SettleInput, SettleParams, Settlement, Society, SOCIETY_RES};
+use rg_realms::{Borders, Culture, Kinship, RealmParams, Realms, RealmsInput, RiverStretch, State, Town, NOBODY};
+use rg_settle::{Port, PortKind, Settled, SettleInput, SettleParams, Settlement, SettlementId, Society, SOCIETY_RES};
 use rg_world::{Chunk, ChunkKind, WorldFile};
 use serde::{Deserialize, Serialize};
 
@@ -103,11 +103,6 @@ pub fn society_grid() -> rg_tectonics::grid::Grid {
     rg_tectonics::grid::Grid::new(SOCIETY_RES)
 }
 
-/// Is this the id of a cell on that grid?
-fn is_cell(id: u64) -> bool {
-    id < 6 * (SOCIETY_RES as u64 + 1).pow(2)
-}
-
 /// Towns need rivers, and Draft worlds have none.
 pub fn can_populate(w: &World) -> bool {
     w.hydrology.is_some()
@@ -151,13 +146,13 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
         climate_heights: Some(climate_heights),
         axial_tilt_deg: w.params.planet.axial_tilt_deg,
     };
-    let mut society = rg_settle::settle(&input, &SettleParams { seed, ..params.settle });
+    let hand_towns = params.edits.towns_of(seed);
+    let Settled { mut society, generated, moved, .. } = rg_settle::settle_by_hand(&input, &SettleParams { seed, ..params.settle }, &hand_towns);
 
     if !begin(Stage::Realms) {
         return None;
     }
-    let town = |s: &Settlement| Town { id: s.id.0, dir: s.dir, population: s.population, capital: s.capital };
-    let towns: Vec<Town> = society.settlements.iter().map(town).collect();
+    let towns = towns_for_realms(&society, &generated, &moved);
     // Upstream area (km², weighted by runoff) to discharge: mm/yr over km² to m³/s.
     let to_m3s = mean_runoff_mm * 1e3 / 3.156e7;
     let rivers: Vec<RiverStretch> = hy
@@ -175,7 +170,7 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
         habitability: &society.habitability,
         towns: &towns,
     };
-    let mut realms = rg_realms::realms(&input, &RealmParams { seed, ..params.realms }, &Edits::default());
+    let mut realms = rg_realms::realms(&input, &RealmParams { seed, ..params.realms }, &params.edits.of_realms(seed, &society, radius_m, height_m));
 
     if !begin(Stage::Names) {
         return None;
@@ -189,7 +184,8 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
     let names = give_names(seed, radius_m, edits, &realms.cultures, &tongues, nameless(&society, &realms, &nature), before);
     if let (Some(_), Some(fine)) = (&w.normal, &w.hydrology) {
         nature::follow_finer(&mut nature, fine);
-        move_towns(&mut society, &w.tectonics.height_m, fine, to_m3s);
+        let pinned: Vec<SettlementId> = hand_towns.iter().filter(|t| t.at.is_some()).map(|t| t.id).collect();
+        move_towns(&mut society, &pinned, &w.tectonics.height_m, fine, to_m3s);
         for s in &mut realms.states {
             if let Some(t) = society.settlements.iter().find(|t| t.id.0 == s.id.0) {
                 s.seat = t.dir;
@@ -199,9 +195,24 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
     Some(Alive { society, realms, tongues, nature, water, names, behind: false })
 }
 
+/// The towns as the choice of states sees them: those of the generator, also where the user took
+/// one away, and those by hand.
+fn towns_for_realms(society: &Society, generated: &[Settlement], moved: &[(SettlementId, SettlementId)]) -> Vec<Town> {
+    let row = |s: &Settlement| Town { id: s.id.0, dir: s.dir, population: s.population, capital: s.capital, generated: None, gone: false, instead_of: None };
+    let now = |id: SettlementId| society.settlements.iter().find(|s| s.id == id);
+    let by_generator = generated.iter().map(|g| match now(g.id) {
+        Some(s) => Town { capital: g.capital, generated: Some(g.population), ..row(s) },
+        None => Town { generated: Some(g.population), gone: true, ..row(g) },
+    });
+    let by_hand = society.settlements.iter().filter(|s| generated.iter().all(|g| g.id != s.id));
+    let by_hand = by_hand.map(|s| Town { instead_of: moved.iter().find(|m| m.1 == s.id).map(|m| m.0.0), ..row(s) });
+    by_generator.chain(by_hand).collect()
+}
+
 /// Normal's towns onto the coasts, lakes and rivers of a finer world: each to the nearest spot
-/// that offers what the town had, within about one of Normal's cells.
-fn move_towns(society: &mut Society, height_m: &CubeField<f32>, hy: &Hydrology, to_m3s: f64) {
+/// that offers what the town had, within about one of Normal's cells. `pinned` towns stay, unless
+/// their place is water here.
+fn move_towns(society: &mut Society, pinned: &[SettlementId], height_m: &CubeField<f32>, hy: &Hydrology, to_m3s: f64) {
     let (lake, flow) = (&hy.lake_depth_m, &hy.drainage_km2);
     let step = flow.spacing_rad();
     let rings = (REACH_RAD / step).ceil() as usize;
@@ -235,7 +246,10 @@ fn move_towns(society: &mut Society, height_m: &CubeField<f32>, hy: &Hydrology, 
         };
         // The nearest of the best.
         let mut best: Option<(u8, DVec3)> = None;
-        for r in 0..=4 * rings {
+        if pinned.contains(&t.id) && !is_sea(t.dir) && !is_lake(t.dir) {
+            best = Some((0, t.dir));
+        }
+        for r in if best.is_some() { 0..0 } else { 0..4 * rings + 1 } {
             // Further than `rings` only to get out of the water.
             if r > rings && best.is_some() {
                 break;
@@ -411,8 +425,8 @@ fn setting(t: &Settlement) -> Setting {
 
 /// Version of the `alive.*` chunks. Raise it for every new field, so that an older build refuses
 /// the file instead of dropping what it doesn't know when it saves.
-/// 2: rivers, seas, lakes and mountain ranges.
-pub(crate) const VERSION: u32 = 2;
+/// 2: rivers, seas, lakes and mountain ranges. 3: borders, states and towns by hand.
+pub(crate) const VERSION: u32 = 3;
 
 /// The JSON in `alive.lists`. Keys and enum words are for ever (alive-world.md §2.6).
 #[derive(Serialize, Deserialize)]
@@ -491,7 +505,7 @@ pub fn to_chunks(w: &World) -> Vec<Chunk> {
 /// Do the lists refer only to things that are in the file?
 fn check(l: &Lists) -> Result<(), String> {
     let (cultures, states) = (l.cultures.len(), l.states.len());
-    let cell = |id: u32| is_cell(id as u64);
+    let cell = |id: u32| SettlementId::is_cell(id as u64);
     let owner = |o: u16, n: usize| o == NOBODY || (o as usize) < n;
     let borders = |b: &Borders, n: usize| b.lines.iter().all(|b| b.line.len() >= 2 && owner(b.left, n) && owner(b.right, n));
     let known = |id: &u32| l.cultures.iter().any(|c| c.id.0 == *id);
@@ -579,7 +593,7 @@ pub fn from_chunks(f: &WorldFile) -> Result<Option<Alive>, String> {
     };
     let mut names = l.names.into_iter().map(named).collect::<Result<Vec<_>, _>>()?;
     names.sort_by_key(|n| (n.kind, n.id)); // the order of `Kind` may differ between builds
-    Ok(Some(Alive { society, realms, tongues: l.tongues, nature: l.nature, water, names, behind: l.behind || l.version < VERSION }))
+    Ok(Some(Alive { society, realms, tongues: l.tongues, nature: l.nature, water, names, behind: l.behind || l.version < 2 }))
 }
 
 #[cfg(test)]
@@ -673,8 +687,8 @@ mod tests {
 
     /// One of everything that is stored as a word, so that renaming it in the code shows.
     fn one_of_each() -> serde_json::Value {
-        use rg_realms::{Border, BorderKind, CultureId, Detached, Parent, StateId, WayOfLife};
-        use rg_settle::{SettlementClass, SettlementId, Site, TechLevel};
+        use rg_realms::{Border, BorderKind, CultureId, Detached, Parent, Shape, StateId, To, WayOfLife};
+        use rg_settle::{HandTown, SettlementClass, Site, TechLevel};
         let at = DVec3::new(0.0, 0.6, 0.8);
         let sites = [Site::Inland, Site::Riverside, Site::Confluence, Site::LakeShore, Site::LakeOutlet, Site::Coast, Site::Harbour, Site::RiverMouth];
         let classes = [SettlementClass::SmallTown, SettlementClass::Town, SettlementClass::City, SettlementClass::GreatCity];
@@ -730,6 +744,13 @@ mod tests {
         let edits = AliveEdits {
             names: vec![HandName { seed: 1, kind: "State".into(), id: 0, text: "Thî".into(), ascii: "Thi".into(), say: String::new(), gloss: None }],
             sounds: vec![HandSound { seed: 1, culture: 0, preset: "Loom".into() }],
+            borders: {
+                let (brush, ring) = (Shape::Brush { path: vec![at], radius_rad: 0.5 }, Shape::Polygon(vec![at, DVec3::Z, DVec3::X]));
+                let whats = [BorderEdit::State(To::Owner(StateId(3))), BorderEdit::State(To::Nobody), BorderEdit::Culture(To::Generated), BorderEdit::Culture(To::Owner(CultureId(4))), BorderEdit::Claim(StateId(5))];
+                whats.into_iter().map(|what| HandBorder { seed: 1, area: if what == BorderEdit::Claim(StateId(5)) { ring.clone() } else { brush.clone() }, what }).collect()
+            },
+            states: vec![HandState { seed: 1, id: StateId(6), exists: false }],
+            towns: vec![TownEdit { seed: 1, town: HandTown { id: SettlementId(7), instead_of: Some(SettlementId(8)), at: Some(at), population: Some(9) } }],
         };
         let tech = [TechLevel::EarlyFarming, TechLevel::Classical, TechLevel::Medieval, TechLevel::EarlyModern, TechLevel::EarlyIndustrial];
         serde_json::json!({
@@ -745,7 +766,7 @@ mod tests {
     /// `BLESS=1` writes the sample again: only before real files of that version exist.
     #[test]
     fn the_words_in_the_file_stay() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/alive-2.json");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/alive-3.json");
         let now = serde_json::to_string_pretty(&one_of_each()).unwrap() + "\n";
         if std::env::var_os("BLESS").is_some() {
             std::fs::create_dir_all(std::path::Path::new(path).parent().unwrap()).unwrap();
@@ -757,12 +778,16 @@ mod tests {
         let lists: Lists = serde_json::from_value(kept["lists"].clone()).unwrap();
         assert_eq!(serde_json::to_value(&lists).unwrap(), kept["lists"]);
 
-        // Files of version 1 have no rivers and seas. The app offers to make the people again.
-        let old: serde_json::Value = serde_json::from_str(include_str!("../tests/data/alive-1.json")).unwrap();
-        check_version(&old["lists"]).unwrap();
-        let old: Lists = serde_json::from_value(old["lists"].clone()).unwrap();
-        check(&old).unwrap();
-        assert!(old.nature.is_empty());
+        // Older files. Version 1 has no rivers and seas: the app offers to make the people again.
+        for (version, text) in [(1, include_str!("../tests/data/alive-1.json")), (2, include_str!("../tests/data/alive-2.json"))] {
+            let old: serde_json::Value = serde_json::from_str(text).unwrap();
+            check_version(&old["lists"]).unwrap();
+            let lists: Lists = serde_json::from_value(old["lists"].clone()).unwrap();
+            check(&lists).unwrap();
+            assert_eq!(lists.nature.is_empty(), version < 2);
+            let settings: AliveParams = serde_json::from_value(old["settings"].clone()).unwrap();
+            assert!(settings.edits.borders.is_empty() && !settings.edits.names.is_empty());
+        }
     }
 
     #[test]

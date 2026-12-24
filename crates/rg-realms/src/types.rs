@@ -18,6 +18,14 @@ pub struct Town {
     pub population: u32,
     /// A natural seat for a state.
     pub capital: bool,
+    /// The population the generator gave it, by which seats are chosen. `None` = put there by
+    /// hand: it rules a state only if `Edits::founded` says so.
+    pub generated: Option<u32>,
+    /// The generator put it there and the user took it away. It still counts when seats are
+    /// chosen, so that its loss changes nothing far away; it just can't be one.
+    pub gone: bool,
+    /// The town (`gone`) this one stands for: the user moved it here. Its state comes along.
+    pub instead_of: Option<u32>,
 }
 
 /// A short straight piece of a river (unit directions).

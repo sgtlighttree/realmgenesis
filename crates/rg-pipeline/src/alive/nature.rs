@@ -45,8 +45,18 @@ impl What {
         }
     }
 
-    /// As on a map: "Lake Orrun". The kind of water is not part of the name itself.
+    /// As on a map: "Lake Orrun". The kind of water is not part of the name itself, unless
+    /// somebody typed it: "Gulf of Orrun" stays as it is.
     pub fn title(self, name: &str) -> String {
+        let said: &[&str] = match self {
+            What::Ocean | What::Sea | What::Bay => &["ocean", "sea", "bay", "gulf", "strait", "straits", "sound", "channel", "lagoon", "waters"],
+            What::Lake => &["lake", "lakes", "sea", "loch", "lagoon", "waters"],
+            What::Mountains => &["mountain", "mountains", "mount", "mounts", "range", "ranges", "alps", "hills", "highlands", "peaks"],
+            What::River => &[],
+        };
+        if name.split_whitespace().any(|w| said.contains(&w.to_lowercase().as_str())) {
+            return name.to_string();
+        }
         match self {
             What::Ocean => format!("{name} Ocean"),
             What::Sea => format!("{name} Sea"),
@@ -210,8 +220,10 @@ impl Finder<'_> {
         let mut basins: Vec<(f64, u32, Vec<usize>)> = nodes.into_iter().map(|(b, ns)| (ns.iter().map(|&n| self.area_km2(n)).sum(), b, ns)).collect();
         basins.retain(|b| b.0 >= SEA);
         basins.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut larger: Vec<u32> = Vec::new(); // the basins before this one
         for (area_km2, b, ns) in basins {
-            let open = ns.iter().any(|&n| self.grid.neighbors(n).iter().any(|&m| basin[m as usize] != NONE && basin[m as usize] != b));
+            let open = ns.iter().any(|&n| self.grid.neighbors(n).iter().any(|&m| larger.contains(&basin[m as usize])));
+            larger.push(b);
             let what = if area_km2 >= OCEAN { What::Ocean } else if area_km2 < BAY && open { What::Bay } else { What::Sea };
             let Some(culture) = self.culture(ns.iter().copied(), b as usize) else { continue };
             ns.iter().for_each(|&n| water[n] = out.len() as u32);
@@ -395,5 +407,14 @@ mod tests {
                 _ => assert!(h > 0.0 && a.water_at(p.at) == Some(p)),
             }
         }
+    }
+
+    #[test]
+    fn typed_words_are_not_said_twice() {
+        assert_eq!(What::Sea.title("Orrun"), "Orrun Sea");
+        assert_eq!(What::Sea.title("Black Sea"), "Black Sea");
+        assert_eq!(What::Bay.title("Gulf of Orrun"), "Gulf of Orrun");
+        assert_eq!(What::Lake.title("lake Foo"), "lake Foo");
+        assert_eq!(What::Mountains.title("Seaham"), "Seaham Mountains");
     }
 }

@@ -26,5 +26,5 @@ png.workspace = true
 flate2 = "1.1"
 web-time = "1.1"
 # Cuts states at the coast for the SVG and GeoJSON exports.
-i_overlay = { version = "9.5", features = ["glam"] }
+i_overlay = "9.5"
 

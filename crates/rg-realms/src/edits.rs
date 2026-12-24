@@ -9,7 +9,7 @@ use glam::DVec3;
 use rg_tectonics::util::par_map;
 
 /// An area. All points are unit vectors.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Shape {
     /// A closed ring, in either direction (the last point joins the first). Must fit within a
     /// hemisphere: on a sphere both sides of a ring are finite, and the smaller one is meant.
@@ -55,11 +55,26 @@ pub(crate) fn nearest_on(p: DVec3, q: DVec3, d: DVec3) -> DVec3 {
     (p + along * t).normalize()
 }
 
-/// "This area belongs to …"; `None` = to nobody.
+/// Whom a painted area goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum To<Id> {
+    Owner(Id),
+    /// Free land, whatever is around it.
+    Nobody,
+    /// Takes earlier paint away: claims and the generator decide again.
+    Generated,
+}
+
+impl<Id> To<Id> {
+    pub fn owner(self) -> Option<Id> {
+        if let To::Owner(id) = self { Some(id) } else { None }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Paint<Id> {
     pub area: Shape,
-    pub owner: Option<Id>,
+    pub to: To<Id>,
 }
 
 /// A state's claim. Where claims overlap, the nearest settlement of a claimant decides.
@@ -75,6 +90,45 @@ pub struct Edits {
     pub culture_paint: Vec<Paint<CultureId>>,
     pub state_paint: Vec<Paint<StateId>>,
     pub claims: Vec<Claim>,
+    /// States that exist although the generator didn't think of them. The id is the seat.
+    pub founded: Vec<StateId>,
+    /// States that don't exist although it did. Their land goes to whoever can reach it.
+    pub dissolved: Vec<StateId>,
+}
+
+impl Edits {
+    /// Is this state in the world because an edit says so?
+    pub(crate) fn names(&self, id: StateId) -> bool {
+        self.named_states().any(|s| s == id)
+    }
+
+    pub(crate) fn named_states(&self) -> impl Iterator<Item = StateId> {
+        let painted = self.state_paint.iter().filter_map(|p| p.to.owner());
+        painted.chain(self.claims.iter().map(|c| c.state)).chain(self.founded.iter().copied())
+    }
+}
+
+/// A circle around a shape, to skip most cells quickly.
+struct Near {
+    centre: DVec3,
+    cos: f64,
+}
+
+impl Near {
+    fn new(shape: &Shape) -> Near {
+        let (points, more) = match shape {
+            Shape::Polygon(ring) => (ring, 0.0),
+            Shape::Brush { path, radius_rad } => (path, *radius_rad),
+        };
+        let centre = points.iter().sum::<DVec3>().normalize_or(DVec3::X);
+        let reach = points.iter().map(|p| p.angle_between(centre)).fold(0.0, f64::max) + more;
+        // Half a turn or more reaches everywhere. The small extra is for rounding.
+        Near { centre, cos: if reach < 3.0 { (reach + 1e-6).cos() } else { -2.0 } }
+    }
+
+    fn has(&self, d: DVec3) -> bool {
+        self.centre.dot(d) >= self.cos
+    }
 }
 
 /// Paint as locks: per cell [`FREE`], [`NOBODY`] or an owner's index.
@@ -82,11 +136,13 @@ pub fn paint_locks<Id: Copy + Sync>(ground: &Ground, paint: &[Paint<Id>], index:
     if paint.is_empty() {
         return vec![FREE; ground.grid.n];
     }
+    let near: Vec<Near> = paint.iter().map(|p| Near::new(&p.area)).collect();
     par_map(ground.grid.n, |a| {
         let d = ground.grid.dir[a];
-        match paint.iter().rev().find(|p| p.area.contains(d)) {
-            Some(p) => p.owner.map_or(NOBODY, &index),
-            None => FREE,
+        match paint.iter().zip(&near).rev().find(|(p, near)| near.has(d) && p.area.contains(d)).map(|(p, _)| p.to) {
+            Some(To::Owner(id)) => index(id),
+            Some(To::Nobody) => NOBODY,
+            Some(To::Generated) | None => FREE,
         }
     })
 }
@@ -96,15 +152,16 @@ pub fn add_claims(ground: &Ground, claims: &[Claim], towns: &[Town], seat: impl 
     if claims.is_empty() {
         return;
     }
+    let near: Vec<Near> = claims.iter().map(|c| Near::new(&c.area)).collect();
     let claimants = |d: DVec3| {
-        let mut v: Vec<u16> = claims.iter().filter(|c| c.area.contains(d)).map(|c| index(c.state)).collect();
+        let mut v: Vec<u16> = claims.iter().zip(&near).filter(|(c, near)| near.has(d) && c.area.contains(d)).map(|(c, _)| index(c.state)).collect();
         v.sort_unstable();
         v.dedup();
         v
     };
     // A town that a single state claims is that state's; so is every claimant's own seat.
     let mut towns_of: Vec<(u16, DVec3)> = claims.iter().map(|c| index(c.state)).map(|s| (s, seat(s))).collect();
-    towns_of.extend(towns.iter().filter_map(|t| match claimants(t.dir)[..] {
+    towns_of.extend(towns.iter().filter(|t| !t.gone).filter_map(|t| match claimants(t.dir)[..] {
         [only] => Some((only, t.dir)),
         _ => None,
     }));

@@ -8,8 +8,8 @@
 use super::extract::Region;
 use super::MapLayer;
 use glam::{DVec2, DVec3};
-use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
-use i_overlay::float::single::SingleFloatOverlay;
+use i_overlay::core::{fill_rule::FillRule, overlay::{IntOverlayOptions, Overlay}, overlay_rule::OverlayRule};
+use i_overlay::i_float::int::point::IntPoint;
 
 /// A flat map. Coordinates have y pointing **up** (north).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -303,23 +303,44 @@ fn join_along_edge(mut open: Vec<FlatLine>, lo: DVec2, hi: DVec2) -> Vec<FlatLin
 }
 
 /// What the areas of a layer are cut to on one map (`MapLayer::within`).
+///
+/// The cut is worked out in whole numbers of the finest step that the files write. Rounded
+/// afterwards, corners could move across a line next to them, and the outline would cross itself.
 pub struct Within {
-    contours: Option<Vec<FlatLine>>,
+    contours: Option<Vec<Vec<IntPoint<i32>>>>,
+    /// Steps per unit of the map.
+    scale: f64,
 }
 
 impl Within {
     pub fn new(layer: &MapLayer, on: Projection) -> Self {
-        let flat = |r: &Region| on.region(r).into_iter().flat_map(|p| std::iter::once(p.outer).chain(p.holes));
-        Self { contours: layer.within.as_ref().map(|all| all.iter().flat_map(flat).collect()) }
+        let scale = match on {
+            Projection::Equirect => DEGREE_STEPS,
+            Projection::Regional { .. } => 1000.0, // metres
+        };
+        let contours = layer.within.as_ref().map(|all| all.iter().flat_map(|r| whole(on.region(r), scale)).collect());
+        Self { contours, scale }
     }
 
     pub fn cut(&self, polygons: Vec<FlatPolygon>) -> Vec<FlatPolygon> {
         let Some(edge) = &self.contours else { return polygons };
-        let area: Vec<FlatLine> = polygons.into_iter().flat_map(|p| std::iter::once(p.outer).chain(p.holes)).collect();
+        let area = whole(polygons, self.scale);
+        let shapes = Overlay::from_subj_and_clip_custom(&area, edge, IntOverlayOptions::ogc(), Default::default()).overlay(OverlayRule::Intersect, FillRule::EvenOdd);
+        let ring = |r: Vec<IntPoint<i32>>| -> FlatLine { r.iter().map(|p| DVec2::new(p.x as f64, p.y as f64) / self.scale).collect() };
         // Shapes: first the outer ring, counter-clockwise, then the holes, clockwise.
-        let shapes = area.overlay(edge, OverlayRule::Intersect, FillRule::EvenOdd);
-        shapes.into_iter().map(|mut rings| FlatPolygon { outer: rings.remove(0), holes: rings }).collect()
+        shapes.into_iter().map(|rings| {
+            let mut rings = rings.into_iter().map(ring);
+            FlatPolygon { outer: rings.next().unwrap_or_default(), holes: rings.collect() }
+        }).collect()
     }
+}
+
+/// Five decimals of a degree: about a metre.
+pub const DEGREE_STEPS: f64 = 1e5;
+
+fn whole(polygons: Vec<FlatPolygon>, scale: f64) -> Vec<Vec<IntPoint<i32>>> {
+    let ring = |r: FlatLine| r.iter().map(|p| (*p * scale).round()).map(|p| IntPoint::new(p.x as i32, p.y as i32)).collect();
+    polygons.into_iter().flat_map(|p| std::iter::once(p.outer).chain(p.holes)).map(ring).collect()
 }
 
 /// Twice the signed area, positive for counter-clockwise rings.

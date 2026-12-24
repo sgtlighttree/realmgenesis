@@ -1,10 +1,17 @@
-//! Changing the people of the shown world: names, sounds, settings, and their undo
+//! Changing the people of the shown world: names, sounds, borders, states, towns, and their undo
 //! (alive-world.md §6). The world itself is changed by `rg_pipeline::alive`.
+//!
+//! Names change the world at once. Borders, states and towns only change the settings
+//! (`app.params.alive.edits`); then the people are settled again in the background and the world
+//! catches up.
 
 use crate::app::RealmApp;
 use crate::commands::Command;
 use rg_pipeline::World;
-use rg_pipeline::alive::{self, AliveEdits, Named, Tongue};
+use glam::DVec3;
+use rg_pipeline::alive::rg_realms::Shape;
+use rg_pipeline::alive::rg_settle::Settlement;
+use rg_pipeline::alive::{self, AliveEdits, BorderEdit, HandBorder, Named, Tongue};
 use rg_pipeline::alive::rg_names::{Kind, Preset};
 use std::sync::Arc;
 
@@ -15,6 +22,24 @@ const MAX_ENTRIES: usize = 60;
 pub struct Thing {
     pub kind: Kind,
     pub id: u32,
+}
+
+/// An edit after which the people are settled again.
+#[derive(Clone, Debug)]
+pub enum PeopleEdit {
+    Draw { what: BorderEdit, area: Shape },
+    /// Take away everything painted and claimed in this world.
+    ClearBorders,
+    AddTown(DVec3),
+    MoveTown { id: u32, to: DVec3 },
+    /// The town stays as it is, whatever the settings do.
+    KeepTown(u32),
+    Population { id: u32, people: u32 },
+    /// Back to what the generator does with it.
+    ReleaseTown(u32),
+    RemoveTown(u32),
+    /// Found a state with this town as its seat, or dissolve the one it rules.
+    State { id: u32, exists: bool },
 }
 
 /// The edits, and what the world was called with them.
@@ -72,39 +97,62 @@ impl PeopleHistory {
         }
     }
 
-    fn state(&self, w: &World) -> State {
+    /// `edits`: the current ones. The world may not have caught up with all of them.
+    fn state(&self, w: &World, edits: &AliveEdits) -> State {
         let names = w.alive.as_ref().map(|a| Names { made: self.made, names: a.names.clone(), tongues: a.tongues.clone() });
-        State { edits: w.params.alive.edits.clone(), names }
+        State { edits: edits.clone(), names }
     }
 
-    fn step(&mut self, w: &mut World, redo: bool) {
-        let now = self.state(w);
+    /// One undo or redo. The names of the world follow at once; the caller settles the people
+    /// again if the places differ.
+    fn step(&mut self, w: &mut World, edits: &mut AliveEdits, redo: bool) {
+        let now = self.state(w, edits);
         let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
         let Some((at, s)) = from.pop() else { return };
         to.push((at, now));
+        *edits = s.edits;
         match (s.names, &mut w.alive) {
-            (Some(n), Some(a)) if n.made == self.made => {
-                w.params.alive.edits = s.edits;
+            (Some(n), Some(a)) if n.made == self.made && w.params.alive.edits.same_places(edits) => {
+                w.params.alive.edits = edits.clone();
                 (a.names, a.tongues) = (n.names, n.tongues);
             }
-            _ => alive::set_edits(w, s.edits),
+            _ => alive::set_names(w, edits),
         }
     }
 
-    /// Returns whether anything changed.
-    fn edit(&mut self, w: &mut World, change: impl FnOnce(&mut World)) -> bool {
-        let before = self.state(w);
+    /// Change names or sounds. Returns whether anything changed.
+    fn edit(&mut self, w: &mut World, edits: &mut AliveEdits, change: impl FnOnce(&mut World)) -> bool {
+        alive::set_names(w, edits); // names that a waiting edit brought along
+        let before = self.state(w, edits);
         change(w);
-        if w.params.alive.edits == before.edits {
+        let now = &w.params.alive.edits;
+        if now.names == edits.names && now.sounds == edits.sounds {
             return false;
         }
+        (edits.names, edits.sounds) = (now.names.clone(), now.sounds.clone());
+        self.remember(before);
+        true
+    }
+
+    /// Change borders, states or towns. Returns whether anything changed.
+    fn edit_places(&mut self, w: &World, edits: &mut AliveEdits, change: impl FnOnce(&mut AliveEdits) -> Result<(), String>) -> Result<bool, String> {
+        let mut new = edits.clone();
+        change(&mut new)?;
+        if new == *edits {
+            return Ok(false);
+        }
+        self.remember(self.state(w, edits));
+        *edits = new;
+        Ok(true)
+    }
+
+    fn remember(&mut self, before: State) {
         self.newest = crate::history::next_edit();
         self.undo.push((self.newest, before));
         self.redo.clear();
         if self.undo.len() > MAX_ENTRIES {
             self.undo.remove(0);
         }
-        true
     }
 }
 
@@ -133,12 +181,16 @@ fn next_redo(people: Option<u64>, coasts: Option<u64>) -> Option<bool> {
 pub fn step(app: &mut RealmApp, redo: bool) {
     match next_step(app, redo) {
         Some(false) => crate::ui::coasts::history_step(app, redo),
-        Some(true) if busy(app) => {}
+        Some(true) if app.generating() => app.log("A world is being generated; try again once that's done."),
         Some(true) => {
-            if let Some(w) = &mut app.world {
-                app.people_history.step(Arc::make_mut(w), redo);
+            let Some(w) = &mut app.world else { return };
+            let edits = &mut app.params.alive.edits;
+            app.people_history.step(Arc::make_mut(w), edits, redo);
+            // Work in progress still has the old edits in hand: it starts again.
+            if app.people_job.is_some() || !w.params.alive.edits.same_places(edits) {
+                app.push(Command::UpdatePeople);
             }
-            changed(app);
+            crate::ui::people::relabel(app);
         }
         None => {}
     }
@@ -153,40 +205,80 @@ fn busy(app: &mut RealmApp) -> bool {
     busy
 }
 
-fn changed(app: &mut RealmApp) {
-    if let Some(w) = &app.world {
-        app.params.alive.edits = w.params.alive.edits.clone();
-    }
-    crate::ui::people::relabel(app);
-}
-
 pub fn apply(app: &mut RealmApp, c: Command) {
     if busy(app) {
         return;
     }
     let Some(w) = &mut app.world else { return };
     let w = Arc::make_mut(w);
-    let h = &mut app.people_history;
+    let (h, edits) = (&mut app.people_history, &mut app.params.alive.edits);
     let done = match c {
         Command::Rename { thing, text } => match alive::typed(&text) {
             Some(name) if w.alive.as_ref().and_then(|a| a.name(thing.kind, thing.id)).is_some_and(|n| n.text == name.text) => false,
-            Some(name) => h.edit(w, |w| alive::rename(w, thing.kind, thing.id, name)),
-            None => h.edit(w, |w| alive::unname(w, thing.kind, thing.id)),
+            Some(name) => h.edit(w, edits, |w| alive::rename(w, thing.kind, thing.id, name)),
+            None => h.edit(w, edits, |w| alive::unname(w, thing.kind, thing.id)),
         },
         Command::NewName(t) => match alive::another_name(w, t.kind, t.id) {
-            Some(name) => h.edit(w, |w| alive::rename(w, t.kind, t.id, name)),
+            Some(name) => h.edit(w, edits, |w| alive::rename(w, t.kind, t.id, name)),
             None => false,
         },
         Command::SetSound { culture, sound } => {
             let preset = sound.and_then(|s| Preset::ALL.into_iter().find(|p| p.name() == s));
-            h.edit(w, |w| alive::set_sound(w, culture, preset))
+            h.edit(w, edits, |w| alive::set_sound(w, culture, preset))
         }
         _ => false,
     };
     if done {
         app.coasts.history.end_redo();
     }
-    changed(app); // also when nothing did: the card's text field shows the name again
+    crate::ui::people::relabel(app); // also when nothing changed: the card's text field shows the name again
+}
+
+/// Borders, states and towns.
+pub fn edit(app: &mut RealmApp, e: PeopleEdit) {
+    if app.generating() {
+        return app.log("A world is being generated; try again once that's done.");
+    }
+    let Some(w) = &app.world else { return };
+    let Some(a) = &w.alive else { return };
+    let seed = w.params.tectonics.seed;
+    let town = |id: u32| -> Result<&Settlement, String> { a.society.settlements.iter().find(|t| t.id.0 == id).ok_or("That town isn't there any more.".into()) };
+    let mut select = None;
+    let done = app.people_history.edit_places(w, &mut app.params.alive.edits, |edits| {
+        match e {
+            PeopleEdit::Draw { what, area } => edits.borders.push(HandBorder { seed, what, area }),
+            PeopleEdit::ClearBorders => edits.borders.retain(|b| b.seed != seed),
+            PeopleEdit::AddTown(d) => select = Some(edits.add_town(w, d)?),
+            PeopleEdit::MoveTown { id, to } => select = Some(edits.move_town(w, id, to)?),
+            PeopleEdit::KeepTown(id) => _ = edits.keep_town(seed, town(id)?),
+            PeopleEdit::Population { id, people } => edits.keep_town(seed, town(id)?).population = Some(people),
+            PeopleEdit::ReleaseTown(id) => select = edits.release_town(seed, id),
+            PeopleEdit::RemoveTown(id) => edits.remove_town(seed, town(id)?),
+            PeopleEdit::State { id, exists } => {
+                town(id)?;
+                edits.set_state(seed, id, exists);
+            }
+        }
+        Ok(())
+    });
+    match done {
+        Ok(true) => {
+            app.coasts.history.end_redo();
+            if let Some(id) = select {
+                // Its card opens when the people are settled.
+                app.people.select_next = Some(Thing { kind: Kind::Settlement, id });
+            }
+            if matches!(app.people.tool, Some(crate::ui::people_tools::Tool::Town { .. })) {
+                crate::ui::people_tools::take(app, None);
+            }
+            app.push(Command::UpdatePeople);
+        }
+        Ok(false) => {}
+        Err(why) => {
+            app.status = why.clone();
+            app.log(why);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -215,18 +307,44 @@ mod tests {
         p.tectonics.res = 16;
         p.erosion.enabled = false; // nobody can live here
         let mut w = rg_pipeline::generate(&p);
-        let mut h = PeopleHistory::default();
-        assert!(!h.edit(&mut w, |_| ()));
-        assert!(h.edit(&mut w, |w| w.params.alive.edits.names.push(hand(1))));
-        assert!(h.edit(&mut w, |w| w.params.alive.edits.names.push(hand(2))));
-        h.step(&mut w, false);
-        assert_eq!(w.params.alive.edits.names.len(), 1);
-        h.step(&mut w, false);
-        assert!(w.params.alive.edits.names.is_empty() && h.undo_at().is_none());
+        let (mut h, mut edits) = (PeopleHistory::default(), AliveEdits::default());
+        let name = |id| move |w: &mut World| w.params.alive.edits.names.push(hand(id));
+        assert!(!h.edit(&mut w, &mut edits, |_| ()));
+        assert!(h.edit(&mut w, &mut edits, name(1)));
+        assert!(h.edit(&mut w, &mut edits, name(2)));
+        h.step(&mut w, &mut edits, false);
+        assert!(edits.names.len() == 1 && w.params.alive.edits == edits);
+        h.step(&mut w, &mut edits, false);
+        assert!(edits.names.is_empty() && w.params.alive.edits == edits && h.undo_at().is_none());
         // An old coast edit changes nothing, a new one ends the redo.
         h.see_coast_edit(Some(h.newest - 1));
         assert!(h.redo_at().is_some());
         h.see_coast_edit(Some(crate::history::next_edit()));
         assert!(h.redo_at().is_none());
+    }
+
+    /// Borders wait for the people to be settled again; names don't. Undo keeps the two apart.
+    #[test]
+    fn names_and_borders_share_one_undo() {
+        let mut p = rg_pipeline::WorldParams::default();
+        p.tectonics.res = 16;
+        p.erosion.enabled = false;
+        let mut w = rg_pipeline::generate(&p);
+        let (mut h, mut edits) = (PeopleHistory::default(), AliveEdits::default());
+        let stroke = HandBorder { seed: 1, what: BorderEdit::State(alive::rg_realms::To::Nobody), area: Shape::Brush { path: vec![DVec3::X], radius_rad: 0.1 } };
+        assert_eq!(h.edit_places(&w, &mut edits, |e| { e.borders.push(stroke.clone()); Ok(()) }), Ok(true));
+        assert_eq!(h.edit_places(&w, &mut edits, |_| Ok(())), Ok(false));
+        assert_eq!(h.edit_places(&w, &mut edits, |e| { e.borders.clear(); Err("no".into()) }), Err("no".into()));
+        assert!(edits.borders.len() == 1 && w.params.alive.edits.borders.is_empty());
+        // The world hasn't caught up: a new name doesn't lose the stroke.
+        assert!(h.edit(&mut w, &mut edits, |w| w.params.alive.edits.names.push(hand(1))));
+        assert!(edits.borders.len() == 1 && edits.names.len() == 1);
+        h.step(&mut w, &mut edits, false);
+        assert!(edits.borders.len() == 1 && edits.names.is_empty() && w.params.alive.edits.names.is_empty());
+        h.step(&mut w, &mut edits, false);
+        assert!(edits == AliveEdits::default());
+        h.step(&mut w, &mut edits, true);
+        h.step(&mut w, &mut edits, true);
+        assert!(edits.borders.len() == 1 && edits.names.len() == 1 && w.params.alive.edits.names.len() == 1);
     }
 }
