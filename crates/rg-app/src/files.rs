@@ -33,10 +33,24 @@ fn run(app: &mut RealmApp, c: &Command, rs: &egui_wgpu::RenderState) -> Result<S
             // last good save.
             let unfinished = path.with_extension("rgworld-unfinished");
             let mut file = std::io::BufWriter::new(fs::File::create(&unfinished).map_err(|e| e.to_string())?);
-            rg_pipeline::file::to_file(w).write_to(&mut file).map_err(|e| e.to_string())?;
+            // Edits that the people haven't followed yet go into the file too. Loading works
+            // them out.
+            let waiting = w.alive.is_some() && w.params.tectonics.seed == app.params.tectonics.seed && !w.params.alive.edits.same_places(&app.params.alive.edits);
+            let world_file = if waiting {
+                let mut with_edits = rg_pipeline::World::clone(w);
+                with_edits.params.alive = app.params.alive.clone();
+                if let Some(a) = &mut with_edits.alive {
+                    a.behind = true;
+                }
+                rg_pipeline::file::to_file(&with_edits)
+            } else {
+                rg_pipeline::file::to_file(w)
+            };
+            world_file.write_to(&mut file).map_err(|e| e.to_string())?;
             file.into_inner().map_err(|e| e.to_string())?.sync_all().map_err(|e| e.to_string())?;
             fs::rename(&unfinished, &path).map_err(|e| e.to_string())?;
-            Ok(format!("Saved {}", path.display()))
+            let note = if waiting { ". Your last edits are in it; the app finishes them when it opens the file" } else { "" };
+            Ok(format!("Saved {}{note}", path.display()))
         }
         Command::LoadWorld => {
             let latest = fs::read_dir(&dir)
@@ -54,6 +68,12 @@ fn run(app: &mut RealmApp, c: &Command, rs: &egui_wgpu::RenderState) -> Result<S
             app.people_job = None;
             app.people_history.clear();
             app.after_world_changed(rs, true);
+            // Saved before the people had followed the last edits.
+            let edits = &app.params.alive.edits;
+            let unfinished = |w: &rg_pipeline::World| w.alive.as_ref().is_some_and(|a| a.behind) && !edits.same_places(&Default::default());
+            if app.world.as_ref().is_some_and(|w| unfinished(w)) {
+                app.push(Command::UpdatePeople);
+            }
             Ok(format!("Loaded {}", latest.display()))
         }
         Command::ExportMaps => {

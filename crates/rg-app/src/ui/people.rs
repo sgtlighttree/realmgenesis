@@ -139,6 +139,8 @@ pub fn rebuild(app: &mut RealmApp) {
         _ => Marks::default(),
     };
     app.people_history.made_anew();
+    // A name being typed survives, if its thing does.
+    let typing = app.people.selected.zip(app.people.card.as_ref().and_then(|c| c.unsent()).map(str::to_string));
     if let Some((lat, lon)) = app.people.select_at.take() {
         let found = thing_at(app, DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()), f64::INFINITY);
         app.people.selected = found;
@@ -147,6 +149,11 @@ pub fn rebuild(app: &mut RealmApp) {
         app.people.selected = Some(next);
     }
     refresh_card(app);
+    if let (Some((thing, text)), Some(card)) = (typing, &mut app.people.card)
+        && app.people.selected == Some(thing)
+    {
+        card.keep_typing(text);
+    }
 }
 
 /// Names changed; everything else is as it was.

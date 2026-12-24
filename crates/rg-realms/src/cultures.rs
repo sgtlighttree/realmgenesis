@@ -1,6 +1,6 @@
 //! Cultures: hearths, families, and how far each spreads.
 
-use crate::edits::{paint_locks, Edits};
+use crate::edits::{open_start, paint_locks, Edits};
 use crate::flood::{flood, Rules, Sail, FAR, FREE};
 use crate::ground::{Cell, Country, Ground, Step};
 use crate::relax::{absorb, relax, Landmasses};
@@ -44,7 +44,8 @@ pub fn cultures(ground: &Ground, params: &RealmParams, edits: &Edits) -> (Vec<Cu
     };
     let locks = paint_locks(ground, &edits.culture_paint, index);
 
-    let sources: Vec<(usize, u16)> = list.iter().enumerate().map(|(k, c)| (ground.grid.nearest_node(c.hearth), k as u16)).collect();
+    // One stroke over the place it comes from must not wipe out a whole culture (as with seats).
+    let sources: Vec<(usize, u16)> = list.iter().enumerate().map(|(k, c)| (open_start(ground, &locks, k as u16, ground.grid.nearest_node(c.hearth)), k as u16)).collect();
     let home: Vec<Country> = sources.iter().map(|&(a, _)| ground.cells[a].country).collect();
     let footings: Vec<_> = list.iter().map(|c| footing(c.way)).collect();
     let walk = |o: u16, a: usize, b: usize, step: &Step| {

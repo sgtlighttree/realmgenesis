@@ -131,6 +131,16 @@ impl Near {
     }
 }
 
+/// Where `owner` spreads from: `start` or, if paint gave that away, the closest land still open.
+pub fn open_start(ground: &Ground, locks: &[u16], owner: u16, start: usize) -> usize {
+    let open = |a: usize| locks[a] == FREE || locks[a] == owner;
+    if open(start) {
+        return start;
+    }
+    let far = |a: usize| ground.grid.dir[a].distance_squared(ground.grid.dir[start]);
+    (0..ground.grid.n).filter(|&a| open(a) && ground.cells[a].is_land).min_by(|&p, &q| far(p).total_cmp(&far(q))).unwrap_or(start)
+}
+
 /// Paint as locks: per cell [`FREE`], [`NOBODY`] or an owner's index.
 pub fn paint_locks<Id: Copy + Sync>(ground: &Ground, paint: &[Paint<Id>], index: impl Fn(Id) -> u16 + Sync) -> Vec<u16> {
     if paint.is_empty() {

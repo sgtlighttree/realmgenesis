@@ -46,6 +46,10 @@ impl Card {
     pub fn unsent(&self) -> Option<&str> {
         (self.typing != self.name).then_some(self.typing.as_str())
     }
+
+    pub fn keep_typing(&mut self, text: String) {
+        self.typing = text;
+    }
 }
 
 pub fn make(w: &World, thing: Thing) -> Option<Card> {
@@ -233,6 +237,10 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
             theme::section(ui, what);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| close = ui.small_button("×").on_hover_text("Close (Esc)").clicked());
         });
+        if crate::people_edits::catching_up(app) && !app.generating() {
+            ui.label(egui::RichText::new("Working out your last change…").small().color(theme::MUTED));
+            ui.disable();
+        }
         let field = ui.add(egui::TextEdit::singleline(&mut card.typing).desired_width(f32::INFINITY).font(egui::TextStyle::Heading));
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             card.typing = card.name.clone();
@@ -352,7 +360,7 @@ fn town_buttons(app: &mut RealmApp, ui: &mut egui::Ui, id: u32, t: &mut TownCard
         if ui.button("Move").on_hover_text("Click a new place for it. It keeps its name, and a seat takes its state along.").clicked() {
             app.push(Command::TakeTool(Some(Tool::Town { moving: Some(id) })));
         }
-        if !t.by_hand && ui.button("Keep").on_hover_text("It stays here as it is, whatever you do to the settings or the terrain.").clicked() {
+        if !t.by_hand && ui.button("Keep").on_hover_text("It stays here with this many people, whatever you do to the settings. If the terrain changes, it stays as long as there is land.").clicked() {
             edit(app, PeopleEdit::KeepTown(id));
         }
         if t.by_hand && t.generated && ui.button("Let go").on_hover_text("You changed this town. Click to give it back to the generator: its old place and size.").clicked() {
@@ -363,7 +371,7 @@ fn town_buttons(app: &mut RealmApp, ui: &mut egui::Ui, id: u32, t: &mut TownCard
             edit(app, PeopleEdit::RemoveTown(id));
         }
     });
-    if t.rules.is_none() && ui.button("Found a state here").on_hover_text("This town becomes the seat of a new state.").clicked() {
+    if t.rules.is_none() && ui.button("Found a state here").on_hover_text("This town becomes the seat of a new state. A small town between strong neighbours gets little land: give it more people, or claim land for the state.").clicked() {
         edit(app, PeopleEdit::State { id, exists: true });
     }
 }
@@ -420,9 +428,9 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
         return;
     }
     if has_people {
-        let seed = app.params.tectonics.seed;
+        let seed = app.world.as_ref().map(|w| w.params.tectonics.seed);
         let edits = &app.params.alive.edits;
-        let borders = edits.borders.iter().filter(|b| b.seed == seed).count();
+        let borders = edits.borders.iter().filter(|b| Some(b.seed) == seed).count();
         ui.horizontal(|ui| {
             if ui.button("New town").on_hover_text("Then click where it should stand").clicked() {
                 app.push(Command::TakeTool(Some(Tool::Town { moving: None })));
@@ -437,14 +445,13 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
     if has_people && changed && stale {
         app.push(Command::UpdatePeople);
     } else if has_people && stale && !working && !app.generating() && !ui.input(|i| i.pointer.any_down()) {
-        ui.horizontal(|ui| {
-            let behind = app.world.as_ref().is_some_and(|w| w.alive.as_ref().is_some_and(|a| a.behind));
-            let text = if behind { "Made for another climate, or by an older version: seas, rivers or borders may be missing or off." } else { "The people don't follow the settings yet." };
-            ui.label(egui::RichText::new(text).small());
-            if ui.small_button("Update").clicked() {
-                app.push(Command::UpdatePeople);
-            }
-        });
+        // On lines of its own, so that it wraps instead of widening the sidebar.
+        let behind = app.world.as_ref().is_some_and(|w| w.alive.as_ref().is_some_and(|a| a.behind));
+        let text = if behind { "Since these people were made, the climate, your edits or the app changed: borders, seas or rivers may be missing or off." } else { "The people don't follow the settings yet." };
+        ui.label(egui::RichText::new(text).small());
+        if ui.small_button("Update").clicked() {
+            app.push(Command::UpdatePeople);
+        }
     }
     let waiting = &app.people.waiting;
     if !waiting.is_empty() {

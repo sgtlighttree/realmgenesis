@@ -196,13 +196,28 @@ pub fn step(app: &mut RealmApp, redo: bool) {
     }
 }
 
-/// While the people are being made again, their names can't be changed.
+/// A town was placed, moved or taken away and the world hasn't caught up: the ids on the screen
+/// may be old ones. Towns, states and names can't be changed until it has.
+pub fn catching_up(app: &RealmApp) -> bool {
+    app.world.as_ref().is_some_and(|w| w.alive.is_some() && !w.params.alive.edits.same_towns(&app.params.alive.edits))
+}
+
+/// Say so, and see to it that the world does catch up. Returns whether the caller has to stop.
 fn busy(app: &mut RealmApp) -> bool {
-    let busy = app.people_job.is_some();
-    if busy {
-        app.log("The people are being settled again; try once that's done.");
+    if app.generating() || !catching_up(app) {
+        return false;
     }
-    busy
+    if app.people_job.is_none() {
+        app.push(Command::UpdatePeople); // it was cancelled
+    }
+    refuse(app, "Still working out your last change. Try again in a moment.".into());
+    true
+}
+
+fn refuse(app: &mut RealmApp, why: String) {
+    app.status = why.clone();
+    app.people.hand.refused = Some(why.clone());
+    app.log(why);
 }
 
 pub fn apply(app: &mut RealmApp, c: Command) {
@@ -237,7 +252,10 @@ pub fn apply(app: &mut RealmApp, c: Command) {
 /// Borders, states and towns.
 pub fn edit(app: &mut RealmApp, e: PeopleEdit) {
     if app.generating() {
-        return app.log("A world is being generated; try again once that's done.");
+        return refuse(app, "A world is being generated. Try again once that's done.".into());
+    }
+    if busy(app) {
+        return;
     }
     let Some(w) = &app.world else { return };
     let Some(a) = &w.alive else { return };
@@ -250,13 +268,16 @@ pub fn edit(app: &mut RealmApp, e: PeopleEdit) {
             PeopleEdit::ClearBorders => edits.borders.retain(|b| b.seed != seed),
             PeopleEdit::AddTown(d) => select = Some(edits.add_town(w, d)?),
             PeopleEdit::MoveTown { id, to } => select = Some(edits.move_town(w, id, to)?),
-            PeopleEdit::KeepTown(id) => _ = edits.keep_town(seed, town(id)?),
+            PeopleEdit::KeepTown(id) => {
+                let t = town(id)?;
+                edits.keep_town(seed, t).population = Some(t.population);
+            }
             PeopleEdit::Population { id, people } => edits.keep_town(seed, town(id)?).population = Some(people),
-            PeopleEdit::ReleaseTown(id) => select = edits.release_town(seed, id),
+            PeopleEdit::ReleaseTown(id) => select = Some(edits.release_town(w, id)?),
             PeopleEdit::RemoveTown(id) => edits.remove_town(seed, town(id)?),
             PeopleEdit::State { id, exists } => {
                 town(id)?;
-                edits.set_state(seed, id, exists);
+                edits.set_state(w, id, exists);
             }
         }
         Ok(())
@@ -274,11 +295,7 @@ pub fn edit(app: &mut RealmApp, e: PeopleEdit) {
             app.push(Command::UpdatePeople);
         }
         Ok(false) => {}
-        Err(why) => {
-            app.status = why.clone();
-            app.people.hand.refused = Some(why.clone());
-            app.log(why);
-        }
+        Err(why) => refuse(app, why),
     }
 }
 

@@ -68,3 +68,11 @@ Good to know:
 - Seed 1 saved before today changes slightly at its first edit (its people came from an older version of the generator).
 - A state founded in a small town between strong neighbours gets very little land (Kemot, 9,900 people: a dot). Raise its people, or claim land for it.
 - Land cut off from its seat by a painted strip becomes nobody's.
+
+Suite on `816ea68`: **green, 298 passed**, clippy clean, gates 0.909 / 0.030 / 0.782.
+
+### Review of stage 4 (fresh context), all ten findings fixed
+
+No crashes, but edits could be lost or hit the wrong town. The worst: one dab of paint on the (invisible) place a culture comes from wiped out the culture and renamed towns 6,000 km away; a card still open on a moved town's old id cloned the town; saving while an edit was being worked out said "Saved" without it; edits made for one town passed to another that came to its cell. The rules that came out of it: alive-world.md §6.3b, "Ids" and "Until the world has caught up". New tests: `edits_dont_pass_to_another_town`, `edits_under_an_older_id_move_too`, `a_culture_survives_paint_on_its_hearth`.
+
+Tried in the app afterwards: save right after moving a seat, undo, load (the move is finished on load); rename a state while a stroke is being worked out; paint "Nobody", rub it out; Keep, a population of 2.5 million (the state grows), Remove; an old file of version 1. Found on the way: the note about older files widened the sidebar.

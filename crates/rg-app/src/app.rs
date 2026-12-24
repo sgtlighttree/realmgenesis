@@ -675,6 +675,8 @@ impl RealmApp {
         let w = Arc::make_mut(world);
         w.alive = Some(alive);
         w.params.alive = self.people_params.clone();
+        // Something was renamed meanwhile.
+        rg_pipeline::alive::set_names(w, &self.params.alive.edits);
         if matches!(self.layer, Layer::States | Layer::Cultures) {
             self.bake_layer(rs);
         }

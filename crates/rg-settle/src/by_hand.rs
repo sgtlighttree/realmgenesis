@@ -62,14 +62,16 @@ pub(crate) fn apply(input: &SettleInput, grid: &Grid, sites: &Sites, society: So
     let mut waiting = Vec::new();
     let ids: Vec<u64> = generated.iter().map(|s| s.id.0 as u64).collect();
     // Which town each edit stands for: the one it names or, for a new town, one that the
-    // generator has put into the same cell since.
-    let named: Vec<u64> = edits.iter().map(|e| e.instead_of.unwrap_or(e.id).0 as u64).collect();
-    let reach = TOWN_REACH_KM * 1000.0 / input.radius_m;
-    let mut found = places(&named, &ids, reach);
-    for (k, e) in edits.iter().enumerate() {
-        if e.instead_of.is_none() && found[k] != Some(named[k]) {
-            found[k] = None;
-        }
+    // generator has put into the same cell since and that no other edit speaks of.
+    let mut found = vec![None; edits.len()];
+    let naming: Vec<usize> = (0..edits.len()).filter(|&k| edits[k].instead_of.is_some()).collect();
+    let named: Vec<u64> = naming.iter().filter_map(|&k| edits[k].instead_of).map(|id| id.0 as u64).collect();
+    for (&k, place) in naming.iter().zip(places(&named, &ids, TOWN_REACH_KM * 1000.0 / input.radius_m)) {
+        found[k] = place;
+    }
+    for (k, e) in edits.iter().enumerate().filter(|(_, e)| e.instead_of.is_none()) {
+        let here = e.id.0 as u64;
+        found[k] = (ids.contains(&here) && !found.contains(&Some(here))).then_some(here);
     }
     let find = |id: u64| generated.iter().find(|s| s.id.0 as u64 == id);
 

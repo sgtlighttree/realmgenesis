@@ -1,6 +1,6 @@
 //! States: seats, the land each can hold, vassals.
 
-use crate::edits::{add_claims, paint_locks, Edits};
+use crate::edits::{add_claims, open_start, paint_locks, Edits};
 use crate::flood::{flood, Rules, Sail, FAR, FREE};
 use crate::ground::{Country, Ground, Step};
 use crate::relax::{absorb, pieces, relax, Landmasses};
@@ -40,15 +40,7 @@ pub fn states(ground: &Ground, towns: &[Town], cultures: &[Culture], culture_of:
     let mut seat_of: Vec<usize> = list
         .iter()
         .enumerate()
-        .map(|(k, s)| {
-            let seat = grid.sample_node[s.id.0 as usize] as usize;
-            let open = |a: usize| locks[a] == FREE || locks[a] == k as u16;
-            if open(seat) {
-                return seat;
-            }
-            let near = |a: usize| grid.dir[a].distance_squared(s.seat);
-            (0..grid.n).filter(|&a| open(a) && ground.cells[a].is_land).min_by(|&p, &q| near(p).total_cmp(&near(q))).unwrap_or(seat)
-        })
+        .map(|(k, s)| open_start(ground, &locks, k as u16, grid.sample_node[s.id.0 as usize] as usize))
         .collect();
 
     let people = ground.smooth(|c| c.people, 3);
@@ -190,7 +182,8 @@ fn seats(ground: &Ground, towns: &[Town], culture_of: &[u16], params: &RealmPara
     for id in named {
         if !out.iter().any(|s| s.id.0 == id) {
             let town = towns.iter().find(|t| t.id == id && !t.gone);
-            out.push(found(id, town.map_or(grid.dir[node(id)], |t| t.dir), town.map_or(0.0, |t| t.population as f64), town.is_some_and(|t| t.capital)));
+            let state = found(id, town.map_or(grid.dir[node(id)], |t| t.dir), town.map_or(0.0, |t| t.population as f64), town.is_some_and(|t| t.capital));
+            out.push(State { moved_from: town.and_then(|t| t.instead_of).map(StateId), ..state });
         }
     }
     out

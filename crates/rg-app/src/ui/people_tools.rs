@@ -116,6 +116,8 @@ pub fn click(app: &mut RealmApp, lat: f64, lon: f64, twice: bool) {
             let radius_rad = app.people.hand.brush_km * 500.0 / app.style.radius_m;
             app.push(Command::EditPeople(PeopleEdit::Draw { what: what(tool), area: Shape::Brush { path: vec![d], radius_rad } }));
         }
+        // The first click of the two has closed it already, on the first corner.
+        Some(Tool::Claim { .. }) if twice && app.people.hand.drawing.is_empty() => {}
         // The first click of the two has already put the last corner there.
         Some(Tool::Claim { .. }) if twice || at_first_corner(app, d) => close_claim(app),
         Some(Tool::Claim { .. }) => app.people.hand.drawing.push(d),
@@ -137,7 +139,7 @@ fn at_first_corner(app: &RealmApp, d: DVec3) -> bool {
 
 fn close_claim(app: &mut RealmApp) {
     let Some(tool) = app.people.tool else { return };
-    let ring = std::mem::take(&mut app.people.hand.drawing);
+    let ring = app.people.hand.drawing.clone();
     if ring.len() < 3 {
         app.people.hand.refused = Some("A claim needs at least three corners.".into());
         return;
@@ -145,9 +147,10 @@ fn close_claim(app: &mut RealmApp) {
     // Both sides of a ring on a globe are finite; an area over half of it can't be told apart.
     let middle = ring.iter().sum::<DVec3>().normalize_or(DVec3::X);
     if ring.iter().any(|p| p.dot(middle) < 0.1) {
-        app.people.hand.refused = Some("That is too large for one claim. Draw it in parts.".into());
+        app.people.hand.refused = Some("That is too large for one claim. Draw it in parts (Esc drops the corners).".into());
         return;
     }
+    app.people.hand.drawing.clear();
     app.push(Command::EditPeople(PeopleEdit::Draw { what: what(tool), area: Shape::Polygon(ring) }));
 }
 

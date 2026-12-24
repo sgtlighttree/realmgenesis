@@ -459,7 +459,11 @@ A click selects; a drag still moves the view. egui tells them apart (`Response::
 - **One undo** for both kinds, together with the coast edits. An undo restarts the job only if places differ.
 - **Tools:** one at a time, with a bar at the top of the view. Esc puts the tool down (for a claim it drops the corners first). A claim closes on its first corner, with a double-click or Enter. Right-drag still turns the globe.
 - **Colours belong to the state** (made from its id), so an edit doesn't recolour the rest of the map.
-- Not there: painting a culture's border doesn't move its starting point, unless its start has been painted over; provinces come later.
+- **A starting point that is painted over** (a state's seat, a culture's hearth): the state or culture then starts from the nearest land still open to it. One stroke never wipes it out.
+- **Ids:** a town's id is its cell, so a moved town has a new one. Before an edit of towns or states, `settle_ids` writes down which town each edit means now; `forget` drops what was said about an earlier town in the cell where another one arrives. A removal stays in the list when a new town is built in that cell.
+- **Until the world has caught up** with a placed, moved or removed town, cards are greyed out and other edits refused (`people_edits::catching_up`): the ids on the screen could be old. After border strokes nothing is blocked, and names can always be changed meanwhile.
+- **Saving in between** puts the unfinished edits into the file, marked `behind`; loading works them out.
+- Known: a state founded in a hand-made town takes another colour when that town is moved. Provinces come later.
 
 ### 6.4 Names of natural features (stage 3)
 
