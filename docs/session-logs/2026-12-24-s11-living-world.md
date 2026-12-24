@@ -199,3 +199,5 @@ New tests: `religions_stay_with_their_town`, `paint_of_old_beliefs_follows_the_h
 - `libm` is pinned to `=0.2.16`.
 - CI: `same-worlds` is a workflow of its own that a new push doesn't cancel (Macs queue for long), says which systems were compared, and has a third world (cold, drawn coast, edited people, no finer ground).
 Not covered by the fingerprints: the real sizes, imported heights, regional bakes, raster exports.
+
+**Seeds: proven on all three systems.** Workflow `same worlds` on `bb0a126`: Linux x64, Windows x64 and macOS arm64 (Apple Silicon) give the same 187 fingerprints, and so does this container (another glibc). Tests of the changed crates pass (35 `alive`, 15 realms, 11 settle, 32 erosion).
