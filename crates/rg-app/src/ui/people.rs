@@ -654,7 +654,7 @@ pub fn switches(app: &mut RealmApp, ui: &mut egui::Ui) {
                     .on_hover_text("Squares are seats of states, dots are other towns. Zoom in for smaller ones.");
                 ui.checkbox(&mut app.people.names, "Names").on_hover_text("Of towns and states. More of them appear as you zoom in.");
             });
-            ui.checkbox(&mut app.people.roads, "Roads and ships").on_hover_text("Main roads and sea routes; zoom in for side roads and dashed trails. A town's card tells how long journeys take.");
+            ui.checkbox(&mut app.people.roads, "Roads and ships").on_hover_text("They appear as you zoom in: main roads and dashed sea routes first, then side roads and dashed trails. A town's card tells how long journeys take.");
             ui.checkbox(&mut app.people.nature, "Seas, mountains, rivers").on_hover_text("Their names. Click a name for its card.");
         });
     });

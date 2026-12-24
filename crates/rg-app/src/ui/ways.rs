@@ -120,12 +120,17 @@ pub fn runs(screen: &Screen, line: &[Spot], half_world: f32) -> Vec<Vec<Pos2>> {
         let p = screen.at(*s);
         let joins = |a: &Pos2, b: Pos2| (a.x - b.x).abs() < half_world && near.intersects(Rect::from_two_pos(*a, b));
         if !p.is_some_and(|p| run.last().is_none_or(|a| joins(a, p))) {
-            out.push(std::mem::take(&mut run));
+            // Most points are out of view: no new list for each of them.
+            if run.len() > 1 {
+                out.push(std::mem::take(&mut run));
+            }
+            run.clear();
         }
         run.extend(p);
     }
-    out.push(run);
-    out.retain(|r| r.len() > 1);
+    if run.len() > 1 {
+        out.push(run);
+    }
     out
 }
 
