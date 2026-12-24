@@ -123,9 +123,11 @@ pub struct Named {
 
 | Chunk | Kind | Content |
 |---|---|---|
-| `alive.lists` | Bytes | UTF-8 JSON: version, settings, towns, cultures, states, borders, languages, names |
+| `alive.lists` | Bytes | UTF-8 JSON: version, towns, cultures, states, borders, languages, names |
 | `alive.habitability`, `alive.capacity_per_km2`, `alive.rural_per_km2`, `alive.land_km2` | F32 | 396,294 values each |
 | `alive.culture`, `alive.state` | U16 | 396,294 values each; 65535 = nobody |
+
+The settings (and later the edits) go into the header as `alive`, so a world without people keeps them.
 
 Fields: 7.9 MB. Lists: 2-3 MB (estimate). A Normal world is 36 MB today.
 
@@ -144,4 +146,192 @@ No saved worlds exist, so schema 7 is the first one that counts. From it on:
 7. **Unit and meaning are in the key** (`discharge_m3s`), as now.
 8. **One small file per schema is kept in the repository** and a test opens it. Whoever breaks an old file sees it at once.
 9. **Saving writes `….rgworld.part` and renames it.** Today `files.rs` overwrites the file in place, so a crash while saving loses the world.
+
+## 3. Stage 1: named states, borders and towns on the map
+
+What Matt sees: he presses Generate as always, and about 3 s later than before the planet has borders, state names and seats. Zooming in brings up cities, then towns, each with a name. Globe and map both work, and Save / Load keeps it all.
+
+Not in this stage: editing, sliders, coloured states, names of rivers and seas, export.
+
+### 3.1 The pieces
+
+| File | Change |
+|---|---|
+| `Cargo.toml` | `glam` gets the feature `"serde"` |
+| `crates/rg-settle`, `crates/rg-realms` | `serde` dependency; `Serialize, Deserialize` on the types that go into the file; `#[serde(default)]` on `SettleParams` and `RealmParams` |
+| `crates/rg-pipeline/Cargo.toml` | the three crates move from dev-dependencies to dependencies; `serde` added |
+| `crates/rg-pipeline/src/alive.rs` | **new**: `populate`, the types of 2.3, `to_chunks`, `from_chunks`, tests |
+| `crates/rg-pipeline/src/lib.rs` | `pub mod alive`; `WorldParams::alive`; `World::alive` (always `None` from `generate`); `Stage::{Towns, Realms, Names}` with labels |
+| `crates/rg-pipeline/src/file.rs` | schema 7; `header["alive"]` = settings; the chunks |
+| `crates/rg-render/src/graticule.rs` | `GlobeProjector`: one matrix per frame, points lifted onto the relief, points outside the view allowed. `project_globe` now uses it |
+| `crates/rg-app/src/worldgen.rs` | the generation thread calls `populate` after `generate_with_progress` |
+| `crates/rg-app/src/app.rs` | field `people`; `repopulate` after a climate rerun and in the web build; `people::rebuild` in `after_world_changed`; readout; `RG_PEOPLE=0` |
+| `crates/rg-app/src/commands.rs` | `TogglePeople` |
+| `crates/rg-app/src/ui/people.rs` | **new**: marks, drawing, name placement, readout, switches |
+| `crates/rg-app/src/ui/mod.rs` | `pub mod people`; key B; the switches in View; `people::draw` after the planet image and before the lat/lon labels |
+
+`populate` is **not** called by `generate`. Every terrain test and probe calls `generate`, the people grid has a fixed size, and 3 s more per test world would be paid for nothing. It also makes it obvious that terrain can't change.
+
+### 3.2 Flow
+
+```
+Generate ─► thread: generate_with_progress ─► can_populate? ─► populate ─► World ─► after_world_changed
+                                              (rivers exist)   Towns 1.5 s            └ people::rebuild: marks
+                                                               Realms 1.7 s
+every frame: planet image ─► people::draw ─► lat/lon labels ─► legend, buttons                Names 0.04 s
+```
+
+- **Progress:** the status line and console show `people and towns`, `cultures and states`, `names`. The three crates have no checkpoints inside, so Esc takes effect at the next of these steps, at most 1.7 s later.
+- **Cancel** discards the new world and keeps the old one, as for terrain.
+- **Re-run climate** settles the world again on the UI thread, as the climate itself does now. The window freezes about 3 s longer. Stage 2 moves this to a thread.
+- **Which culture names a town:** the one at its cell, else the one with the nearest hearth.
+
+### 3.3 What is drawn
+
+| | Look |
+|---|---|
+| Border between two states | ivory line 1.6, dark edge |
+| Frontier (towards unclaimed land) | the same colour, thinner, dashed |
+| `BorderKind::Water` | not drawn |
+| Seat of a large / small state | square 6 / 4.5 |
+| Other towns | dot 6, 5, 4 or 3 by class |
+| State name | capitals, 12-26 points by the room it has |
+| Town name | 11-13 points, right of the symbol; else left, above, below |
+
+What appears when, in **ground km per screen point** (the whole globe is about 16, the closest zoom at Normal about 0.6):
+
+| | Symbol from | Name from |
+|---|---|---|
+| Seat of a large state | 40 | 12 |
+| Seat of a small state | 20 | 6 |
+| Great city (100,000 +) | 12 | 8 |
+| City (20,000 +) | 6 | 4 |
+| Town (5,000 +) | 3 | 2 |
+| Small town | 1.5 | 1 |
+
+**State names** stand at the land cell farthest from any border or coast of that state (one pass of `Grid::nearest_source`). That is always inside, even for a crescent. A name is skipped when it would be wider than 3.6 times the distance to the border.
+
+**Placement** is greedy: symbols reserve their place, then state names by population, then town names by seat and size. A name that finds no free spot is left out. The order never depends on the camera, so names don't flicker while the view moves; they only come and go when their neighbours do.
+
+**On the relief:** terrain is drawn up to 35 times too high, so points are lifted by height × the exaggeration of this frame. Mountains don't hide lines behind them (egui has no depth buffer). That shows only at a flat angle close to the horizon.
+
+### 3.4 Texts
+
+| Where | Text |
+|---|---|
+| View, checkbox | `Peoples` · hover `Borders, towns and names together (B).` |
+| under it | `Borders` · `Solid: between two states. Dashed: the edge of land nobody holds.` |
+| | `Towns` · `Squares are seats of states, dots are other towns. Zoom in for smaller ones.` |
+| | `Names` · `More names appear as you zoom in.` |
+| a world without people | `Nobody lives here yet. Choose Normal or higher and generate: Draft has no rivers to settle on.` |
+| busy message | `Simulating climate and people…` |
+| key help | `B peoples` |
+| status bar, cursor on land | `… · Cfb · Inmér · Thisin (seat, 48,000 people)`, or `… · unclaimed` |
+
+```
+┌ View ───────────────────────┐
+│ [Globe] [Map]               │
+│ [Satellite              ▾]  │
+│ relief × ────●───           │
+│ ☑ Lat/lon grid              │
+│ ☑ Peoples                   │
+│    ☑ Borders ☑ Towns ☑ Names│
+│ ☑ Legend                    │
+└─────────────────────────────┘
+```
+
+### 3.5 Functions and data
+
+`crates/rg-pipeline/src/alive.rs`:
+
+```rust
+pub fn can_populate(w: &World) -> bool;            // w.hydrology.is_some()
+pub fn populate(w: &World, on: &dyn Fn(Progress) -> bool) -> Option<Alive>; // None = stopped
+pub fn society_grid() -> rg_tectonics::grid::Grid; // Grid::new(SOCIETY_RES)
+pub fn to_chunks(w: &World) -> Vec<Chunk>;         // empty without people
+pub fn from_chunks(f: &WorldFile) -> Result<Option<Alive>, String>;
+impl Alive {
+    pub fn name(&self, kind: Kind, id: u32) -> Option<&Name>;   // binary search in `names`
+    pub fn state_at(&self, dir: DVec3) -> Option<&State>;       // ask on land only
+}
+fn languages(seed: u64, cultures: &[Culture]) -> (NameBook, Vec<Tongue>);
+fn culture_of(r: &Realms, cell: usize, dir: DVec3) -> Option<&Culture>;
+fn name_everything(book: &mut NameBook, s: &Society, r: &Realms) -> Vec<Named>;
+```
+
+- `populate` is `populate` and `languages` of `examples/realms_map.rs`, joined with the `Setting` mapping in `names()` of `examples/settle_map.rs`. Two changes: cultures are keyed by `CultureId.0`, and the world's seed goes into both parameter structs. Köppen `Dfc, Dfd, Dwc, …` all count as cold (`D` ending in c or d).
+- **Requests:** every settlement (`Kind::Settlement`, its id), every state (`Kind::State`, its id, in the language of its culture), every culture (`Kind::People`). In a name book, `People` 0 means the culture itself; in `Named` the id is the `CultureId`, or all cultures would share id 0.
+- **`alive.lists`:** `{version, total_population, settlements, cultures, states, culture_borders, state_borders, natural_ground, tongues, names}`. `names` rows are `{kind, id, culture, text, ascii, say, gloss?}`. The settings are in the header (`header["alive"]`), so a world without people keeps them too.
+- **`from_chunks` refuses** a wrong version, a wrong length, an unknown kind of name, and an owner in `alive.culture` or `alive.state` that isn't in the lists. Otherwise a damaged file would crash the drawing later.
+
+`crates/rg-render/src/graticule.rs`:
+
+```rust
+pub struct GlobeProjector { view_proj: DMat4, eye: DVec3, radius_m: f64 }
+impl GlobeProjector {
+    pub fn new(cam: &EarthCamera, aspect: f64) -> Self;
+    /// Viewport fractions, also outside 0..1. None: behind the horizon or the camera.
+    pub fn project(&self, up: DVec3, lift_m: f64) -> Option<[f64; 2]>;
+}
+```
+
+With R = planet radius, r = R + lift (never below R) and d = distance of the eye from the centre, a point is visible when its angle from the eye is less than `acos(R/d) + acos(R/r)`. At sea level that is today's test in `project_globe`.
+
+`crates/rg-app/src/ui/people.rs`:
+
+```rust
+pub struct PeopleView { pub shown: bool, pub borders: bool, pub towns: bool, pub names: bool,
+                        marks: Marks, km_per_pt: f64 }           // all four switches start on
+struct Marks { borders: Vec<BorderMark>, states: Vec<StateMark>, towns: Vec<TownMark> }
+struct Spot { dir: DVec3, height_m: f64 }                         // height from TerrainSampler::macro_height
+struct BorderMark { line: Vec<Spot>, frontier: bool }
+struct StateMark { name: String, at: Spot, room_km: f64 }         // most people first
+struct TownMark { name: String, at: Spot, look: Look }            // large seats, small seats, others by size
+struct Look { square: bool, size: f32, font: f32, symbol_km: f64, name_km: f64 }
+
+pub fn rebuild(app: &mut RealmApp);                               // when the world changes
+pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64);  // every frame
+pub fn describe(app: &RealmApp, dir: DVec3) -> Option<String>;    // status bar
+pub fn switches(app: &mut RealmApp, ui: &mut egui::Ui);           // View section
+```
+
+Rules for `draw`:
+
+- `km_per_pt`: globe `camera.metres_per_px(rect.height()) / 1000`; map `map.width_rad × radius_km / rect.width()`.
+- A border is drawn in runs. A run ends where a point is hidden, where neither end of a piece is near the view (40 points of margin; without this, millions of dashes would be made off-screen when zoomed in), or, on the map, where a piece is wider than half a world (the seam opposite the centre).
+- A name is laid out with `Painter::layout_no_wrap` (egui caches it), drawn four times in dark one point away, then once in ivory. At most 150 names.
+- The status bar names a town within 10 points of the cursor and rounds its population to two figures.
+
+### 3.6 What a prototype showed
+
+I built this stage in a scratch copy to test the spec (2026-12-24). **It isn't in the repository**: this task was for specs only. Whoever starts stage 1 can ask the lead for the patch (`stage-one.patch`).
+
+It compiles, and seed 1 at Normal was looked at in the app under Xvfb: whole map, whole globe, and both zoomed in.
+
+| Proved | How |
+|---|---|
+| Save → load → save gives the same bytes, and the same people | test on a small world |
+| Stopping before each of the three steps | test |
+| The existing file tests still pass at schema 7 | tests |
+| Borders, seats, towns and names land in the right place on globe and map, relief included | screenshots |
+| All 53 letters and marks I looked up (ā é ê ï û ö ü ʼ …) are in egui's built-in font | read from the font file; Ê, ê, ö, ü, ï, â seen on screen |
+| People take 4.1-4.8 s in the app on the shared cloud machine | console, four runs (the crates alone: 3.3 s) |
+
+Still to do in this stage, all seen in the screenshots:
+
+1. **Names at the globe's edge** hang over into space. Skip a name when the angle between the point's up direction and the direction to the eye is more than 75°; fade from 65°.
+2. **The legend covers names, and latitude labels cross them.** Reserve the legend's rectangle and the label positions in `taken` before placing names.
+3. **Town names appear late.** At 2.4 km per point there is room for many more: set `name_km` of `Town` to 3, and let placement sort it out.
+4. **A border can fold back on itself** where it crosses a river (seed 1, 18° S 18° E: a flat "Z"). It comes from `rg-realms` (`borders.rs`, `smooth`), which pulls neighbouring points to the river. Fix it there: drop a point when the line turns by more than 120° at it.
+5. **F12 saves the planet without borders**, because they are drawn by egui. Let F12 take the window's picture cropped to the view, as `RG_SHOT_UI=1` already does for the whole window.
+6. Not tried: frame time on the M1, Ultra, other seeds, the web build, imported coasts.
+
+### 3.7 Done when
+
+1. `cargo test -p rg-pipeline --release --lib alive` passes, clippy is clean.
+2. A test in `rg-pipeline` shows that the terrain chunks of a world are the same bytes with and without people.
+3. Screenshots for Matt: `RG_SEED=1 RG_SHOT=<png> RG_SHOT_UI=1 RG_SHOT_EXIT=1` with `RG_VIEW=map RG_MAP_WIDTH=360`; `RG_LAT=-15 RG_LON=30`; and `RG_LAT=-20 RG_LON=25 RG_DIST=3000000`.
+4. Save, quit, Load latest: the same names in the same places.
+5. Draft shows the sentence in 3.4 and nothing else.
+6. On the M1, the frame time with people on is at most 2 ms above people off.
 
