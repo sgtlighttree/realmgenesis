@@ -451,3 +451,20 @@ Picture: `docs/design/img/ages/inland-seas-before-after.jpg` (world 1 before and
 - Generation takes about 2 s longer in the cloud.
 - Suite 04:25-04:35: clippy clean, 253 passed, 0 failed; gates 0.909 / 0.031 / 0.782.
 - Not done: fresh review of `physics.rs`; Ultra not looked at with the new climate; the app's time estimate doesn't include the longer climate.
+
+## Reviews of sea floor and climate, inland-sea rings, two specs (2026-12-24)
+
+- Matt asked for subagents to use up the quota: five started, all cut off by the 5-hour limit at about 05:50 UTC; three resumed after the reset, the two reviewers not (their findings were on file).
+- **Inland seas at finer presets, all fixed in `rg_tectonics::relief::InlandSeas`:**
+  1. A filled sea's shores rose over four *nodes*: 125 km at Normal, 40 at Ultra, which left a moat. Now 125 km everywhere, always from the first heights (no steps).
+  2. A sea cut off at Normal but joined to the ocean on the finer grid was land at Normal and open sea at Ultra (review: 94-100% of such nodes, seeds 1-4). Normal now hands over which seas it filled (`Normal::filled_seas`).
+  3. A new ring round a filled sea was kept when it touched two nodes of a kept one (seed 3, near the south pole, every preset). A sea is now kept only if 30% of it was there before.
+- **Lakes at finer presets** (`refine_aged.rs`): rims read their bed from the rock outside the lake, and roughness dried out shallow lakes. Lake share at Ultra is now close to Normal's: 0.25-0.75% of land against 0.28-0.78 (seeds 1, 3, 50; Earth ~2.5).
+- **Sea floor review, fixed:** the grain jumped where a third ridge took over from a fourth; hotspot tracks differed between presets (Normal's are handed over now); with no ridge at all (land 55% and more, small planets) sea floor age followed the cube's faces (now smooth noise). **Left:** land 70% with inland seas 0% still leaves 4-17% of the globe as cut-off sea after 12 rounds.
+- **Climate review:** (P2, fixed in `layers.rs`) sea beside a high coast was drawn with the mountains' cold, up to 17 °C, with ice at 35°N. **Being fixed by the `climate-coasts` agent:** P1, the three rounds flip between two climates (a fourth round changes 17% of land classes on a test world); P3, the water solver stops too early on small or dry planets; P4, mixing isn't scaled with radius; P5, poles stay coldest at tilt 60-90.
+- **Specs landed:** `docs/design/peaks-and-glacial.md` with a tested module `rg-erosion/src/glacial.rs` that nothing calls yet, and `docs/design/alive-world.md` + `alive-world-roads-and-provinces.md`. The latter came with a **working prototype of named states, borders, capitals and labels in the app**, kept as `docs/swarm/patches/alive-stage-one.patch` (applies on 25a8d5d; unfinished points in its §3.6). It hasn't been reviewed.
+- Noted by that agent, not fixed: saving overwrites the world file in place, so a crash during a save loses it.
+- Seed 50 at Ultra in nine projections plus climate maps sent to Matt (made before fixes 2 and 3 and the sea floor fixes).
+- Suite 06:24-06:33 (before fix 3): clippy clean, 263 passed, 0 failed; gates 0.909 / 0.030 / 0.782.
+
+**Questions for Matt from the specs, with my suggestion** (not urgent): may new worlds change for glaciers, rivers included (yes, in one go); Earth-like ice ages by default (yes); fjords on drawn coasts (off, with a switch); fjords first (yes); people in every new world (yes); do towns keep their names when borders move (yes); editing before coloured maps (yes); is 39 km fine enough for borders (yes, decide before real saves exist). The rest: §13 of the alive-world doc and §12 of the roads doc.
