@@ -550,6 +550,15 @@ mod tests {
         assert!(map.contains("data-name=\"Main roads\"") && json("w_gazetteer.json")["places"].as_array().unwrap().len() == a.society.settlements.len());
         let states = json("w_states.geojson");
         assert_eq!(states["features"].as_array().unwrap().len(), a.realms.states.len());
+        // The soldiers of a state are the same in every file.
+        let field: Vec<u64> = json("w_armies.geojson")["features"].as_array().unwrap().iter().map(|f| f["properties"]["men"].as_u64().unwrap()).collect();
+        let all: u64 = states["features"].as_array().unwrap().iter().map(|f| f["properties"]["soldiers"].as_u64().unwrap()).sum();
+        let garrisons: u64 = json("w_towns.geojson")["features"].as_array().unwrap().iter().filter_map(|f| f["properties"]["garrison"].as_u64()).sum();
+        assert_eq!(all, field.iter().sum::<u64>() + garrisons + a.armies.iter().map(|x| x.posts as u64).sum::<u64>());
+        let book = json("w_gazetteer.json");
+        assert_eq!(book["states"].as_array().unwrap().iter().map(|s| s["soldiers"].as_u64().unwrap()).sum::<u64>(), all);
+        assert_eq!(book["states"].as_array().unwrap().iter().filter_map(|s| s["armies"].as_array()).map(Vec::len).sum::<usize>(), field.len());
+        assert!(states["features"][0]["properties"]["arms"].is_string());
         assert!(read("w_religions.svg").contains("data-name=\"Religion borders\""));
         assert_eq!(json("w_peoples.json")["religions"].as_array().unwrap().len(), a.religions.len());
         assert!(json("w_towns.geojson")["features"][0]["properties"]["religion"].is_string());

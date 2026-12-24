@@ -235,3 +235,7 @@ Not covered by the fingerprints: the real sizes, imported heights, regional bake
 - A hand-made town that rules a state keeps the state's luck when it moves (`TownEdit::first`).
 - A relation by hand between lord and vassal is listed as waiting. Damaged files: no endless river, no army in the middle of the planet, no overflow.
 - **Not fixed:** files saved in the 30 minutes between `bee655a` and `9313fe6` with a road taken away don't open (`RoadEdit::Remove` got another field). Nobody should have one.
+
+**Clicked in the app (seed 1), all fine:** an army moved, raised (also at sea), taken away, reset, undo; march text; the switch "Armies"; the town's garrison line; a colour of the arms changed by menu; notes with undo and redo; exported SVG and PNG of arms looked at. Garrisons were white squares, just like seats of states; now crossed swords, only beside towns that are shown.
+
+**Open after stage 8:** arms for provinces; animals in the arms (a lion drawn by Matt in Illustrator could be pasted in as path data); notes on armies. Waiting for Matt's look.
