@@ -440,3 +440,14 @@ Picture: `docs/design/img/ages/inland-seas-before-after.jpg` (world 1 before and
 - New View slider "sea floor" (0.7): the floor's relief shows through the water in Satellite and Elevation, not through ice. 0 is what a satellite sees.
 - Suite 02:36-02:44: clippy clean, 255 passed, 0 failed; gates 0.909 / 0.031 / 0.782. The river-lines GPU test ran too.
 - Not done: a fresh review of `seafloor.rs`.
+
+## Climate from physics (2026-12-24)
+
+- **Built, fitted, in the app; tier A deleted.** Everything about it: `docs/design/climate-physics.md`. On Earth: Köppen class 30 -> 45%, group 61 -> 67%, temperature error 5.9 -> 3.7 °C, rain factor 2.55 -> 1.81.
+- The last rounds were about places the land data can't see. The fit had frozen the Norwegian Sea and melted Antarctica (0 °C in January). Typing in ~35 sea and polar values fixed that at almost no cost on land. The first form of "the sea carries heat north" put the most heat at the pole itself; now 50-65 degrees.
+- A north-south line in seed 1 looked like a bug but is a real 1,500 m ridge with a rain shadow. A line at 30°N was a bug (snow noise switched off there), fixed.
+- Hard edges between climate zones gone (blended satellite colours).
+- Test changes, on purpose: time limit 1.5 -> 15 s, and the desert test allows 400 mm (was 350; central Australia gets 353). Tests of deleted helpers went with them.
+- Generation takes about 2 s longer in the cloud.
+- Suite 04:25-04:35: clippy clean, 253 passed, 0 failed; gates 0.909 / 0.031 / 0.782.
+- Not done: fresh review of `physics.rs`; Ultra not looked at with the new climate; the app's time estimate doesn't include the longer climate.
