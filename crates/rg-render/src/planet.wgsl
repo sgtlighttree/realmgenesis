@@ -6,7 +6,7 @@
 
 struct Globals {
     view_proj: mat4x4<f32>,
-    sun_dir: vec4<f32>,  // xyz towards the sun (planet frame)
+    sun_dir: vec4<f32>,  // xyz towards the sun (planet frame), w: how strongly the sea floor's relief shows
     eye: vec4<f32>,      // xyz camera position (globe)
     params: vec4<f32>,   // x: relief shading strength, y: ocean specular on/off, z: radius m, w: exaggeration (globe) / hillshade exaggeration (map)
     map: vec4<f32>,      // x: centre lon (rad), y: centre lat (rad), z: view width (rad of lon), w: aspect (w/h)
@@ -125,15 +125,15 @@ fn graticule(lon: f32, lat: f32) -> f32 {
     let lat_line = grid_line(lat * deg / step, 1.0e9);
     // Meridians converge on the poles: fade them out rather than smear.
     let pole_fade = 1.0 - smoothstep(82.0, 87.0, abs(lat) * deg);
-    let lon_a = lon_line.x * pole_fade * mix(0.35, 0.6, lon_line.y);
-    let lat_a = lat_line.x * mix(0.35, 0.6, lat_line.y);
+    let lon_a = lon_line.x * pole_fade * mix(0.12, 0.28, lon_line.y);
+    let lat_a = lat_line.x * mix(0.12, 0.28, lat_line.y);
     // The prime meridian and the antimeridian: thicker and brighter, so the map's wrap
     // point is clear when zoomed (s07, Matt). Distance in degrees to 0° or 180°.
     let a = abs(lon * deg - 360.0 * round(lon * deg / 360.0)); // the map runs on past 180°
     let d_special = min(a, 180.0 - a);
     // Degrees per pixel, from the sine: longitude itself jumps from 180° to -180° there.
     let fw = max(fwidth(sin(lon)) * deg, 1e-6);
-    let special = clamp(3.0 - d_special / fw, 0.0, 1.0) * pole_fade * 0.85;
+    let special = clamp(3.0 - d_special / fw, 0.0, 1.0) * pole_fade * 0.45;
     return max(max(lon_a, lat_a), special);
 }
 
@@ -196,7 +196,10 @@ fn fs_tile(i: TileOut) -> @location(0) vec4<f32> {
     let lat = asin(clamp(up.z, -1.0, 1.0));
     let grid = graticule(lon, lat);
     let normal = surface_normal(up, i.st, i.face, g.params.w);
-    return vec4<f32>(shade_ground(albedo(lon, lat), up, normal, i.height_m, i.rel, grid), 1.0);
+    let colour = albedo(lon, lat);
+    // The water is lit as a flat surface; the floor below it only tints its colour.
+    let floor = select(1.0, sea_floor_shade(colour, lon, lat), i.height_m < 0.0);
+    return vec4<f32>(shade_ground(colour * floor, up, normal, i.height_m, i.rel, grid), 1.0);
 }
 
 // Light the ground: `colour` is its own colour, `rel` its position relative to the eye, `grid`
@@ -217,20 +220,19 @@ fn shade_ground(colour: vec3<f32>, up: vec3<f32>, normal: vec3<f32>, height_m: f
     if (!ocean) {
         n = normalize(mix(up, normal, g.params.x));
     }
-    // Wrapped diffuse keeps the day side readable; exposure lifts the sRGB-authored
-    // palettes (which are dark in linear space) back to how they look on a flat map.
+    // Wrapped diffuse keeps the day side readable. Under a high sun a colour looks as on the flat map.
     let diffuse = clamp((dot(n, sun) + 0.25) / 1.25, 0.0, 1.0);
     let day = smoothstep(-0.2, 0.2, dot(up, sun));
-    var lit = base * (0.16 + 1.45 * diffuse * day);
+    var lit = base * (0.03 + 1.05 * diffuse * day);
     if (ocean && g.params.y > 0.5) {
         let hlf = normalize(sun + view);
-        lit += vec3<f32>(1.0, 0.95, 0.85) * pow(max(dot(n, hlf), 0.0), 400.0) * 0.35 * day;
+        lit += vec3<f32>(1.0, 0.95, 0.85) * pow(max(dot(n, hlf), 0.0), 400.0) * 0.12 * day;
     }
     // Atmosphere: a rim at grazing angles from orbit, aerial haze with distance near the
     // ground (scaled to the planet radius so it works for any planet size).
     let rim = pow(1.0 - max(dot(up, view), 0.0), 3.0);
-    let sky = vec3<f32>(0.42, 0.60, 0.92) * (0.25 + 0.75 * day);
-    lit += vec3<f32>(0.30, 0.50, 0.90) * rim * 0.30 * (0.2 + 0.8 * day);
+    let sky = vec3<f32>(0.147, 0.319, 0.827) * (0.25 + 0.75 * day);
+    lit += vec3<f32>(0.30, 0.50, 0.90) * rim * 0.16 * (0.2 + 0.8 * day);
     // Haze only matters near the ground: from orbit a ray crosses little air (the rim
     // covers the limb). Fade it in below ~3% of the radius in altitude.
     let altitude = length(g.eye.xyz) - g.params.z;
@@ -257,13 +259,25 @@ fn vs_map(@builtin(vertex_index) vi: u32) -> MapOut {
     return o;
 }
 
-// Hillshade from the height texture (land only), lit from the north-west as on printed maps:
-// what to multiply the colour by, 1.0 on flat ground.
+// Hillshade from the height texture, lit from the north-west as on printed maps: what to
+// multiply the colour by, 1.0 on flat ground.
 fn map_hillshade(uv: vec2<f32>, lat: f32) -> f32 {
-    let h = height_at(uv);
-    if (h <= 0.0 || g.params.x <= 0.0) {
+    if (height_at(uv) <= 0.0 || g.params.x <= 0.0) {
         return 1.0;
     }
+    return mix(1.0, hillshade(uv, lat, g.params.w), g.params.x);
+}
+
+// The same for the sea floor, as on maps of the oceans. `colour` is the water's: ice hides it.
+fn sea_floor_shade(colour: vec3<f32>, lon: f32, lat: f32) -> f32 {
+    let strength = g.sun_dir.w * (1.0 - smoothstep(0.10, 0.25, colour.r));
+    if (strength <= 0.0) {
+        return 1.0;
+    }
+    return mix(1.0, hillshade(lonlat_to_uv(lon, lat), lat, 25.0), strength);
+}
+
+fn hillshade(uv: vec2<f32>, lat: f32, ex: f32) -> f32 {
     let dims = vec2<f32>(textureDimensions(height_tex));
     let du = 1.0 / dims.x;
     let dv = 1.0 / dims.y;
@@ -271,11 +285,10 @@ fn map_hillshade(uv: vec2<f32>, lat: f32) -> f32 {
     let coslat = max(cos(lat), 0.05);
     let dx = (height_at(uv + vec2<f32>(du, 0.0)) - height_at(uv - vec2<f32>(du, 0.0))) / (2.0 * px_m * coslat);
     let dy = (height_at(uv - vec2<f32>(0.0, dv)) - height_at(uv + vec2<f32>(0.0, dv))) / (2.0 * px_m);
-    let ex = g.params.w;
     let n = normalize(vec3<f32>(-dx * ex, -dy * ex, 1.0));
     let light = normalize(vec3<f32>(-0.6, 0.6, 0.7));
     let shade = dot(n, light) / light.z;
-    return mix(1.0, clamp(shade, 0.35, 1.6), g.params.x);
+    return clamp(shade, 0.35, 1.6);
 }
 
 @fragment
@@ -286,8 +299,14 @@ fn fs_map(i: MapOut) -> @location(0) vec4<f32> {
     let lat = g.map.y + i.ndc.y * 0.5 * height;
     let grid = graticule(lon, lat);
     if (abs(lat) > PI * 0.5) {
-        return vec4<f32>(0.055, 0.067, 0.078, 1.0);
+        return vec4<f32>(0.0045, 0.0056, 0.007, 1.0);
     }
-    let c = albedo(lon, lat) * map_hillshade(lonlat_to_uv(lon, lat), lat);
+    let uv = lonlat_to_uv(lon, lat);
+    var c = albedo(lon, lat);
+    if (height_at(uv) < 0.0) {
+        c *= sea_floor_shade(c, lon, lat);
+    } else {
+        c *= map_hillshade(uv, lat);
+    }
     return vec4<f32>(mix(c, vec3<f32>(1.0), grid), 1.0);
 }

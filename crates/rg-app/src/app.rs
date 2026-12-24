@@ -41,6 +41,8 @@ pub struct DisplayParams {
     pub max_px_per_texel: f64,
     /// Show the colour legend for the active layer.
     pub legend: bool,
+    /// How strongly the sea floor's relief shows through the water, 0..1.
+    pub sea_floor: f32,
 }
 
 impl DisplayParams {
@@ -67,7 +69,7 @@ impl Default for DisplayParams {
         // 35: Matt's pick on the M1 (s02); 20 made network valleys read as flat grooves.
         // 32 px per texel: ~1300 km above an Ultra world on a 1600 px tall view (s03 start
         // value; Matt tunes it).
-        Self { exaggeration: 35.0, keep_relief: false, max_px_per_texel: 32.0, legend: true }
+        Self { exaggeration: 35.0, keep_relief: false, max_px_per_texel: 32.0, legend: true, sea_floor: 0.7 }
     }
 }
 
@@ -782,6 +784,8 @@ impl RealmApp {
     pub fn planet_texture(&mut self, rs: &egui_wgpu::RenderState, size_px: [u32; 2]) -> Option<egui::TextureId> {
         let now = now_s();
         let radius = self.camera.radius_m;
+        let shows_floor = matches!(self.layer, Layer::Satellite | Layer::Elevation);
+        self.style.sea_floor = if shows_floor { self.display.sea_floor } else { 0.0 };
         let exag = self.display.effective_exaggeration(self.camera.distance_m, radius);
         self.stats.exaggeration = exag;
         let ground_at = |t: &TerrainSampler, dir: glam::DVec3| t.macro_height(dir).max(0.0) * exag;

@@ -11,6 +11,9 @@ use bytemuck::{Pod, Zeroable};
 use glam::DVec3;
 
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// What egui reads the picture as: the same bytes, taken as they are. (Reading them as sRGB made
+/// everything in the window much too dark, until 2026-12-24.)
+const UI_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SAMPLES: u32 = 4;
 
@@ -96,6 +99,8 @@ pub struct RenderStyle {
     /// 0 = flat colour, 1 = full relief shading.
     pub relief_shading: f32,
     pub ocean_specular: bool,
+    /// How strongly the sea floor's relief shows through the water, 0..1.
+    pub sea_floor: f32,
     pub radius_m: f64,
     /// Vertical exaggeration for 2D hillshade.
     pub map_exaggeration: f32,
@@ -113,6 +118,7 @@ impl Default for RenderStyle {
             sun_dir: DVec3::new(1.0, 0.6, 0.35),
             relief_shading: 1.0,
             ocean_specular: true,
+            sea_floor: 0.7,
             radius_m: 6_371_000.0,
             map_exaggeration: 12.0,
             river_rgb: [46, 96, 132],
@@ -146,6 +152,7 @@ struct Targets {
     msaa: wgpu::TextureView,
     resolve: wgpu::Texture,
     resolve_view: wgpu::TextureView,
+    ui_view: wgpu::TextureView,
     depth: wgpu::TextureView,
 }
 
@@ -504,7 +511,7 @@ impl PlanetRenderer {
             return false;
         }
         let extent = wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 };
-        let make = |label, format, samples, usage| {
+        let make = |label, format, samples, usage, view_formats| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: extent,
@@ -513,21 +520,23 @@ impl PlanetRenderer {
                 dimension: wgpu::TextureDimension::D2,
                 format,
                 usage,
-                view_formats: &[],
+                view_formats,
             })
         };
-        let msaa = make("planet msaa", COLOR_FORMAT, SAMPLES, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let msaa = make("planet msaa", COLOR_FORMAT, SAMPLES, wgpu::TextureUsages::RENDER_ATTACHMENT, &[]);
         let resolve = make(
             "planet output",
             COLOR_FORMAT,
             1,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            &[UI_FORMAT],
         );
-        let depth = make("planet depth", DEPTH_FORMAT, SAMPLES, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let depth = make("planet depth", DEPTH_FORMAT, SAMPLES, wgpu::TextureUsages::RENDER_ATTACHMENT, &[]);
         self.targets = Some(Targets {
             size,
             msaa: msaa.create_view(&Default::default()),
             resolve_view: resolve.create_view(&Default::default()),
+            ui_view: resolve.create_view(&wgpu::TextureViewDescriptor { format: Some(UI_FORMAT), ..Default::default() }),
             resolve,
             depth: depth.create_view(&Default::default()),
         });
@@ -578,7 +587,7 @@ impl PlanetRenderer {
     }
 
     pub fn output_view(&self) -> Option<&wgpu::TextureView> {
-        self.targets.as_ref().map(|t| &t.resolve_view)
+        self.targets.as_ref().map(|t| &t.ui_view)
     }
 
     /// Draw one frame into the offscreen target. Call `resize` first, and for the globe,
@@ -620,7 +629,7 @@ impl PlanetRenderer {
         }
         let g = Globals {
             view_proj: cam.view_proj(aspect, clearance_m).to_cols_array_2d(),
-            sun_dir: [s.x as f32, s.y as f32, s.z as f32, 0.0],
+            sun_dir: [s.x as f32, s.y as f32, s.z as f32, style.sea_floor],
             eye: [eye.x as f32, eye.y as f32, eye.z as f32, 1.0],
             params: [style.relief_shading, if style.ocean_specular { 1.0 } else { 0.0 }, style.radius_m as f32, w],
             map: [map.center_lon as f32, map.center_lat as f32, map.width_rad as f32, aspect as f32],
@@ -640,8 +649,8 @@ impl PlanetRenderer {
 
         // Background: space from orbit, blending to a daytime sky as the camera descends
         // into the atmosphere (globe view only).
-        let space = [0.006, 0.008, 0.014];
-        let sky = [0.30, 0.48, 0.80];
+        let space = [0.0012, 0.0016, 0.0030];
+        let sky = [0.073, 0.196, 0.604];
         let t = match mode {
             ViewMode::Globe => {
                 let alt = eye.length() - style.radius_m;

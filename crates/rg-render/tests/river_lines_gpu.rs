@@ -131,6 +131,7 @@ impl Scene {
             river_rgb: [0, 0, 0],
             graticule: false,
             ocean_specular: false,
+            sea_floor: 0.0,
             river_lines: draw == Draw::Lines,
             sun_dir: up + 0.8 * (north - east),
             ..Default::default()

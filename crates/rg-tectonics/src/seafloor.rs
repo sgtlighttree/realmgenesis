@@ -15,6 +15,7 @@ use crate::plates::{Kind, PlateModel};
 use crate::rng::Rng;
 use crate::util::*;
 use glam::{DVec2, DVec3};
+use rg_geo::CubeField;
 use rg_noise::salt;
 use std::f64::consts::PI;
 
@@ -61,6 +62,14 @@ impl Stretch {
         (d.dot(self.pole).clamp(-1.0, 1.0).asin(), d.dot(self.side).atan2(d.dot(self.mid)))
     }
 
+    /// The same, but wavering by some km: nothing on a real sea floor is ruled with a pen.
+    fn place_wavy(&self, d: DVec3, p: &Params) -> (f64, f64) {
+        let (along, across) = self.place(d);
+        let s_wave = salt(p.seed, STREAM_SEAFLOOR + 5);
+        let by = |s: u32, wave: f64| 30_000.0 / p.radius_m * fbm(d, s, p.radius_m / wave, 2, 0.5);
+        (along + by(s_wave, 330_000.0), across + by(s_wave.wrapping_add(1), 190_000.0))
+    }
+
     fn segment(&self, along: f64) -> usize {
         self.segments.partition_point(|s| s.from <= along).max(1) - 1
     }
@@ -80,8 +89,14 @@ pub struct Ridges {
 pub struct Floor {
     /// Distance travelled from the axis over the spreading rate, Myr; needs calibration.
     pub raw_age: Vec<f64>,
-    stretch: Vec<u32>,
+    /// The stretches that made it and their shares, largest first. Two stretches spread in
+    /// different directions, so where they meet one fades into the other.
+    from: Vec<[(u16, f32); BLEND]>,
 }
+
+/// At most this many stretches share a place.
+const BLEND: usize = 3;
+const NOBODY: u16 = u16::MAX;
 
 /// The long and the short direction of points around their middle, and the spread along each, rad.
 fn shape(points: &[(DVec3, f64)]) -> (DVec3, DVec3, DVec3, f64, f64) {
@@ -288,39 +303,95 @@ impl Ridges {
         sum
     }
 
-    /// Age of the sea floor before calibration, and which stretch made it.
+    /// Age of the sea floor before calibration, and which stretches made it.
     pub fn floor(&self, grid: &Grid, p: &Params) -> Floor {
         let r = p.radius_m;
-        let mut stretch_at = vec![u32::MAX; grid.n];
-        let mut sources = Vec::with_capacity(self.points.len());
-        for (d, id) in &self.points {
-            let a = grid.nearest_node(*d);
-            if stretch_at[a] == u32::MAX {
-                stretch_at[a] = *id;
-                sources.push(a as u32);
-            }
+        if self.stretches.is_empty() {
+            return Floor { raw_age: vec![f64::MAX; grid.n], from: vec![[(NOBODY, 0.0); BLEND]; grid.n] };
         }
-        let near = grid.nearest_source(&sources, PI as f32);
-        let stretch: Vec<u32> = near.src.iter().map(|&s| if s == u32::MAX { u32::MAX } else { stretch_at[s as usize] }).collect();
-        let raw_age = par_map(grid.n, |a| {
-            let Some(s) = self.stretches.get(stretch[a] as usize) else { return f64::MAX };
-            let (along, across) = s.place(grid.dir[a]);
-            let gone = (across - s.segments[s.segment(along)].across).abs() * r;
-            // Past the end of a ridge its line goes on, but the ridge doesn't.
-            let gone = gone.max(near.dist_rad[a] as f64 * r - 450_000.0);
-            gone / 1000.0 / (0.5 * s.rate).clamp(14.0, 55.0)
+        // How far each stretch is, on a coarse grid: only the shares come from it.
+        let coarse = Grid::new(128);
+        let far: Vec<Vec<f32>> = par_map(self.stretches.len(), |i| {
+            let own: Vec<u32> = self.points.iter().filter(|q| q.1 == i as u32).map(|q| coarse.nearest_node(q.0) as u32).collect();
+            let near = coarse.nearest_source(&own, PI as f32);
+            coarse.sample_node.iter().map(|&node| near.dist_rad[node as usize] * r as f32).collect()
         });
-        Floor { raw_age, stretch }
+        let far: Vec<CubeField<f32>> = far
+            .into_iter()
+            .map(|data| {
+                let mut field = CubeField::new(128);
+                field.data = data;
+                field
+            })
+            .collect();
+        let s_seam = salt(p.seed, STREAM_SEAFLOOR + 3);
+        let each: Vec<([(u16, f32); BLEND], f64)> = par_map(grid.n, |a| {
+            let d = grid.dir[a];
+            let mut near = [(NOBODY, f32::MAX); BLEND];
+            for (i, field) in far.iter().enumerate() {
+                let mut x = (i as u16, grid.lookup(field, a));
+                for slot in near.iter_mut() {
+                    if x.1 < slot.1 {
+                        std::mem::swap(slot, &mut x);
+                    }
+                }
+            }
+            // The line between two of them wanders, the more so far from the ridges.
+            let wide = near[0].1 as f64;
+            let share = |i: u16, x: f32| {
+                let wander = 0.35 * fbm(d + DVec3::splat(3.0 * i as f64), s_seam, 7.0, 4, 0.6);
+                (-(x as f64 + wander * wide - wide) / (0.10 * wide + 30_000.0)).exp()
+            };
+            let mut from = near.map(|(i, x)| (i, if i == NOBODY { 0.0 } else { share(i, x) as f32 }));
+            from.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let sum: f32 = from.iter().map(|f| f.1).sum();
+            from.iter_mut().for_each(|f| f.1 = if f.1 < 0.03 * sum { 0.0 } else { f.1 / sum });
+            let mut age = 0.0;
+            for &(i, w) in from.iter().filter(|f| f.1 > 0.0) {
+                let s = &self.stretches[i as usize];
+                let (along, across) = s.place_wavy(d, p);
+                let gone = (across - s.segments[s.segment(along)].across).abs() * r;
+                // Past the end of a ridge its line goes on, but the ridge doesn't.
+                let gone = gone.max(grid.lookup(&far[i as usize], a) as f64 - 450_000.0);
+                age += w as f64 * gone / 1000.0 / (0.5 * s.rate).clamp(14.0, 55.0);
+            }
+            (from, age / from.iter().map(|f| f.1 as f64).sum::<f64>())
+        });
+        Floor { raw_age: each.iter().map(|e| e.1).collect(), from: each.into_iter().map(|e| e.0).collect() }
     }
 
     /// Relief the spreading left at node `a`, m: hills along the ridge, grooves along the
     /// flow lines, troughs along the fracture zones and the axis' own valley or crest. Anything
     /// too narrow for the grid is left out or widened and lowered to match.
     pub fn grain(&self, grid: &Grid, p: &Params, floor: &Floor, a: usize, age: f64, sediment: f64) -> f64 {
+        let from = floor.from[a];
+        let Some(first) = self.stretches.get(from[0].0 as usize) else { return 0.0 };
+        let d = grid.dir[a];
+        let way = |s: &Stretch| s.pole.cross(d).normalize_or_zero(); // it spread this way here
+        let (mut sum, mut squares, mut askew) = (0.0, 0.0, 0.0);
+        for &(i, w) in from.iter().filter(|f| f.1 > 0.0) {
+            let (s, w) = (&self.stretches[i as usize], w as f64);
+            sum += w * self.grain_of(s, grid, p, d, age, sediment);
+            squares += w * w;
+            askew += w * (1.0 - way(s).dot(way(first)).powi(2));
+        }
+        // Where the directions disagree, and on old floor, there is less grain and more plain
+        // roughness of about the same height.
+        let striped = (1.0 - 2.5 * askew).max(0.0) * (0.45 + 0.55 * (-age / 60.0).exp());
+        let cell = grid.spacing_rad() * p.radius_m;
+        let s_plain = salt(p.seed, STREAM_SEAFLOOR + 4);
+        let plain: f64 = [(140_000.0, 1.0), (62_000.0, 0.9), (29_000.0, 0.7)]
+            .iter()
+            .map(|&(wave, h)| h * smoothstep(1.6 * cell, 3.0 * cell, wave) * fbm(d, s_plain, p.radius_m / wave, 1, 0.5))
+            .sum();
+        let rough = p.roughness as f64 * bare(sediment) * roughness_m(first.rate);
+        striped * sum / squares.sqrt() + (1.0 - striped * striped).sqrt() * rough * 1.5 * plain
+    }
+
+    fn grain_of(&self, s: &Stretch, grid: &Grid, p: &Params, d: DVec3, age: f64, sediment: f64) -> f64 {
         let r = p.radius_m;
-        let Some(s) = self.stretches.get(floor.stretch[a] as usize) else { return 0.0 };
         let cell = grid.spacing_rad() * r;
-        let (along, across) = s.place(grid.dir[a]);
+        let (along, across) = s.place_wavy(d, p);
         let k = s.segment(along);
         let x = (across - s.segments[k].across) * r; // from the axis, m
         let y = along * r;
@@ -332,22 +403,22 @@ impl Ridges {
         let slow = 1.0 - smoothstep(35.0, 85.0, s.rate);
 
         // Axis: a deep valley on slow ridges, a crest on fast ones.
-        let axis = slow * (-1050.0 * bump(x, 11_000.0) + 350.0 * bump(x.abs() - 27_000.0, 13_000.0)) + (1.0 - slow) * 350.0 * bump(x, 9_000.0);
+        let axis = slow * (-650.0 * bump(x, 12_000.0) + 300.0 * bump(x.abs() - 27_000.0, 13_000.0)) + (1.0 - slow) * 350.0 * bump(x, 9_000.0);
 
         // Transform faults and the fracture zones they turn into: a trough with a raised lip.
         let mut zones = 0.0;
+        let patchy = (0.75 + 2.2 * fbm(d, salt(p.seed, STREAM_SEAFLOOR + 6), r / 420_000.0, 2, 0.5)).clamp(0.15, 1.5);
         for (near, seg) in [(k, s.segments[k]), (k + 1, *s.segments.get(k + 1).unwrap_or(&s.segments[k]))] {
             if seg.step_m == 0.0 || (near == k + 1 && near >= s.segments.len()) {
                 continue;
             }
             let from = y - seg.from * r;
-            let strong = (seg.step_m / 90_000.0).min(1.0) * (0.35 + 0.65 * (-age / 35.0).exp());
+            let strong = patchy * (seg.step_m / 90_000.0).min(1.0) * (0.35 + 0.65 * (-age / 35.0).exp());
             let lip = if (seg.from * 1.0e6) as i64 % 2 == 0 { 1.0 } else { -1.0 };
-            zones += strong * (-900.0 * bump(from, 12_000.0) + 450.0 * bump(from - lip * 30_000.0, 15_000.0));
+            zones += strong * (-430.0 * bump(from, 14_000.0) + 330.0 * bump(from - lip * 30_000.0, 15_000.0));
         }
 
-        // Hills and grooves, rougher on slow ridges (with the inverse square root of the rate,
-        // Malinverno 1991). Coordinates run along and across the flow lines.
+        // Hills and grooves. Coordinates run along and across the flow lines.
         let salt = salt(p.seed, STREAM_SEAFLOOR + 1);
         let side = 1000.0 * s.id as f64 + if x > 0.0 { 500.0 } else { 0.0 };
         let layer = |ly: f64, lx: f64, shift: f64| {
@@ -356,11 +427,19 @@ impl Ridges {
             if seen == 0.0 { 0.0 } else { seen * fbm(DVec3::new(y / ly, x / lx, side + shift), salt, 1.0, 1, 0.5) }
         };
         let hills = layer(260_000.0, 75_000.0, 1.3) + 0.8 * layer(140_000.0, 38_000.0, 2.7) + 0.6 * layer(80_000.0, 21_000.0, 4.1);
-        let grooves = layer(110_000.0, 700_000.0, 5.9) + layer(SMALL_SEGMENT_M, 420_000.0, 7.3) + 0.6 * layer(30_000.0, 260_000.0, 8.7);
-        let rough = 330.0 * (33.0 / s.rate.clamp(12.0, 120.0)).sqrt();
-        let bare = 1.0 / (1.0 + (sediment / 900.0).powi(2));
-        p.roughness as f64 * bare * (rough * (hills + grooves) + zones) + axis
+        let grooves = 1.3 * layer(120_000.0, 1_100_000.0, 5.9) + 1.9 * layer(SMALL_SEGMENT_M, 700_000.0, 7.3) + 1.2 * layer(31_000.0, 420_000.0, 8.7);
+        p.roughness as f64 * bare(sediment) * (roughness_m(s.rate) * (0.75 * hills + grooves) + zones) + axis
     }
+}
+
+/// Slow ridges make rougher floor, with the inverse square root of the rate (Malinverno 1991).
+fn roughness_m(rate: f64) -> f64 {
+    290.0 * (33.0 / rate.clamp(12.0, 120.0)).sqrt()
+}
+
+/// How much of the floor's relief sticks out of this much sediment.
+fn bare(sediment: f64) -> f64 {
+    1.0 / (1.0 + (sediment / 900.0).powi(2))
 }
 
 /// Seamounts taller than 1 km, away from hotspot tracks (8,458 found by Kim & Wessel 2011).

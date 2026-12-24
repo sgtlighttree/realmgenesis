@@ -238,6 +238,8 @@ fn controls(app: &mut RealmApp, ui: &mut egui::Ui) {
     ui.checkbox(&mut app.display.keep_relief, "Keep relief when zooming in")
         .on_hover_text("Use the same exaggeration at every distance instead of fading to 1.5× near the ground.");
     ui.add(egui::Slider::new(&mut app.style.map_exaggeration, 1.0..=40.0).text("map hillshade"));
+    ui.add(egui::Slider::new(&mut app.display.sea_floor, 0.0..=1.0).text("sea floor"))
+        .on_hover_text("How much of the sea floor shows through the water. 0 is what a satellite sees.");
     ui.checkbox(&mut app.style.graticule, "Lat/lon grid")
         .on_hover_text("Latitude and longitude lines with degree labels. The spacing adapts to the zoom.");
     ui.checkbox(&mut app.display.legend, "Legend").on_hover_text("Colour key for the active layer, bottom-left of the view.");

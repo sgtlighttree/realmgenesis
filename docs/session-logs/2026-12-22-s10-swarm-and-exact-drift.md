@@ -430,3 +430,13 @@ Picture: `docs/design/img/ages/inland-seas-before-after.jpg` (world 1 before and
 - **Left alone:** some map rivers climb on the averaged surface; open lakes may drain by another way than their spill; the Agno is split on the map itself; the Columbia ends in Puget Sound. **Not reviewed:** rotated and overlapping layers in a real run, `Leveller`, great plateaus across resolutions.
 - Across 21 Earth rivers at Normal the typical error is a factor 1.27 (switch off 1.37); at finer presets no better than off (1.39-1.44), though the broken Siberian ones are fixed.
 - Suite 01:37-01:44: clippy clean, 253 passed, 0 failed; gates 0.911 / 0.031 / 0.699.
+
+## Sea floor and mid-ocean ridges (R3b), 2026-12-24
+
+- Built as `docs/design/open-ocean-seafloor.md` says, with the numbers against Earth there. New probe options: `DUMP=<stem>` in `probe_seafloor`; Earth's ridges for comparison come from Bird 2003 (PB2002, peterbird.name).
+- Land hardly changes (five seeds: mean 692 m, was 694; above 4 km 1.3% as before). Ultra tectonics take 24-33 s in the cloud, were 16.
+- **Matt flagged creases** where two ridges' grain met: fixed by cross-fading.
+- **Bug found on the way: the app showed everything much too dark.** egui reads our picture as plain bytes, but it got the sRGB view, so colours were converted twice (hot desert 206,174,124 came out as 152,106,51). Screenshots with F12 and exports were always right. Fixed with a second view in `Rgba8Unorm`. The globe's light, the grid, the sky and the backgrounds had been tuned against the dark picture and were turned down.
+- New View slider "sea floor" (0.7): the floor's relief shows through the water in Satellite and Elevation, not through ice. 0 is what a satellite sees.
+- Suite 02:36-02:44: clippy clean, 255 passed, 0 failed; gates 0.909 / 0.031 / 0.782. The river-lines GPU test ran too.
+- Not done: a fresh review of `seafloor.rs`.
