@@ -21,13 +21,13 @@ pub fn raster(a: &Arms, width: usize) -> (usize, Vec<u8>) {
     let to = |p: DVec2| (p + HALF) * (w as f64 / (2.0 * HALF.x));
     let mut plane: Vec<Option<Rgb>> = vec![None; w * h];
     let mut paint = |lines: &[Vec<DVec2>], colour: Rgb| fill(lines, w, h, |i| plane[i] = Some(colour));
-    // On small pictures thin lines would only be dirt.
-    let thin = LINE.min(0.6 * 2.0 * HALF.x / width as f64 + 0.4);
+    // On small pictures the thin lines would be most of what one sees of a charge.
+    let is_small = width < 64;
     for Shape { lines, fill, inked } in shapes(a) {
         let lines: Vec<Vec<DVec2>> = lines.iter().map(|l| l.iter().map(|p| to(*p)).collect()).collect();
         paint(&lines, fill);
-        if inked {
-            strokes(&lines, thin * w as f64 / (2.0 * HALF.x)).iter().for_each(|s| paint(std::slice::from_ref(s), INK));
+        if inked && !is_small {
+            strokes(&lines, LINE * w as f64 / (2.0 * HALF.x)).iter().for_each(|s| paint(std::slice::from_ref(s), INK));
         }
     }
     let rim: Vec<Vec<DVec2>> = vec![shield_line(a.shield).into_iter().map(to).collect()];

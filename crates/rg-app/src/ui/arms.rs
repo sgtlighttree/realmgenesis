@@ -10,7 +10,7 @@ use rg_pipeline::alive::rg_realms::StateId;
 use std::collections::HashMap;
 
 /// Width on the map and on a card, in points.
-const ON_MAP: f32 = 26.0;
+const ON_MAP: f32 = 30.0;
 const ON_CARD: f32 = 92.0;
 /// Pictures made per frame: about 2 ms each.
 const PER_FRAME: usize = 6;
