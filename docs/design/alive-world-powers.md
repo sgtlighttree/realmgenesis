@@ -1,0 +1,196 @@
+# Diplomacy, armies, coats of arms (stage 8)
+
+2026-12-24. **Design only; nothing here is built.** Follows `alive-world.md` (ids, editing, files) and replaces the outlines in §9 of `alive-world-roads-and-provinces.md`.
+
+**Marks:** [S] = from a source I read or saw quoted, listed in §7. [own] = chosen by us, to be tuned by eye.
+
+## 1. In short
+
+- **Diplomacy:** each pair of neighbouring states gets one relation, from friendly to war, and a list of reasons that anyone can read. You can set any pair by hand.
+- **Armies:** each state has a number of soldiers, a share of its people that depends on the time (Bean 1973) and on whether it is at war. They stand in garrisons where a reason in the terrain or the border puts them, and in field armies you can move by hand. Nothing marches or fights by itself.
+- **Coats of arms:** every state and province gets one, built from its place (port, mountain, forest, …) by the rules of heraldry, with the frequencies of medieval arms (Sampson). As data, as a sentence in blazon, and as a picture we draw ourselves.
+- Order: diplomacy, then armies (they need it), then arms (they need neither, only the vassals).
+
+What a storyteller gets: "why are these two at war?" has an answer on the map, "how many men can they send?" has a number, and every land has a banner.
+
+## 2. Diplomacy
+
+### 2.1 Who has relations
+
+A pair of states is listed if
+
+1. they share a border on land (seed 1: 68 pairs among 70 states), or
+2. a **sea route** joins a town of one with a town of the other, and it is among the 3 shortest such routes of either state [own]. Without this, island states would know nobody.
+
+Pairs set by hand are listed always.
+
+### 2.2 The relation
+
+```rust
+pub enum Stance { War, Hostile, Cold, Neutral, Friendly, Allied }
+pub struct Relation {
+    pub states: [StateId; 2],          // smaller first
+    pub stance: Stance,
+    pub reasons: Vec<(Reason, i8)>,    // what it adds up from; empty if set by hand
+    pub by_hand: bool,
+}
+```
+
+Overlord and vassal are no stance: they stay in `State::overlord`, and such a pair isn't in the list.
+
+| Reason | Points [own] |
+|---|---|
+| Same culture | +2; same family of cultures +1 |
+| Same religion at the seats | +1; both of founded religions and different ones −2; one the offshoot of the other −1 |
+| Border mostly along rivers and mountains (`natural` over 0.6) | +1 |
+| Long open border (over 500 km not natural) | −1 |
+| **Claim:** provinces of B whose seat has A's culture, while B's own seat has another | −1 each, at most −3 in all |
+| One has over 4 times the people of the other | −1 |
+| Trade: one of the 5 busiest routes of either crosses their border or joins them by sea | +1 |
+| Luck, from the seed and both ids | −2 … +2 |
+
+Points to stance: ≤ −5 war, −4 and −3 hostile, −2 and −1 cold, 0 to 2 neutral, 3 and 4 friendly, ≥ 5 allied. The limits are tuned until, over seeds 1-8, **4-10% of the pairs are at war** and 5-15% allied [own]. No source gives a share for the Middle Ages. What sources do say: two thirds of all full-scale wars since 1816 began between neighbours, and disputes over land are what raises the risk, more than the border itself [S1]. So the claim weighs the most.
+
+**Second pass, once, from the results of the first** (so the order of the pairs doesn't matter): two states at war with, or hostile to, the same third get +1 for each such enemy, at most +2.
+
+**Vassals:** a vassal joins its overlord's wars against states on its own list; it is never at war on its own (at most hostile), and two vassals of one lord are at most cold. A war between a vassal's neighbour and the vassal alone doesn't exist.
+
+**Edits change only what is around them** (the rule of stage 4): the score looks at the two states and their border, the second pass at common neighbours. A changed state changes its own pairs and at most those of its neighbours.
+
+### 2.3 By hand
+
+- `HandRelation { seed, states: [StateId; 2], stance }`; also between states that aren't neighbours. Follows renamed ids as names do. "As worked out" removes it.
+- Setting a war by hand draws the vassals in as above; a vassal's own stance set by hand wins over that.
+
+### 2.4 In the app
+
+- **State card:** a list "Neighbours", worst first: `At war with Yirsüyer`, `Allied with …`. The stance is a small button that opens a menu to change it; hovering it shows the reasons: `Claims 3 provinces (−3), other religion (−2), same family of cultures (+1)`.
+- **Layer "Relations":** the chosen state in white, its vassals pale, everybody else in the colour of their stance to it, unlisted ones grey. Clicking another state chooses that one. Without a chosen state: the borders alone, coloured by stance.
+- In all political layers, a **border at war is drawn red**.
+- No matrix panel: with 70 states 97% of it would be empty.
+- Gazetteer: `states[].relations`; GeoJSON: stance on the border lines.
+
+## 3. Armies
+
+### 3.1 How many
+
+Soldiers per 1000 people, all year round:
+
+| Time (`TechLevel`) | In peace | At war | From |
+|---|---|---|---|
+| Early farming | 0 | 5 | [own]: no standing army, a levy for a while |
+| Classical | 6 | 10 | Rome, 1-350 CE: 6 to 10 [S2] |
+| Medieval | 1 | 3 | England and France, 1200-1450: 1 to 2.8 as full-time soldiers (levies serve 40 days and are counted as a sixth) [S2] |
+| Early modern | 6 | 18 | France in the 1690s: 130,000 in peace, 360,000 at war, "over 2 per cent" [S3] (about 20 million people) |
+| Early industrial | 8 | 25 | [own], from 1789: Russia 1.1%, Austria 1.5%, Prussia 2.2% [S4] |
+
+"Around 1 per cent of the population has represented the ceiling for sustainable recruitment" before Louis XIV [S3]. Hostile neighbours put a state at 1/3 of the way from peace to war, cold ones at 1/10 [own].
+
+The levy is told apart in words: a medieval state at war can call up about **six times** its standing number for 40 days [S2]. The card says `12,000 soldiers · up to 70,000 for a summer`.
+
+Nomads field more: × 2 [own], nearly all riders. Vassals have their own soldiers; the overlord's card adds `with vassals 31,000`.
+
+### 3.2 Where they stand
+
+Garrisons take 60% in peace, 40% at war [own]; the rest are field armies. Each garrison has a reason, kept as a sentence, as landmarks do:
+
+| Place | Weight [own] |
+|---|---|
+| The state's seat | 4 |
+| Seat of a march | 2 |
+| Town within 60 km of a border with a hostile state or one at war | 3; cold 1 |
+| Pass, bridge or ford within 60 km of such a border, on a road | 2 |
+
+At most 12 garrisons per state plus one for each 5 million people, the heaviest first; below 50 men a garrison isn't listed. Without a frontier like that, half of the garrisons' men sit at the seat, the rest in the largest towns.
+
+**Field armies:** in peace one, at the seat (great states only). At war one for each enemy the state touches, at the town of its own nearest to the enemy's seat by road; sizes by the enemy's strength. Above 30,000 men an army is split [own]: more can't be fed from one road.
+
+A state at war only overseas keeps its army at its largest port. **Fleets** are left out: I have no figures for ships, and the port and its army tell the story.
+
+```rust
+pub struct Army { pub id: ArmyId, pub state: StateId, pub kind: ArmyKind /* Garrison, Field */,
+                  pub at: DVec3, pub town: Option<SettlementId>, pub men: u32, pub riders: u32, pub why: String }
+```
+
+`ArmyId`: garrisons from the cell they stand in; field armies from the state and the enemy's id, so an army stays the same when others come and go.
+
+### 3.3 By hand
+
+- `HandArmy { seed, id, what }`: new (own number range, like `HandLandmark`), moved, other size, gone. Names and notes work as for everything else (`Kind::Army`).
+- Tool "Army" beside "New landmark": click a place. A field army is moved with "Move", and while moving the ruler text says `6 days' march from Sadachuz`: 20 km a day, as armies do on longer expeditions [`alive-world-roads-and-provinces.md` S2], along roads if there are any.
+- An army whose state is gone waits, as other edits do.
+
+### 3.4 In the app
+
+- Checkbox "Armies" (off at first). Garrisons: small filled squares in the state's colour; field armies: a flag with the number (`12k`), later with the arms.
+- State card: soldiers, called-up number, the field armies (click flies there). Town card: `Garrison: 900 men, faces Yirsüyer`.
+- Gazetteer and GeoJSON: one point each.
+
+## 4. Coats of arms
+
+### 4.1 Data first
+
+New crate **`rg-arms`**: no world in it, only facts in and arms out, so it can be tested alone and used elsewhere.
+
+```rust
+pub struct Arms { pub field: Field, pub charge: Option<Charged>, pub ordinary: Option<(Ordinary, Tincture)>,
+                  pub chief: Option<(Tincture, Option<Charged>)>, pub bordure: Option<Tincture>, pub shield: Shield }
+pub enum Field { Plain(Tincture), Parted(Partition, Tincture, Tincture), Semy(Tincture, Charge, Tincture) }
+pub fn design(facts: &Facts, luck: u64, taken: &[Arms]) -> Arms;
+pub fn blazon(a: &Arms) -> String;       // "Azure, a tower argent; on a chief or three mullets gules"
+pub fn shapes(a: &Arms) -> Vec<Shape>;   // filled outlines in a unit square, back to front
+```
+
+### 4.2 How one is made
+
+- **Tinctures** by how often medieval English coats have them as the field [S5]: argent 27%, gules 25%, or 23%, azure 16%, sable 5%, vert 1% (we use 4%, for forests), furs 3%.
+- **Rule of tincture:** no metal on metal, no colour on colour. Only 1-2% of real arms break it [S6]; ours never do. A parted field counts as neither, so it may carry either.
+- **Few tinctures:** medieval coats have 2.5 on average [S5]. At most three, a chief of an overlord aside.
+- **What is on it**, from 302 elements of 190 medieval coats [S5]: ordinaries 41%, animals 20%, geometric figures 18%, parted fields 11%, things 6%, plants 5%. A third of our states takes an ordinary with or without small charges; the rest get a symbol from their place. That is more symbols than real arms have, on purpose: they tell something.
+- **The symbol comes from the seat** and says why, as landmarks do: `anchor: a port`. Port → ship, anchor, fish. River → wavy bend or fess, bridge if it has one. Mountains over 1500 m → peaks; volcano nearby → flaming peak. Forest → tree, leaf. Steppe and nomads → horseshoe, bow, sun. Farmland → sheaf, plough, sickle. Best-selling good (`Trade`) → its thing: hammer, grapes, wool. March → tower, sword, axe. Seat of a religion → sun, star, crescent, flame. Several fit: luck decides, weighted by how rare the symbol is among the neighbours.
+- **Vassals:** own arms with a chief in the overlord's field tincture and its charge.
+- **Provinces:** crownland = the state's arms with a bordure; the others own symbols, with one tincture of their state.
+- **No two alike:** states are made in the order of their ids mixed with the seed; one that has the same field and symbol as an earlier one *within 5,000 km* draws again. Limiting it to those keeps far arms as they are after an edit.
+- **Shields by culture:** heater, round, oval, kite, or a square banner, one per family of cultures. Heraldry with lions on heater shields is a European habit; the shield at least should differ.
+
+### 4.3 The pictures
+
+- **Drawn by us**, as outlines (straight lines and Béziers) in the source, like the landmark symbols. Armoria's charges have no licence we could rely on, and WappenWiki is non-commercial (research doc §7.4).
+- About 40 charges in the first round, things and plants and geometry: tower, castle, bridge, ship, anchor, fish, wave, peak, flame, sun, star, mullet, crescent, roundel, lozenge, billet, tree, oak leaf, fleur-de-lis, rose, trefoil, sheaf, grapes, sickle, plough, horseshoe, wheel, hammer, pick, sword, axe, bow, arrow, key, crown, bell, chalice, horn, book, shell.
+- **Animals** (lion 11% of all elements, eagle 3% [S5]) are what one expects and the hardest to draw. First round: heads and simple outlines only, for ram, horse, boar, wolf, bear, eagle; judged by eye, and dropped if they look bad. A real lion rampant is a job for an illustrator: Matt can draw one in Illustrator, and `rg-arms` reads the path data of an SVG file at build time.
+- One small filler in `rg-arms` turns outlines into pixels (even-odd rule, 4×4 samples per pixel). The app shows them as textures (egui fills only convex shapes), PNG export uses the same, SVG export takes the outlines themselves.
+
+### 4.4 In the app
+
+- Large on the card of a state or province, with the blazon below and "New arms". An editor in place: field, parting, ordinary, charge, count and tinctures as menus. Every choice is a valid `Arms`; breaking the rule of tincture by hand is allowed, with a small note.
+- `HandArms { seed, kind, id, arms }`.
+- On the map: checkbox "Arms": beside the names of states, from a size at which they can be read; on the flags of field armies.
+- "Save arms…" on the card: SVG and PNG 1024.
+- Not read back from typed blazon text: the menus do it.
+
+## 5. Files, names, speed
+
+- `alive.*` version 7: `alive.relations`, `alive.armies`, `alive.arms`; edits `relations`, `armies`, `arms`. Files up to 6 load without them ("Update" makes them). All stored, never made again on load.
+- Order in the people chain: Towns → Realms → nature → Roads → Trade → Religions → **Relations** → Landmarks → **Armies** (need passes and bridges) → Names → **Arms** (need nothing after them).
+- A relation, army or coat set by hand makes only its own step again, not the towns and roads. (A religion edit already has such a short way.) Changing arms must feel instant.
+- Aim: under 0.2 s for all three together.
+
+## 6. How we know it works
+
+1. Seeds 1-8: share of pairs at war and allied in the ranges of §2.2; no state with more than 3 wars.
+2. An edit test per part: move a town, count what changed far away (as `far_roads_stay_when_a_town_goes`).
+3. Soldiers of a state = garrisons + field armies, to the man.
+4. Every garrison stands on land of its state; every field army at war on its own side.
+5. 10,000 coats: none breaks the rule of tincture, blazon and picture agree on the number of charges, no two alike among neighbours.
+6. A sheet of 70 arms, looked at. This is the real test.
+
+**Not planned:** battles, moving fronts, wars that end, marriages, treaties with text. History is stage 9 at the earliest, and would need a time axis first.
+
+## 7. Sources
+
+- **[S1]** Reed, W. and Chiba, D. (2010), "Decomposing the Relationship Between Contiguity and Militarized Conflict"; Vasquez, J. (2001), *Conflict Management and Peace Science* 18(2). Seen in search extracts only.
+- **[S2]** Bean, R. (1973), "War and the Birth of the Nation State", *Journal of Economic History* 33(1), Table 2, "Full-time soldiers / 1000 population". Table read in an extract; medieval figures are "particularly weak", in the author's words.
+- **[S3]** Tallett, F., "Soldiers in Western Europe, c. 1500-1790", doi 10.4324/9781003695455_ch04. Extract.
+- **[S4]** StrategyPage, "Populations and Armies on the Eve of the French Revolution". Popular source; its French percentage doesn't match its own numbers, so I don't use it.
+- **[S5]** Sampson, G., statistics of English arms, grsampson.net/AHtt.html (154 medieval coats) and AHtc.html (190). English only. Percentages computed from his counts.
+- **[S6]** heraldica.org/topics/tinctrul.htm: Rietstap about 1.2% by Heim's count; Pastoureau: over 2% only in Castile and Granada.
