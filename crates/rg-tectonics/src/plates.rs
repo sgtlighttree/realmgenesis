@@ -59,6 +59,8 @@ pub struct PlateModel {
     pub margin: Vec<u8>,
     /// Island arcs with their plates' ids.
     pub arcs: Vec<(u16, crate::arcs::Arc)>,
+    /// Spreading axes and the sea floor they made; filled in after the fit.
+    pub ridges: crate::seafloor::Ridges,
 }
 
 pub fn velocity(plate: &Plate, p: DVec3) -> DVec3 {

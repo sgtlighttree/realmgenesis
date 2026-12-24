@@ -61,6 +61,27 @@ fn main() {
         km[0], km[1], km[2], below(6000.0), below(7000.0), pm.plates.len()
     );
 
+    let (ridge, faults) = pm.ridges.lengths_km(p.radius_m);
+    println!("ridges: {ridge:.0} km spreading, {faults:.0} km of transform faults, {:.2} per km (Earth 62,000, 44,000, 0.71; Bird 2003)", faults / ridge);
+    // `DUMP=<stem>`: heights as 3600x1800 f32 (for scoring against Earth) and the ridge nodes
+    // (lon, lat, full spreading rate in mm/yr).
+    if let Ok(stem) = std::env::var("DUMP") {
+        let mut raw = Vec::with_capacity(3600 * 1800 * 4);
+        for y in 0..1800 {
+            for x in 0..3600 {
+                let (lon, lat) = ((x as f64 + 0.5) / 1800.0 * PI - PI, PI / 2.0 - (y as f64 + 0.5) / 1800.0 * PI);
+                let d = DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+                raw.extend(snap.height_m.sample(d).to_le_bytes());
+            }
+        }
+        std::fs::write(format!("{stem}.f32"), raw).unwrap();
+        let mut txt = String::new();
+        for b in pm.bnodes.iter().filter(|b| b.kind == Kind::Ridge) {
+            let d = g.dir[b.node as usize];
+            txt += &format!("{:.4} {:.4} {:.1}\n", d.y.atan2(d.x).to_degrees(), d.z.asin().to_degrees(), b.speed_mm_yr);
+        }
+        std::fs::write(format!("{stem}.ridge"), txt).unwrap();
+    }
     let Some(path) = arg(2) else { return };
     let (w, hh) = (1800usize, 900usize);
     let dir = |x: f64, y: f64| {

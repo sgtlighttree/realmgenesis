@@ -28,6 +28,7 @@ pub mod mask;
 pub mod plates;
 mod relief;
 mod rng;
+pub mod seafloor;
 pub mod util;
 
 use glam::DVec3;
@@ -171,13 +172,20 @@ pub fn generate_with_model(p: &TectonicsParams) -> (TectonicSnapshot, plates::Pl
     build(p, None)
 }
 
-/// [`generate`] for a finer preset of a world whose heights at Normal are `normal_m`: it keeps
-/// the same inland seas.
-pub fn generate_finer(p: &TectonicsParams, normal_m: &CubeField<f32>) -> TectonicSnapshot {
-    build(p, Some(normal_m)).0
+/// What a finer preset takes over from the same world at Normal.
+#[derive(Clone, Copy)]
+pub struct Normal<'a> {
+    /// Its inland seas stay seas.
+    pub height_m: &'a CubeField<f32>,
+    pub ridges: &'a seafloor::Ridges,
 }
 
-fn build(p: &TectonicsParams, normal_m: Option<&CubeField<f32>>) -> (TectonicSnapshot, plates::PlateModel, fit::FitStats) {
+/// [`generate`] for a finer preset of a world that exists at Normal.
+pub fn generate_finer(p: &TectonicsParams, normal: Normal) -> TectonicSnapshot {
+    build(p, Some(normal)).0
+}
+
+fn build(p: &TectonicsParams, normal: Option<Normal>) -> (TectonicSnapshot, plates::PlateModel, fit::FitStats) {
     let p = &TectonicsParams { res: p.res.max(8), ..p.clone() };
     let grid = grid::Grid::new(p.res);
     let tm = std::time::Instant::now();
@@ -195,7 +203,14 @@ fn build(p: &TectonicsParams, normal_m: Option<&CubeField<f32>>) -> (TectonicSna
         crust::build(&grid, p)
     };
     lap("crust");
-    let (pm, stats) = fit::build(&grid, p, &crust, &cls);
+    let (mut pm, stats) = fit::build(&grid, p, &crust, &cls);
+    pm.ridges = match normal {
+        Some(n) => n.ridges.clone(),
+        None => seafloor::Ridges::new(&grid, p, &crust, &pm),
+    };
+    let ridges = std::mem::take(&mut pm.ridges);
+    ridges.hush(&grid, &mut pm);
+    pm.ridges = ridges;
     lap("fit");
     crust.activity = fit::activity(&grid, &cls);
     let mut composed = relief::compose(&grid, p, &crust, &pm);
@@ -211,7 +226,7 @@ fn build(p: &TectonicsParams, normal_m: Option<&CubeField<f32>>) -> (TectonicSna
         // More land raises the sea a little, which can cut off new bays.
         let mut stays = vec![false; grid.n];
         for _ in 0..12 {
-            if !relief::fill_inland_seas(&grid, p, &mut composed, offset, &mut stays, normal_m) {
+            if !relief::fill_inland_seas(&grid, p, &mut composed, offset, &mut stays, normal.map(|n| n.height_m)) {
                 break;
             }
             offset = util::solve_threshold(&composed.raw(), &grid.weight, target);
@@ -360,6 +375,42 @@ mod tests {
     }
 
     #[test]
+    fn ridges_are_as_long_and_as_broken_as_earths() {
+        for seed in [1, 7] {
+            let p = TectonicsParams { res: 192, seed, ..Default::default() };
+            let (s, plates, _) = generate_with_model(&p);
+            let (ridge, faults) = plates.ridges.lengths_km(p.radius_m);
+            // Earth: 62,000 km on 361 million km2 of sea, with 44,000 km of transform faults.
+            assert!((40_000.0..80_000.0).contains(&ridge), "seed {seed}: {ridge} km of ridge");
+            assert!(faults > 0.2 * ridge, "seed {seed}: {faults} km of faults on {ridge} km");
+            // The sea floor stands highest where it is made.
+            let g = grid::Grid::new(p.res);
+            let made = |a: usize| plates.bnodes.iter().any(|b| b.node as usize == a && b.kind == plates::Kind::Ridge);
+            let mean = |pick: &dyn Fn(usize) -> bool| {
+                let h: Vec<f64> = (0..g.n).filter(|&a| pick(a)).map(|a| s.height_m.data[g.node_sample[a] as usize] as f64).filter(|&h| h < -1500.0).collect();
+                h.iter().sum::<f64>() / h.len() as f64
+            };
+            assert!(mean(&made) > mean(&|_| true) + 800.0);
+        }
+    }
+
+    #[test]
+    fn a_finer_preset_keeps_the_same_ridges() {
+        let world = |res: u32| TectonicsParams { res, seed: 3, ..Default::default() };
+        let (coarse, plates, _) = generate_with_model(&world(128));
+        let fine = generate_finer(&world(256), Normal { height_m: &coarse.height_m, ridges: &plates.ridges });
+        let g = grid::Grid::new(256);
+        let mut off: Vec<f32> = (0..g.n)
+            .map(|a| (coarse.height_m.sample(g.dir[a]), fine.height_m.data[g.node_sample[a] as usize]))
+            .filter(|(c, _)| *c < -2500.0)
+            .map(|(c, f)| (c - f).abs())
+            .collect();
+        off.sort_by(f32::total_cmp);
+        let (typical, most) = (off[off.len() / 2], off[off.len() * 95 / 100]);
+        assert!(typical < 120.0 && most < 600.0, "off by {typical} m, 95% within {most} m");
+    }
+
+    #[test]
     fn inland_seas_fill_as_asked() {
         let world = |inland_seas: f32| generate(&TectonicsParams { inland_seas, ..Default::default() });
         let (none, all) = (world(0.0), world(1.0));
@@ -376,8 +427,8 @@ mod tests {
         let (mut wet, mut lost) = (0.0, 0.0);
         for seed in 1..=3 {
             let world = |res: u32| TectonicsParams { res, seed, inland_seas: 0.5, ..Default::default() };
-            let coarse = generate(&world(192));
-            let fine = generate_finer(&world(320), &coarse.height_m);
+            let (coarse, plates, _) = generate_with_model(&world(192));
+            let fine = generate_finer(&world(320), Normal { height_m: &coarse.height_m, ridges: &plates.ridges });
             let grid = grid::Grid::new(192);
             for (a, _) in cut_off(&coarse).into_iter().enumerate().filter(|(_, cut)| *cut) {
                 wet += grid.weight[a] as f64;

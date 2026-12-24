@@ -6,7 +6,8 @@
 //! 1. **Base.** Continental crust rises from a ~-130 m shelf edge to a few hundred metres
 //!    inland. Oceanic crust sits on a continental shelf/slope near coasts and otherwise follows
 //!    the seafloor age-depth law: the ocean gets deeper (like sqrt of age) away from the
-//!    nearest spreading ridge (GDH1, Stein & Stein 1992). Age = distance / spreading rate.
+//!    spreading ridge (GDH1, Stein & Stein 1992). Ages, the sea floor's grain and its volcanoes
+//!    come from `seafloor.rs`.
 //! 2. **Collision** (continent meets continent): a broad plateau with a high range along the
 //!    suture, and a shallow foreland basin beyond (Himalaya / Tibet / Ganges).
 //! 3. **Subduction**: on the diving plate a deep trench and a slight outer bulge; on the
@@ -21,7 +22,7 @@ use crate::Params;
 use crate::crust::Crust;
 use crate::grid::Grid;
 use crate::plates::{Kind, PlateModel};
-use crate::rng::Rng;
+use crate::seafloor;
 use glam::DVec3;
 use crate::util::*;
 use rg_noise::salt;
@@ -101,52 +102,6 @@ pub fn sediment_m(age_myr: f64, offshore_m: f64) -> f64 {
     pelagic + wedge
 }
 
-/// One volcanic seamount of a hotspot chain (Hawaii-style).
-struct Seamount {
-    dir: DVec3,
-    height: f64,
-    width: f64,
-}
-
-/// A few hotspots under oceanic plates. A hotspot stays put while its plate slides over it, so
-/// it leaves a chain of volcanoes: youngest and tallest at the hotspot, older ones carried
-/// away along the plate's motion (a rotation about its Euler pole), shrinking and sinking.
-fn hotspot_chains(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Vec<Seamount> {
-    let mut rng = Rng::new(p.seed, 50);
-    let chains = 4 + p.plate_count / 3;
-    let mut out = Vec::new();
-    for _ in 0..chains {
-        // Pick an oceanic spot (a few tries; give up quietly otherwise).
-        // Random places, not node indices, so hotspots don't move with resolution (s03).
-        let mut node = grid.nearest_node(rng.unit_vec());
-        for _ in 0..30 {
-            if !crust.cont[node] && crust.edge_m[node] < -400_000.0 {
-                break;
-            }
-            node = grid.nearest_node(rng.unit_vec());
-        }
-        if crust.cont[node] {
-            continue;
-        }
-        let plate = &pm.plates[pm.plate_of[node] as usize];
-        let k = plate.euler_pole;
-        let v0 = grid.dir[node];
-        let count = rng.range(6.0, 15.0) as usize;
-        let power = rng.range(0.7, 1.2);
-        let width = rng.range(70_000.0, 110_000.0);
-        let dt_myr = 4.0;
-        for i in 0..count {
-            let ang = plate.omega * dt_myr * i as f64;
-            let (s, c) = ang.sin_cos();
-            let v = v0 * c + k.cross(v0) * s + k * (k.dot(v0) * (1.0 - c));
-            let fade = (1.0 - i as f64 / count as f64).powf(1.3);
-            let height = 5200.0 * power * fade * rng.range(0.75, 1.15);
-            out.push(Seamount { dir: v.normalize(), height, width: width * (0.6 + 0.4 * fade) });
-        }
-    }
-    out
-}
-
 /// Everything `compose` computes, kept in layers so `finish` can rebuild the sea floor near
 /// the coast once the sea level (and therefore the coast) is known.
 pub struct Composed {
@@ -187,16 +142,14 @@ pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Compo
 
     // --- per-node attribute tables for boundary nodes
     let mut strength = vec![0f32; n];
-    let mut speed = vec![0f32; n];
     let mut sub_plate = vec![0u16; n];
     let mut fade = vec![1f32; n];
     let mut arc_of = vec![0u16; n];
     let mut arc_trench = Vec::new();
-    let (mut cc, mut sub, mut ridge, mut rift) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut cc, mut sub, mut rift) = (Vec::new(), Vec::new(), Vec::new());
     for b in &pm.bnodes {
         let a = b.node as usize;
         strength[a] = b.strength;
-        speed[a] = b.speed_mm_yr;
         sub_plate[a] = b.sub_plate;
         fade[a] = b.fade;
         match b.kind {
@@ -208,21 +161,20 @@ pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Compo
                 }
                 None => sub.push(b.node),
             },
-            Kind::Ridge => ridge.push(b.node),
             Kind::Rift => rift.push(b.node),
-            Kind::Transform => {}
+            Kind::Ridge | Kind::Transform => {}
         }
     }
     let m_to_rad = |m: f64| (m / r) as f32;
-    // Four independent searches; they run side by side on native targets.
-    let ((near_cc, near_sub), (near_ridge, near_rift)) = join(
+    // Three independent searches; they run side by side on native targets.
+    let ((near_cc, near_sub), near_rift) = join(
         || {
             join(
                 || grid.nearest_source(&cc, m_to_rad(1_900_000.0)),
                 || grid.nearest_source(&sub, m_to_rad(1_300_000.0)),
             )
         },
-        || join(|| grid.nearest_source(&ridge, PI as f32), || grid.nearest_source(&rift, m_to_rad(600_000.0))),
+        || grid.nearest_source(&rift, m_to_rad(600_000.0)),
     );
     let near_arc = grid.nearest_source(&arc_trench, m_to_rad(900_000.0));
 
@@ -236,7 +188,7 @@ pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Compo
     let band_warp = grid.coarse(64, |d| fbm01(d, s_reg.wrapping_add(2), 5.0, 2) as f32);
     let swell = grid.coarse(64, |d| fbm(d, s_reg.wrapping_add(3), 2.5, 3, 0.5) as f32);
     let plateau_n = grid.coarse(64, |d| fbm(d, s_reg.wrapping_add(5), 3.2, 3, 0.5) as f32);
-    let margin_w = grid.coarse_field(64, |d| fbm01(d, s_reg.wrapping_add(4), 3.0, 2) as f32);
+    let margin_w = grid.coarse_field(64, |d| (0.5 + 2.2 * fbm(d, s_reg.wrapping_add(4), 6.0, 3, 0.6)).clamp(0.0, 1.0) as f32);
 
     // --- fine noise
     let s_det = salt(p.seed, STREAM_RELIEF + 1);
@@ -247,22 +199,12 @@ pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Compo
 
     let half_pi = 0.0;
     let _ = half_pi;
-    let seamounts = hotspot_chains(grid, p, crust, pm);
-
     // Oceanic basin depth from seafloor age, everywhere. Where two ridges' influence zones
-    // meet, the nearest-ridge distance has a crease; a few smoothing passes soften it.
-    // 1. Raw age: distance from the nearest ridge over its half spreading rate.
-    let raw_age: Vec<f64> = par_map(n, |a| {
-        if near_ridge.src[a] != u32::MAX {
-            let src = near_ridge.src[a] as usize;
-            let half_rate_km_myr = (speed[src] as f64 * 0.5).clamp(14.0, 55.0);
-            near_ridge.dist_rad[a] as f64 * r / 1000.0 / half_rate_km_myr
-        } else {
-            f64::MAX
-        }
-    });
+    // meet, the nearest-ridge distance has a crease; a smoothing pass softens it.
+    // 1. Raw age, from the ridges and their spreading rates.
+    let floor = pm.ridges.floor(grid, p);
     // 2. Calibrate to Earth's area–age distribution (see `earth_seafloor_age`).
-    let age = earth_seafloor_age(grid, &crust.cont, &raw_age);
+    let age = earth_seafloor_age(grid, &crust.cont, &floor.raw_age);
     // 3. Depth: GDH1 subsidence, minus the isostatic lift of the sediment pile.
     // 4. Residual depth (mantle dynamic topography): the swell noise standardised to
     //    DYNAMIC_TOPO_STD_M over the ocean. 5. Oceanic plateaus (LIPs) on the top
@@ -270,22 +212,28 @@ pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Compo
     let ocean_nodes: Vec<usize> = (0..n).filter(|&a| !crust.cont[a]).collect();
     let swell_v: Vec<f64> = ocean_nodes.iter().map(|&a| grid.lookup(&swell, a) as f64).collect();
     let (sw_mean, sw_sd) = mean_sd(&swell_v);
-    let lip = grid.coarse(64, |d| fbm(d, s_reg.wrapping_add(11), 4.0, 3, 0.5) as f32);
-    let mut lip_v: Vec<f32> = ocean_nodes.iter().map(|&a| grid.lookup(&lip, a)).collect();
+    // Oceanic plateaus: the top of a noise field, ragged at the edge and uneven on top.
+    let s_lip = s_reg.wrapping_add(11);
+    let lip: Vec<f32> = par_map(n, |a| {
+        let d = grid.dir[a];
+        (fbm(d + warp3(d, s_lip.wrapping_add(1), 5.0, 3) * 0.22, s_lip, 3.6, 3, 0.5) + 0.10 * fbm(d, s_lip.wrapping_add(2), 34.0, oct.min(4), 0.6)) as f32
+    });
+    let mut lip_v: Vec<f32> = ocean_nodes.iter().map(|&a| lip[a]).collect();
     lip_v.sort_by(f32::total_cmp);
     let lip_lo = lip_v.get(((lip_v.len() as f64) * (1.0 - PLATEAU_AREA)) as usize).copied().unwrap_or(f32::MAX) as f64;
     let lip_hi = lip_v.last().copied().unwrap_or(f32::MAX) as f64;
     let mut basin_out: Vec<f32> = par_map(n, |a| {
         let t = age[a];
         let residual = DYNAMIC_TOPO_STD_M * (grid.lookup(&swell, a) as f64 - sw_mean) / sw_sd.max(1e-9);
-        // Flat top, abrupt sides: full lift within the top ~85% of the band above threshold.
-        let lift = PLATEAU_LIFT_M * smoothstep(lip_lo, lip_lo + 0.15 * (lip_hi - lip_lo), grid.lookup(&lip, a) as f64);
+        // Steep at the foot, still rising towards the middle; no two equally high.
+        let over = ((lip[a] as f64 - lip_lo) / (lip_hi - lip_lo).max(1e-9)).max(0.0);
+        let uneven = 1.0 + 0.9 * fbm(grid.dir[a], s_lip.wrapping_add(3), 9.0, 3, 0.55);
+        let lift = PLATEAU_LIFT_M * (0.45 * smoothstep(0.0, 0.12, over) + 0.9 * smoothstep(0.0, 0.8, over)) * uneven;
         let water = gdh1_depth(t) - residual - lift;
         let sed = sediment_m(t, -(crust.edge_m[a] as f64));
         -((water - SEDIMENT_LIFT * sed) as f32)
     });
-    drop(speed);
-    for _ in 0..4 {
+    for _ in 0..1 {
         basin_out = par_map(n, |a| {
             let nb = grid.neighbors(a);
             let sum: f32 = nb.iter().map(|&b| basin_out[b as usize]).sum();
@@ -294,6 +242,8 @@ pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Compo
     }
 
     let dyn_topo: Vec<f32> = (0..n).map(|a| (CONT_DYNAMIC_TOPO_STD_M * (grid.lookup(&swell, a) as f64 - sw_mean) / sw_sd.max(1e-9)) as f32).collect();
+
+    let volcanoes = seafloor::volcanoes(grid, p, crust, pm, &basin_out);
 
     // The per-node work below depends only on read-only tables, so it runs in parallel.
     let parts: Vec<[f32; 4]> = par_map(n, |a| {
@@ -392,14 +342,7 @@ pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Compo
         }
 
         // Hotspot volcanoes (mostly on the sea floor).
-        let mut hot = 0.0f64;
-        for m in &seamounts {
-            let c2 = (d - m.dir).length_squared();
-            let reach = 3.0 * m.width / r;
-            if c2 < reach * reach {
-                hot += m.height * (-(c2.sqrt() * r / m.width).powi(2)).exp();
-            }
-        }
+        let hot = volcanoes[a] as f64;
         tect += hot * if cont { 0.15 } else { 1.0 };
 
         // Old, eroded belts: wide and lower than active ranges.
@@ -432,14 +375,8 @@ pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Compo
                 det_land += rough * relief_w * 2100.0 * (rd - 0.32);
             }
         } else {
-            // Sea floor: abyssal hills, rougher near ridges and trenches.
-            let near_ridge_w = if near_ridge.src[a] != u32::MAX {
-                bell(near_ridge.dist_rad[a] as f64 * r, 600_000.0)
-            } else {
-                0.0
-            };
-            let amp = 80.0 + 380.0 * near_ridge_w;
-            det_sea = rough * amp * fbm(d, s_abyss, 14.0, oct, 0.6);
+            let sediment = sediment_m(age[a], -(crust.edge_m[a] as f64));
+            det_sea = pm.ridges.grain(grid, p, &floor, a, age[a], sediment) + rough * 80.0 * fbm(d, s_abyss, 14.0, oct, 0.6);
         }
 
         [tect as f32, det_land as f32, det_sea as f32, (h + tect + det_land + det_sea) as f32]
@@ -609,7 +546,8 @@ pub fn finish(grid: &Grid, p: &Params, crust: &Crust, c: &Composed, offset: f32,
             let act = crust.activity[a] as f64;
             let var = 0.7 + 0.6 * c.margin_w[a] as f64;
             // Mean widths on Earth: 88 km on passive margins, 31 km on active ones (Harris et al. 2014).
-            let shelf_w = lerp(88_000.0, 31_000.0, act) * var * if cont_src { 1.0 } else { 0.25 };
+            // They differ a lot from place to place (0 to 1,000 km), so this isn't one even rim.
+            let shelf_w = lerp(88_000.0, 31_000.0, act) * 0.75 * (2.6 * (c.margin_w[a] as f64 - 0.5)).exp() * if cont_src { 1.0 } else { 0.25 };
             let slope_w = lerp(260_000.0, 100_000.0, act) * var * if cont_src { 1.0 } else { 0.5 };
             // Seas on continental crust stay shallow (Hudson Bay, the Baltic).
             let on_land = if crust.cont[a] && !strict { smoothstep(300_000.0, 600_000.0, crust.edge_m[a] as f64) } else { 0.0 };
