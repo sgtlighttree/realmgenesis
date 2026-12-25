@@ -218,9 +218,9 @@ impl<'a> Planet<'a> {
         self.rivers.neighbors(a).iter().copied().max_by(|&b, &c| towards(b).total_cmp(&towards(c))).map(|b| b as usize)
     }
 
-    /// Ice that flows out of a river node in an average ice age, m² (`glacial::ice_flux`), from the
-    /// committed rivers above it.
-    pub fn ice_m2(&self, a: usize, age: &IceAge) -> f64 {
+    /// Ice that a committed river's glacier brings to `to` in an average ice age, m²
+    /// (`glacial::ice_flux`). `a`: the last river node before.
+    pub fn ice_m2(&self, a: usize, to: DVec3, age: &IceAge) -> f64 {
         let mut nodes = vec![a];
         let mut receiver = vec![0u32];
         let mut k = 0;
@@ -243,7 +243,7 @@ impl<'a> Planet<'a> {
             &Snowfall {
                 receiver: &receiver,
                 order: &(0..nodes.len() as u32).collect::<Vec<_>>(),
-                length_m: &(0..nodes.len()).map(|k| (dir(k) - dir(receiver[k] as usize)).length() * r).collect::<Vec<_>>(),
+                length_m: &(0..nodes.len()).map(|k| (dir(k) - if k == 0 { to } else { dir(receiver[k] as usize) }).length() * r).collect::<Vec<_>>(),
                 cell_m2: &nodes.iter().map(|&b| self.rivers.weight[b] as f64 * 4.0 * std::f64::consts::PI * r * r).collect::<Vec<_>>(),
                 rain: &(0..nodes.len()).map(|k| self.runoff(dir(k))).collect::<Vec<_>>(),
                 share: &share,

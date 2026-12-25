@@ -254,14 +254,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         if pass > 0 {
             landslides(&grid, &mut h, &given, radius, STEEPEST_M);
         }
-        (0..n).filter(|&i| !given[i]).for_each(|i| h[i] = h[i].max(lowest[i]));
-        for &i in net.stack.iter().rev() {
-            let i = i as usize;
-            let r = net.receiver[i] as usize;
-            if !given[r] {
-                h[r] = h[r].min(h[i] - LEAST_FALL_M).max(lowest[r]);
-            }
-        }
+        keep_falling(&net, &given, &lowest, None, &mut h);
     }
     let band_m = (p.band_cells * planet.cell_m()).min(w.size_m / 8.0);
     let from_edge_m = |i: usize| w.from_edge(i) as f64 * cell;
@@ -272,7 +265,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
     let ice = planet.input.ice.as_ref().and_then(|age| {
         let mut ice_in = vec![0.0; n];
         for c in crossings.iter().filter(|c| c.to.is_none() && !given[c.at]) {
-            ice_in[c.at] += planet.ice_m2(c.from, age);
+            ice_in[c.at] += planet.ice_m2(c.from, grid.dir[c.at], age);
         }
         let now = |i: usize| {
             let mut u = vec![0.0; epochs];
@@ -310,38 +303,38 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
                 gravel[r as usize] += gravel[i as usize];
             }
         }
-        let mut dug = hollows(&net, &bed, &given, &stands, cell * cell, &gravel);
-        // A sea that must not come in: the ice stopped at sea level.
-        for i in 0..n {
-            if !fjords && !given[i] && sea[dug.sill[i] as usize] {
-                (dug.sill[i], dug.deep_m[i]) = (i as u32, 0.0);
-            }
-        }
-        // Gravel fills the small hollows. What a valley lost comes back as rebound of the whole
-        // country, so the window keeps the planet's height.
-        let lost = averaged(&|i| h[i] - bed[i]);
-        let mut top: Vec<f64> = (0..n).map(|i| if given[i] { stands[i] } else { (bed[i] + lost[i]).max(lowest[i]) }).collect();
-        // Water still runs downhill: from sill to sill.
-        for &i in net.stack.iter().rev() {
+        // The sea comes in where it may. Older lakes stay as large as the planet made them, and a
+        // dry basin stays dry.
+        let dug = hollows(&net, &bed, &given, &stands, &|i| is_mouth(i) || (sea[i] && fjords), cell * cell, &gravel);
+        // Lakes and fjords end where the window starts to fade into the planet; a fjord needs its
+        // whole way to the sea.
+        let mut deep = vec![0.0; n];
+        for &i in &net.stack {
             let i = i as usize;
-            let next = dug.sill[net.receiver[i] as usize] as usize;
-            if dug.sill[i] as usize == i && !given[next] {
-                top[next] = top[next].min(top[i] - LEAST_FALL_M).max(lowest[next]);
+            let r = net.receiver[i] as usize;
+            let of_sea = sea[dug.sill[i] as usize];
+            if !given[i] && (!of_sea || sea[r] || fjord[r]) {
+                deep[i] = dug.deep_m[i] * smoothstep(band_m, 1.5 * band_m, from_edge_m(i));
+                fjord[i] = of_sea && deep[i] > 0.0;
             }
         }
+        // What the valleys lost comes back as rebound of the whole country, so the window keeps the
+        // planet's height. `top`: the water where there is a hollow, else the ground.
+        let sill = |i: usize| dug.sill[i] as usize;
+        let ground = |top: &[f64], i: usize| if sill(i) == i { top[i] } else if deep[i] > 0.0 { top[sill(i)] - deep[i] } else { top[sill(i)].max(lowest[i]) };
+        let mut top: Vec<f64> = (0..n).map(|i| if given[i] { stands[i] } else { bed[i] }).collect();
+        let lost = averaged(&|i| if given[i] { 0.0 } else { h[i] - ground(&top, i) });
+        (0..n).filter(|&i| !given[i]).for_each(|i| top[i] += lost[i]);
+        keep_falling(&net, &given, &lowest, Some(&dug.sill), &mut top);
+        // The rebound made some walls too steep again.
+        let mut slid: Vec<f64> = (0..n).map(|i| ground(&top, i)).collect();
+        landslides(&grid, &mut slid, &given, radius, STEEPEST_M);
+        (0..n).filter(|&i| !given[i] && sill(i) == i).for_each(|i| top[i] = slid[i]);
+        keep_falling(&net, &given, &lowest, Some(&dug.sill), &mut top);
         for i in (0..n).filter(|&i| !given[i]) {
-            let s = dug.sill[i] as usize;
-            if s == i {
-                h[i] = top[i];
-                continue;
-            }
-            // Lakes and fjords end where the window starts to fade into the planet.
-            let deep = dug.deep_m[i] * smoothstep(band_m, 1.5 * band_m, from_edge_m(i));
-            h[i] = if deep > 0.0 { top[s] - deep } else { top[s].max(lowest[i]) };
-            if deep > 0.0 && sea[s] {
-                fjord[i] = true;
-            } else if deep > 0.0 {
-                level[i] = top[s] as f32;
+            h[i] = ground(&top, i);
+            if deep[i] > 0.0 && !fjord[i] {
+                level[i] = top[sill(i)] as f32;
             }
         }
     }
@@ -352,7 +345,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
             if sea[i] || (given[i] && level[i].is_finite() && !is_mouth(i)) {
                 return surface[i] as f32;
             }
-            if fjord[i] {
+            if fjord[i] || level[i].is_finite() || from_edge_m(i) >= band_m {
                 return h[i] as f32;
             }
             let own = smoothstep(0.0, 1.0, from_edge_m(i) / band_m);
@@ -371,6 +364,20 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         scale: scale.iter().map(|&s| s as f32).collect(),
         corrected_m,
     })
+}
+
+/// Every cell stands at least a little above the next one downstream. `lowest`: the least a cell can
+/// have. `sill`: in a hollow, the cell that holds the water back; it counts for the whole hollow.
+fn keep_falling(net: &Network, given: &[bool], lowest: &[f64], sill: Option<&[u32]>, top: &mut [f64]) {
+    let sill = |i: usize| sill.map_or(i, |s| s[i] as usize);
+    (0..top.len()).filter(|&i| !given[i]).for_each(|i| top[i] = top[i].max(lowest[i]));
+    for &i in net.stack.iter().rev() {
+        let i = i as usize;
+        let next = sill(net.receiver[i] as usize);
+        if sill(i) == i && !given[next] {
+            top[next] = top[next].min(top[i] - LEAST_FALL_M).max(lowest[next]);
+        }
+    }
 }
 
 /// Per-node values in, their averages over about a planet cell out.

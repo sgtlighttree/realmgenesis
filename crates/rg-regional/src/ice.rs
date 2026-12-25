@@ -101,7 +101,7 @@ pub fn carve(planet: &Planet, w: &Window, g: &Ground, age: &IceAge) -> Option<Ve
 pub struct Hollows {
     /// The cell that holds the water back; the cell itself outside of hollows.
     pub sill: Vec<u32>,
-    /// Depth below the sill, m, after rivers have filled in what they could.
+    /// Depth below the sill, m, after rivers have filled in what they could. 0 = full.
     pub deep_m: Vec<f64>,
 }
 
@@ -116,17 +116,22 @@ const FILLING_YR: f64 = 15_000.0;
 const ARRIVES: f64 = 0.15;
 
 /// `ends_m`: the water level where rivers end and at lakes that were there before (`given`).
+/// `floods`: whether such an end may flood the hollows behind it; the others are filled up.
 /// `gravel_m3_yr`: what rises above each cell, for its river to carry.
-pub fn hollows(net: &Network, bed_m: &[f64], given: &[bool], ends_m: &[f64], cell_m2: f64, gravel_m3_yr: &[f64]) -> Hollows {
+pub fn hollows(net: &Network, bed_m: &[f64], given: &[bool], ends_m: &[f64], floods: &dyn Fn(usize) -> bool, cell_m2: f64, gravel_m3_yr: &[f64]) -> Hollows {
     let n = bed_m.len();
-    let level = |i: usize| if given[i] { ends_m[i] } else { bed_m[i] };
     let (mut sill, mut deep_m): (Vec<u32>, Vec<f64>) = ((0..n as u32).collect(), vec![0.0; n]);
     let mut cells: Vec<Vec<u32>> = vec![Vec::new(); n];
     for &i in &net.stack {
         let i = i as usize;
         let s = sill[net.receiver[i] as usize] as usize;
-        if !given[i] && bed_m[i] < level(s) {
-            (sill[i], deep_m[i]) = (s as u32, level(s) - bed_m[i]);
+        let level = if given[s] { ends_m[s] } else { bed_m[s] };
+        if given[i] || bed_m[i] >= level {
+            continue;
+        }
+        sill[i] = s as u32;
+        if !given[s] || floods(s) {
+            deep_m[i] = level - bed_m[i];
             cells[s].push(i as u32);
         }
     }
@@ -166,6 +171,9 @@ pub fn hollows(net: &Network, bed_m: &[f64], given: &[bool], ends_m: &[f64], cel
                 kept[s] = gravel_m3_yr[s] - left * cell_m2 / (ARRIVES * FILLING_YR);
             }
         }
+        if given[s] {
+            kept[s] = gravel_m3_yr[s]; // a lake that was there before lets nothing through
+        }
         let r = net.receiver[s] as usize;
         if r != s {
             kept[r] += kept[s];
@@ -191,13 +199,27 @@ mod tests {
         (10..30).for_each(|i| bed[i] = 0.0);
         bed[15] = -20.0;
         let given: Vec<bool> = (0..n).map(|i| i == 0).collect();
-        let filled = |m3: f64| hollows(&net, &bed, &given, &vec![0.0; n], 1.0e4, &vec![m3 / (ARRIVES * FILLING_YR); n]);
+        let rises = |m3: f64| vec![m3 / (ARRIVES * FILLING_YR); n];
+        let filled = |m3: f64| hollows(&net, &bed, &given, &vec![0.0; n], &|_| true, 1.0e4, &rises(m3));
         let none = filled(0.0);
         assert_eq!((none.sill[20], none.deep_m[20], none.deep_m[15]), (9, 100.0, 120.0));
         assert_eq!((none.sill[9], none.sill[30]), (9, 30));
         // 20 m in the deepest cell, then 50 m in all twenty.
         let half = filled(1.0e4 * (20.0 + 20.0 * 50.0));
         assert!((10..30).all(|i| (half.deep_m[i] - 50.0).abs() < 1e-9), "{:?}", half.deep_m);
-        assert!(filled(1.0e4 * 2100.0).deep_m.iter().all(|&d| d == 0.0), "full");
+        let gravel = 1.0e4 * 2100.0;
+        assert!(filled(gravel).deep_m.iter().all(|&d| d == 0.0), "full");
+
+        // An old lake at cell 35 lets no gravel through to a hollow below it; one that may not grow
+        // has the hollow behind it filled up to its level.
+        let mut low = bed.clone();
+        (10..30).for_each(|i| low[i] = 60.0);
+        let (mut lake, mut ends) = (given.clone(), vec![0.0; n]);
+        (lake[35], ends[35]) = (true, 100.0);
+        let below = hollows(&net, &low, &lake, &ends, &|_| true, 1.0e4, &rises(gravel));
+        assert_eq!(below.deep_m[20], 40.0);
+        (low[36], low[37]) = (50.0, 120.0);
+        let h = hollows(&net, &low, &lake, &ends, &|_| false, 1.0e4, &rises(0.0));
+        assert_eq!((h.sill[36], h.deep_m[36], h.sill[37]), (35, 0.0, 37));
     }
 }

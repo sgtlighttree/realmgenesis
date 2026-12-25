@@ -258,10 +258,10 @@ fn write_shade(path: &str, b: &Bake, h: &[f32], rivers: bool) {
         };
         let mut c = tint(&[(0.0, [150.0, 168.0, 128.0]), (400.0, [186.0, 188.0, 146.0]), (1500.0, [198.0, 180.0, 150.0]), (3000.0, [190.0, 176.0, 166.0]), (5000.0, [240.0, 240.0, 242.0])]).map(|v| v * light);
         let river = b.drainage_km2[i];
-        if h[i] <= 0.0 {
-            c = [98.0, 130.0, 160.0];
-        } else if b.lake_level_m[i].is_finite() {
+        if b.lake_level_m[i].is_finite() {
             c = [80.0, 120.0, 165.0];
+        } else if h[i] <= 0.0 {
+            c = [98.0, 130.0, 160.0];
         } else if rivers && river > 100.0 {
             let strong = ((river as f64 / 100.0).log10_det() / 3.0).clamp(0.25, 1.0);
             c = std::array::from_fn(|k| c[k] + ([50.0, 95.0, 150.0][k] - c[k]) * strong);

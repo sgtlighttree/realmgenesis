@@ -234,8 +234,9 @@ fn a_closed_lake_stays_where_it_was() {
 #[test]
 fn the_same_window_gives_the_same_bytes() {
     let world = world();
-    let (p, q) = (planet(&world), planet(&world));
-    let (a, b) = (baked(&p, coast()), baked(&q, coast()));
+    let line = snow_line(300.0);
+    let p = with_ice(&world, Some(IceAge { snow_line_m: &line, fjords: true }));
+    let (a, b) = (baked(&p, coast()), baked(&p, coast()));
     let bits = |v: &[f32]| v.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
     assert_eq!(bits(&a.height_m), bits(&b.height_m));
     assert_eq!(bits(&a.drainage_km2), bits(&b.drainage_km2));
@@ -267,13 +268,63 @@ fn glaciers_leave_lakes_and_fjords() {
     for i in (0..ice.height_m.len()).filter(|&i| ice.lake_level_m[i].is_finite()) {
         assert!(ice.height_m[i] < ice.lake_level_m[i] && ice.from_band(i));
     }
-    // The country keeps its height: what the valleys lose comes back as rebound.
-    let mean = |b: &Bake| b.height_m.iter().map(|&h| h as f64).sum::<f64>() / b.height_m.len() as f64;
+    let mean = |b: &Bake| b.height_m.iter().map(|&h| h.max(0.0) as f64).sum::<f64>() / b.height_m.len() as f64;
     assert!((mean(&ice) - mean(&rivers)).abs() < 5.0, "{} and {}", mean(&ice), mean(&rivers));
 
     let icy = |fjords| with_ice(&world, Some(IceAge { snow_line_m: &low, fjords }));
-    let sea = |b: &Bake| b.height_m.iter().filter(|&&h| h < 0.0).count();
+    let sea = |b: &Bake| (0..b.height_m.len()).filter(|&i| b.height_m[i] < 0.0 && !b.lake_level_m[i].is_finite()).count();
     let (rivers, open, shut) = (baked(&planet(&world), coast()), baked(&icy(true), coast()), baked(&icy(false), coast()));
     assert!(sea(&open) > sea(&rivers) + 20, "{} and {} sea samples", sea(&open), sea(&rivers));
     assert_eq!(sea(&shut), sea(&rivers), "a coast that must stay as drawn");
+
+    // The country keeps its height, walls hold, and a fjord is open to the sea.
+    let shore = Window::new(0.0, 36.0, 120_000.0, 301, RADIUS_M);
+    let grid = shore.grid();
+    let was = surface(&planet(&world), &shore);
+    let rivers = baked(&planet(&world), shore);
+    for fjords in [true, false] {
+        let b = baked(&icy(fjords), shore);
+        if !fjords {
+            assert!((mean(&b) - mean(&rivers)).abs() < 5.0, "{} and {}", mean(&b), mean(&rivers));
+        }
+        let mut steep = 0;
+        for i in (0..was.len()).filter(|&i| b.from_band(i)) {
+            for &j in grid.neighbors(i) {
+                let far = (grid.dir[i] - grid.dir[j as usize]).length() * RADIUS_M;
+                let up = b.height_m[j as usize] - b.height_m[i].max(0.0);
+                steep += (up as f64 > 1.1 * 1300.0 * (far / 11_000.0).powf_det(0.6)) as u32;
+            }
+        }
+        assert!(steep < 100, "{steep} walls too steep");
+        let mut open: Vec<usize> = (0..was.len()).filter(|&i| was[i] <= 0.0).collect();
+        let mut seen: Vec<bool> = was.iter().map(|&h| h <= 0.0).collect();
+        while let Some(i) = open.pop() {
+            for &j in grid.neighbors(i) {
+                let j = j as usize;
+                if b.height_m[j] < 0.0 && !b.lake_level_m[j].is_finite() && !seen[j] {
+                    seen[j] = true;
+                    open.push(j);
+                }
+            }
+        }
+        let shut = (0..was.len()).filter(|&i| b.height_m[i] < 0.0 && !b.lake_level_m[i].is_finite() && !seen[i]).count();
+        assert_eq!(shut, 0, "fjord samples without a way to the sea");
+    }
+}
+
+#[test]
+fn glaciers_leave_closed_lakes_and_dry_basins_alone() {
+    let mut world = world();
+    let low = snow_line(300.0);
+    let lakes = |world: &World, ice| baked(&with_ice(world, ice), with_lake()).lake_level_m;
+    let ice = Some(IceAge { snow_line_m: &low, fjords: true });
+    let (before, after) = (lakes(&world, None), lakes(&world, ice));
+    let old = before.iter().find(|l| l.is_finite()).unwrap();
+    let count = |v: &[f32], level: f32| v.iter().filter(|&&l| (l - level).abs() < 1.0).count();
+    assert_eq!(count(&before, *old), count(&after, *old));
+    world.lake.data.iter_mut().for_each(|v| *v = 0.0);
+    // The end nodes of the dry basin, where the lake was.
+    let dry = lakes(&world, ice);
+    let wet = (0..dry.len()).filter(|&i| before[i].is_finite() && dry[i].is_finite()).count();
+    assert!(wet < 30, "{wet} lake samples on the floor of a dry basin");
 }
