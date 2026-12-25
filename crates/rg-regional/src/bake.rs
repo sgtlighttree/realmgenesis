@@ -466,10 +466,12 @@ fn drop_specks(planet: &Planet, w: &Window, grid: &Grid, near: &[usize], band_m:
     let sea: Vec<bool> = surface.iter().map(|&h| h <= 0.0).collect();
     // Pieces that hold a cell's centre, or go on outside the window, are real.
     let mut real: Vec<bool> = (0..sea.len()).map(|i| (w.from_edge(i) as f64) * w.cell_m() < band_m).collect();
+    let mut centre = vec![false; sea.len()];
     for &a in near {
         if let Some((x, y)) = w.place(planet.rivers.dir[a]).filter(|&p| w.contains(p)) {
             let i = y.round() as usize * w.n + x.round() as usize;
-            real[i] |= sea[i] == planet.is_sea(a);
+            centre[i] = sea[i] == planet.is_sea(a);
+            real[i] |= centre[i];
         }
     }
     let mut seen = vec![false; sea.len()];
@@ -490,7 +492,9 @@ fn drop_specks(planet: &Planet, w: &Window, grid: &Grid, near: &[usize], band_m:
             }
             k += 1;
         }
-        if !is_real && (sea[start] || piece.len() < LEAST_ISLET) {
+        // Close to the edge too, a few samples of water that end inside the window are no sea.
+        let speck = piece.len() < LEAST_ISLET && !piece.iter().any(|&i| centre[i] || w.from_edge(i) == 0);
+        if speck || (!is_real && (sea[start] || piece.len() < LEAST_ISLET)) {
             let to = if sea[start] { 1.0 } else { -1.0 };
             piece.iter().for_each(|&i| surface[i] = to);
         }
