@@ -4,7 +4,7 @@ The current state, for the next session. History lives in `docs/session-logs/`. 
 
 ## Roadmap at a glance
 
-R1-R5, the climate and the whole alive world are built. Next: agents as co-authors (stage 1 of 5 built; stage 2 waits for Matt's answers), mountains and rivers by hand, tiles for game engines. Everything else is in `ROADMAP.md`, rewritten and checked against the code on 2026-12-25. "Next" and "open" further down in this file are from their own day: the roadmap wins.
+R1-R5, the climate and the whole alive world are built. Next: seven steps to be on a par with other map creators (everyday things, mountains and rivers by hand, map looks, finished maps, projections, layers and climate, games), and beside them the agents (stage 1 of 5 built; stage 2 waits for Matt's answers). Everything else is in `ROADMAP.md`, rewritten and checked against the code on 2026-12-25. "Next" and "open" further down in this file are from their own day: the roadmap wins.
 
 ## Punch list: "until you're satisfied with the product" (Matt, 2026-12-25; goal cleared by Matt the same day)
 

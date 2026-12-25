@@ -322,3 +322,4 @@ Suite on `13e6403` (stage 8): **green, 349 passed**, clippy clean, gates unchang
 - Local suite green on `f94268f` (408 passed).
 - **The rest on the Mac too (CI, `501f407`):** the quit message the Dock sends (`NSRunningApplication.terminate`) ends the app, or asks when a close-up is unsaved; a world saved through the dialog opens again from its file. `.github/try-on-mac.sh`.
 - **Matt cleared the goal and asked whether the roadmap is clear.** It wasn't: the alive world, sea floor, close-ups and exports still stood as "next". `ROADMAP.md` rewritten from the code: built, waiting for Matt, next, later, dropped. The old text is in git at `501f407`.
+- **Matt: "what will you add to the Roadmap so we have near feature parity with other map creators".** Read eight programs' own pages, compared with our code (`docs/research/2026-12-25-other-map-creators.md`). Seven steps added to `ROADMAP.md`. Order is my proposal, not yet confirmed.
