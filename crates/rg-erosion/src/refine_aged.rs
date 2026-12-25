@@ -65,6 +65,13 @@ const BURY_M: f64 = 30.0;
 const ROUNDS: u32 = 3;
 /// Steps higher than this over 11 km let the lower river capture the ground above, m.
 const CAPTURE_M: f64 = 450.0;
+/// How far places wander when Normal's heights are read, in its cells (at most; most by half).
+const WANDER: f64 = 1.2;
+
+/// How unevenly rivers of the fine grid eat back into steps in the ground, so that their edges have
+/// bays and spurs. At 2.5 some edges stay straight; at 8 every river sits in a gorge.
+const WEAK_ROCK: f64 = 3.0;
+const WEAK_ROCK_M: f64 = 110_000.0;
 
 /// Sediment and soil creep level small bumps and dips and leave real hills alone: Earth's lowlands
 /// are flat with a few hills, not evenly bumpy. A height `d` above (or below) the land within
@@ -190,7 +197,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         out.iter_mut().for_each(|o| *o *= if *o > 0.0 { fold } else { 1.0 });
     };
     let start_m: Vec<f64> = par_map(n, |i| if ocean[i] { 0.0 } else { read(i, &|a| c.start_m[a] as f64) });
-    let late: Vec<f32> = par_map(n, |i| if ocean[i] { 0.0 } else { read(i, &|a| c.late_yr[a] as f64) as f32 });
+    let mut late: Vec<f64> = par_map(n, |i| if ocean[i] { 0.0 } else { read(i, &|a| c.late_yr[a] as f64) });
     let inside: Vec<f64> = par_map(n, |i| if ocean[i] { 0.0 } else { hilltop_yr(area[i], wet[i], k[i], m[i], a.stream_head_km2) });
     let uneven: Vec<f32> = par_map(n, |i| uneven_ground(grid.dir[i], radius_m, cell_m, p.seed) as f32);
 
@@ -199,7 +206,19 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     for (s, &a) in field.data.iter_mut().zip(&cg.sample_node) {
         *s = c.height_m[a as usize].max(0.0);
     }
-    let normal: Vec<f32> = par_map(n, |i| if ocean[i] { t(i).min(-1.0) as f32 } else { field.sample_smooth(grid.dir[i]).max(1.0) as f32 });
+    // Divides and scarps run along its grid for a hundred km here and there. Read from a place that
+    // wanders by less than one of its cells, they wander too. Not at provinces and seas, whose
+    // outlines are read on their own.
+    let coarse_m = std::f64::consts::FRAC_PI_2 * radius_m / c.res as f64;
+    let wander = |i: usize| {
+        let d = grid.dir[i];
+        if held[i] || read(i, &|a| (c.closed[a] || c.inland_sea_m[a].is_finite()) as u8 as f64) > 0.0 {
+            return d;
+        }
+        let by = |k: u32| crate::jitter::roughness_at(d, radius_m, 5.0 * coarse_m, 2.0 * cell_m, salt(p.seed, 85).wrapping_add(100 * k));
+        (d + DVec3::new(by(0), by(1), by(2)) * (WANDER * coarse_m / radius_m)).normalize()
+    };
+    let normal: Vec<f32> = par_map(n, |i| if ocean[i] { t(i).min(-1.0) as f32 } else { field.sample_smooth(wander(i)).max(1.0) as f32 });
 
     // Closed provinces, with an outline that wanders within a Normal cell or two.
     let mut closed: Vec<bool> = par_map(n, |i| !ocean[i] && !held[i] && read(i, &|a| c.closed[a] as u8 as f64) > 0.5 + 0.25 * (uneven[i] as f64 / 40.0) - 0.15 * bands[i] as f64);
@@ -208,7 +227,11 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     }
     // As small as Normal keeps them.
     let smallest = (crate::transient::SMALLEST_PATCH as f64 * (grid.res as f64 / c.res as f64).powi_det(2)) as usize;
+    let before = closed.clone();
     crate::transient::patches(&grid, &mut closed, smallest);
+    crate::transient::cut_like_around(&grid, &(0..n).map(|i| before[i] && !closed[i]).collect::<Vec<_>>(), &mut late);
+    drop(before);
+    let late: Vec<f32> = late.into_iter().map(|v| v as f32).collect();
     // Inland seas: Normal's outlines, wandering within about one of its cells. (A lake of a single
     // Normal cell keeps its middle, so its basin never drains to the sea.)
     let mut sea_m: Vec<f32> = par_map(n, |i| {
@@ -273,6 +296,11 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         }
     }
     net.steer = Some(steer);
+    // How much of a step rivers leave standing: less where the rock is weak.
+    let weak: Vec<f32> = par_map(n, |i| {
+        let patch = crate::jitter::roughness_at(grid.dir[i], radius_m, WEAK_ROCK_M, cell_m, salt(p.seed, 86));
+        (WEAK_ROCK * (patch - 0.4)).exp_det().min(1.0) as f32
+    });
     let mut mean = h.clone();
     for round in 0..ROUNDS {
         if !on_round(round + 1, ROUNDS) {
@@ -282,7 +310,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         let mut ground: Vec<f64> = (0..n).map(|i| if base[i] { h[i] } else { h[i] + uneven[i] as f64 }).collect();
         // Where a divide is a wall, the low side's rivers cut back into the high side. Cell by
         // cell that takes hundreds of rounds, so the routing sees the wall already fallen in.
-        landslides(&grid, &mut ground, &fixed, radius_m, CAPTURE_M);
+        crate::transient::landslides_by(&grid, &mut ground, &fixed, radius_m, &|i| CAPTURE_M * weak[i] as f64);
         priority_flood_fill_to(&grid, &mut ground, &base, Some(&base_h));
         drop(base_h);
         net.route(&grid, &ground, &ocean);

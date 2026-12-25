@@ -1392,7 +1392,10 @@ mod tests {
         let state_at = |w: &World, d: DVec3| w.alive.as_ref().unwrap().state_at(d).map(|s| s.id);
         let same_names = |a: &World, b: &World| {
             let (a, b) = (a.alive.as_ref().unwrap(), b.alive.as_ref().unwrap());
-            let changed: Vec<_> = a.names.iter().filter(|n| n.kind != Kind::Region).filter(|n| b.named(n.kind, n.id as u32).is_some_and(|m| m.culture == n.culture && m.name.text != n.name.text)).collect();
+            // A border moves roads, and a bridge that is now beside a town has the town's name.
+            let after = |w: &super::super::Alive, id: u64| w.landmarks.iter().find(|l| l.key() as u64 == id).and_then(|l| l.after);
+            let other = |n: &&Named| n.kind == Kind::Region || n.kind == Kind::Landmark && after(a, n.id) != after(b, n.id);
+            let changed: Vec<_> = a.names.iter().filter(|n| !other(n)).filter(|n| b.named(n.kind, n.id as u32).is_some_and(|m| m.culture == n.culture && m.name.text != n.name.text)).collect();
             assert!(changed.is_empty(), "{changed:?}");
         };
 

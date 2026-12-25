@@ -427,7 +427,8 @@ pub(crate) mod tests {
     fn land_and_lakes_match_the_images() {
         let world = eroded_world();
         let layers = ground();
-        let rows = RasterRows::new(world, 2048).unwrap();
+        // At 2048 a pixel is as large as a small lake's bays: 1% off, against 0.3% here.
+        let rows = RasterRows::new(world, 4096).unwrap();
         let heights = rows.heights(0, rows.height);
         let lakes = rows.lakes(0, &heights);
         // Share of the sphere's area, pixel by pixel.
