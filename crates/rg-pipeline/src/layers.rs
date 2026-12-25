@@ -128,50 +128,43 @@ impl Equirect {
                 let lon = lon_of_col(x as u32, w);
                 let i = y * w as usize + x;
                 let hf = self.heights[i];
-                let rgb: Rgb = match layer {
-                    Layer::Elevation => palette::elevation(hf),
-                    Layer::Plates => plates_color(world, lat, lon, hf),
-                    Layer::Margins => margins_color(world, lat, lon, hf),
-                    Layer::HeightBands => height_bands(&self.heights, w as usize, x, y),
-                    _ if layer.is_people() && hf <= 0.0 => PEOPLE_SEA,
-                    _ if layer.is_people() => areas.as_ref().and_then(|a| a.colour(x, y)).unwrap_or(NOBODYS_LAND),
-                    _ => {
-                        let s = ClimateSample::at_with_noise(world, lat, lon, hf, self.ragged[i]);
-                        match layer {
-                            Layer::Satellite => satellite(&s, hf, lat),
-                            Layer::Koppen => {
-                                if hf < 0.0 {
-                                    if s.sea_ice() { KOPPEN_SEA_ICE } else { KOPPEN_OCEAN }
-                                } else {
-                                    s.koppen(lat).color()
-                                }
-                            }
-                            Layer::TempAnnual => palette::temperature(s.t.iter().sum::<f32>() / 12.0),
-                            Layer::TempJanuary => palette::temperature(s.t[0]),
-                            Layer::TempJuly => palette::temperature(s.t[6]),
-                            Layer::PrecipAnnual => palette::precipitation(s.p.iter().sum()),
-                            Layer::Elevation | Layer::Plates | Layer::Margins | Layer::HeightBands | Layer::States | Layer::Cultures | Layer::Religions => unreachable!(),
-                        }
-                    }
-                };
-                // Lakes: standing water in closed basins (from the erosion stage).
-                let rgb = match (&lakes, layer) {
-                    (Some(lk), Layer::Satellite | Layer::Elevation | Layer::PrecipAnnual | Layer::States | Layer::Cultures | Layer::Religions) if hf > 0.0 => {
-                        let depth = lk.sample(dir(lat, lon));
-                        if depth <= 2.0 {
-                            rgb
-                        } else if layer == Layer::Satellite {
-                            satellite_lake(&ClimateSample::at_with_noise(world, lat, lon, hf, self.ragged[i]))
-                        } else {
-                            lake_color(layer)
-                        }
-                    }
-                    _ => rgb,
+                let rgb = if layer == Layer::HeightBands {
+                    height_bands(&self.heights, w as usize, x, y)
+                } else {
+                    let owner = || areas.as_ref().and_then(|a| a.colour(x, y));
+                    let lake = || lakes.as_ref().is_some_and(|l| l.sample(dir(lat, lon)) > 2.0);
+                    ground_colour(world, layer, (lat, lon), hf, || self.ragged[i], owner, lake)
                 };
                 px.copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
             }
         });
         out
+    }
+}
+
+/// The colour of one place on a layer: the globe's picture and the close-ups share it. The rest is
+/// only asked for where it matters: the unit ice-edge noise, the owner's colour, whether it lies
+/// in a lake (standing water in a closed basin). Not for `Layer::HeightBands`.
+fn ground_colour(world: &World, layer: Layer, (lat, lon): (f64, f64), h: f32, noise: impl Fn() -> f32, owner: impl Fn() -> Option<Rgb>, lake: impl Fn() -> bool) -> Rgb {
+    let climate = || ClimateSample::at_with_noise(world, lat, lon, h, noise());
+    let shows_lakes = layer.is_people() || matches!(layer, Layer::Satellite | Layer::Elevation | Layer::PrecipAnnual);
+    if shows_lakes && h > 0.0 && lake() {
+        return if layer == Layer::Satellite { satellite_lake(&climate()) } else { lake_color(layer) };
+    }
+    match layer {
+        Layer::Elevation => palette::elevation(h),
+        Layer::Plates => plates_color(world, lat, lon, h),
+        Layer::Margins => margins_color(world, lat, lon, h),
+        Layer::States | Layer::Cultures | Layer::Religions if h <= 0.0 => PEOPLE_SEA,
+        Layer::States | Layer::Cultures | Layer::Religions => owner().unwrap_or(NOBODYS_LAND),
+        Layer::Satellite => satellite(&climate(), h, lat),
+        Layer::Koppen if h < 0.0 => if climate().sea_ice() { KOPPEN_SEA_ICE } else { KOPPEN_OCEAN },
+        Layer::Koppen => climate().koppen(lat).color(),
+        Layer::TempAnnual => palette::temperature(climate().t.iter().sum::<f32>() / 12.0),
+        Layer::TempJanuary => palette::temperature(climate().t[0]),
+        Layer::TempJuly => palette::temperature(climate().t[6]),
+        Layer::PrecipAnnual => palette::precipitation(climate().p.iter().sum()),
+        Layer::HeightBands => BANDS_FLAT,
     }
 }
 
@@ -614,19 +607,54 @@ pub fn layer_has_rivers(layer: Layer) -> bool {
 /// - **bigger rivers are a little wider** (the size bonus, up to half a texel of a
 ///   2048-wide image), growing along each reach.
 pub fn bake_rivers(w: u32, h: u32, rivers: &[rg_erosion::RiverSegment]) -> Vec<u8> {
-    use crate::river_lines::{bonus_texels, Courses, FIELD_REACH as REACH, STEPS};
-    let mut img = vec![255u8; (w * h) as usize];
+    use crate::river_lines::{bonus_texels, Courses, STEPS};
+    let mut img = RiverField::new(w, h);
     let to_px = |d: DVec3| -> (f64, f64) {
         let lat = d.z.clamp(-1.0, 1.0).asin_det();
         let lon = d.y.atan2_det(d.x);
         ((lon + PI) / (2.0 * PI) * w as f64, (PI / 2.0 - lat) / PI * h as f64)
     };
     let mut line = |a: DVec3, b: DVec3, bonus: f64| {
-        let (x0, y0) = to_px(a);
-        let (mut x1, y1) = to_px(b);
-        if (x1 - x0).abs() > w as f64 / 2.0 {
-            x1 += if x1 < x0 { w as f64 } else { -(w as f64) };
+        let from = to_px(a);
+        let mut to = to_px(b);
+        if (to.0 - from.0).abs() > w as f64 / 2.0 {
+            to.0 += if to.0 < from.0 { w as f64 } else { -(w as f64) };
         }
+        img.line(from, to, bonus);
+    };
+    // The curves are shared with the near view's lines (`river_lines.rs`).
+    let courses = Courses::new(rivers);
+    for i in courses.drawn() {
+        let reach = courses.reach(i);
+        let mut prev = reach.at(0.0);
+        for k in 1..=STEPS {
+            let t = k as f64 / STEPS as f64;
+            let cur = reach.at(t);
+            // The size in the middle of the piece.
+            line(prev, cur, bonus_texels(reach.bonus(t - 0.5 / STEPS as f64), w));
+            prev = cur;
+        }
+    }
+    img.texels
+}
+
+/// A picture of the distance to the nearest river, one byte per texel (see [`RIVER_FIELD_SPAN`]).
+/// Its left and right edges join.
+struct RiverField {
+    w: u32,
+    h: u32,
+    texels: Vec<u8>,
+}
+
+impl RiverField {
+    fn new(w: u32, h: u32) -> Self {
+        Self { w, h, texels: vec![255u8; (w * h) as usize] }
+    }
+
+    /// Draw a straight piece. Places are in texels, texel centres at half steps.
+    fn line(&mut self, (x0, y0): (f64, f64), (x1, y1): (f64, f64), bonus: f64) {
+        use crate::river_lines::FIELD_REACH as REACH;
+        let (w, h) = (self.w, self.h);
         let (minx, maxx) = (x0.min(x1) - REACH - 1.0, x0.max(x1) + REACH + 1.0);
         let (miny, maxy) = (y0.min(y1) - REACH - 1.0, y0.max(y1) + REACH + 1.0);
         let (dx, dy) = (x1 - x0, y1 - y0);
@@ -646,24 +674,10 @@ pub fn bake_rivers(w: u32, h: u32, rivers: &[rg_erosion::RiverSegment]) -> Vec<u
                 let xi = px.rem_euclid(w as i64) as u32;
                 let k = (py as u32 * w + xi) as usize;
                 let a = ((field + RIVER_FIELD_BIAS) / RIVER_FIELD_SPAN * 255.0).round().clamp(0.0, 254.0);
-                img[k] = img[k].min(a as u8);
+                self.texels[k] = self.texels[k].min(a as u8);
             }
         }
-    };
-    // The curves are shared with the near view's lines (`river_lines.rs`).
-    let courses = Courses::new(rivers);
-    for i in courses.drawn() {
-        let reach = courses.reach(i);
-        let mut prev = reach.at(0.0);
-        for k in 1..=STEPS {
-            let t = k as f64 / STEPS as f64;
-            let cur = reach.at(t);
-            // The size in the middle of the piece.
-            line(prev, cur, bonus_texels(reach.bonus(t - 0.5 / STEPS as f64), w));
-            prev = cur;
-        }
     }
-    img
 }
 
 #[cfg(test)]

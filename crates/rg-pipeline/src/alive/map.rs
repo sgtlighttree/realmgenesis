@@ -4,7 +4,7 @@ use rg_geo::DetMath;
 use super::{Alive, rg_realms::Realms};
 use crate::layers::{Layer, dir, lat_of_row, lon_of_col};
 use crate::palette::Rgb;
-use rg_geo::CubeField;
+use rg_geo::{CubeField, Window};
 use std::collections::BTreeSet;
 use rg_realms::{Borders, NOBODY};
 use std::f64::consts::PI;
@@ -19,14 +19,14 @@ pub struct Areas {
 impl Areas {
     /// `None` for layers that don't show people.
     pub fn new(a: &Alive, layer: Layer, width: u32, height: u32) -> Option<Areas> {
-        let r = &a.realms;
-        let (borders, field, colours) = match layer {
-            Layer::States => (&r.state_borders, &r.state, state_colours(r)),
-            Layer::Cultures => (&r.culture_borders, &r.culture, culture_colours(r)),
-            Layer::Religions => (&a.religion_borders, &a.religion, religion_colours(a)),
-            _ => return None,
-        };
+        let (borders, field, colours) = shown(a, layer)?;
         Some(Areas { width: width as usize, owner: owners(borders, field, width as usize, height as usize), colours })
+    }
+
+    /// The same for the samples of a window.
+    pub fn in_window(a: &Alive, layer: Layer, w: &Window) -> Option<Areas> {
+        let (borders, field, colours) = shown(a, layer)?;
+        Some(Areas { width: w.n, owner: owners_in_window(borders, field, w), colours })
     }
 
     /// The owner's colour; `None` on nobody's land.
@@ -38,6 +38,16 @@ impl Areas {
     pub fn owner(&self, x: usize, y: usize) -> u16 {
         self.owner[y * self.width + x]
     }
+}
+
+fn shown(a: &Alive, layer: Layer) -> Option<(&Borders, &CubeField<u16>, Vec<Rgb>)> {
+    let r = &a.realms;
+    Some(match layer {
+        Layer::States => (&r.state_borders, &r.state, state_colours(r)),
+        Layer::Cultures => (&r.culture_borders, &r.culture, culture_colours(r)),
+        Layer::Religions => (&a.religion_borders, &a.religion, religion_colours(a)),
+        _ => return None,
+    })
 }
 
 /// Fills the areas between the border lines, so the colours meet exactly where the lines are
@@ -72,6 +82,37 @@ fn owners(borders: &Borders, field: &CubeField<u16>, w: usize, h: usize) -> Vec<
         for (x, px) in row.iter_mut().enumerate() {
             while let Some(l) = next.next_if(|l| l.0 <= x as f64) {
                 owner = l.1;
+            }
+            *px = owner;
+        }
+    }
+    out
+}
+
+/// [`owners`] for a window. Its rows aren't circles: what lies west of the first line is on that
+/// line's west side.
+fn owners_in_window(borders: &Borders, field: &CubeField<u16>, w: &Window) -> Vec<u16> {
+    let n = w.n;
+    // Per row: where a line crosses it, and who lives to the west and to the east.
+    let mut crossings: Vec<Vec<(f64, u16, u16)>> = vec![Vec::new(); n];
+    for b in &borders.lines {
+        for p in b.line.windows(2) {
+            let (Some((x0, y0)), Some((x1, y1))) = (w.place(p[0]), w.place(p[1])) else { continue };
+            let (west, east) = if y1 < y0 { (b.left, b.right) } else { (b.right, b.left) };
+            let (first, end) = (y0.min(y1).ceil().max(0.0) as usize, y0.max(y1).ceil().max(0.0) as usize);
+            for (y, row) in crossings.iter_mut().enumerate().take(end).skip(first) {
+                row.push((x0 + (x1 - x0) * (y as f64 - y0) / (y1 - y0), west, east));
+            }
+        }
+    }
+    let mut out = vec![NOBODY; n * n];
+    for (y, (row, line)) in out.chunks_exact_mut(n).zip(&mut crossings).enumerate() {
+        line.sort_by(|p, q| p.0.total_cmp(&q.0));
+        let mut owner = line.first().map_or_else(|| field.nearest(w.dir(0.0, y as f64)), |l| l.1);
+        let mut next = line.iter().peekable();
+        for (x, px) in row.iter_mut().enumerate() {
+            while let Some(l) = next.next_if(|l| l.0 <= x as f64) {
+                owner = l.2;
             }
             *px = owner;
         }
