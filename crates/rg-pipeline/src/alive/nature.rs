@@ -2,6 +2,7 @@
 //! people, they are found on Normal's ground, so they are the same at every preset. Only the fjords
 //! are those of the world itself: Ultra has others than Normal.
 
+use rg_terrain::{is_land, lake_share};
 use rg_geo::DetMath;
 use std::collections::BTreeMap;
 use super::{REACH_RAD, culture_of, rg_realms::{NOBODY, Realms}, rg_settle::SettlementId};
@@ -113,9 +114,12 @@ const NONE: u32 = u32::MAX;
 /// each cell belongs to.
 pub(super) fn find(input: &Input) -> (Vec<Place>, CubeField<u16>) {
     let grid = super::society_grid();
-    let height: Vec<f32> = grid.dir.iter().map(|&d| input.height_m.sample(d)).collect();
-    // As the app draws them (`layers.rs`): 2 m of water make a lake.
-    let lake: Vec<bool> = grid.dir.iter().zip(&height).map(|(&d, &h)| h > 0.0 && input.hydrology.lake_depth_m.sample(d) > 2.0).collect();
+    // Above 0 exactly where the globe has land.
+    let height: Vec<f32> = grid.dir.iter().map(|&d| (input.height_m.sample(d), is_land(input.height_m, d))).map(|(h, land)| if land { h.max(1.0) } else { h.min(0.0) }).collect();
+    // As the globe shows them (`layers.rs`): 2 m of water make a lake.
+    let depth = &input.hydrology.lake_depth_m;
+    let deep = CubeField { res: depth.res, data: depth.data.iter().map(|m| m - 2.0).collect() };
+    let lake: Vec<bool> = grid.dir.iter().zip(&height).map(|(&d, &h)| h > 0.0 && lake_share(&deep, d) > 0.0).collect();
     let f = Finder { input, grid, height, lake };
     let mut out = Vec::new();
     let mut water = vec![NONE; f.grid.n];

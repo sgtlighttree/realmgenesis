@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// What a bake reads. The first four fields are committed with the world.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct PlanetInput<'a> {
     pub radius_m: f64,
     /// Committed heights, m (what the globe shows; land above 0).
@@ -26,6 +26,8 @@ pub struct PlanetInput<'a> {
     pub drainage_km2: &'a CubeField<f32>,
     pub flow_dir: &'a CubeField<[f32; 3]>,
     pub lake_depth_m: &'a CubeField<f32>,
+    /// Above 0 in the cells the globe shows as lake (`rg_terrain::lake_share` has the shores).
+    pub lakes: CubeField<f32>,
     /// Runoff relative to the land mean, as erosion used it.
     pub runoff: Option<&'a CubeField<f32>>,
     /// How the crust moved, from the planet's Normal stage.

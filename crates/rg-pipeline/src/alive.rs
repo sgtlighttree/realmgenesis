@@ -18,6 +18,7 @@ pub mod religion;
 pub mod trade;
 mod ways;
 
+use rg_terrain::{is_land, lake_share};
 use rg_geo::DetMath;
 pub use edits::{AliveEdits, BorderEdit, HandArms, HandArmy, HandBorder, HandLandmark, HandName, HandNote, HandRelation, HandReligion, HandRoad, HandSound, HandState, Notes, TownEdit, Waiting, another_name, by_hand, note, notes, rename, set_names, set_sound, sound_by_hand, typed, unname};
 pub use armies::{Army, ArmyOf, StateArmy};
@@ -436,8 +437,8 @@ fn move_towns(society: &mut Society, pinned: &[SettlementId], height_m: &CubeFie
     let (lake, flow) = (&hy.lake_depth_m, &hy.drainage_km2);
     let step = flow.spacing_rad();
     let rings = (REACH_RAD / step).ceil() as usize;
-    let is_sea = |d: DVec3| height_m.sample(d) <= 0.0;
-    let is_lake = |d: DVec3| !is_sea(d) && lake.nearest(d) > 0.0;
+    let is_sea = |d: DVec3| !is_land(height_m, d);
+    let is_lake = |d: DVec3| !is_sea(d) && lake_share(lake, d) > 0.0;
     // `n` directions on a circle around `d`.
     let ring = |d: DVec3, radius: f64, n: usize| {
         let (x, y) = d.any_orthonormal_pair();
@@ -1066,7 +1067,7 @@ pub(crate) mod tests {
             assert!(s.id == t.id && s.population == t.population);
             // Four rings of samples at most, and half a cell for the nearest sample.
             assert!(s.dir.angle_between(t.dir) < 5.0 * REACH_RAD.max(hy.drainage_km2.spacing_rad()));
-            dry += usize::from(fine.tectonics.height_m.sample(t.dir) > 0.0 && hy.lake_depth_m.nearest(t.dir) == 0.0);
+            dry += usize::from(is_land(&fine.tectonics.height_m, t.dir) && lake_share(&hy.lake_depth_m, t.dir) <= 0.0);
             if t.discharge_m3s > 0.0 {
                 river += 1;
                 on_river += usize::from(hy.drainage_km2.nearest(t.dir) as f64 * runoff * 1e3 / 3.156e7 >= 0.5 * t.discharge_m3s as f64);
@@ -1076,7 +1077,7 @@ pub(crate) mod tests {
         assert!(dry * 100 >= n * 95, "{dry} of {n} towns dry");
         for t in &b.society.settlements {
             let Some(p) = t.port.filter(|p| p.kind == PortKind::Sea) else { continue };
-            assert!(fine.tectonics.height_m.sample(p.water) <= 0.0 || fine.tectonics.height_m.sample(t.dir) <= 0.0, "a harbour on dry land");
+            assert!(!is_land(&fine.tectonics.height_m, p.water) || !is_land(&fine.tectonics.height_m, t.dir), "a harbour on dry land");
         }
         assert!(river > 0 && on_river * 100 >= river * 60, "{on_river} of {river} river towns on a river");
         // And the ground they stand on is in the file.

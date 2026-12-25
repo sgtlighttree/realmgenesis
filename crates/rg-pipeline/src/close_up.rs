@@ -19,8 +19,9 @@ pub const SAMPLES: usize = 1024;
 pub const SIZES_KM: [f64; 3] = [150.0, 300.0, 600.0];
 /// As many as a world can have (the renderer's textures take 17 MB each).
 pub const MOST: usize = 8;
-/// Goes up when bakes change, so a file says which rules made it.
-const MADE_BY: u32 = 1;
+/// Goes up when bakes change, so a file says which rules made it. 2: the planet's own coasts and
+/// lake shores.
+const MADE_BY: u32 = 2;
 
 /// What stands on a sample, apart from lakes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

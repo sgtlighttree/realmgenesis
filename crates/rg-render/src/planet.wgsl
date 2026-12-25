@@ -11,7 +11,7 @@ struct Globals {
     params: vec4<f32>,   // x: relief shading strength, y: ocean specular on/off, z: radius m, w: exaggeration (globe) / hillshade exaggeration (map)
     map: vec4<f32>,      // x: centre lon (rad), y: centre lat (rad), z: view width (rad of lon), w: aspect (w/h)
     lod: vec4<f32>,      // x: px per radian, y: cell px where tiles show their parent surface, z: morph range px, w: lat/lon grid spacing in degrees (0 = off)
-    river: vec4<f32>,    // xyz: river tint (linear) over the coverage stored in the layer's alpha, w: viewport width px
+    river: vec4<f32>,    // xyz: river tint (linear), w: viewport width px
     river_lod: vec4<f32>, // strength of x: the river field, y: river lines (rivers.wgsl); z: metres per field texel, w: field texels per px at the view centre
 };
 
@@ -42,7 +42,7 @@ struct CloseUps {
 @group(0) @binding(10) var close_smp: sampler;
 // The planet's coast (x) and the shores of its lakes (y): 128/255 on the line, more on land and in
 // lakes (rg_pipeline::layers::bake_coast).
-@group(0) @binding(11) var coast_tex: texture_2d<f32>;
+@group(0) @binding(11) var coast_tex: texture_2d_array<f32>;
 
 const PI: f32 = 3.14159265358979;
 
@@ -195,10 +195,36 @@ fn pixel_m(up: vec3<f32>) -> f32 {
     return max(sqrt(a * b), 0.35 * max(a, b)) * g.params.z;
 }
 
-// How much of the pixel is land (x), and how much of that a lake (y). Call it where derivatives
-// are allowed.
-fn land_cover(uv: vec2<f32>) -> vec2<f32> {
-    let c = textureSampleLevel(coast_tex, albedo_smp, uv, 0.0).rg - 128.0 / 255.0;
+// Where a direction meets the cube, as `rg_geo::CubeFace::from_dir`: s and t (0..1), and the face.
+fn on_cube(d: vec3<f32>) -> vec3<f32> {
+    let a = abs(d);
+    var st: vec2<f32>;
+    var face: f32;
+    if (a.x >= a.y && a.x >= a.z) {
+        st = vec2<f32>(d.y / d.x, d.z / a.x);
+        face = select(1.0, 0.0, d.x > 0.0);
+    } else if (a.y >= a.z) {
+        st = vec2<f32>(-d.x / d.y, d.z / a.y);
+        face = select(3.0, 2.0, d.y > 0.0);
+    } else {
+        st = vec2<f32>(d.y / a.z, -d.x / d.z);
+        face = select(5.0, 4.0, d.z > 0.0);
+    }
+    return vec3<f32>(atan(st) * (2.0 / PI) + 0.5, face);
+}
+
+// Texture coordinates of face position (s, t) in a texture whose first and last texels' centres
+// lie on the face's edges.
+fn face_uv(st: vec2<f32>, texels: u32) -> vec2<f32> {
+    let n = f32(texels);
+    return (st * (n - 1.0) + 0.5) / n;
+}
+
+// How much of the pixel at face position (s, t) is land (x), and how much of that a lake (y). Call
+// it where derivatives are allowed.
+fn land_cover(st: vec2<f32>, face: u32) -> vec2<f32> {
+    let at = face_uv(st, textureDimensions(coast_tex).x);
+    let c = textureSampleLevel(coast_tex, grad_smp, at, face, 0.0).rg - 128.0 / 255.0;
     let dx = dpdx(c);
     let dy = dpdy(c);
     return clamp(c / max(sqrt(dx * dx + dy * dy), vec2<f32>(1e-5)) + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
@@ -313,9 +339,7 @@ fn east_of(up: vec3<f32>) -> vec3<f32> {
 // Surface normal from the baked gradient at face position (s, t) on `face`, with the
 // vertical exaggeration applied to the slope.
 fn surface_normal(up: vec3<f32>, st: vec2<f32>, face: u32, exag: f32) -> vec3<f32> {
-    let n = f32(textureDimensions(grad_tex).x);
-    // Corner-aligned samples: s = 0 is the centre of texel 0, s = 1 the centre of the last.
-    let tc = (st * (n - 1.0) + 0.5) / n;
+    let tc = face_uv(st, textureDimensions(grad_tex).x);
     let grad = textureSampleLevel(grad_tex, grad_smp, tc, face, 0.0).xy;
     let east = east_of(up);
     let north = cross(up, east);
@@ -440,7 +464,7 @@ fn fs_tile(i: TileOut) -> @location(0) vec4<f32> {
     let lat = asin(clamp(up.z, -1.0, 1.0));
     let grid = graticule(lon, lat);
     let p = close_up_globe(up, pixel_m(up));
-    let cover = land_cover(lonlat_to_uv(lon, lat));
+    let cover = land_cover(i.st, i.face);
     let colour = albedo(lon, lat, p);
     var ground = ground_at(up, i.st, i.face, cover.x, p);
     let part = parts(cover, colour.has_lake, ground.water, p);
@@ -580,7 +604,8 @@ fn fs_map(i: MapOut) -> @location(0) vec4<f32> {
     let lat = g.map.y + i.ndc.y * 0.5 * height;
     let grid = graticule(lon, lat);
     let uv = lonlat_to_uv(lon, lat);
-    let cover = land_cover(uv);
+    let at = on_cube(vec3<f32>(cos(lat) * cos(lon), cos(lat) * sin(lon), sin(lat)));
+    let cover = land_cover(at.xy, u32(at.z + 0.5));
     if (abs(lat) > PI * 0.5) {
         return vec4<f32>(0.0045, 0.0056, 0.007, 1.0);
     }

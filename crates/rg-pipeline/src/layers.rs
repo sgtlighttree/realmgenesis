@@ -108,6 +108,19 @@ impl Equirect {
                 *v = surface.macro_height(dir(lat, lon_of_col(x as u32, width))) as f32;
             }
         });
+        // An island (or strait) that falls between the pixels gets the nearest one, or it would have
+        // no colour of its own.
+        for (k, _, _, _, d) in world.tectonics.height_m.iter_samples() {
+            let own = world.tectonics.height_m.data[k];
+            let (lat, lon) = (d.z.clamp(-1.0, 1.0).asin_det(), d.y.atan2_det(d.x));
+            let x = ((lon / std::f64::consts::TAU + 0.5) * width as f64) as i64;
+            let y = ((0.5 - lat / std::f64::consts::PI) * height as f64) as i64;
+            let pixel = |x: i64, y: i64| (y.clamp(0, height as i64 - 1) * width as i64 + x.rem_euclid(width as i64)) as usize;
+            let alone = || (-1..=1).all(|dy| (-1..=1).all(|dx| (heights[pixel(x + dx, y + dy)] > 0.0) != (own > 0.0)));
+            if (heights[pixel(x, y)] > 0.0) != (own > 0.0) && alone() {
+                heights[pixel(x, y)] = if own > 0.0 { own } else { own.min(-1e-3) };
+            }
+        }
         let mut noise = vec![0f32; n];
         par_rows(&mut noise, width as usize, |y, row| {
             let lat = lat_of_row(y as u32, height);
@@ -146,26 +159,33 @@ impl Equirect {
     }
 }
 
-/// The coast and the shores of lakes for the renderer, two bytes per pixel: land against sea, lake
-/// against land. 128 on the line, more on land or in a lake, full range at `COAST_SPAN` of
-/// [`rg_terrain::TerrainSampler::land_share`]. Read smoothly between the pixels, they give sharp
+/// The coast and the shores of lakes for the renderer, on the cube's faces: samples along a cell's
+/// side times the planet's cells, and per face that many plus one squared. The cells' centres are
+/// samples, so no small island is lost. Two bytes each: land against sea, lake against land. 128 on the line, more on land or in a lake, full range at `COAST_SPAN` of
+/// [`rg_terrain::TerrainSampler::land_share`]. Read smoothly between the samples, they give sharp
 /// lines at any zoom.
-pub fn bake_coast(world: &World, width: u32, height: u32) -> Vec<u8> {
+pub fn bake_coast(world: &World) -> (u32, Vec<u8>) {
     let surface = crate::terrain_sampler(world);
     let lakes = shown_lakes(world);
     let byte = |share: f64| (128.0 + 127.0 * share / COAST_SPAN).round().clamp(0.0, 255.0) as u8;
-    let mut out = vec![0u8; 2 * (width * height) as usize];
-    par_rows(&mut out, 2 * width as usize, |y, row| {
-        let lat = lat_of_row(y as u32, height);
-        for (x, v) in row.chunks_exact_mut(2).enumerate() {
-            let d = dir(lat, lon_of_col(x as u32, width));
+    let res = world.tectonics.height_m.res;
+    let res = res * (COAST_RES / res).max(1);
+    let n = res as usize + 1;
+    let mut out = vec![0u8; 6 * n * n * 2];
+    par_rows(&mut out, 2 * n, |row_of, row| {
+        let (face, j) = (rg_geo::CubeFace::ALL[row_of / n], row_of % n);
+        let place = |k: usize| 2.0 * k as f64 / res as f64 - 1.0;
+        for (i, v) in row.chunks_exact_mut(2).enumerate() {
+            let d = face.uv_to_dir(place(i), place(j));
             v[0] = byte(surface.land_share(d));
             v[1] = lakes.as_ref().map_or(0, |l| byte(lake_share(l, d)));
         }
     });
-    out
+    (res, out)
 }
 
+/// About as fine as this along a face: 5 km on an Earth, 50 MB on the GPU.
+const COAST_RES: u32 = 2048;
 const COAST_SPAN: f64 = 0.25;
 
 fn shows_lakes(layer: Layer) -> bool {
@@ -623,7 +643,7 @@ pub(crate) fn lake_color(layer: Layer) -> Rgb {
     }
 }
 
-/// The tint the renderer applies over river coverage (stored in the layer's alpha).
+/// The tint the renderer gives rivers.
 pub fn river_color(layer: Layer) -> Rgb {
     match layer {
         Layer::Satellite => [46, 96, 132],

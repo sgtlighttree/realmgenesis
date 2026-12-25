@@ -93,7 +93,7 @@ fn planet(w: &World) -> Planet<'_> {
 }
 
 fn with_ice<'a>(w: &'a World, ice: Option<IceAge<'a>>) -> Planet<'a> {
-    Planet::new(PlanetInput { radius_m: RADIUS_M, height_m: &w.height, drainage_km2: &w.drainage, flow_dir: &w.flow, lake_depth_m: &w.lake, runoff: None, history: &w.aged, erosion: &w.erosion, ice })
+    Planet::new(PlanetInput { radius_m: RADIUS_M, height_m: &w.height, drainage_km2: &w.drainage, flow_dir: &w.flow, lake_depth_m: &w.lake, lakes: w.lake.clone(), runoff: None, history: &w.aged, erosion: &w.erosion, ice })
 }
 
 fn inland() -> Window {
@@ -231,10 +231,12 @@ fn a_closed_lake_stays_where_it_was() {
     let w = with_lake();
     let (b, s) = (baked(&p, w), surface(&p, &w));
     let wet: Vec<usize> = (0..s.len()).filter(|&i| b.lake_level_m[i].is_finite()).collect();
+    let dirs = crate::window::grid(&w).dir;
+    assert!((0..s.len()).all(|i| b.lake_level_m[i].is_finite() == (rg_terrain::lake_share(&world.lake, dirs[i]) > 0.0)), "the shore is the globe's");
     assert!(wet.len() > 500, "{} lake samples", wet.len());
     for &i in &wet {
         assert_eq!(b.lake_level_m[i], b.lake_level_m[wet[0]], "one lake, one level");
-        assert_eq!(b.height_m[i], s[i], "the bed is the planet's");
+        assert_eq!(b.height_m[i], s[i].min(b.lake_level_m[i] - 1.0), "the bed is the planet's, but under water");
         assert!(b.height_m[i] < b.lake_level_m[i]);
     }
 }

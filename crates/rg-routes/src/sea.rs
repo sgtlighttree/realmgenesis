@@ -58,7 +58,7 @@ impl<'a> Sea<'a> {
     pub fn new(input: &'a RoutesInput<'a>, grid: &'a Grid) -> Self {
         let mut sea = Sea { grid, input, radius_km: input.radius_m / 1000.0, at: Vec::new(), coast: Vec::new(), cost: Vec::new() };
         sea.at = par_map(grid.n, |a| sea.place_in(a));
-        sea.coast = par_map(grid.n, |a| grid.neighbors(a).iter().any(|&b| input.height_m.sample(grid.dir[b as usize]) > 0.0));
+        sea.coast = par_map(grid.n, |a| grid.neighbors(a).iter().any(|&b| rg_terrain::is_land(input.height_m, grid.dir[b as usize])));
         let cost = par_map(grid.n, |a| {
             // Every way once, from its lower cell.
             let step = |&b: &u32| {
@@ -84,7 +84,7 @@ impl<'a> Sea<'a> {
     }
 
     fn is_sea(&self, d: DVec3) -> bool {
-        self.input.height_m.sample(d) <= 0.0
+        !rg_terrain::is_land(self.input.height_m, d)
     }
 
     /// Open water in cell `a`, as near to its middle as there is any.

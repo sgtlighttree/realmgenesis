@@ -16,6 +16,7 @@ use super::religion::{self, ReligionId};
 use super::{Alive, Before, Named, Tongue, book_of, find_cultures, give_names, has_own_name, landmark_rows, society_grid, tongues_of};
 use crate::World;
 use glam::DVec3;
+use rg_terrain::{is_land, lake_share};
 use rg_geo::CubeField;
 use rg_names::{Kind, Name, Preset};
 use rg_routes::travel::{By, Leg, Travel};
@@ -659,7 +660,7 @@ impl AliveEdits {
         }
         // Whose paint counts: not that of a state the user has dissolved.
         let state = |id: StateId| now(id).filter(|id| !out.dissolved.contains(id));
-        let on_land = |id: CultureId| SettlementId::is_cell(id.0 as u64) && height_m.sample(SettlementId(id.0).cell_centre()) > 0.0;
+        let on_land = |id: CultureId| SettlementId::is_cell(id.0 as u64) && is_land(height_m, SettlementId(id.0).cell_centre());
         for b in self.borders.iter().filter(|b| b.seed == seed) {
             let area = b.area.clone();
             match b.what {
@@ -970,7 +971,7 @@ impl AliveEdits {
     /// The cell at `at`, if a town (other than `moving`) can go there.
     fn free_cell(&self, w: &World, at: DVec3, moving: Option<u32>) -> Result<SettlementId, String> {
         let a = w.alive.as_ref().ok_or("Nobody lives here.")?;
-        let wet = w.tectonics.height_m.sample(at) <= 0.0 || w.hydrology.as_ref().is_some_and(|h| h.lake_depth_m.nearest(at) > 0.0);
+        let wet = !is_land(&w.tectonics.height_m, at) || w.hydrology.as_ref().is_some_and(|h| lake_share(&h.lake_depth_m, at) > 0.0);
         if wet {
             return Err("That is water. A town needs land.".into());
         }

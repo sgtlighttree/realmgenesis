@@ -14,7 +14,7 @@ pub mod gradient;
 mod patch;
 pub mod tile;
 
-pub use coast::lake_share;
+pub use coast::{is_land, lake_share};
 pub use patch::{is_near, Patch};
 pub use tile::{tile_indices, TileData, TileGenerator, TILE_CELLS};
 
@@ -59,14 +59,10 @@ impl TerrainSampler {
         /// The ground reaches its own height at this share of land from the coast, or sooner: at the
         /// cells' centres it has it.
         const RISE: f64 = 0.15;
-        /// Between a high cell and a deep one the bicubic crosses 0 far from the coast. Up to the
-        /// coast it stays at least at this share of what is usual nearby.
-        const LEAST: f64 = 0.9;
         let shore = coast::shore(&self.macro_h, dir);
         let own = self.macro_h.sample_smooth(dir);
         let rise = (shore.land.abs() / shore.at_centres.min(RISE)).min(1.0);
-        let least = LEAST * shore.mean_m;
-        if shore.land > 0.0 { (own.max(least) * rise).max(1e-3) } else { own.min(least) * rise }
+        if shore.land > 0.0 { (own.max(shore.least_m) * rise).max(1e-3) } else { (own.min(shore.least_m) * rise).min(-1e-3) }
     }
 
     /// Where the planet's coast is: above 0 on land, below at sea, at most 0.5 either way, and even
@@ -122,8 +118,8 @@ mod tests {
                             continue;
                         }
                         *(if a { &mut both_land } else { &mut both_sea }) += 1;
-                        for k in 0..=16 {
-                            let t = k as f64 / 16.0;
+                        for k in 0..=40 {
+                            let t = k as f64 / 40.0;
                             let d = on(cf, i as f64 + t * di as f64, j as f64 + t * dj as f64);
                             assert_eq!(s.land_share(d) > 0.0, a, "{cf:?}, {i} {j} to +{di} +{dj}, {t}");
                         }
@@ -132,6 +128,19 @@ mod tests {
             }
         }
         assert!(both_land > 1000 && both_sea > 1000);
+    }
+
+    /// A shelf beside the deep sea is no land, though a smooth curve through both rises above 0.
+    #[test]
+    fn shelves_stay_under_water() {
+        let shelf = |d: DVec3| if d.x > 0.3 { -50.0 } else { -4000.0 };
+        let s = TerrainSampler::new(Arc::new(CubeField::from_fn(24, shelf)), 6_371_000.0);
+        for i in 0..20_000 {
+            let t = i as f64 * 0.7311;
+            let d = DVec3::new(t.sin_det(), (t * 1.3).cos_det(), (t * 0.7).sin_det()).normalize();
+            assert!(s.macro_height(d) < -20.0, "{d}: {} m", s.macro_height(d));
+            assert!(!is_land(&s.macro_h, d));
+        }
     }
 
     /// The surface has no steps: not at the coast, between cells or across the cube's edges.

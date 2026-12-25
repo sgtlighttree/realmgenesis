@@ -157,7 +157,7 @@ impl<'a> Ground<'a> {
         self.sampler.macro_height(d) as f32
     }
 
-    /// The app's rule (`Equirect::bake`): more than 2 m of standing water, on land.
+    /// The app's rule (`Equirect::bake`): the lakes and shores the globe shows.
     pub(crate) fn is_lake(&self, d: DVec3, height_m: f32) -> bool {
         height_m > 0.0 && self.lakes.as_ref().is_some_and(|l| lake_share(l, d) > 0.0)
     }
@@ -539,16 +539,15 @@ mod tests {
         }
         assert!(lakes.contains(&255) && rivers.contains(&255) && fjords.iter().any(|&f| f > 60), "all kinds of water are present");
 
-        // The app's flat layer uses the drained interpolant, which differs from the displayed
-        // surface between samples. Where the two heights agree, so must the colours (but for a
-        // few pixels on the edge of a climate class).
+        // The app's layer has the same heights and colours, but for a few pixels on the edge of a
+        // climate class, and islands that fall between its pixels.
         let app = layers::Equirect::new(&world, 512, 256);
         let baked = app.bake(&world, Layer::Satellite);
         let metres = exr::read_back(&std::fs::read(out.join("w_height.exr")).unwrap()).2;
-        let same: Vec<usize> = (0..grey.len()).filter(|&k| (app.heights[k] - metres[k]).abs() < 1.0).collect();
-        let off = same.iter().filter(|&&k| (0..3).any(|c| baked[k * 4 + c].abs_diff(color[k * 3 + c]) > 8)).count();
-        assert!(same.len() > 2000, "too few pixels to compare: {}", same.len());
-        assert!((off as f64) < 0.002 * same.len() as f64, "{off} of {} pixels differ from the app's satellite layer", same.len());
+        let higher = (0..grey.len()).filter(|&k| (app.heights[k] - metres[k]).abs() > 1.0).count();
+        assert!(higher < grey.len() / 1000, "{higher} pixels have another height");
+        let off = (0..grey.len()).filter(|&k| (0..3).any(|c| baked[k * 4 + c].abs_diff(color[k * 3 + c]) > 8)).count();
+        assert!(off < grey.len() / 500, "{off} of {} pixels differ from the app's satellite layer", grey.len());
         std::fs::remove_dir_all(out).unwrap();
     }
 

@@ -40,6 +40,7 @@ pub fn planet_input<'a>(world: &'a World, hydrology: &'a Hydrology, history: &'a
         drainage_km2: &hydrology.drainage_km2,
         flow_dir: &hydrology.flow_dir,
         lake_depth_m: &hydrology.lake_depth_m,
+        lakes: crate::layers::shown_lakes(world).expect("a world with rivers"),
         runoff: Some(&history.runoff),
         history: &history.aged,
         erosion,

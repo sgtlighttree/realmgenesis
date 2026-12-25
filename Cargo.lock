@@ -2889,6 +2889,7 @@ dependencies = [
  "rg-geo",
  "rg-realms",
  "rg-tectonics",
+ "rg-terrain",
  "serde",
 ]
 

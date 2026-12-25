@@ -13,5 +13,7 @@ rg-tectonics = { path = "../rg-tectonics" }
 rg-climate = { path = "../rg-climate" }
 # `RiverStretch`.
 rg-realms = { path = "../rg-realms" }
+# Where the coast runs.
+rg-terrain = { path = "../rg-terrain" }
 glam.workspace = true
 serde = { version = "1", features = ["derive"] }

@@ -78,9 +78,10 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
     // --- The planet under the window ---
     let band_m = (p.band_cells * planet.cell_m()).min(w.size_m / 8.0);
     let near = planet.nodes_near(w, 2.0 * planet.cell_m());
-    let surface: Vec<f64> = par_map(n, |i| planet.surface.macro_height(grid.dir[i]));
+    let mut surface: Vec<f64> = par_map(n, |i| planet.surface.macro_height(grid.dir[i]));
+    drop_specks(planet, w, &grid, &near, band_m, &mut surface);
     let sea: Vec<bool> = surface.iter().map(|&h| h <= 0.0).collect();
-    let Lakes { level, closed } = lakes(planet, w, &near, &surface);
+    let Lakes { level, closed } = lakes(planet, &grid, &near, &mut surface);
     let crossings = planet.crossings(w, &near);
 
     // Rivers that enter bring their water along. Rivers that leave need a mouth; where two
@@ -457,31 +458,69 @@ struct Lakes {
     closed: Vec<bool>,
 }
 
-/// The committed lakes: ground below the water level of the planet cells around it, where
-/// those cells are mostly lake.
-fn lakes(planet: &Planet, w: &Window, near: &[usize], surface: &[f64]) -> Lakes {
+/// The bends of a coast cut off ponds of sea water and islets that no cell of the planet knows.
+/// Rivers would end in such a pond, so it becomes land; islets smaller than this many samples go.
+const LEAST_ISLET: usize = 12;
+
+fn drop_specks(planet: &Planet, w: &Window, grid: &Grid, near: &[usize], band_m: f64, surface: &mut [f64]) {
+    let sea: Vec<bool> = surface.iter().map(|&h| h <= 0.0).collect();
+    // Pieces that hold a cell's centre, or go on outside the window, are real.
+    let mut real: Vec<bool> = (0..sea.len()).map(|i| (w.from_edge(i) as f64) * w.cell_m() < band_m).collect();
+    for &a in near {
+        if let Some((x, y)) = w.place(planet.rivers.dir[a]).filter(|&p| w.contains(p)) {
+            let i = y.round() as usize * w.n + x.round() as usize;
+            real[i] |= sea[i] == planet.is_sea(a);
+        }
+    }
+    let mut seen = vec![false; sea.len()];
+    for start in 0..sea.len() {
+        if seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        let (mut piece, mut k, mut is_real) = (vec![start], 0, false);
+        while k < piece.len() {
+            is_real |= real[piece[k]];
+            for &j in grid.neighbors(piece[k]) {
+                let j = j as usize;
+                if sea[j] == sea[start] && !seen[j] {
+                    seen[j] = true;
+                    piece.push(j);
+                }
+            }
+            k += 1;
+        }
+        if !is_real && (sea[start] || piece.len() < LEAST_ISLET) {
+            let to = if sea[start] { 1.0 } else { -1.0 };
+            piece.iter().for_each(|&i| surface[i] = to);
+        }
+    }
+}
+
+/// The planet's lakes with the shores the globe shows, and beds below their water in `surface`.
+fn lakes(planet: &Planet, grid: &Grid, near: &[usize], surface: &mut [f64]) -> Lakes {
     let n = surface.len();
     let any = near.iter().any(|&a| !planet.is_sea(a) && planet.lake_depth(a) > 0.0);
     if !any {
         return Lakes { level: vec![f32::NAN; n], closed: vec![false; n] };
     }
     let found: Vec<(f32, u8)> = par_map(n, |i| {
-        if surface[i] <= 0.0 {
+        if surface[i] <= 0.0 || rg_terrain::lake_share(&planet.input.lakes, grid.dir[i]) <= 0.0 {
             return (f32::NAN, 0);
         }
-        let (at, [x, y]) = rg_erosion::transient::corners(&planet.rivers, w.dir((i % w.n) as f64, (i / w.n) as f64));
-        let share = [(1.0 - x) * (1.0 - y), x * (1.0 - y), (1.0 - x) * y, x * y];
-        let (mut wet, mut level, mut ends) = (0.0, f64::MIN, 0);
-        for (&a, s) in at.iter().zip(share) {
+        let (mut level, mut ends) = (f64::MIN, 0);
+        for a in rg_erosion::transient::corners(&planet.rivers, grid.dir[i]).0 {
             let a = a as usize;
             if !planet.is_sea(a) && planet.lake_depth(a) > 0.0 {
-                wet += s;
                 level = level.max(planet.height(a) + planet.lake_depth(a));
                 ends |= planet.receiver(a).is_none() as u8;
             }
         }
-        if wet > 0.5 && surface[i] < level { (level as f32, ends) } else { (f32::NAN, 0) }
+        if level > f64::MIN { (level as f32, ends) } else { (f32::NAN, 0) }
     });
+    for (bed, (level, _)) in surface.iter_mut().zip(&found).filter(|(_, f)| f.0.is_finite()) {
+        *bed = bed.min(*level as f64 - 1.0);
+    }
     Lakes { level: found.iter().map(|f| f.0).collect(), closed: found.iter().map(|f| f.1 != 0).collect() }
 }
 

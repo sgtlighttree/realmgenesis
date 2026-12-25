@@ -5,6 +5,7 @@
 //! A landmark is a claim about the terrain, so each one needs a reason in the terrain, and keeps
 //! it as a sentence.
 
+use rg_terrain::{is_land, lake_share};
 use rg_geo::DetMath;
 use super::{HandLandmark, What};
 use glam::DVec3;
@@ -209,7 +210,11 @@ impl Finder<'_> {
     }
 
     fn is_dry(&self, d: DVec3) -> bool {
-        self.height(d) > 0.0 && self.input.lake_depth_m.is_none_or(|l| l.nearest(d) <= 0.0)
+        self.is_land(d) && self.input.lake_depth_m.is_none_or(|l| lake_share(l, d) <= 0.0)
+    }
+
+    fn is_land(&self, d: DVec3) -> bool {
+        is_land(self.input.height_m, d)
     }
 
     fn landmark(&self, kind: LandmarkKind, at: DVec3, after: Option<NamedAfter>, why: String) -> Landmark {
@@ -232,7 +237,7 @@ impl Finder<'_> {
 
     /// How much of the circle around `d` is land.
     fn land_share(&self, d: DVec3, km: f64) -> f64 {
-        let (all, land) = self.around(d, km).fold((0, 0), |(n, l), p| (n + 1, l + usize::from(self.height(p) > 0.0)));
+        let (all, land) = self.around(d, km).fold((0, 0), |(n, l), p| (n + 1, l + usize::from(self.is_land(p))));
         land as f64 / all as f64
     }
 
@@ -431,7 +436,7 @@ impl Finder<'_> {
             if lines.len() < 2 {
                 continue;
             }
-            let beside_sea = |d: DVec3| self.around(d, 8.0).any(|p| self.height(p) <= 0.0);
+            let beside_sea = |d: DVec3| self.around(d, 8.0).any(|p| !self.is_land(p));
             let seen = |d: DVec3| lines.iter().any(|l| l.iter().any(|&p| self.km(p, d) < 30.0));
             let points = self.around(t.dir, 60.0).filter(|&d| self.is_dry(d) && beside_sea(d) && seen(d));
             let best = points.map(|d| (self.land_share(d, 60.0), d)).filter(|p| p.0 < POINT_LAND).min_by(|p, q| p.0.total_cmp(&q.0));
@@ -502,7 +507,7 @@ pub(super) fn follow_finer(all: &mut [Landmark], were: &[DVec3], are: &[DVec3], 
                 })
             })
         };
-        let dry = |d: &DVec3| height_m.sample(*d) > 0.0 && hy.lake_depth_m.nearest(*d) <= 0.0;
+        let dry = |d: &DVec3| is_land(height_m, *d) && lake_share(&hy.lake_depth_m, *d) <= 0.0;
         let highest = |f: &CubeField<f32>, km: f64| near(km).filter(dry).max_by(|p, q| f.sample(*p).total_cmp(&f.sample(*q)));
         let to = match l.kind {
             LandmarkKind::Volcano => highest(height_m, 25.0),

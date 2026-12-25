@@ -106,7 +106,7 @@ Reviewer findings (verified file:line in its report):
    - a `Rg16Float` `texture_2d_array`, 6 layers of (S+1)², **fragment-only**, with a new clamp sampler and normalised uv `(x + 0.5) / (S + 1)`;
    - the vertex gets a face uv (+ the face layer per instance);
    - this is the visible gain over today: full raster lighting detail at every LOD, including coarse orbit tiles.
-3. **One surface everywhere:** tiles, camera clearance/target height and hover all read `DisplayRaster::height(dir)` (the same Catmull-Rom + drained coast sign).
+3. **One surface everywhere:** tiles, camera clearance/target height and hover all read `DisplayRaster::height(dir)` (the same Catmull-Rom, with the coast as in the last section).
 4. **Level cap** = the deepest level whose cell exceeds texel/2 (L6 at S = 2048).
 5. **Zoom floor:**
    - clamp `distance_m` to ≥ raster texel × (viewport_h / (2·tan(fov/2))) / M;
@@ -120,9 +120,9 @@ Reviewer findings (verified file:line in its report):
 The planet knows land and sea per cell (31 km at Normal, 10 km at Ultra). A line along the cells is a staircase, so it is drawn between their centres (`rg-terrain/src/coast.rs`):
 
 - **Line:** share of land over the 3 × 3 cells around a place (quadratic B-spline) minus one half, plus noise. Small bends along flat land, larger ones where the land nearby is above 200 m.
-- **What stays:** every cell's centre is what it was, and neighbouring cells stay connected (land across a side; sea also across a corner). So rivers reach the sea and towns stand on land. The bends only take the room that is left at each place.
+- **What stays:** every cell's centre is what it was, and neighbouring cells stay connected (land across a side; sea nearly always across a corner too). So rivers reach the sea and towns stand on land. The bends only take the room that is left at each place.
 - **Heights** rise from 0 at the line to their own value at the cells' centres, with no steps, also across the cube's edges (test).
 - **Lakes** get their shores by the same rule.
-- **Sharp at any zoom:** `bake_coast` writes the two shares (land against sea, lake against land) into an 8192 × 4096 two-channel texture. The shader finds the line in it per pixel and takes each side's colour only from pixels of that kind.
-- Exports and close-ups read the same heights, so they have the same line.
+- **Sharp at any zoom:** `bake_coast` writes the two shares (land against sea, lake against land) into a two-channel texture on the cube's faces, six times 2049² at Ultra (50 MB). Every cell's centre is a texel, so no small island is lost. The shader finds the line in it per pixel and takes each side's colour only from pixels of that kind.
+- **One rule for all:** exports and close-ups read the same heights. Roads, ships, landmarks and towns ask `rg_terrain::is_land` and `lake_share`, not the sign of a height read between cells: that puts the coast near the sea cell's centre, and roads ran 1% of their length through the shown sea.
 - **Still blocky:** climate zones and bare rock, which come from the layer picture's own cells.

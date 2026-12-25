@@ -27,8 +27,6 @@ fn layer_size(res: u32) -> (u32, u32) {
 const RIVER_FIELD_SIZE: (u32, u32) = (8192, 4096);
 #[cfg(target_arch = "wasm32")]
 const RIVER_FIELD_SIZE: (u32, u32) = (4096, 2048);
-/// The coast's field needs a few texels per cell of the planet.
-const COAST_SIZE: (u32, u32) = RIVER_FIELD_SIZE;
 
 /// Display-only settings (no regeneration needed).
 #[derive(Clone, Debug)]
@@ -786,9 +784,8 @@ impl RealmApp {
                 );
             }
             if let Some(r) = self.renderer.as_mut() {
-                let (width, height) = COAST_SIZE;
-                let field = rg_pipeline::layers::bake_coast(world, width, height);
-                r.set_coast(&rs.device, &rs.queue, &rg_render::CoastImage { width, height, field });
+                let (res, field) = rg_pipeline::layers::bake_coast(world);
+                r.set_coast(&rs.device, &rs.queue, &rg_render::CoastImage { res, field });
             }
             self.equirect = Some(eq);
             self.stats.bake_ms = t0.elapsed().as_secs_f64() * 1000.0;

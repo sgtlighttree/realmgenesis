@@ -86,8 +86,8 @@ impl<'a> Land<'a> {
 
     /// Metres above the sea; `None` on water.
     fn dry_height(&self, d: DVec3) -> Option<f64> {
-        let h = self.height(d);
-        (h > 0.0 && self.input.lake_depth_m.is_none_or(|l| l.nearest(d) <= 0.0)).then_some(h)
+        let dry = rg_terrain::is_land(self.input.height_m, d) && self.input.lake_depth_m.is_none_or(|l| rg_terrain::lake_share(l, d) <= 0.0);
+        dry.then(|| self.height(d).max(0.0))
     }
 
     pub fn height(&self, d: DVec3) -> f64 {

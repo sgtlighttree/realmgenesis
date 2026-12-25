@@ -37,12 +37,12 @@ pub struct RiverImage {
     pub field: Vec<u8>,
 }
 
-/// The coast and the shores of lakes, equirectangular, two bytes per texel: land against sea, lake
-/// against land, 128 on the line (`rg_pipeline::layers::bake_coast`).
+/// The coast and the shores of lakes on the cube's faces, `(res + 1)²` samples each as in
+/// [`GradientImage`], two bytes per sample: land against sea, lake against land, 128 on the line
+/// (`rg_pipeline::layers::bake_coast`).
 #[derive(Clone, Debug)]
 pub struct CoastImage {
-    pub width: u32,
-    pub height: u32,
+    pub res: u32,
     pub field: Vec<u8>,
 }
 
@@ -203,16 +203,18 @@ impl PlanetRenderer {
             label: Some("planet"),
             source: wgpu::ShaderSource::Wgsl(include_str!("planet.wgsl").into()),
         });
-        let tex_entry = |binding, sample_type| wgpu::BindGroupLayoutEntry {
+        let entry = |binding, sample_type, view_dimension| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Texture {
                 sample_type,
-                view_dimension: wgpu::TextureViewDimension::D2,
+                view_dimension,
                 multisampled: false,
             },
             count: None,
         };
+        let tex_entry = |binding, sample_type| entry(binding, sample_type, wgpu::TextureViewDimension::D2);
+        let faces_entry = |binding| entry(binding, wgpu::TextureSampleType::Float { filterable: true }, wgpu::TextureViewDimension::D2Array);
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("planet"),
             entries: &[&[
@@ -234,16 +236,7 @@ impl PlanetRenderer {
                     count: None,
                 },
                 tex_entry(3, wgpu::TextureSampleType::Float { filterable: false }),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
+                faces_entry(4),
                 wgpu::BindGroupLayoutEntry {
                     binding: 5,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -251,7 +244,7 @@ impl PlanetRenderer {
                     count: None,
                 },
                 tex_entry(6, wgpu::TextureSampleType::Float { filterable: true }),
-                tex_entry(11, wgpu::TextureSampleType::Float { filterable: true }),
+                faces_entry(11),
             ][..], &CloseUps::layout()[..]].concat(),
         });
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
@@ -332,9 +325,9 @@ impl PlanetRenderer {
         let map_pipeline = make_pipeline("map", "vs_map", "fs_map", &[], false, None);
 
         let (albedo, heights) = Self::make_textures(device, 1, 1, 1, 1);
-        let gradient = Self::make_gradient_texture(device, 1);
-        let rivers = Self::make_field_texture(device, "river field", wgpu::TextureFormat::R8Unorm, 1, 1);
-        let coast = Self::make_field_texture(device, "coast field", wgpu::TextureFormat::Rg8Unorm, 1, 1);
+        let gradient = Self::make_face_texture(device, "surface gradient", wgpu::TextureFormat::Rg16Float, 1);
+        let rivers = Self::make_river_texture(device, 1, 1);
+        let coast = Self::make_face_texture(device, "coast field", wgpu::TextureFormat::Rg8Unorm, 1);
         let close_ups = CloseUps::new(device);
         let bind_group = Self::make_bind_group(device, &bgl, &globals, &albedo, &sampler, &heights, &gradient, &clamp_sampler, &rivers, &coast, &close_ups);
         let tiles = TileCache::new(device, tile_indices, tile_cells, tile_capacity);
@@ -363,33 +356,34 @@ impl PlanetRenderer {
             targets: None,
         };
         r.set_layer(device, queue, &LayerImage { width: 1, height: 1, rgba: vec![40, 80, 120, 255] });
-        r.set_coast(device, queue, &CoastImage { width: 1, height: 1, field: vec![255, 0] });
+        r.set_coast(device, queue, &CoastImage { res: 1, field: [255, 0].repeat(6 * 4) });
         r.set_heights(device, queue, &HeightImage { width: 1, height: 1, metres: vec![0.0] });
         r.set_gradient(device, queue, &GradientImage { res: 1, data: vec![[0.0; 2]; 6 * 4] });
         r
     }
 
-    fn make_gradient_texture(device: &wgpu::Device, res: u32) -> wgpu::Texture {
+    /// One layer of `(res + 1)²` texels for each of the cube's faces.
+    fn make_face_texture(device: &wgpu::Device, label: &str, format: wgpu::TextureFormat, res: u32) -> wgpu::Texture {
         device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("surface gradient"),
+            label: Some(label),
             size: wgpu::Extent3d { width: res + 1, height: res + 1, depth_or_array_layers: 6 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rg16Float,
+            format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         })
     }
 
-    fn make_field_texture(device: &wgpu::Device, label: &str, format: wgpu::TextureFormat, w: u32, h: u32) -> wgpu::Texture {
+    fn make_river_texture(device: &wgpu::Device, w: u32, h: u32) -> wgpu::Texture {
         device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label),
+            label: Some("river field"),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format,
+            format: wgpu::TextureFormat::R8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         })
@@ -429,10 +423,7 @@ impl PlanetRenderer {
         close_ups: &CloseUps,
     ) -> wgpu::BindGroup {
         let close_views = close_ups.views();
-        let gradient_view = gradient.create_view(&wgpu::TextureViewDescriptor {
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
-            ..Default::default()
-        });
+        let faces = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("planet"),
             layout: bgl,
@@ -447,7 +438,7 @@ impl PlanetRenderer {
                     binding: 3,
                     resource: wgpu::BindingResource::TextureView(&heights.create_view(&Default::default())),
                 },
-                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&gradient_view) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&faces(gradient)) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(clamp_sampler) },
                 wgpu::BindGroupEntry {
                     binding: 6,
@@ -455,7 +446,7 @@ impl PlanetRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 11,
-                    resource: wgpu::BindingResource::TextureView(&coast.create_view(&Default::default())),
+                    resource: wgpu::BindingResource::TextureView(&faces(coast)),
                 },
             ][..], &close_ups.entries(&close_views)[..]].concat(),
         })
@@ -477,21 +468,22 @@ impl PlanetRenderer {
         );
     }
 
-    /// Replace the coast field. A 1×1 image of `[255, 0]` makes everything land.
+    /// Replace the coast field. `[255, 0]` everywhere makes everything land.
     pub fn set_coast(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, img: &CoastImage) {
-        assert_eq!(img.field.len(), 2 * (img.width * img.height) as usize);
-        if self.coast.width() != img.width || self.coast.height() != img.height {
-            self.coast = Self::make_field_texture(device, "coast field", wgpu::TextureFormat::Rg8Unorm, img.width, img.height);
+        let n = img.res + 1;
+        assert_eq!(img.field.len(), (2 * 6 * n * n) as usize);
+        if self.coast.width() != n {
+            self.coast = Self::make_face_texture(device, "coast field", wgpu::TextureFormat::Rg8Unorm, img.res);
             self.rebind(device);
         }
-        write_texture(queue, &self.coast, img.width, img.height, 2, &img.field);
+        write_faces(queue, &self.coast, n, 2, &img.field);
     }
 
     /// Replace the river distance field (a 1×1 image of 255 switches rivers off).
     pub fn set_rivers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, img: &RiverImage) {
         assert_eq!(img.field.len(), (img.width * img.height) as usize);
         if self.rivers.width() != img.width || self.rivers.height() != img.height {
-            self.rivers = Self::make_field_texture(device, "river field", wgpu::TextureFormat::R8Unorm, img.width, img.height);
+            self.rivers = Self::make_river_texture(device, img.width, img.height);
             self.rebind(device);
         }
         write_texture(queue, &self.rivers, img.width, img.height, 1, &img.field);
@@ -548,22 +540,12 @@ impl PlanetRenderer {
         let n = img.res + 1;
         assert_eq!(img.data.len(), (6 * n * n) as usize);
         if self.gradient.width() != n {
-            self.gradient = Self::make_gradient_texture(device, img.res);
+            self.gradient = Self::make_face_texture(device, "surface gradient", wgpu::TextureFormat::Rg16Float, img.res);
             self.rebind(device);
         }
         let halves: Vec<u16> =
             img.data.iter().flat_map(|g| g.map(|x| half::f16::from_f32(x).to_bits())).collect();
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &self.gradient,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            bytemuck::cast_slice(&halves),
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n * 4), rows_per_image: Some(n) },
-            wgpu::Extent3d { width: n, height: n, depth_or_array_layers: 6 },
-        );
+        write_faces(queue, &self.gradient, n, 4, bytemuck::cast_slice(&halves));
     }
 
     /// Ensure the offscreen targets match `size`. Returns true if they were recreated, in
@@ -776,10 +758,18 @@ impl PlanetRenderer {
 }
 
 fn write_texture(queue: &wgpu::Queue, tex: &wgpu::Texture, w: u32, h: u32, bpp: u32, data: &[u8]) {
+    write_layers(queue, tex, [w, h, 1], bpp, data);
+}
+
+fn write_faces(queue: &wgpu::Queue, tex: &wgpu::Texture, n: u32, bpp: u32, data: &[u8]) {
+    write_layers(queue, tex, [n, n, 6], bpp, data);
+}
+
+fn write_layers(queue: &wgpu::Queue, tex: &wgpu::Texture, [w, h, layers]: [u32; 3], bpp: u32, data: &[u8]) {
     queue.write_texture(
         wgpu::TexelCopyTextureInfo { texture: tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
         data,
         wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * bpp), rows_per_image: Some(h) },
-        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: layers },
     );
 }
