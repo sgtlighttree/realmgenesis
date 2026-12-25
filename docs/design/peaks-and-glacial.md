@@ -118,7 +118,7 @@ Normal preset, same climate for judging every version, |latitude| < 60° [M]:
 
 ### As built (2026-12-25)
 
-`AgeParams::glacier_cut` (1 = Earth, 0 = off; **off by default until Matt has compared**), `transient::glacier_speed`: G = 1 + 3 · smoothstep(-200, +800 m above the average ice-age line). The average ice age is 0.54 × the coldest (`fjords.colder_c`). Rivers and hilltops both get it, and `AgedLand::ice_speed` hands it to the finer presets and the regional bakes. Example: `glaciers`.
+`AgeParams::glacier_cut` (1 = Earth, 0 = off; the default is 1 since Matt's go-ahead), `transient::glacier_speed`: G = 1 + 3 · smoothstep(-200, +800 m above the average ice-age line). The average ice age is 0.54 × the coldest (`fjords.colder_c`). Rivers and hilltops both get it, and `AgedLand::ice_speed` hands it to the finer presets and the regional bakes. Example: `glaciers`.
 
 | Normal, below 60° latitude | Earth | 1 | 2 | 3 | 29 | 30 | 50 |
 |---|---|---|---|---|---|---|---|

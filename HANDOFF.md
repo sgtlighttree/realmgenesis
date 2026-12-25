@@ -25,7 +25,7 @@ Log: `docs/session-logs/2026-12-24-s11-living-world.md`. Branch `claude/determin
 - Tools: `resettle <world>` settles a saved world again and lists its landmarks.
 - **Waiting for Matt's look, and for a try of the SVG in Illustrator.** 
 - **Fjords (s11):** new worlds have them on cold, steep coasts, as lines of real width (`rg-erosion/src/fjords.rs`, peaks-and-glacial.md §6a), on globe, map, SVG and GeoJSON. Long ones have names and cards (people files are version 10). Probe: `examples/fjords.rs`. Next in that document: ice cutting cold mountains lower, ice sheets with a height.
-- **Glacier wear (s11): built, off by default** (slider "glacier wear ×", `glacier_cut`): cold mountains no longer stand kilometres above the snow line (six seeds and Ultra match Earth; peaks-and-glacial.md §4 "As built"). **Matt has the before/after picture and decides whether it becomes the default.** Then: default 1.0, new test worlds, full suite.
+- **Glacier wear (s11): on by default** (slider "glacier wear ×", `glacier_cut`; Matt: "Keep going" after the before/after picture): cold mountains no longer stand kilometres above the snow line (six seeds and Ultra match Earth; peaks-and-glacial.md §4 "As built"). Every new world changed; saved worlds stay without it. **Next: ice in regional bakes** (same document §5).
 - **Climate (s11): a warm ocean layer** thaws the Norwegian Sea (-6.5 to -0.5 °C in January, Earth +6) and brings Western Europe's winter to Earth's; the `climate-coasts` agent's other two ideas made climate zones worse and were dropped (climate-physics.md, last section). New worlds change a little.
 
 ## s10 (2026-12-22, cloud): terrain verdict, import fixes, agent swarm

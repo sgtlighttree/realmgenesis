@@ -140,7 +140,7 @@ impl Default for AgeParams {
             flexure_km: 100.0,
             craton_k: 0.07,
             quiet_m_less: 0.3,
-            glacier_cut: 0.0,
+            glacier_cut: 1.0,
             crust_limit_m: 7000.0,
             spread_km: 200.0,
             background_mm_yr: 0.0015,
