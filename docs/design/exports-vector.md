@@ -18,7 +18,7 @@ cargo run -p rg-pipeline --release --example export_vector -- <seed | world.rgwo
 | `<name>_map.svg` | World map, equirectangular, 4096 × 2048: Ocean, Land, States, Coastline, Contours, Rivers, Lakes, State borders, State frontiers, Towns, Names (without people: only the ground) |
 | `<name>_cultures.svg` | The same with cultures in place of states, and no towns |
 | `<name>_coast.svg` | Only the land. **This is the one to edit and import again** as a coast (the importer takes every filled shape as land, even-odd, so the full map with its ocean would come in inside out) |
-| `<name>_region.svg` | With `VectorOptions::region`: a rectangle around a place, Lambert azimuthal equal-area |
+| `<name>_region.svg` | With `VectorOptions::region`: a rectangle around a place, Lambert azimuthal equal-area. The app's button "Map of this view" writes one by itself (`export_region`), up to 8,000 km across; its outlines are made finer than the world map's (`extract::finer`) and lines and text larger (`Sheet::line`, `REGION_POINT`) |
 | `<name>_<layer>.geojson` | One FeatureCollection per layer, plus `places`: seas, lakes, ranges and rivers with a name, as points |
 
 Seed 1 at Normal: 4.4 s, 6.8 MB map, 0.9 MB coast.

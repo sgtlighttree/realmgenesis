@@ -303,6 +303,12 @@ fn controls(app: &mut RealmApp, ui: &mut egui::Ui) {
         if ui.button(export).on_hover_text(hint).clicked() {
             app.push(Command::ExportMaps);
         }
+        let region = app.shown_region().is_some();
+        let hint = "For Illustrator: what you see now as an SVG map with borders, towns, roads and names, north up. About 15 seconds. Goes to ~/RealmGenesis/export-<seed>/";
+        let button = ui.add_enabled(region && !app.exporting(), egui::Button::new("Map of this view"));
+        if button.on_hover_text(hint).on_disabled_hover_text("Zoom in first: the view shows too much for one flat map.").clicked() {
+            app.push(Command::ExportView);
+        }
     });
 
     // ---------------------------------------------------------------- perf

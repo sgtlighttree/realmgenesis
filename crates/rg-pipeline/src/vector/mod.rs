@@ -17,7 +17,7 @@ use crate::export_raster::{Files, Ground};
 use crate::alive::{atlas, notes};
 use crate::alive::symbols::Part;
 use crate::World;
-use extract::{contours, regions, sample_lattice, Region, Ring};
+use extract::{contours, finer, regions, sample_lattice, Region, Ring};
 use glam::DVec3;
 use project::Projection;
 use rg_names::Kind;
@@ -227,8 +227,60 @@ const SHEET: f64 = 4096.0;
 /// Length of a point of text on the sheets. On the world map of an Earth this makes 4 km to the
 /// point: the names the app shows at that zoom. For printing it large, or zooming in.
 const WORLD_POINT: f64 = 0.41;
-const REGION_POINT: f64 = 0.8;
+const REGION_POINT: f64 = 1.4;
 const OCEAN: [u8; 3] = [214, 228, 234];
+
+fn region_sheet(world: &World, r: RegionalMap) -> Result<Sheet, String> {
+    let projection = Projection::Regional { centre_deg: r.centre_deg, size_km: r.size_km, radius_km: world.params.tectonics.radius_m / 1000.0 };
+    projection.check()?;
+    Ok(Sheet { projection, long_side: SHEET / 2.0, line: 2.2, ocean: Some(OCEAN) })
+}
+
+/// The regional map, with outlines as fine as it can show.
+fn region_svg(world: &World, layers: &[MapLayer], sheet: &Sheet, title: &str) -> String {
+    let ground = Ground::new(world);
+    let height = |d: DVec3| ground.height_m(d) as f64;
+    let margin = |d: DVec3| ground.lake_margin(d);
+    // With a little around it, so that nothing changes at the frame.
+    let around = sheet.size() * 0.05;
+    let within = |d: DVec3| sheet.place(d).is_some_and(|p| p.cmpge(-around).all() && p.cmple(sheet.size() + around).all());
+    // Pieces of 8 km become 1 km long, or 2 km on a large map.
+    let times = if sheet.km_per_unit(world.params.tectonics.radius_m / 1000.0) < 1.5 { 3 } else { 2 };
+    let mut layers = layers.to_vec();
+    for l in &mut layers {
+        let (f, contours): (&dyn Fn(DVec3) -> f64, bool) = match l.name.as_str() {
+            "Land" => (&height, false),
+            "Contours" => (&height, true),
+            "Lakes" => (&margin, false),
+            _ => continue,
+        };
+        for feature in &mut l.features {
+            let level = if contours { feature.props.iter().find(|p| p.0 == "height_m").and_then(|p| p.1.as_f64()).unwrap_or(0.0) } else { 0.0 };
+            match &mut feature.shape {
+                Shape::Area(r) => r.rings.iter_mut().for_each(|ring| *ring = finer(ring, f, level, &within, times)),
+                Shape::Line { points, closed: true } => *points = finer(points, f, level, &within, times),
+                _ => {}
+            }
+        }
+    }
+    svg(&with_people(world, &layers, Kind::State, sheet, REGION_POINT), sheet, title)
+}
+
+/// Write only a regional map, `<name>.svg` in the folder `dir`. `on_progress` as in
+/// [`export_vectors`].
+pub fn export_region(world: &World, region: RegionalMap, dir: &Path, name: &str, on_progress: &dyn Fn(f64) -> bool) -> Result<PathBuf, String> {
+    let sheet = region_sheet(world, region)?;
+    let go_on = |share: f64| if on_progress(share) { Ok(()) } else { Err("export stopped".to_string()) };
+    go_on(0.0)?;
+    let layers = world_layers(world, &VectorOptions::default());
+    go_on(0.6)?;
+    let text = region_svg(world, &layers, &sheet, name);
+    go_on(0.95)?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+    let path = dir.join(format!("{name}.svg"));
+    std::fs::write(&path, text).map_err(|e| format!("can't write {}: {e}", path.display()))?;
+    Ok(path)
+}
 
 /// Export the world into the folder `dir` and return the files written:
 /// - `<name>_map.svg`: the world map with all layers, equirectangular;
@@ -244,15 +296,8 @@ const OCEAN: [u8; 3] = [214, 228, 234];
 /// `on_progress` gets the finished share (0..1); returning false stops the export. As with the
 /// images, files appear only when all of them are done.
 pub fn export_vectors(world: &World, options: &VectorOptions, extra: &[MapLayer], dir: &Path, name: &str, on_progress: &dyn Fn(f64) -> bool) -> Result<Vec<PathBuf>, String> {
-    let sheet = Sheet { projection: Projection::Equirect, long_side: SHEET, ocean: Some(OCEAN) };
-    let region = options.region.map(|r| Sheet {
-        projection: Projection::Regional { centre_deg: r.centre_deg, size_km: r.size_km, radius_km: world.params.tectonics.radius_m / 1000.0 },
-        long_side: SHEET / 2.0,
-        ..sheet
-    });
-    if let Some(r) = &region {
-        r.projection.check()?;
-    }
+    let sheet = Sheet { projection: Projection::Equirect, long_side: SHEET, ocean: Some(OCEAN), line: 1.0 };
+    let region = options.region.map(|r| region_sheet(world, r)).transpose()?;
     std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
     let go_on = |share: f64| if on_progress(share) { Ok(()) } else { Err("export stopped".to_string()) };
     let mut files = Files::default();
@@ -288,7 +333,7 @@ pub fn export_vectors(world: &World, options: &VectorOptions, extra: &[MapLayer]
         }
         put(format!("{name}_coast.svg"), svg(&ground[..1], &Sheet { ocean: None, ..sheet }, name))?;
         if let Some(r) = &region {
-            put(format!("{name}_region.svg"), svg(&with_people(world, &ground, Kind::State, r, REGION_POINT), r, name))?;
+            put(format!("{name}_region.svg"), region_svg(world, &ground, r, name))?;
         }
         go_on(0.8)?;
         for l in layers.iter().filter(|l| l.name != "Coastline") {

@@ -89,6 +89,21 @@ fn run(app: &mut RealmApp, c: &Command, rs: &egui_wgpu::RenderState) -> Result<S
             app.export_job = Some(crate::exporting::ExportJob::spawn(w.clone(), crate::exporting::WIDTH, folder, format!("world-{seed}"), rg_pipeline::vector::VectorOptions { north_deg: app.people.north_deg, ..Default::default() })?);
             Ok(msg)
         }
+        Command::ExportView => {
+            if app.export_job.is_some() {
+                return Err("an export is still running".into());
+            }
+            let region = app.shown_region().ok_or("zoom in first: the view shows too much for one flat map")?;
+            let w = app.world.as_ref().ok_or("nothing to export yet")?;
+            let seed = w.params.tectonics.seed;
+            let folder = dir.join(format!("export-{seed}"));
+            let [lat, lon] = region.centre_deg;
+            let side = |v: f64, plus, minus| format!("{:.1}{}", v.abs(), if v < 0.0 { minus } else { plus });
+            let name = format!("world-{seed}_view_{}_{}_{:.0}km", side(lat, 'N', 'S'), side(lon, 'E', 'W'), region.size_km[0]);
+            let msg = format!("Writing {}", folder.join(format!("{name}.svg")).display());
+            app.export_job = Some(crate::exporting::ExportJob::region(w.clone(), region, folder, name)?);
+            Ok(msg)
+        }
         Command::ExportCloseUp(id) => {
             if app.export_job.is_some() {
                 return Err("an export is still running".into());

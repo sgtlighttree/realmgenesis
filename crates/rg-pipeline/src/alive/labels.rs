@@ -72,7 +72,8 @@ pub struct Area {
 }
 
 /// All states, cultures (`Kind::People`), religions or provinces (`Kind::Region`), most people first.
-pub fn areas(a: &Alive, kind: Kind, radius_km: f64) -> Vec<Area> {
+/// Only what is on the map counts (`shown`), so a state that reaches into it has its name there.
+pub fn areas(a: &Alive, kind: Kind, radius_km: f64, shown: impl Fn(DVec3) -> bool) -> Vec<Area> {
     let r = &a.realms;
     let (field, all): (_, Vec<(u32, DVec3, f64)>) = match kind {
         Kind::People => (&r.culture, r.cultures.iter().map(|c| (c.id.0, c.hearth, c.people)).collect()),
@@ -83,7 +84,7 @@ pub fn areas(a: &Alive, kind: Kind, radius_km: f64) -> Vec<Area> {
     let grid = society_grid();
     let owner = |n: usize| {
         let k = grid.node_sample[n] as usize;
-        if a.society.land_km2.data[k] > 0.0 { field.data[k] } else { NOBODY }
+        if a.society.land_km2.data[k] > 0.0 && shown(grid.dir[n]) { field.data[k] } else { NOBODY }
     };
     let edge = |n: &usize| owner(*n) == NOBODY || grid.neighbors(*n).iter().any(|&m| owner(m as usize) != owner(*n));
     let edges: Vec<u32> = (0..grid.n).filter(edge).map(|n| n as u32).collect();
@@ -100,9 +101,15 @@ pub fn areas(a: &Alive, kind: Kind, radius_km: f64) -> Vec<Area> {
     order.into_iter().map(|p| p.1).collect()
 }
 
+/// The largest names of areas and of seas: on the screen, on the exported world map and on a
+/// regional one, whose points are larger.
+pub const ON_SCREEN: [f64; 2] = [26.0, 22.0];
+pub const ON_WORLD_MAP: [f64; 2] = [72.0, 48.0];
+pub const ON_REGIONAL_MAP: [f64; 2] = [34.0, 26.0];
+
 /// Text sizes for the room there is. `None`: too small for a name.
-pub fn area_size(room: f64) -> Option<f64> {
-    (room >= 10.0).then(|| (room * 0.3).clamp(12.0, 26.0))
+pub fn area_size(room: f64, largest: [f64; 2]) -> Option<f64> {
+    (room >= 10.0).then(|| (room * 0.3).clamp(12.0, largest[0]))
 }
 
 /// Provinces and their names appear from this many km per point.
@@ -112,8 +119,8 @@ pub fn province_size(room: f64) -> Option<f64> {
     (room >= 10.0).then(|| (room * 0.18).clamp(10.0, 14.0))
 }
 
-pub fn sea_size(room: f64) -> Option<f64> {
-    (room >= 14.0).then(|| (room * 0.16).clamp(11.0, 22.0))
+pub fn sea_size(room: f64, largest: [f64; 2]) -> Option<f64> {
+    (room >= 14.0).then(|| (room * 0.16).clamp(11.0, largest[1]))
 }
 
 pub fn lake_size(room: f64) -> Option<f64> {

@@ -193,7 +193,7 @@ fn marks(world: &World, terrain: &TerrainSampler) -> Marks {
         let mark = |b: &Border| BorderMark { line: b.line.iter().map(|&d| spot(d)).collect(), frontier: b.kind == BorderKind::Frontier, sides: [id(b.left), id(b.right)], stance: None };
         let borders = borders.lines.iter().filter(|b| b.kind != BorderKind::Water).map(mark).collect();
         let area = |s: labels::Area| AreaMark { id: s.id, name: area_name(a, kind, s.id), at: spot(s.at), room_km: s.room_km };
-        Areas { borders, names: labels::areas(a, kind, terrain.radius_m / 1000.0).into_iter().map(area).collect() }
+        Areas { borders, names: labels::areas(a, kind, terrain.radius_m / 1000.0, |_| true).into_iter().map(area).collect() }
     };
     let r = &a.realms;
     let mut states = areas(Kind::State, &r.state_borders, r.states.iter().map(|s| s.id.0).collect());
@@ -206,7 +206,7 @@ fn marks(world: &World, terrain: &TerrainSampler) -> Marks {
     let area = |p: labels::Area| AreaMark { id: p.id, name: area_name(a, Kind::Region, p.id), at: spot(p.at), room_km: p.room_km };
     let provinces = Areas {
         borders: r.province_borders.lines.iter().filter(|b| b.kind != BorderKind::Water).map(line).collect(),
-        names: labels::areas(a, Kind::Region, terrain.radius_m / 1000.0).into_iter().filter(|p| a.shares_state(p.id)).map(area).collect(),
+        names: labels::areas(a, Kind::Region, terrain.radius_m / 1000.0, |_| true).into_iter().filter(|p| a.shares_state(p.id)).map(area).collect(),
     };
     let town = |(t, look): (&Settlement, Look)| TownMark { id: t.id.0, name: name(Kind::Settlement, t.id.0), at: spot(t.dir), look };
     Marks { states, cultures, religions, provinces, towns: labels::towns(a).into_iter().map(town).collect(), landmarks: landmark_marks(a, terrain), armies: armies::marks(a, terrain), nature: nature::marks(a, terrain), ways: ways::ways(&a.routes, &a.trade, terrain) }
@@ -670,7 +670,7 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     for s in areas.names.iter().filter(|_| v.names) {
         let thing = Thing { kind, id: s.id };
         let Some((p, room, strength)) = screen.place(thing, s.at, s.room_km) else { continue };
-        let Some(size) = labels::area_size(room as f64) else { continue };
+        let Some(size) = labels::area_size(room as f64, labels::ON_SCREEN) else { continue };
         let up = Vec2::new(0.0, size as f32 * 1.3);
         let places: Vec<_> = labels::lines(room as f64, size).map(|k| (p + up * k as f32, Align2::CENTER_CENTER)).collect();
         let size = size as f32;

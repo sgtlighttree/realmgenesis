@@ -11,7 +11,7 @@ R1 un-grid/coherence (done differently) → R2 raster renderer (done) → **R3 c
 Use the app as Matt would; fix what is ugly or broken. Done: blocky coasts, climate zones, rock in snow, state colours, rivers that stop short of lakes.
 
 1. Walk through by hand: new world, zoom anywhere, close-ups made, saved and reloaded, eight at once, a new climate during a job, imported map.
-2. Exports by eye with the new coasts (raster, SVG); the web build still compiles.
+2. ~~Exports by eye; the web build compiles.~~ Done; new button "Map of this view" (regional SVG). Open: close-ups aren't in it.
 3. Boats' dotted lines cut the bends of their rivers when seen up close.
 4. Close-ups: rivers that run along the edge, blunt ends of fjords.
 5. Long straight stretches on flat coasts; steep one-cell islands; a thin straight line on the sea floor near -66/100 (seed 50, Ultra).

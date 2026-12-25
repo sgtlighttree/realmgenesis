@@ -211,6 +211,42 @@ pub fn contours(field: &CubeField<f32>, f: &dyn Fn(DVec3) -> f64, level: f32) ->
     rings(field, f, level, march(field, level, |_, _| {})).into_iter().map(|(_, r)| r).collect()
 }
 
+/// A closed outline at `level` of `f` with more points, for a map of a small part of the world: every
+/// piece that touches `within` is halved `times` times, and each new point is moved sideways onto
+/// the real outline, if that is near.
+pub fn finer(ring: &[DVec3], f: &dyn Fn(DVec3) -> f64, level: f64, within: &dyn Fn(DVec3) -> bool, times: u32) -> Ring {
+    let mut out = ring.to_vec();
+    for _ in 0..times {
+        let mut next = Vec::with_capacity(2 * out.len());
+        for (a, b) in pieces(&out) {
+            next.push(a);
+            if within(a) || within(b) {
+                next.push(between(a, b, f, level));
+            }
+        }
+        out = next;
+    }
+    out
+}
+
+fn between(a: DVec3, b: DVec3, f: &dyn Fn(DVec3) -> f64, level: f64) -> DVec3 {
+    let middle = (a + b).normalize();
+    // No further than this, or the new pieces could cross the next one's.
+    let side = middle.cross(b - a) * 0.35;
+    let at = |t: f64| (middle + side * t).normalize();
+    let inside = |t: f64| f(at(t)) > level;
+    // The nearest crossing, on the side where the middle doesn't belong.
+    let middle_inside = inside(0.0);
+    let towards = if middle_inside { -1.0 } else { 1.0 };
+    let Some(end) = [0.25, 0.5, 1.0].map(|t| t * towards).into_iter().find(|&t| inside(t) != middle_inside) else { return middle };
+    let (mut lo, mut hi) = (0.0, end);
+    for _ in 0..10 {
+        let mid = 0.5 * (lo + hi);
+        if inside(mid) == middle_inside { lo = mid } else { hi = mid }
+    }
+    at(0.5 * (lo + hi))
+}
+
 impl Region {
     /// Area on the unit sphere (whole sphere = 4π).
     pub fn area(&self) -> f64 {
@@ -331,5 +367,19 @@ mod tests {
             assert!(pieces(ring).all(|(a, b)| a.distance(b) < 0.2 && a != b));
         }
         assert_eq!(contours(&f, &bumps, 0.0).len(), found.iter().map(|r| r.rings.len()).sum::<usize>());
+    }
+
+    /// A coarse outline of a wavy coast, made finer in one half of the world.
+    #[test]
+    fn finer_outlines_lie_on_the_coast() {
+        let f = |d: DVec3| d.z + 0.02 * (d.y.atan2_det(d.x) * 40.0).sin_det();
+        let ring = contours(&sample_lattice(24, f), &f, 0.0).remove(0);
+        let better = finer(&ring, &f, 0.0, &|d| d.x > 0.0, 3);
+        assert!(ring.iter().all(|p| better.contains(p)));
+        let east = |r: &[DVec3]| r.iter().filter(|d| d.x > 0.1).count();
+        assert!(east(&better).abs_diff(8 * east(&ring)) <= 16); // one piece at each end of the half
+        assert_eq!(better.iter().filter(|d| d.x < -0.1).count(), ring.iter().filter(|d| d.x < -0.1).count());
+        let off = better.iter().filter(|d| d.x > 0.1 && f(**d).abs() > 1e-3).count();
+        assert!(off * 50 < east(&better), "{off} of {} points aren't on the coast", east(&better));
     }
 }

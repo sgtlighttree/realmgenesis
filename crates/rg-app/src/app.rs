@@ -212,6 +212,8 @@ pub struct RealmApp {
     /// F12 is taking the planet view: no buttons and legend until the picture is in (egui takes
     /// it a frame or two after the request).
     pub bare_view: bool,
+    /// Width of the planet view against its height.
+    view_aspect: f64,
     /// The planet view on screen, points.
     pub view_rect: egui::Rect,
     ui_shot_done: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -275,6 +277,7 @@ impl RealmApp {
             shot_ui: false,
             ui_shot_due: None,
             bare_view: false,
+            view_aspect: 1.5,
             view_rect: egui::Rect::ZERO,
             ui_shot_done: Default::default(),
             gen_job: None,
@@ -492,6 +495,20 @@ impl RealmApp {
         self.export_job.is_some()
     }
 
+    /// What the view shows, for a flat map. `None` when that is more than about a continent.
+    pub fn shown_region(&self) -> Option<rg_pipeline::vector::RegionalMap> {
+        const LARGEST_KM: f64 = 8000.0;
+        let radius_km = self.camera.radius_m / 1000.0;
+        let (lat, lon, height) = match self.view {
+            ViewMode::Globe => (self.camera.lat, self.camera.lon, 2.0 * (0.5 * self.camera.fov_y).tan() * self.camera.distance_m / 1000.0),
+            ViewMode::Map => (self.map.center_lat, self.map.center_lon, self.map.width_rad * radius_km / self.view_aspect),
+        };
+        let width = height * self.view_aspect;
+        let fits = width.max(height) <= LARGEST_KM.min(1.25 * radius_km);
+        let lon = lon - (lon / std::f64::consts::TAU).round() * std::f64::consts::TAU;
+        fits.then(|| rg_pipeline::vector::RegionalMap { centre_deg: [lat.to_degrees(), lon.to_degrees()], size_km: [width.round().max(1.0), height.round().max(1.0)] })
+    }
+
     /// A live one-line description of ongoing work for the status bar, or `None` when idle.
     /// The spinner frame and elapsed time come from the clock, so the line visibly ticks even
     /// inside a long step.
@@ -599,7 +616,7 @@ impl RealmApp {
                     Err(e) => self.log(format!("⚠ {e}")),
                 }
             }
-            Command::SaveWorld | Command::LoadWorld | Command::ExportMaps | Command::ExportCloseUp(_) | Command::ExportGazetteer(_) | Command::ExportArms(_) => {
+            Command::SaveWorld | Command::LoadWorld | Command::ExportMaps | Command::ExportView | Command::ExportCloseUp(_) | Command::ExportGazetteer(_) | Command::ExportArms(_) => {
                 crate::files::handle(self, c, rs);
             }
         }
@@ -735,6 +752,7 @@ impl RealmApp {
             return;
         };
         let msg = match result {
+            Ok(1) => format!("Exported 1 file to {}", job.folder.display()),
             Ok(files) => format!("Exported {files} files to {}", job.folder.display()),
             Err(e) => format!("⚠ {e}"),
         };
@@ -996,6 +1014,7 @@ impl RealmApp {
     /// Render the planet into its offscreen texture at `size_px` and return the egui id.
     pub fn planet_texture(&mut self, rs: &egui_wgpu::RenderState, size_px: [u32; 2]) -> Option<egui::TextureId> {
         let now = now_s();
+        self.view_aspect = size_px[0].max(1) as f64 / size_px[1].max(1) as f64;
         let radius = self.camera.radius_m;
         let shows_floor = matches!(self.layer, Layer::Satellite | Layer::Elevation);
         self.style.sea_floor = if shows_floor { self.display.sea_floor } else { 0.0 };

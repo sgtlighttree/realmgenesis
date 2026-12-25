@@ -366,22 +366,26 @@ pub fn names(world: &World, a: &Alive, kind: Kind, sheet: &Sheet, unit: f64) -> 
             w.boxes.taken.push([p - half, p + half]);
         }
     }
+    let on_sheet = |d: DVec3| sheet.projection == Projection::Equirect || sheet.place(d).is_some_and(|p| p.cmpge(DVec2::ZERO).all() && p.cmple(sheet.size()).all());
+    let largest = if sheet.projection == Projection::Equirect { labels::ON_WORLD_MAP } else { labels::ON_REGIONAL_MAP };
     let title = |p: &Place| p.what.title(&text(a, p.what.kind(), p.id));
     for p in a.nature.iter().filter(|p| p.what.kind() == Kind::Sea) {
         let room = p.room_km / km_per_pt;
-        if let Some(size) = labels::sea_size(room) {
+        if let Some(size) = labels::sea_size(room, largest) {
             w.stacked(&Writing { text: &title(p).to_uppercase(), group: "Seas", size, spacing: size * 0.18, ink: WATER_INK }, p.at, room);
         }
     }
-    for s in labels::areas(a, kind, radius_km) {
+    for s in labels::areas(a, kind, radius_km, on_sheet) {
         let room = s.room_km / km_per_pt;
-        if let Some(size) = labels::area_size(room) {
+        if let Some(size) = labels::area_size(room, largest) {
             let group = match kind {
                 Kind::People => "Cultures",
                 Kind::Religion => "Religions",
                 _ => "States",
             };
-            w.stacked(&Writing { text: &text(a, kind, s.id).to_uppercase(), group, size, spacing: 0.0, ink: INK }, s.at, room);
+            // Smaller where the seat or a neighbour's name is in the way.
+            let text = text(a, kind, s.id).to_uppercase();
+            [1.0, 0.8, 0.65, 0.5, 0.4].iter().any(|k| w.stacked(&Writing { text: &text, group, size: (size * k).max(12.0), spacing: 0.0, ink: INK }, s.at, room));
         }
     }
     let named_towns = towns.iter().filter(|t| km_per_pt <= t.1.name_km).map(|(t, look)| (t.dir, *look, text(a, Kind::Settlement, t.id.0), "Towns", INK));
@@ -394,7 +398,7 @@ pub fn names(world: &World, a: &Alive, kind: Kind, sheet: &Sheet, unit: f64) -> 
         w.put(&Writing { text: &name, group, size: look.font, spacing: 0.0, ink }, f64::INFINITY, around, 0.0);
     }
     if with_towns && km_per_pt <= labels::PROVINCE_KM {
-        for p in labels::areas(a, Kind::Region, radius_km).iter().filter(|p| a.shares_state(p.id)) {
+        for p in labels::areas(a, Kind::Region, radius_km, on_sheet).iter().filter(|p| a.shares_state(p.id)) {
             let room = p.room_km / km_per_pt;
             if let Some(size) = labels::province_size(room) {
                 w.stacked(&Writing { text: &text(a, Kind::Region, p.id).to_uppercase(), group: "Provinces", size, spacing: size * 0.08, ink: PROVINCE_INK }, p.at, room);

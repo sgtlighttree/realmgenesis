@@ -4,7 +4,7 @@
 use rg_pipeline::World;
 use rg_pipeline::export_close_up::export_close_up;
 use rg_pipeline::export_raster::export_rasters;
-use rg_pipeline::vector::{VectorOptions, export_vectors};
+use rg_pipeline::vector::{RegionalMap, VectorOptions, export_region, export_vectors};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -30,6 +30,12 @@ impl ExportJob {
             let vectors = export_vectors(&world, &vector, &[], &dir, &name, &|share| report(0.75 + share * 0.25))?;
             Ok(images.len() + vectors.len())
         })
+    }
+
+    /// Write a map of a part of `world` into `folder`.
+    pub fn region(world: Arc<World>, region: RegionalMap, folder: PathBuf, name: String) -> Result<Self, String> {
+        let dir = folder.clone();
+        Self::run(folder, move |report| export_region(&world, region, &dir, &name, report).map(|_| 1))
     }
 
     /// Write one close-up of `world` into `folder`.

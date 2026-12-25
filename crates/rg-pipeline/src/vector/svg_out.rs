@@ -22,6 +22,8 @@ pub struct Sheet {
     /// A layer "Ocean" with one rectangle at the bottom. Leave it out of files meant for the
     /// coast import, which takes every filled shape as land.
     pub ocean: Option<[u8; 3]>,
+    /// Lines are this many times as wide as their style says: that is made for the world map.
+    pub line: f64,
 }
 
 impl Sheet {
@@ -78,10 +80,10 @@ pub fn svg(layers: &[MapLayer], sheet: &Sheet, title: &str) -> String {
         let fill = style.fill.map_or("none".into(), color);
         put(format_args!("<g {} fill=\"{fill}\" fill-rule=\"evenodd\"", ids.layer(&layer.name)));
         if let Some(c) = style.stroke {
-            put(format_args!(" stroke=\"{}\" stroke-width=\"{}\" stroke-linejoin=\"round\" stroke-linecap=\"round\"", color(c), num(style.stroke_width)));
+            put(format_args!(" stroke=\"{}\" stroke-width=\"{}\" stroke-linejoin=\"round\" stroke-linecap=\"round\"", color(c), num(style.stroke_width * sheet.line)));
         }
         if let Some([dash, gap]) = style.dash {
-            put(format_args!(" stroke-dasharray=\"{} {}\"", num(dash), num(gap)));
+            put(format_args!(" stroke-dasharray=\"{} {}\"", num(dash * sheet.line), num(gap * sheet.line)));
         }
         if layer.features.iter().any(|f| matches!(f.shape, Shape::Text { .. })) {
             put(format_args!(" font-family=\"Helvetica, Arial, sans-serif\" text-anchor=\"middle\""));
@@ -108,7 +110,7 @@ pub fn svg(layers: &[MapLayer], sheet: &Sheet, title: &str) -> String {
                 put(format_args!(" fill=\"{}\"", color(c)));
             }
             if let Some(w) = f.stroke_width {
-                put(format_args!(" stroke-width=\"{}\"", num(w)));
+                put(format_args!(" stroke-width=\"{}\"", num(w * sheet.line)));
             }
             put(format_args!(" {inside}\n"));
         }
@@ -278,7 +280,7 @@ mod tests {
     use crate::mask::Placement;
     use crate::svg::coverage_from_svg;
 
-    const WORLD: Sheet = Sheet { projection: Projection::Equirect, long_side: 4096.0, ocean: None };
+    const WORLD: Sheet = Sheet { projection: Projection::Equirect, long_side: 4096.0, ocean: None, line: 1.0 };
 
     /// The exported coast goes back in through the coast import and gives the same land.
     #[test]

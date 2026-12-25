@@ -50,7 +50,7 @@ pub fn plain_title(a: &Alive, p: &Place) -> String {
 pub fn draw_seas(names: &mut Names, screen: &Screen, marks: &[NatureMark]) {
     for m in marks.iter().filter(|m| m.thing.kind == Kind::Sea) {
         let Some((p, room, strength)) = screen.place(m.thing, m.at, m.room_km) else { continue };
-        let Some(size) = labels::sea_size(room as f64).map(|s| s as f32) else { continue };
+        let Some(size) = labels::sea_size(room as f64, labels::ON_SCREEN).map(|s| s as f32) else { continue };
         let up = Vec2::new(0.0, size * 1.4);
         let places: Vec<_> = [0.0, -1.0, 1.0, -2.0, 2.0].map(|k| (p + up * k, Align2::CENTER_CENTER)).into();
         let label = Label { thing: m.thing, text: &m.name, size, spacing: size * 0.18, ink: WATER_INK, strength };
