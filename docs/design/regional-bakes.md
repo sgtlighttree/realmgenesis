@@ -95,3 +95,14 @@ Found on the way, all in `bake.rs`:
 - **Rock and uplift** change from one 31 km cell to the next along straight lines. They are read a few km to the side (`ASIDE_M`).
 
 Still artificial: plains and young plateaus are too even (10 km relief around 16 m on plains, with planes and straight divides when exaggerated); coasts and lake outlines are the planet's own, with straight pieces of 10-30 km; streams run star-shaped towards small closed lakes; the edge band is a visible soft frame in mountains; long side valleys still run rather parallel. Not compared with a real 300 m elevation model yet.
+
+## Coasts as built (s11, 2026-12-25)
+
+`rg-regional/src/coast.rs`. The planet knows land and sea per cell, so a bake's coast ran in steps of 10-31 km. Now the line is drawn anew between the cells' centres: share of land nearby (nearest centre, blurred by 0.45 cell) plus noise, little on flat land and much where the mean land beside it is above 200 m.
+
+- Every centre stays land or sea, so towns and river ends stay valid; the line stays within a cell of the planet's; near the window's edge it is the planet's (tests).
+- Everything after it (rivers, ice, fjords) runs on the new coast.
+- Tried: starting from the planet's *shown* coast. That one bulges half a cell out to sea, and the sea centres then bit round bays out of the land.
+- Looked at: seed 50 Ultra (fjord coast, flat peninsula, small islands), seed 3 Normal (island). Flat coasts still have a few long straight pieces.
+- The planet itself (globe, map, exports) still shows the steps. A town, border or road drawn on the planet's coast can be up to a cell off the bake's coast.
+

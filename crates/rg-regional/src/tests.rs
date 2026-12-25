@@ -167,15 +167,28 @@ fn the_edge_and_the_large_scale_are_the_planets() {
 }
 
 #[test]
-fn coasts_are_the_planets() {
+fn coasts_run_between_the_planets_cells() {
     let world = world();
     let p = planet(&world);
-    let w = coast();
-    let (b, s) = (baked(&p, w), surface(&p, &w));
-    let sea = s.iter().filter(|&&h| h <= 0.0).count();
-    assert!(sea > 2000 && sea < 24_000, "the window should hold a coast: {sea}");
-    for (own, planet) in b.height_m.iter().zip(&s) {
-        assert_eq!(*own > 0.0, *planet > 0.0, "{own} against {planet}");
+    for w in [coast(), Window::new(0.0, 36.0, 120_000.0, 301, RADIUS_M)] {
+        let (b, s) = (baked(&p, w), surface(&p, &w));
+        let sea = s.iter().filter(|&&h| h <= 0.0).count();
+        assert!(sea > 1000, "the window should hold a coast: {sea}");
+        let is_sea = |i: usize| b.height_m[i] <= 0.0 && !b.lake_level_m[i].is_finite();
+        let moved: Vec<usize> = (0..s.len()).filter(|&i| is_sea(i) != (s[i] <= 0.0)).collect();
+        assert!(moved.len() > 100, "the coast is still the planet's");
+        assert!(moved.iter().all(|&i| b.from_band(i)), "the coast changed near the edge");
+        // A cell's centre stays what it is, and the line stays within a cell of the planet's.
+        for a in p.nodes_near(&w, 0.0) {
+            let Some((x, y)) = w.place(p.rivers.dir[a]).filter(|&at| w.contains(at)) else { continue };
+            assert_eq!(is_sea(y.round() as usize * w.n + x.round() as usize), p.is_sea(a), "node {a}");
+        }
+        let reach = (p.cell_m() / w.cell_m()).ceil() as usize;
+        for &i in &moved {
+            let (x, y) = (i % w.n, i / w.n);
+            let other = |j: usize| (s[j] <= 0.0) != (s[i] <= 0.0);
+            assert!((y - reach..=y + reach).any(|v| (x - reach..=x + reach).any(|u| other(v * w.n + u))), "sample {x}, {y} is far from the coast");
+        }
     }
 }
 

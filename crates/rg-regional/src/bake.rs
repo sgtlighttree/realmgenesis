@@ -2,6 +2,7 @@
 //! its river, repeat until the rivers settle (`refine_aged` one level further down).
 
 use rg_geo::DetMath;
+use crate::coast;
 use crate::ice::{carve, hollows, Ground};
 use crate::planet::{roughness, Crossing, Planet};
 use crate::window::Window;
@@ -74,9 +75,11 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
     let epochs = edges.len() - 1;
 
     // --- The planet under the window ---
-    let surface: Vec<f64> = par_map(n, |i| planet.surface.macro_height(grid.dir[i]));
-    let sea: Vec<bool> = surface.iter().map(|&h| h <= 0.0).collect();
+    let band_m = (p.band_cells * planet.cell_m()).min(w.size_m / 8.0);
     let near = planet.nodes_near(w, 2.0 * planet.cell_m());
+    let mut surface: Vec<f64> = par_map(n, |i| planet.surface.macro_height(grid.dir[i]));
+    coast::redraw(planet, w, &grid, &near, band_m, &mut surface);
+    let sea: Vec<bool> = surface.iter().map(|&h| h <= 0.0).collect();
     let Lakes { level, closed } = lakes(planet, w, &near, &surface);
     let crossings = planet.crossings(w, &near);
 
@@ -256,7 +259,6 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         }
         keep_falling(&net, &given, &lowest, None, &mut h);
     }
-    let band_m = (p.band_cells * planet.cell_m()).min(w.size_m / 8.0);
     let from_edge_m = |i: usize| w.from_edge(i) as f64 * cell;
 
     // --- Glaciers ---
@@ -534,7 +536,7 @@ fn guide(planet: &Planet, w: &Window, near: &[usize], surface: &[f64]) -> Vec<f6
 
 /// Gaussian smoothing (three box averages) of an `n × n` raster; `sigma` in cells. Outside the
 /// raster counts as 0: divide by the smoothed mask.
-fn smooth(n: usize, v: &[f64], sigma: f64) -> Vec<f64> {
+pub(crate) fn smooth(n: usize, v: &[f64], sigma: f64) -> Vec<f64> {
     // Three boxes of half-width r have variance r(r + 1).
     let r = ((sigma * sigma + 0.25).sqrt() - 0.5).round().max(1.0) as usize;
     let mut now = v.to_vec();
