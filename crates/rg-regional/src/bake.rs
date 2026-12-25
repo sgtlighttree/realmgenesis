@@ -279,6 +279,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
             planet.uplift(under[i], band[i] as f64, surface[i], &mut u);
             u[0] * scale[i] / planet.ice_speed(under[i])
         };
+        let rises = par_map(n, now);
         let ground = Ground {
             grid: &grid,
             net: &net,
@@ -289,16 +290,27 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
             // The solve's rivers had the glaciers' help. Here the ice cuts on its own account; with
             // the uplift slowed as much, the rivers' valleys stay as they are.
             river_m_yr: &par_map(n, |i| river_m_yr[i] / planet.ice_speed(under[i])),
-            uplift_m_yr: &par_map(n, now),
+            uplift_m_yr: &rises,
             rain: &par_map(n, |i| planet.runoff(grid.dir[i])),
             ice_in_m2: &ice_in,
         };
-        carve(planet, w, &ground, age).map(|by| (by, age.fjords))
+        carve(planet, w, &ground, age).map(|by| (by, rises, age.fjords))
     });
-    if let Some((by, fjords)) = ice {
+    if let Some((by, rises, fjords)) = ice {
         let mut bed: Vec<f64> = (0..n).map(|i| h[i] - by[i]).collect();
         landslides(&grid, &mut bed, &given, radius, STEEPEST_M);
-        let mut dug = hollows(&net, &bed, &given, &stands);
+        // Rivers carry what rises, as they did before the ice.
+        let mut gravel: Vec<f64> = (0..n).map(|i| if given[i] { 0.0 } else { rises[i] * cell * cell }).collect();
+        for c in crossings.iter().filter(|c| c.to.is_none() && !given[c.at]) {
+            gravel[c.at] += rises[c.at] * c.drainage_m2;
+        }
+        for &i in net.stack.iter().rev() {
+            let r = net.receiver[i as usize];
+            if r != i {
+                gravel[r as usize] += gravel[i as usize];
+            }
+        }
+        let mut dug = hollows(&net, &bed, &given, &stands, cell * cell, &gravel);
         // A sea that must not come in: the ice stopped at sea level.
         for i in 0..n {
             if !fjords && !given[i] && sea[dug.sill[i] as usize] {

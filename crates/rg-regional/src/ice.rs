@@ -87,8 +87,9 @@ pub fn carve(planet: &Planet, w: &Window, g: &Ground, age: &IceAge) -> Option<Ve
                 (area[i], share[i]) = (all / g.rain[i], 1.0);
             }
             let ice = ice_flux(&Snowfall { receiver, order: &g.net.stack, length_m: &length, cell_m2: &area, rain: g.rain, share: &share, melt_ratio: MELT_RATIO }, &shape);
-            flux = widen(&water, &ice, &shape, OWN_SHARE, |i| &donors[i], apart);
-            thick = (0..n).map(|i| if g.given[i] && !g.leaves[i] { 0.0 } else { shape.thickness_m(flux[i]).min(THICKEST_M) }).collect();
+            let troughs = widen(&water, &ice, &shape, OWN_SHARE, |i| &donors[i], apart);
+            flux = troughs.flux_m2;
+            thick = (0..n).map(|i| if g.given[i] && !g.leaves[i] { 0.0 } else { troughs.thickness_m[i].min(THICKEST_M) }).collect();
         }
         cut(&valleys, &mut iced, &flux, &thick, &law, STEP_YR);
         cut(&valleys, &mut plain, &none, &none, &law, STEP_YR);
@@ -100,31 +101,103 @@ pub fn carve(planet: &Planet, w: &Window, g: &Ground, age: &IceAge) -> Option<Ve
 pub struct Hollows {
     /// The cell that holds the water back; the cell itself outside of hollows.
     pub sill: Vec<u32>,
-    /// Depth below the sill, m.
+    /// Depth below the sill, m, after rivers have filled in what they could.
     pub deep_m: Vec<f64>,
 }
 
-/// Hollows shallower than this at their deepest are full of gravel by now, m.
-const LEAST_LAKE_M: f64 = 20.0;
+/// A lake needs at least so many cells and so much depth; smaller hollows are full of gravel.
+const LEAST_CELLS: usize = 8;
+const LEAST_LAKE_M: f64 = 10.0;
+/// Rivers have filled the hollows since the ice left, years.
+const FILLING_YR: f64 = 15_000.0;
+/// Share of what rises that arrives in them. The Alps rise about 1 mm/yr and their rivers carry
+/// 0.03-0.36 (Hinderer 2001). It was 0.6 on average since the ice left, but most of that first rubble
+/// lies in side valleys and fans smaller than the cells here. With all of it no lake is left.
+const ARRIVES: f64 = 0.15;
 
 /// `ends_m`: the water level where rivers end and at lakes that were there before (`given`).
-pub fn hollows(net: &Network, bed_m: &[f64], given: &[bool], ends_m: &[f64]) -> Hollows {
+/// `gravel_m3_yr`: what rises above each cell, for its river to carry.
+pub fn hollows(net: &Network, bed_m: &[f64], given: &[bool], ends_m: &[f64], cell_m2: f64, gravel_m3_yr: &[f64]) -> Hollows {
     let n = bed_m.len();
     let level = |i: usize| if given[i] { ends_m[i] } else { bed_m[i] };
     let (mut sill, mut deep_m): (Vec<u32>, Vec<f64>) = ((0..n as u32).collect(), vec![0.0; n]);
-    let mut deepest = vec![0.0f64; n];
+    let mut cells: Vec<Vec<u32>> = vec![Vec::new(); n];
     for &i in &net.stack {
         let i = i as usize;
         let s = sill[net.receiver[i] as usize] as usize;
         if !given[i] && bed_m[i] < level(s) {
             (sill[i], deep_m[i]) = (s as u32, level(s) - bed_m[i]);
-            deepest[s] = deepest[s].max(deep_m[i]);
+            cells[s].push(i as u32);
         }
     }
-    for i in 0..n {
-        if deepest[sill[i] as usize] < LEAST_LAKE_M {
-            deep_m[i] = 0.0;
+    // Gravel settles flat, from the deepest place up. The highest lake catches it first.
+    let mut kept = vec![0.0; n]; // by lakes further up, m³/yr
+    for &s in net.stack.iter().rev() {
+        let s = s as usize;
+        if !cells[s].is_empty() {
+            let mut deep: Vec<f64> = cells[s].iter().map(|&i| deep_m[i as usize]).collect();
+            deep.sort_unstable_by(|a, b| b.total_cmp(a));
+            // Everything the hollow's rivers bring: what leaves at the sill, or, where many rivers
+            // end in the sea, what each of them carries.
+            let brought = if given[s] {
+                cells[s].iter().map(|&i| i as usize).filter(|&i| net.receiver[i] as usize == s).map(|i| gravel_m3_yr[i] - kept[i]).sum()
+            } else {
+                gravel_m3_yr[s] - kept[s]
+            };
+            let mut left = brought.max(0.0) * ARRIVES * FILLING_YR / cell_m2;
+            let mut floor = deep[0];
+            for (k, _) in deep.iter().enumerate() {
+                let next = deep.get(k + 1).copied().unwrap_or(0.0);
+                let takes = (k + 1) as f64 * (floor - next);
+                if takes >= left {
+                    floor -= left / (k + 1) as f64;
+                    left = 0.0;
+                    break;
+                }
+                (left, floor) = (left - takes, next);
+            }
+            if deep.len() < LEAST_CELLS || floor < LEAST_LAKE_M {
+                floor = 0.0;
+            }
+            for &i in &cells[s] {
+                deep_m[i as usize] = deep_m[i as usize].min(floor);
+            }
+            if !given[s] {
+                kept[s] = gravel_m3_yr[s] - left * cell_m2 / (ARRIVES * FILLING_YR);
+            }
+        }
+        let r = net.receiver[s] as usize;
+        if r != s {
+            kept[r] += kept[s];
         }
     }
     Hollows { sill, deep_m }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A river from cell 40 down to the sea at cell 0, level at 100 m except for a hollow 100 m deep
+    /// and 20 cells long.
+    #[test]
+    fn rivers_fill_hollows_from_the_bottom() {
+        let n = 41;
+        let mut net = Network::new(n);
+        net.receiver = (0..n as u32).map(|i| i.saturating_sub(1)).collect();
+        net.build_stack();
+        let mut bed = vec![100.0; n];
+        bed[0] = -50.0;
+        (10..30).for_each(|i| bed[i] = 0.0);
+        bed[15] = -20.0;
+        let given: Vec<bool> = (0..n).map(|i| i == 0).collect();
+        let filled = |m3: f64| hollows(&net, &bed, &given, &vec![0.0; n], 1.0e4, &vec![m3 / (ARRIVES * FILLING_YR); n]);
+        let none = filled(0.0);
+        assert_eq!((none.sill[20], none.deep_m[20], none.deep_m[15]), (9, 100.0, 120.0));
+        assert_eq!((none.sill[9], none.sill[30]), (9, 30));
+        // 20 m in the deepest cell, then 50 m in all twenty.
+        let half = filled(1.0e4 * (20.0 + 20.0 * 50.0));
+        assert!((10..30).all(|i| (half.deep_m[i] - 50.0).abs() < 1e-9), "{:?}", half.deep_m);
+        assert!(filled(1.0e4 * 2100.0).deep_m.iter().all(|&d| d == 0.0), "full");
+    }
 }

@@ -2,7 +2,7 @@
 
 use rg_geo::DetMath;
 use crate::planet::Crossing;
-use crate::{bake, Bake, BakeParams, Planet, PlanetInput, Window};
+use crate::{bake, Bake, BakeParams, IceAge, Planet, PlanetInput, Window};
 use glam::DVec3;
 use rg_erosion::refine_aged::AgedLand;
 use rg_erosion::{priority_flood_fill, ErosionParams, Network};
@@ -89,7 +89,11 @@ fn world() -> World {
 }
 
 fn planet(w: &World) -> Planet<'_> {
-    Planet::new(PlanetInput { radius_m: RADIUS_M, height_m: &w.height, drainage_km2: &w.drainage, flow_dir: &w.flow, lake_depth_m: &w.lake, runoff: None, history: &w.aged, erosion: &w.erosion, ice: None })
+    with_ice(w, None)
+}
+
+fn with_ice<'a>(w: &'a World, ice: Option<IceAge<'a>>) -> Planet<'a> {
+    Planet::new(PlanetInput { radius_m: RADIUS_M, height_m: &w.height, drainage_km2: &w.drainage, flow_dir: &w.flow, lake_depth_m: &w.lake, runoff: None, history: &w.aged, erosion: &w.erosion, ice })
 }
 
 fn inland() -> Window {
@@ -98,6 +102,11 @@ fn inland() -> Window {
 
 fn coast() -> Window {
     Window::new(0.0, 40.0, 120_000.0, 161, RADIUS_M)
+}
+
+/// Between the high middle and the coast: glaciers with a snow line at 700 m end here.
+fn valleys() -> Window {
+    Window::new(0.0, 25.0, 120_000.0, 241, RADIUS_M)
 }
 
 fn with_lake() -> Window {
@@ -195,9 +204,10 @@ fn rivers_carry_their_water_across_the_edge() {
 #[test]
 fn rivers_run_downhill() {
     let world = world();
-    let p = planet(&world);
-    for w in [inland(), coast(), with_lake()] {
-        let b = baked(&p, w);
+    let (low, high) = (snow_line(300.0), snow_line(700.0));
+    let ice = |line| Some(IceAge { snow_line_m: line, fjords: true });
+    for (w, ice) in [(inland(), None), (coast(), None), (with_lake(), None), (coast(), ice(&low)), (with_lake(), ice(&low)), (valleys(), ice(&high))] {
+        let b = baked(&with_ice(&world, ice), w);
         for i in (0..w.n * w.n).filter(|&i| b.from_band(i) && b.height_m[i] > 0.0) {
             let r = b.receiver[i] as usize;
             let water = |k: usize| if b.lake_level_m[k].is_finite() { b.lake_level_m[k] } else { b.height_m[k].max(0.0) };
@@ -230,4 +240,40 @@ fn the_same_window_gives_the_same_bytes() {
     assert_eq!(bits(&a.height_m), bits(&b.height_m));
     assert_eq!(bits(&a.drainage_km2), bits(&b.drainage_km2));
     assert_eq!(a.receiver, b.receiver);
+}
+
+/// The same snow line everywhere.
+fn snow_line(m: f32) -> CubeField<f32> {
+    CubeField { res: 4, data: vec![m; CubeField::<f32>::new(4).data.len()] }
+}
+
+#[test]
+fn without_glaciers_the_ground_is_the_same() {
+    let world = world();
+    let line = snow_line(9000.0);
+    let warm = with_ice(&world, Some(IceAge { snow_line_m: &line, fjords: true }));
+    let (a, b) = (baked(&planet(&world), inland()), baked(&warm, inland()));
+    assert!(a.height_m.iter().zip(&b.height_m).all(|(a, b)| a.to_bits() == b.to_bits()));
+}
+
+#[test]
+fn glaciers_leave_lakes_and_fjords() {
+    let world = world();
+    let (low, high) = (snow_line(300.0), snow_line(700.0));
+    let (rivers, ice) = (baked(&planet(&world), valleys()), baked(&with_ice(&world, Some(IceAge { snow_line_m: &high, fjords: true })), valleys()));
+    let lakes = |b: &Bake| b.lake_level_m.iter().filter(|l| l.is_finite()).count();
+    assert_eq!(lakes(&rivers), 0);
+    assert!(lakes(&ice) > 200, "{} lake samples", lakes(&ice));
+    for i in (0..ice.height_m.len()).filter(|&i| ice.lake_level_m[i].is_finite()) {
+        assert!(ice.height_m[i] < ice.lake_level_m[i] && ice.from_band(i));
+    }
+    // The country keeps its height: what the valleys lose comes back as rebound.
+    let mean = |b: &Bake| b.height_m.iter().map(|&h| h as f64).sum::<f64>() / b.height_m.len() as f64;
+    assert!((mean(&ice) - mean(&rivers)).abs() < 5.0, "{} and {}", mean(&ice), mean(&rivers));
+
+    let icy = |fjords| with_ice(&world, Some(IceAge { snow_line_m: &low, fjords }));
+    let sea = |b: &Bake| b.height_m.iter().filter(|&&h| h < 0.0).count();
+    let (rivers, open, shut) = (baked(&planet(&world), coast()), baked(&icy(true), coast()), baked(&icy(false), coast()));
+    assert!(sea(&open) > sea(&rivers) + 20, "{} and {} sea samples", sea(&open), sea(&rivers));
+    assert_eq!(sea(&shut), sea(&rivers), "a coast that must stay as drawn");
 }

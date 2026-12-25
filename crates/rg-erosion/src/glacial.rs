@@ -124,6 +124,12 @@ impl IceShape {
     }
 }
 
+/// Glaciers over the whole width of their troughs, from [`widen`].
+pub struct Troughs {
+    pub flux_m2: Vec<f64>,
+    pub thickness_m: Vec<f64>,
+}
+
 /// Give every cell under a glacier the flux of the glacier's middle line (Hergarten 2021, section
 /// 3), so the whole trough floor is cut, not a line one cell wide.
 ///
@@ -133,25 +139,32 @@ impl IceShape {
 ///
 /// `own_share` keeps cells at the side a little slower than the middle, or parallel streams would
 /// run down a flat floor: the result is `own^share · middle^(1 − share)`. Hergarten calls 0.25 safe.
-pub fn widen<'a>(water_m2: &[f64], ice_m2: &[f64], shape: &IceShape, own_share: f64, donors: impl Fn(usize) -> &'a [u32], apart_m: impl Fn(usize, usize) -> f64) -> Vec<f64> {
+///
+/// The ice thins towards the sides like a parabola. Its surface is about level across, so the
+/// ground under it becomes one: the U of real troughs.
+pub fn widen<'a>(water_m2: &[f64], ice_m2: &[f64], shape: &IceShape, own_share: f64, donors: impl Fn(usize) -> &'a [u32], apart_m: impl Fn(usize, usize) -> f64) -> Troughs {
     let mut middle = ice_m2.to_vec();
+    let mut thickness_m: Vec<f64> = ice_m2.iter().map(|&f| if f > 0.0 { shape.thickness_m(f) } else { 0.0 }).collect();
     let mut todo = Vec::new();
     for c in (0..ice_m2.len()).filter(|&c| ice_m2[c] > 0.0) {
-        let reach = shape.width_m(ice_m2[c]) / 2.0;
+        let (reach, thickest) = (shape.width_m(ice_m2[c]) / 2.0, shape.thickness_m(ice_m2[c]));
         todo.push(c);
         while let Some(i) = todo.pop() {
             for &d in donors(i) {
                 let d = d as usize;
-                if d != c && apart_m(c, d) <= reach {
+                let out = apart_m(c, d) / reach;
+                if d != c && out <= 1.0 {
                     middle[d] = middle[d].max(ice_m2[c]);
+                    thickness_m[d] = thickness_m[d].max(thickest * (1.0 - out * out));
                     todo.push(d);
                 }
             }
         }
     }
-    (0..ice_m2.len())
+    let flux_m2 = (0..ice_m2.len())
         .map(|i| if middle[i] > ice_m2[i] { water_m2[i].max(1.0).powf_det(own_share) * middle[i].powf_det(1.0 - own_share) } else { ice_m2[i] })
-        .collect()
+        .collect();
+    Troughs { flux_m2, thickness_m }
 }
 
 /// How strongly ice and water cut.
@@ -452,13 +465,17 @@ mod tests {
         let ice = ice_flux(&Snowfall { receiver: &receiver, order: &order, length_m: &vec![100.0; n], cell_m2: &cell, rain: &vec![1.0; n], share: &vec![1.0; n], melt_ratio: 1.5 }, &IceShape::default());
         let shape = IceShape::default();
         let apart = |a: usize, b: usize| (((a / ny).abs_diff(b / ny).pow(2) + (a % ny).abs_diff(b % ny).pow(2)) as f64).sqrt() * 100.0;
-        let wide = widen(&ice, &ice, &shape, 0.25, |i| &donors[i][..], apart);
+        let troughs = widen(&ice, &ice, &shape, 0.25, |i| &donors[i][..], apart);
+        let (wide, thick) = (troughs.flux_m2, troughs.thickness_m);
         let half = (shape.width_m(ice[at(10, 0)]) / 200.0) as usize;
         assert!(half > 3 && half + 2 < ny, "{half} cells");
         for y in 1..=half {
             assert!(wide[at(10, y)] > 20.0 * ice[at(10, y)], "cell {y} lies under the glacier");
         }
         assert_eq!(wide[at(10, half + 2)], ice[at(10, half + 2)]);
+        // Thickest in the middle, thin at the sides.
+        assert!((1..=half).all(|y| thick[at(10, y)] < thick[at(10, y - 1)]));
+        assert!(thick[at(10, half / 2)] > 0.6 * thick[at(10, 0)] && thick[at(10, half)] < 0.5 * thick[at(10, 0)]);
         // The middle itself takes the slightly larger flux from half a width further down.
         assert!((wide[at(10, 0)] / ice[at(10, 0)] - 1.0).abs() < 0.02);
     }
