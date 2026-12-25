@@ -2,7 +2,7 @@
 
 use objc2::ffi::class_addMethod;
 use objc2::runtime::{AnyObject, Imp, Sel};
-use objc2::{sel, MainThreadMarker};
+use objc2::{msg_send, sel, MainThreadMarker};
 use objc2_app_kit::{NSApplication, NSApplicationTerminateReply};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -41,9 +41,11 @@ extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, app: &NSApplication
     NSApplicationTerminateReply::TerminateCancel
 }
 
-/// What the Dock and ⌘Q do.
+/// What the Dock and ⌘Q do, right after this frame: the system doesn't do it in the middle of one,
+/// and winit couldn't take it there.
 pub fn quit() {
-    if let Some(main) = MainThreadMarker::new() {
-        NSApplication::sharedApplication(main).terminate(None);
-    }
+    let Some(main) = MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(main);
+    // SAFETY: every object has this method, and `terminate:` takes one object, which may be nil.
+    let _: () = unsafe { msg_send![&app, performSelector: sel!(terminate:), withObject: None::<&AnyObject>, afterDelay: 0.0f64] };
 }
