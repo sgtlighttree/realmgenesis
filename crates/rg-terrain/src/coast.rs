@@ -11,7 +11,7 @@
 //! It only depends on the heights and the place, so every picture, tile and export has the same line.
 
 use glam::DVec3;
-use rg_geo::{CubeFace, CubeField, DetMath};
+use rg_geo::{CubeFace, CubeField};
 
 /// Bends of the line, in shares of land: along flat land and along mountains.
 const EVEN: f64 = 0.2;
@@ -38,9 +38,14 @@ pub(crate) struct Shore {
     pub land: f64,
     /// What `land` surely has at the cells' centres nearby, either way.
     pub at_centres: f64,
-    /// On land the ground is at least this high, at sea the floor at most, m. Between a high cell
-    /// and a deep one a smooth surface crosses 0 far from the coast, or where there is none.
+    /// On land the ground is at least this high, at sea the floor at most, m: half of what the
+    /// cells of its kind around it give. Between a high cell and a deep one a smooth surface crosses
+    /// 0 far from the coast, or where there is none.
     pub least_m: f64,
+    /// How much `own_m` counts, 0 to 1: fully at the coast.
+    pub near_coast: f64,
+    /// Height by the cells of its own kind only, m. At a cell's centre it is that cell's.
+    pub own_m: f64,
 }
 
 /// Lakes from a field that is above 0 in them: above 0 in a lake, at most 0.5 either way.
@@ -93,7 +98,7 @@ pub(crate) fn shore(h: &CubeField<f32>, dir: DVec3) -> Shore {
         0.5 * mix(mix(own(i, j), own(di, j), fx), mix(own(i, dj), own(di, dj), fx), fy)
     };
     if same {
-        return Shore { land: if here { 0.5 } else { -0.5 }, at_centres: 0.5 * (1.0 - TAKEN), least_m: half(here) };
+        return Shore { land: if here { 0.5 } else { -0.5 }, at_centres: 0.5 * (1.0 - TAKEN), least_m: half(here), near_coast: 0.0, own_m: 0.0 };
     }
     let mut land = share - 0.5;
     let (side, below, across) = (at(di, j) > 0.0, at(i, dj) > 0.0, at(di, dj) > 0.0);
@@ -102,8 +107,9 @@ pub(crate) fn shore(h: &CubeField<f32>, dir: DVec3) -> Shore {
         land -= CROSSING * middle(fx) * middle(fy);
     }
     // How far a cell's middle is from turning: little in narrow places, so the bends are small there.
-    let room = |i, j| (around((i, 0.0), (j, 0.0)).0 - 0.5).abs();
-    let room = mix(mix(room(i, j), room(di, j), fx), mix(room(i, dj), room(di, dj), fx), fy);
+    let centres = [(i, j), (di, j), (i, dj), (di, dj)].map(|(i, j)| (at(i, j) as f64, around((i, 0.0), (j, 0.0))));
+    let [room, side_room, below_room, across_room] = centres.map(|(_, c)| (c.0 - 0.5).abs());
+    let room = mix(mix(room, side_room, fx), mix(below_room, across_room, fx), fy);
     let high = smooth((ground / share.max(1e-6) / HIGH_M).clamp(0.0, 1.0));
     // None where it is all land or all sea, as above.
     let near_coast = (8.0 * share.min(1.0 - share)).min(1.0);
@@ -112,10 +118,20 @@ pub(crate) fn shore(h: &CubeField<f32>, dir: DVec3) -> Shore {
     // Noise is seldom near its ends. Stretched, it uses more of the room.
     let noise = STRETCH * rg_noise::roughness(dir * (cells / LONGEST), OCTAVES, GAIN, 0x636f_6173);
     land += bends * noise / (1.0 + noise * noise).sqrt();
-    // Up to the coast nearly what is usual nearby; the cells' centres have their own height.
-    let fade = 0.9 * near_coast * (4.0 * fx.hypot_det(fy)).min(1.0);
-    let least_m = if land > 0.0 { (fade * ground / share.max(1e-6)).max(half(true)) } else { (fade * floor / (1.0 - share).max(1e-6)).min(half(false)) };
-    Shore { land: land.clamp(-0.5, 0.5), at_centres: room * (1.0 - TAKEN), least_m }
+    // The mean of the cells of its kind nearby, and what the closest of them differ from theirs. Up to
+    // the coast the difference stays the same: one that fades there leaves a dimple at every centre.
+    let is_land = land > 0.0;
+    let mean = |share: f64, ground: f64, floor: f64| if is_land { ground / share.max(1e-6) } else { floor / (1.0 - share).max(1e-6) };
+    let (x, y) = (fx.abs(), fy.abs());
+    let (mut differ, mut weight) = (0.0, 0.0);
+    for ((m, (share, ground, floor, _)), w) in centres.into_iter().zip([(1.0 - x) * (1.0 - y), x * (1.0 - y), (1.0 - x) * y, x * y]) {
+        if (m > 0.0) == is_land {
+            differ += w * (m - mean(share, ground, floor));
+            weight += w;
+        }
+    }
+    let own_m = mean(share, ground, floor) + differ / weight.max(0.05);
+    Shore { land: land.clamp(-0.5, 0.5), at_centres: room * (1.0 - TAKEN), least_m: half(is_land), near_coast, own_m }
 }
 
 /// Shares of the cells before, at and after the nearest one, `f` from its centre (-0.5 to 0.5): a

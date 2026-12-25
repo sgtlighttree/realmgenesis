@@ -19,6 +19,8 @@ Use the app as Matt would; fix what is ugly or broken. Done: blocky coasts, clim
 7. Normal is very plain from 300 km up.
 8. Fresh review of the changes since `351703c`.
 
+**New on the roadmap (Matt, 2026-12-25):** an MCP server / API for agents that blend an existing world in (ROADMAP.md, "Agents as co-authors"). After this list; design first.
+
 ## s11 (2026-12-24, cloud): the living world, stages 1-8
 
 Log: `docs/session-logs/2026-12-24-s11-living-world.md`. Branch `claude/determined-bell-57z80n`, **PR #3** into `claude/peaceful-brahmagupta-rkl4y0` (open; new commits join it until it is merged).

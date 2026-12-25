@@ -60,9 +60,11 @@ impl TerrainSampler {
         /// cells' centres it has it.
         const RISE: f64 = 0.15;
         let shore = coast::shore(&self.macro_h, dir);
-        let own = self.macro_h.sample_smooth(dir);
+        let smooth = self.macro_h.sample_smooth(dir);
+        let own = |m: f64| if shore.land > 0.0 { m.max(shore.least_m) } else { m.min(shore.least_m) };
+        let height = own(smooth) + (own(shore.own_m) - own(smooth)) * shore.near_coast;
         let rise = (shore.land.abs() / shore.at_centres.min(RISE)).min(1.0);
-        if shore.land > 0.0 { (own.max(shore.least_m) * rise).max(1e-3) } else { (own.min(shore.least_m) * rise).min(-1e-3) }
+        if shore.land > 0.0 { (height * rise).max(1e-3) } else { (height * rise).min(-1e-3) }
     }
 
     /// Where the planet's coast is: above 0 on land, below at sea, at most 0.5 either way, and even

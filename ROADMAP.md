@@ -17,6 +17,24 @@ Decided in the s03 review (`docs/design/v2-direction-s03.md`; log `docs/session-
 
 Then the "alive world" layer (below). Matt, s03: "largely satisfied with land terrain."
 
+## Agents as co-authors: an MCP server / API (Matt, 2026-12-25)
+
+**Asked for:** an MCP/API with which agents help to blend an existing world into RealmGenesis, by hand and creatively. Not a converter: the agent reads what a world already has (a hand-drawn map, a wiki, notes, an Azgaar or other export), makes choices, looks at the result, and corrects it, together with the author.
+
+**Status:** not started. A design document comes first (`docs/design/agent-api.md`), then a fresh review.
+
+What it probably needs, for that document to test:
+
+- **One set of actions for people and agents.** The app already does everything through `Command`s (`rg-app/src/commands.rs`), but that type lives in the app and some jobs (generate, import, close-ups, export) run there. Move the actions that change a world into a core crate without a UI; the app and the server both call them. Undo stays: an agent's step is one ⌘Z.
+- **Two ways to run:** beside the open app, so the author watches and can take over, and without a window on a world file.
+- **Reading:** the world in words and numbers (the gazetteer has much of it), "what is at this place", search by name, and **pictures** of any view and layer. An agent that can't see the map can't blend creatively.
+- **Doing:** place and scale an image or a vector coast (import exists), paint coasts, active coasts, mountains; found, move and rename towns and states; borders, cultures, sounds of languages, religions, roads, landmarks, notes.
+- **What the source says stays:** each fact from the old world ("Klerga is a port, three days from X") is kept with its source and checked after every step: kept, bent, or broken, with a list for the author. Fixed things survive a new generation, as hand-made ones do now.
+- **Where the old world and the physics disagree** (a river that splits, a desert beside a rain forest), the agent offers choices instead of silently picking one.
+- **Safety:** local only, off by default, a copy of the world before the first change.
+
+Open questions for Matt: which world is the first test (Klerga?), and in which forms it exists (images, text, both).
+
 ## Where terrain stood (end of s01; superseded where the table above says so)
 
 The terrain is physically grounded and checked against Earth by the same code that scores ours (`examples/earth_reference.rs`):
