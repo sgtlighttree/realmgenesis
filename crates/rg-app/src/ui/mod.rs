@@ -474,6 +474,12 @@ fn status_bar(app: &mut RealmApp, ui: &mut egui::Ui) {
 fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) {
     let rect = ui.available_rect_before_wrap();
     let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+    // The first world is being made: nothing to look at or to move yet.
+    if app.world.is_none() && app.generating() {
+        ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(4, 5, 9));
+        making_first_world(app, ui, rect);
+        return;
+    }
     let aspect = (rect.width() / rect.height().max(1.0)) as f64;
     let multi = ui.input(|i| i.multi_touch());
     let touching = multi.is_some();
@@ -652,19 +658,21 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
         ui.painter().rect_filled(r, 6.0, theme::PANEL.gamma_multiply(0.92));
         ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, msg, egui::FontId::proportional(15.0), theme::TEXT);
     }
-    if app.world.is_none()
-        && let Some(a) = app.activity(crate::app::now_s())
-    {
-        let r = egui::Rect::from_center_size(rect.center(), egui::vec2(420.0, 48.0));
-        ui.painter().rect_filled(r, 6.0, theme::PANEL.gamma_multiply(0.92));
-        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, a, egui::FontId::monospace(14.0), theme::ACCENT);
-    }
     // Repaint for real input only: hovering alone used to keep a 60 fps loop running.
     let input_moving = response.hovered()
         && ui.input(|i| i.pointer.is_moving() || i.smooth_scroll_delta != egui::Vec2::ZERO || i.zoom_delta() != 1.0);
     if response.dragged() || input_moving || touching || app.settling || app.busy.is_some() || app.streaming {
         ui.ctx().request_repaint();
     }
+}
+
+/// What the app is doing, in the middle of the empty view.
+fn making_first_world(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect) {
+    let Some(text) = app.activity(crate::app::now_s()) else { return };
+    let text = ui.painter().layout(text, egui::FontId::monospace(14.0), theme::ACCENT, rect.width() - 60.0);
+    let r = egui::Rect::from_center_size(rect.center(), text.size() + egui::vec2(36.0, 26.0));
+    ui.painter().rect_filled(r, 6.0, theme::PANEL.gamma_multiply(0.92));
+    ui.painter().galley(r.min + egui::vec2(18.0, 13.0), text, theme::ACCENT);
 }
 
 /// Degree labels for the lat/lon grid and where they go. `size_px` is the planet texture's
