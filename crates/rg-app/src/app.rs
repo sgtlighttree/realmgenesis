@@ -752,10 +752,10 @@ impl RealmApp {
         w.params.alive = self.people_params.clone();
         // Something was renamed meanwhile.
         rg_pipeline::alive::set_names(w, &self.params.alive.edits);
+        crate::ui::people::rebuild(self);
         if self.layer.is_people() {
             self.bake_layer(rs);
         }
-        crate::ui::people::rebuild(self);
     }
 
     fn poll_people(&mut self, rs: &egui_wgpu::RenderState, ctx: &egui::Context) {
@@ -843,8 +843,8 @@ impl RealmApp {
             self.build_river_lines(rs);
         }
         self.close_ups.repaint();
-        self.bake_layer(rs);
         crate::ui::people::rebuild(self);
+        self.bake_layer(rs);
         let w = self.world.as_ref().unwrap();
         self.status = format!(
             "Seed {} · land {:.1}% · {} plates",
@@ -863,8 +863,8 @@ impl RealmApp {
         self.terrain = Some(sampler);
         self.show_close_ups(rs);
         self.build_river_lines(rs);
-        self.bake_layer(rs);
         crate::ui::people::rebuild(self);
+        self.bake_layer(rs);
     }
 
     /// Hand the close-ups to the renderer, all but their colours (`bake_layer`).
@@ -978,6 +978,7 @@ impl RealmApp {
         }
     }
 
+    /// The layer's picture. If the people changed, call `ui::people::rebuild` first.
     fn bake_layer(&mut self, rs: &egui_wgpu::RenderState) {
         let (Some(world), Some(eq), Some(r)) = (self.world.as_ref(), self.equirect.as_ref(), self.renderer.as_mut()) else {
             return;
@@ -985,12 +986,12 @@ impl RealmApp {
         let t0 = web_time::Instant::now();
         // Areas have sharp borders, so they need a finer picture.
         let (w, h) = RIVER_FIELD_SIZE;
-        let image = match rg_pipeline::layers::bake_areas(world, self.layer, w, h) {
+        let image = match rg_pipeline::layers::bake_areas(self.people.drawn.as_ref(), self.layer, w, h) {
             Some(rgba) => LayerImage { width: w, height: h, rgba },
             None => LayerImage { width: eq.width, height: eq.height, rgba: eq.bake(world, self.layer) },
         };
         for (k, c) in world.close_ups.iter().enumerate() {
-            r.set_close_up_colours(&rs.queue, k, &self.close_ups.colours(world, c, self.layer));
+            r.set_close_up_colours(&rs.queue, k, &self.close_ups.colours(world, c, self.layer, self.people.drawn.as_ref()));
         }
         r.set_layer(&rs.device, &rs.queue, &image);
         let look = match self.layer {

@@ -76,6 +76,8 @@ pub struct PeopleView {
     pub hand: Hand,
     /// `RG_SELECT=lat,lon`: select what is there once a world is shown.
     pub select_at: Option<(f64, f64)>,
+    /// The people of the world shown, with bends in their borders and roads.
+    pub drawn: Option<Alive>,
     marks: Marks,
     /// Where names stood in the last frame, to click on.
     written: Vec<(Thing, Rect)>,
@@ -85,7 +87,7 @@ pub struct PeopleView {
 
 impl Default for PeopleView {
     fn default() -> Self {
-        Self { shown: true, borders: true, provinces: true, roads: true, trade: false, journey: Vec::new(), towns: true, landmarks: true, names: true, arms: true, armies: false, edit_arms: false, arms_tried: 0, shields: Default::default(), nature: true, selected: None, card: None, waiting: Vec::new(), select_next: None, north_deg: 0.0, tool: None, hand: Hand::default(), select_at: None, marks: Marks::default(), written: Vec::new(), km_per_pt: 0.0 }
+        Self { shown: true, borders: true, provinces: true, roads: true, trade: false, journey: Vec::new(), towns: true, landmarks: true, names: true, arms: true, armies: false, edit_arms: false, arms_tried: 0, shields: Default::default(), nature: true, selected: None, card: None, waiting: Vec::new(), select_next: None, north_deg: 0.0, tool: None, hand: Hand::default(), select_at: None, drawn: None, marks: Marks::default(), written: Vec::new(), km_per_pt: 0.0 }
     }
 }
 
@@ -191,8 +193,7 @@ fn area_name(a: &Alive, kind: Kind, id: u32) -> String {
 }
 
 /// Everything that stays the same until the world changes.
-fn marks(world: &World, terrain: &TerrainSampler) -> Marks {
-    let Some(a) = &rg_pipeline::alive::as_drawn(world) else { return Marks::default() };
+fn marks(world: &World, a: &Alive, terrain: &TerrainSampler) -> Marks {
     let spot = |dir: DVec3| Spot::on(terrain, dir);
     let name = |kind, id| a.name(kind, id).map_or(String::new(), |n| n.text.clone());
     let areas = |kind: Kind, borders: &Borders, ids: Vec<u32>| {
@@ -238,8 +239,9 @@ pub fn stance_ink(s: Stance) -> Color32 {
 
 /// Call whenever the world changes.
 pub fn rebuild(app: &mut RealmApp) {
-    app.people.marks = match (&app.world, &app.terrain) {
-        (Some(w), Some(t)) => marks(w, t),
+    app.people.drawn = app.world.as_ref().and_then(|w| rg_pipeline::alive::as_drawn(w));
+    app.people.marks = match (&app.world, &app.people.drawn, &app.terrain) {
+        (Some(w), Some(a), Some(t)) => marks(w, a, t),
         _ => Marks::default(),
     };
     app.people_history.made_anew();

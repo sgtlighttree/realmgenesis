@@ -5,6 +5,7 @@ use crate::app::{now_s, RealmApp};
 use crate::worldgen::{Job, Poll};
 use glam::DVec3;
 use rg_pipeline::close_up::{self, CloseUp, Preparation};
+use rg_pipeline::alive::Alive;
 use rg_pipeline::{Layer, Stage, World};
 use rg_geo::Window;
 use rg_pipeline::river_lines::mesh_height;
@@ -59,12 +60,12 @@ impl CloseUps {
         self.painted.clear();
     }
 
-    /// Colours (RGBA) of a close-up of this world.
-    pub fn colours(&mut self, world: &World, c: &CloseUp, layer: Layer) -> Vec<u8> {
+    /// Colours (RGBA) of a close-up of this world. `people`: as they are drawn.
+    pub fn colours(&mut self, world: &World, c: &CloseUp, layer: Layer, people: Option<&Alive>) -> Vec<u8> {
         if layer != Layer::Satellite {
-            return c.paint(world, layer);
+            return c.paint(world, layer, people);
         }
-        self.painted.entry(c.id).or_insert_with(|| c.paint(world, layer)).clone()
+        self.painted.entry(c.id).or_insert_with(|| c.paint(world, layer, None)).clone()
     }
 
     pub fn making(&self) -> Option<&Window> {

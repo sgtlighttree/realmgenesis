@@ -38,7 +38,7 @@ fn write_all(world: &World, c: &CloseUp, dir: &Path, name: &str, files: &mut Fil
         exr.finish().map_err(text)?;
     }
 
-    let rgb: Vec<u8> = c.paint(world, Layer::Satellite).as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let rgb: Vec<u8> = c.paint(world, Layer::Satellite, None).as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
     let mut albedo = png_rows(files.create(dir, &format!("{name}_albedo.png"))?, size, size, Pixels::Color, "Surface colour without shading, sRGB.")?;
     albedo.write_all(&rgb).map_err(text)?;
     albedo.finish().map_err(text)?;

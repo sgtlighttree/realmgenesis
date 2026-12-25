@@ -5,6 +5,7 @@ use glam::DVec3;
 use crate::fjords::FjordPoint;
 use crate::layers::{self, Layer};
 use crate::regional::{crust_history, erosion_params, ice_line, planet_input, CrustHistory};
+use crate::alive::Alive;
 use crate::{Progress, Stage, World};
 use rg_geo::{CubeField, DetMath, Window};
 use rg_noise::gradient3;
@@ -236,16 +237,17 @@ impl CloseUp {
         self.water[i] != Water::None
     }
 
-    /// A layer's colours, RGBA8, `n × n`.
-    pub fn paint(&self, world: &World, layer: Layer) -> Vec<u8> {
+    /// A layer's colours, RGBA8, `n × n`. `people`: from [`crate::alive::as_drawn`], for the layers
+    /// that show whose land it is.
+    pub fn paint(&self, world: &World, layer: Layer, people: Option<&Alive>) -> Vec<u8> {
         let lakes: Vec<bool> = (0..self.height_m.len()).map(|i| self.is_lake(i)).collect();
         if layer != Layer::Satellite {
-            return layers::paint_window(world, layer, &self.window, &self.height_m, &lakes);
+            return layers::paint_window(world, layer, people, &self.window, &self.height_m, &lakes);
         }
         // Fjords are deep, but they look like the coastal water they open into, as the planet's do.
         let of = |i: usize| if self.water[i] == Water::Fjord { self.height_m[i].max(-60.0) } else { self.height_m[i] };
         let heights: Vec<f32> = (0..self.height_m.len()).map(of).collect();
-        layers::paint_window(world, layer, &self.window, &heights, &lakes)
+        layers::paint_window(world, layer, people, &self.window, &heights, &lakes)
     }
 
     fn at_edge(&self, dir: DVec3) -> bool {
@@ -867,7 +869,7 @@ pub(crate) mod tests {
             assert!(line[1..line.len() - 1].iter().filter(on_edge).count() <= 1);
         }
         for layer in Layer::ALL {
-            assert_eq!(c.paint(&w, layer).len(), 4 * 256 * 256);
+            assert_eq!(c.paint(&w, layer, None).len(), 4 * 256 * 256);
         }
     }
 }
