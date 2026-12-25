@@ -14,6 +14,7 @@ use rg_tectonics::grid::Grid;
 use rg_tectonics::util::par_map;
 use rg_terrain::TerrainSampler;
 use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::PI;
 
 /// How fast it gets colder upwards in free air, °C/km. (Between ground stations it's 4.9.)
 const LAPSE: f64 = 6.5;
@@ -172,9 +173,71 @@ pub fn colours(world: &World, layer: Layer, lines: &[(DVec3, Vec<FjordPoint>)]) 
     lines.iter().map(|(sea, _)| sea_color(world, layer, *sea)).collect()
 }
 
+/// How much of each pixel of a world map (equirectangular, `w` by `h`) is fjord, 0 to 255. Pixels
+/// without any aren't in it.
+pub fn coverage(lines: &[(DVec3, Vec<FjordPoint>)], radius_m: f64, w: u32, h: u32) -> BTreeMap<usize, u8> {
+    // Fjords are often narrower than a pixel: 4 x 4 samples in each, one bit for every hit.
+    const N: i64 = 4;
+    let mut hits: BTreeMap<usize, u16> = BTreeMap::new();
+    let (w, h) = (w as i64, h as i64);
+    let step = PI / (h * N) as f64; // between samples, radians
+    let lat_of = |row: i64| PI / 2.0 - (row as f64 + 0.5) * step;
+    let place = |d: DVec3| (d.y.atan2_det(d.x), d.z.clamp(-1.0, 1.0).asin_det());
+    for (_, line) in lines {
+        // The first and last point are guides.
+        for pair in line[1..line.len() - 1].windows(2) {
+            let ((lon0, lat0), (lon1, lat1)) = (place(pair[0].dir), place(pair[1].dir));
+            let (half0, half1) = (pair[0].half_m / radius_m, pair[1].half_m / radius_m);
+            let shrink = (0.5 * (lat0 + lat1)).cos_det().max(0.02);
+            // Around the first point, in radians along the ground.
+            let turn = (lon1 - lon0 + PI).rem_euclid(2.0 * PI) - PI;
+            let (dx, dy) = (turn * shrink, lat1 - lat0);
+            let len2 = (dx * dx + dy * dy).max(1e-18);
+            let reach = half0.max(half1);
+            let rows = ((PI / 2.0 - lat0.max(lat1) - reach) / step).floor() as i64..=((PI / 2.0 - lat0.min(lat1) + reach) / step).ceil() as i64;
+            let col = |x: f64| (lon0 + x / shrink + PI) / step;
+            let cols = (col(dx.min(0.0) - reach)).floor() as i64..=(col(dx.max(0.0) + reach)).ceil() as i64;
+            for row in rows.filter(|r| (0..h * N).contains(r)) {
+                let y = lat_of(row) - lat0;
+                for c in cols.clone() {
+                    let x = ((c as f64 + 0.5) * step - PI - lon0) * shrink;
+                    let t = ((x * dx + y * dy) / len2).clamp(0.0, 1.0);
+                    let (ex, ey) = (x - t * dx, y - t * dy);
+                    let half = half0 + (half1 - half0) * t;
+                    if ex * ex + ey * ey <= half * half {
+                        let around = c.rem_euclid(w * N);
+                        *hits.entry((row / N * w + around / N) as usize).or_default() |= 1 << (row % N * N + around % N);
+                    }
+                }
+            }
+        }
+    }
+    hits.into_iter().map(|(k, bits)| (k, (bits.count_ones() * 255 / 16) as u8)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mask_shows_as_much_water_as_there_is() {
+        // 100 km across the date line at 60 degrees north, 5 km wide; then the same going north.
+        let r = 6.371e6;
+        let at = |lat: f64, lon: f64| crate::layers::dir(lat.to_radians(), lon.to_radians());
+        let line = |lat: f64, lon: f64| {
+            let point = |k: i32| FjordPoint { dir: at(60.0 + lat * k as f64, 180.0 + lon * k as f64), height_m: 0.0, half_m: 2500.0 };
+            vec![(DVec3::Z, (-6..=6).map(point).collect::<Vec<_>>())]
+        };
+        for lines in [line(0.0, 0.18), line(0.09, 0.0)] {
+            let (w, h) = (4096, 2048);
+            let mask = coverage(&lines, r, w, h);
+            let pixel = |k: &usize| (std::f64::consts::PI / h as f64 * r / 1000.0).powi_det(2) * crate::layers::lat_of_row((k / w as usize) as u32, h).cos_det();
+            let km2: f64 = mask.iter().map(|(k, &c)| pixel(k) * c as f64 / 255.0).sum();
+            // Its ends are round.
+            let right = 100.0 * 5.0 + PI * 2.5 * 2.5;
+            assert!((km2 / right - 1.0).abs() < 0.05, "{km2} km2, not {right}");
+        }
+    }
 
     #[test]
     fn arms_open_into_their_fjord() {

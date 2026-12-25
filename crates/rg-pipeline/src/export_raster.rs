@@ -15,12 +15,14 @@ pub mod exr;
 
 use crate::layers::{self, dir, lat_of_row, lon_of_col, ClimateSample, Layer, RIVER_FIELD_BIAS, RIVER_FIELD_SPAN};
 use crate::alive::{Areas, atlas, rg_realms::NOBODY};
+use crate::fjords::{coverage, fjord_lines};
 use crate::palette::Rgb;
 use crate::World;
 use exr::ExrWriter;
 use glam::DVec3;
 use rg_geo::CubeField;
 use rg_terrain::TerrainSampler;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -222,6 +224,8 @@ fn write_all(world: &World, width: u32, dir: &Path, name: &str, on_progress: &dy
     let (land_name, mut land_png) = mask("land", "255 = land (lakes included), 0 = ocean")?;
     let (lakes_name, mut lakes_png) = mask("lakes", "255 = lake")?;
     let (rivers_name, mut rivers_png) = mask("rivers", "River line coverage, 0 to 255")?;
+    let (fjords_name, mut fjords_png) = mask("fjords", "Part of the pixel that is fjord, 0 to 255")?;
+    let fjords = world.hydrology.as_ref().map_or(BTreeMap::new(), |hy| coverage(&fjord_lines(hy, &rows.ground.sampler, 3), radius_m, width, height));
     // One byte per pixel for the whole image: the only product that isn't made in bands.
     let river_field = world.hydrology.as_ref().map(|hy| layers::bake_rivers(width, height, &hy.rivers));
 
@@ -258,11 +262,18 @@ fn write_all(world: &World, width: u32, dir: &Path, name: &str, on_progress: &dy
         land_png.write_all(&land).map_err(text)?;
         let lake: Vec<u8> = lakes.iter().map(|&l| if l { 255 } else { 0 }).collect();
         lakes_png.write_all(&lake).map_err(text)?;
-        // Rivers only on dry land, so the three water masks never overlap.
+        // Fjords and rivers only on dry land, so the water masks never overlap.
         let first = (y0 * width) as usize;
+        let mut fjord = vec![0u8; h.len()];
+        for (&k, &part) in fjords.range(first..first + h.len()) {
+            if h[k - first] > 0.0 && !lakes[k - first] {
+                fjord[k - first] = part;
+            }
+        }
+        fjords_png.write_all(&fjord).map_err(text)?;
         let river: Vec<u8> = (0..h.len())
             .map(|k| match &river_field {
-                Some(f) if h[k] > 0.0 && !lakes[k] => river_coverage(f[first + k]),
+                Some(f) if h[k] > 0.0 && !lakes[k] => river_coverage(f[first + k]).min(255 - fjord[k]),
                 _ => 0,
             })
             .collect();
@@ -290,7 +301,7 @@ fn write_all(world: &World, width: u32, dir: &Path, name: &str, on_progress: &dy
         out.write_all(serde_json::to_string_pretty(&atlas::key(a)).map_err(text)?.as_bytes()).map_err(text)?;
         out.flush().map_err(text)?;
     }
-    for p in [albedo, land_png, lakes_png, rivers_png] {
+    for p in [albedo, land_png, lakes_png, rivers_png, fjords_png] {
         p.finish().map_err(text)?;
     }
     png16.finish().map_err(text)?;
@@ -330,6 +341,7 @@ fn write_all(world: &World, width: u32, dir: &Path, name: &str, on_progress: &dy
             "land": { "file": land_name, "meaning": "255 = land (lakes included), 0 = ocean" },
             "lakes": { "file": lakes_name, "meaning": "255 = lake" },
             "rivers": { "file": rivers_name, "meaning": "0..255 line coverage; lines are about one pixel wide, not true widths" },
+            "fjords": { "file": fjords_name, "meaning": "0..255 = part of the pixel that is fjord, in true width; heights and the land mask don't have them" },
         },
         "peoples": world.alive.as_ref().map(|_| format!("{name}_peoples.json")),
     });
@@ -497,11 +509,17 @@ mod tests {
         let land_dir = world.tectonics.height_m.iter_samples().find(|s| world.tectonics.height_m.data[s.0] > 1500.0).unwrap().4;
         hy.lake_depth_m = CubeField::from_fn(hy.lake_depth_m.res, |d| if d.dot(land_dir) > 0.995 { 40.0 } else { 0.0 });
 
+        // And a fjord, 60 km wide so that it shows on a small map.
+        let dry = |d: DVec3| world.tectonics.height_m.sample(d) > 50.0 && d.dot(land_dir) < 0.97;
+        let r = hy.rivers.iter().find(|r| dry(r.from) && dry(r.to)).unwrap();
+        hy.fjords = vec![rg_erosion::fjords::FjordReach { from: r.from, to: r.to, width_m: [6.0e4; 2], depth_m: [500.0; 2] }];
+
         let out = folder("colour");
         export_rasters(&world, 512, &out, "w", &|_| true).unwrap();
         let grey = read_grey16(&out.join("w_height.png"));
         let mask = |kind: &str| read_png(&out.join(format!("w_{kind}.png"))).1;
         let (land, lakes, rivers) = (mask("land"), mask("lakes"), mask("rivers"));
+        let fjords = mask("fjords");
         let (info, color) = read_png(&out.join("w_albedo.png"));
         assert_eq!((info.width, info.height, info.color_type), (512, 256, png::ColorType::Rgb));
         let lake_color = layers::lake_color(Layer::Satellite);
@@ -509,12 +527,13 @@ mod tests {
             assert_eq!(land[k] == 255, grey[k] > SEA_GREY);
             assert!(lakes[k] == 0 || land[k] == 255, "lakes are on land");
             assert!(rivers[k] == 0 || (land[k] == 255 && lakes[k] == 0), "rivers are on dry land");
+            assert!(fjords[k] == 0 || (land[k] == 255 && lakes[k] == 0 && rivers[k] as u32 + fjords[k] as u32 <= 255), "so are fjords, and no water is counted twice");
             if lakes[k] == 255 {
                 // Water, or paler where it freezes.
                 assert!(color[k * 3..k * 3 + 3].iter().zip(lake_color).all(|(&c, water)| c >= water));
             }
         }
-        assert!(lakes.contains(&255) && rivers.contains(&255), "both kinds of water are present");
+        assert!(lakes.contains(&255) && rivers.contains(&255) && fjords.iter().any(|&f| f > 60), "all kinds of water are present");
 
         // The app's flat layer uses the drained interpolant, which differs from the displayed
         // surface between samples. Where the two heights agree, so must the colours (but for a

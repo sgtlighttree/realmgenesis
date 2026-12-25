@@ -15,6 +15,7 @@ For a world called `NAME`, one image grid (`width × width/2`, 8192 × 4096 by d
 | `NAME_land.png` | 8-bit grey | 255 = land (lakes included), 0 = ocean |
 | `NAME_lakes.png` | 8-bit grey | 255 = lake |
 | `NAME_rivers.png` | 8-bit grey | river lines about one pixel wide, soft-edged; not true widths |
+| `NAME_fjords.png` | 8-bit grey | how much of each pixel is fjord, in true width (s11) |
 | `NAME_states.png`, `NAME_cultures.png` | 8-bit sRGB | who holds the land, in the app's colours |
 | `NAME_states_id.png`, `NAME_cultures_id.png` | 16-bit grey | one grey level per state or culture, 0 = sea or nobody. For masks: compare with the `grey` in the JSON (÷ 65535 where levels run 0..1) |
 | `NAME_peoples.json` | | names, colours, grey levels, people, land, seat and overlord |
@@ -24,7 +25,7 @@ For a world called `NAME`, one image grid (`width × width/2`, 8192 × 4096 by d
 - **Surface:** the one the app displays (`terrain_sampler`). At lakes it is the lake bed, as in the app.
 - **Real detail:** `world_cell_m` in the JSON is the world's own sample spacing (31 km at Normal). Pixels finer than that only interpolate.
 
-- **The masks never overlap:** a river pixel is dry land, a lake pixel is land. To paint rivers, mix the albedo towards `river_srgb` (in the JSON) by the river mask.
+- **The masks never overlap:** a river pixel is dry land, a lake pixel is land. To paint rivers, mix the albedo towards `river_srgb` (in the JSON) by the river mask. Fjords likewise, towards the colour of the sea at their mouth; the land mask and the heights don't have them.
 
 ## Decisions
 

@@ -236,7 +236,9 @@ Steps 1-3 and 5 of the plan, with these differences:
 
 **Reviewed** (fresh reader, ten findings, all fixed): old fjords stayed on a new world without rivers; banks crossing themselves in tight bends left holes in the SVG; too narrow on the map near the poles; fjords through lakes; made-up strict coasts counted as drawn.
 
-**Open:** the raster exports (masks) don't show them; harbours don't use them; regional bakes don't carve them; Ultra and Normal have different ones, as they have different small rivers.
+**Raster export:** a mask of their own, `<name>_fjords.png` (part of each pixel, true width); land mask and heights stay without them.
+
+**Open:** harbours don't use them; regional bakes don't carve them; Ultra and Normal have different ones, as they have different small rivers.
 
 ## 7. Trough lakes on the planet
 
