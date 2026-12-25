@@ -25,15 +25,15 @@ Works for the regional map (`export_region`) first, then the world map. Another 
 
 **What the patch has:** `rg-pipeline/src/looks/` with three looks (Atlas, Parchment, Ink), drawn symbols, curved names, title box, scale, legend, compass, frame, old paper; SVG with named groups and texts as texts; PNG up to 16384 pixels, drawn in strips; fonts under the OFL; example `finished_map`.
 
-**Checked:** the first version compiled and drew region 38,14 (3400 km wide) of seed 7 in all three looks on A3, 7 to 9 s each at 2000 pixels. They look like finished maps already.
+**Checked:** all of the patch compiles without warnings (on `bb2bed0`). The first version drew region 38,14 (3400 km wide) of seed 7 in all three looks on A3, 7 to 9 s each at 2000 pixels. They look like finished maps already.
 
-**Not checked:** the patch also holds a second round of changes that has **never been compiled**. No test, clippy or `world_hash` comparison has been run on any of it, the world map (`Extent::World`) has never been drawn, and neither the 16k PNG nor the SVG in Illustrator has been tried.
+**Not checked:** a second round of changes drew the region in Parchment and the world map in Atlas and Parchment (2 to 3 s each), but **nobody has looked at those pictures**. No test, clippy or `world_hash` comparison has been run on any of it, and neither the 16k PNG nor the SVG in Illustrator has been tried.
 
 **The second round tries to fix what the first pictures showed:** a stray coast line across the open sea at the lower left (`Path::blob`), last letters missing on bent names (`Out::label`), hills like the scales of a fish and too few mountains (`place.rs`), state edges along the map's edge, empty rows in the legend box. It also adds volcanoes with their names.
 
 **Next steps, in this order:**
 1. In the worktree: `git am --3way docs/swarm/map-looks.patch`, then remove the patch file and the "Not in the code yet" line in the design note.
-2. `slot.sh cargo build --release -p rg-pipeline --example finished_map`, fix what doesn't compile.
+2. `slot.sh cargo build --release -p rg-pipeline --example finished_map`, fix what no longer compiles on the newer branch.
 3. `finished_map <world-7.rgworld> <folder> 38,14,3400 all 2000 "The Eastern Reaches"`, and once with `world`. Look at them, check the list above.
 4. Tests of `rg-pipeline`, clippy with `-D warnings`, `world_hash -- --same` before and after; land.
 5. Own changes to names (move, bend, resize, hide) and free text: `HandLabel` and `HandText` in `AliveEdits` (serde default, skipped when empty), copied in `set_names`, found again with `AliveEdits::find`; `looks::labels(world, plan)` returns what was placed so that the app can pick one. Test: they survive a file and "Generate".
