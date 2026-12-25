@@ -89,7 +89,8 @@ fn write_all(world: &World, c: &CloseUp, dir: &Path, name: &str, files: &mut Fil
         "height_exr": { "file": format!("{name}_height.exr"), "channel": "Y", "type": "float32", "unit": "m", "lakes": "filled", "color_space": "none (data)" },
         "ground_exr": { "file": format!("{name}_ground.exr"), "channel": "Y", "type": "float32", "unit": "m", "lakes": "their beds", "color_space": "none (data)" },
         "blender": {
-            "plane_size_m": w.size_m,
+            // An image runs to the outer sides of its pixels: one pixel more than from centre to centre.
+            "plane_size_m": w.n as f64 * w.cell_m(),
             "displace_midlevel": SEA_GREY as f64 / 65_535.0,
             "displace_strength_m": 65_535.0 * coding.step_m,
         },
@@ -158,6 +159,7 @@ mod tests {
         assert_eq!((files.len(), found), (9, 9));
         let step = json["height_png"]["scale_m"].as_f64().unwrap();
         assert_eq!(step, 0.125);
+        assert!((json["blender"]["plane_size_m"].as_f64().unwrap() / c.window.size_m - n as f64 / (n - 1) as f64).abs() < 1e-9);
         let metres = |i: usize| (u16::from_be_bytes([height[2 * i], height[2 * i + 1]]) as f64 - SEA_GREY as f64) * step;
         assert_eq!((metres(0), metres(50 * n + 50), metres(950 * n)), (100.0, 420.0, -20.0));
         assert_eq!((land[0], land[50 * n + 50], land[950 * n]), (255, 255, 0));

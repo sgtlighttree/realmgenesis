@@ -133,6 +133,84 @@ The script handles these. If you build the material by hand, mind them:
 
 **Checked** in Blender 5.3.1 (as the `bpy` module, Cycles on the CPU) by running the script above on seed 1 at 8192 × 4096 and comparing the rendered surface positions with the EXR. The median height error was 2–4 m at the front, both poles, the 180° seam and on the flat map, with no spikes. The largest errors (about 1–2 km) are on steep slopes, which a 1024 × 512 mesh can't follow. The UV sphere primitive matches the map's longitude to 0.00002°. EEVEE and older Blender versions were not checked.
 
+## One close-up in Blender
+
+In the app: Close-ups → Export. Then paste this into the Scripting tab, set the path, and run it. 1 Blender unit is 1 km. It needs Cycles; the mesh has a million points, so set `DETAIL = 256` while you place the camera (and switch the renderer or shading later).
+
+```python
+import bpy, json, os
+
+SIDECAR = "/path/to/NAME.json"
+EXAGGERATION = 2     # 1 = true scale
+FLAT_SEA = True      # False shows the sea floor
+DETAIL = 1024        # points along each side of the mesh; the picture has 1024
+
+info = json.load(open(SIDECAR))
+folder = os.path.dirname(SIDECAR)
+unit_m = 1_000       # metres per Blender unit
+
+bpy.ops.mesh.primitive_grid_add(x_subdivisions=DETAIL, y_subdivisions=DETAIL, size=info["blender"]["plane_size_m"] / unit_m, calc_uvs=True)
+land = bpy.context.object
+land.name = "Close-up"
+bpy.ops.object.shade_smooth()
+
+mat = bpy.data.materials.new("Close-up")
+mat.use_nodes = True
+mat.displacement_method = "BOTH"
+land.data.materials.append(mat)
+nodes, links = mat.node_tree.nodes, mat.node_tree.links
+bsdf = next(n for n in nodes if n.type == "BSDF_PRINCIPLED")
+output = next(n for n in nodes if n.type == "OUTPUT_MATERIAL")
+
+def image(file, color_space):
+    n = nodes.new("ShaderNodeTexImage")
+    n.image = bpy.data.images.load(os.path.join(folder, file))
+    n.image.colorspace_settings.name = color_space
+    n.extension = "EXTEND"
+    return n.outputs["Color"]
+
+def calc(kind, a, b):
+    n = nodes.new("ShaderNodeMath")
+    n.operation = kind
+    links.new(a, n.inputs[0])
+    if isinstance(b, float):
+        n.inputs[1].default_value = b
+    else:
+        links.new(b, n.inputs[1])
+    return n.outputs[0]
+
+# Rivers over the ground's colour.
+linear = lambda c: ((c / 255 + 0.055) / 1.055) ** 2.4
+rivers = nodes.new("ShaderNodeMix")
+rivers.data_type = "RGBA"
+links.new(image(info["masks"]["rivers"]["file"], "Non-Color"), rivers.inputs["Factor"])
+links.new(image(info["albedo"]["file"], "sRGB"), rivers.inputs[6])
+rivers.inputs[7].default_value = [linear(c) for c in info["albedo"]["river_srgb"]] + [1]
+links.new(rivers.outputs[2], bsdf.inputs["Base Color"])
+
+# Water is smooth, land isn't.
+dry = calc("SUBTRACT", image(info["masks"]["land"]["file"], "Non-Color"), image(info["masks"]["lakes"]["file"], "Non-Color"))
+rough = nodes.new("ShaderNodeMapRange")
+links.new(dry, rough.inputs["Value"])
+rough.inputs["To Min"].default_value, rough.inputs["To Max"].default_value = 0.25, 0.95
+links.new(rough.outputs[0], bsdf.inputs["Roughness"])
+
+height = image(info["height_exr"]["file"], "Non-Color")
+if FLAT_SEA:
+    height = calc("MAXIMUM", height, 0.0)
+disp = nodes.new("ShaderNodeDisplacement")
+disp.inputs["Midlevel"].default_value = 0.0
+disp.inputs["Scale"].default_value = EXAGGERATION / unit_m
+links.new(height, disp.inputs["Height"])
+links.new(disp.outputs["Displacement"], output.inputs["Displacement"])
+```
+
+- `NAME_height` has its lakes filled, `NAME_ground` shows their beds. For flat colours without rivers, plug the albedo in directly.
+- With exaggeration above 1, steep fjord walls show the 0.3 km pixels as small teeth. A 150 km close-up has pixels half as large.
+- The camera's default Clip End is 1000 units (km), enough for one close-up.
+
+**Checked** in Blender 5.3.1 (the `bpy` module, Cycles on the CPU) with seed 50's fjord coast, by looking at the render: 39 s at 1400 × 800, 24 samples. EEVEE was not checked.
+
 ## After Effects (not checked in the app)
 
 - **Albedo and masks** are ordinary PNGs: the albedo as sRGB, the masks as luma mattes. All images share one pixel grid, so they stack without alignment. An equirectangular map is what CC Sphere expects.

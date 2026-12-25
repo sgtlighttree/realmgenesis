@@ -63,6 +63,8 @@ Globe and map share the lookup: colour, slope, water and hillshade come from the
 3. Tool, panel, job, removal. A finished bake is dropped if the heights changed meanwhile (a counter; the world's address changes with every rename). A light update path: only the tiles and the layer it touches, no flash.
 4. Saving one as pictures: 16-bit heights (PNG and EXR), colour, water and river masks.
 
+**All four are built** (2026-12-25). The pictures are described in `exports-raster.md`.
+
 ## Not now
 
 Overlaps; more than 8; baking around a place without choosing it; towns and roads fitted to the new coast; the planet's own coast; editing inside a close-up.
