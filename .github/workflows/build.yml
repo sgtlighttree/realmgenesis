@@ -59,30 +59,7 @@ jobs:
       - name: Try it on the Mac
         if: runner.os == 'macOS'
         timeout-minutes: 14
-        run: |
-          mkdir looks
-          app=target/release/realmgenesis
-          # Does it end by itself within so many seconds? If not, keep what it was doing.
-          within() {
-            for _ in $(seq 1 $1); do kill -0 $pid 2>/dev/null || { wait $pid; return; }; sleep 1; done
-            screencapture -x looks/stuck.png || true
-            sample $pid 2 -file looks/stuck.txt || true
-            kill -9 $pid; return 1
-          }
-          echo "Nothing to lose: quitting ends it at once."
-          RG_RES=96 RG_QUIT=1 $app & pid=$!
-          within 120
-          echo "An unsaved close-up: quitting asks first."
-          RG_QUIT=1 RG_CLOSE_UP=36,12,150 RG_SHOT=looks/quit.png RG_SHOT_UI=1 RG_SHOT_EXIT=1 $app & pid=$!
-          within 300
-          test -s looks/quit.png
-          echo "The file dialog."
-          RG_RES=96 RG_LOAD=ask $app & pid=$!
-          sleep 25
-          screencapture -x looks/open.png || echo "no picture of the screen"
-          kill -0 $pid
-          sample $pid 1 -file looks/open.txt || true
-          kill -9 $pid
+        run: bash .github/try-on-mac.sh target/release/realmgenesis looks
       - uses: actions/upload-artifact@v4
         if: always() && runner.os == 'macOS'
         with:

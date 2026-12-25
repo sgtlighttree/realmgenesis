@@ -333,9 +333,10 @@ impl RealmApp {
     /// `RG_RIVER_LINES=0` (rivers from the distance field at every zoom, for comparisons);
     /// `RG_EXAG=<×>` and `RG_KEEP_RELIEF=1` (relief); `RG_CONV_SMOOTH=<km>` (uplift blend); `RG_SHOT=<png>` saves the planet view once the
     /// world, normals and tiles have settled (`RG_SHOT_UI=1`: the whole window), and `RG_SHOT_EXIT=1` then quits;
-    /// `RG_SAVE=1` saves the first world, `RG_LOAD=1` starts from the latest saved one, `RG_LOAD=ask` with
+    /// `RG_SAVE=1` saves the first world (`RG_SAVE=ask` with the file dialog), `RG_LOAD=1` starts from the latest saved one, `RG_LOAD=ask` with
     /// the file dialog;
-    /// `RG_QUIT=1` quits once the world is there, as ⌘Q does; `RG_SHOT` then shows the question;
+    /// `RG_QUIT=1` quits once the world is there, as ⌘Q does; `RG_SHOT` then shows the question. With
+    /// `RG_QUIT=wait` somebody else quits it;
     /// `RG_CLOSE_UP=<lat>,<lon>,<km>` makes a close-up there first;
     /// `RG_SELECT=<lat>,<lon>` opens the card of the state there.
     fn apply_env_overrides(&mut self) {
@@ -350,7 +351,7 @@ impl RealmApp {
             if let Some(which) = var("RG_LOAD") {
                 self.pending = vec![Command::OpenWorld(if which == "ask" { Open::Ask } else { Open::Latest })];
             }
-            self.quit_first = var("RG_QUIT").is_some();
+            self.quit_first = var("RG_QUIT").is_some_and(|v| v != "wait");
             if let Some(s) = var("RG_SEED").and_then(|v| v.parse().ok()) {
                 self.params.tectonics.seed = s;
             }
@@ -702,8 +703,8 @@ impl RealmApp {
             Poll::Done(world) => {
                 self.gen_job = None;
                 #[cfg(not(target_arch = "wasm32"))]
-                if std::env::var_os("RG_SAVE").is_some() {
-                    self.push(Command::SaveWorld);
+                if let Some(how) = std::env::var_os("RG_SAVE") {
+                    self.push(if how == "ask" { Command::SaveWorldAs } else { Command::SaveWorld });
                 }
                 let t = world.timings.clone();
                 let mut world = *world;
