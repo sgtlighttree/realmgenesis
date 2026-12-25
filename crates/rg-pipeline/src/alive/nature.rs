@@ -324,7 +324,7 @@ impl Finder<'_> {
     fn rivers(&self, out: &mut Vec<Place>, water: &[u32]) {
         let segments = &self.input.hydrology.rivers;
         let areas: Vec<f32> = segments.iter().map(|s| s.area_km2).collect();
-        let courses = Courses::new(segments);
+        let courses = Courses::new(segments, &[]);
         // The index in `out` of each river that gets a name. The largest come first, so a river
         // is there before those that flow into it.
         let mut named: Vec<Option<u16>> = Vec::new();

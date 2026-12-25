@@ -92,7 +92,7 @@ pub fn river_layer(world: &World) -> MapLayer {
     let Some(hydrology) = &world.hydrology else { return layer };
     let segments = &hydrology.rivers;
     let areas: Vec<f32> = segments.iter().map(|s| s.area_km2).collect();
-    let courses = Courses::new(segments);
+    let courses = Courses::new(segments, &[]);
     let surface = crate::terrain_sampler(world);
     let radius_km = world.params.tectonics.radius_m / 1000.0;
 
@@ -162,7 +162,7 @@ mod tests {
             seg((0.0, 5.0), (0.0, 4.0), 70.0),
         ];
         let areas: Vec<f32> = segments.iter().map(|s| s.area_km2).collect();
-        let rivers = trace(&Courses::new(&segments), &areas);
+        let rivers = trace(&Courses::new(&segments, &[]), &areas);
         let found: Vec<(Vec<usize>, u32, Option<usize>)> = rivers.into_iter().map(|r| (r.reaches, r.order, r.joins)).collect();
         assert_eq!(found, [(vec![0, 1, 2, 6, 10], 2, None), (vec![3, 4, 5], 1, Some(0)), (vec![7, 8, 9], 1, Some(0))]);
     }

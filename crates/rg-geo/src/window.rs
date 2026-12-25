@@ -53,6 +53,15 @@ impl Window {
         (ahead > 0.1).then(|| (dir.dot(east) / ahead / step + half, half - dir.dot(north) / ahead / step))
     }
 
+    /// How far outside a direction lies, m on the window's plane; 0 inside, infinite on the other
+    /// half of the planet.
+    pub fn distance_m(&self, dir: DVec3) -> f64 {
+        let Some((x, y)) = self.place(dir) else { return f64::INFINITY };
+        let last = (self.n - 1) as f64;
+        let out = |v: f64| (-v).max(v - last).max(0.0);
+        out(x).hypot_det(out(y)) * self.cell_m()
+    }
+
     pub fn contains(&self, (x, y): (f64, f64)) -> bool {
         let last = (self.n - 1) as f64;
         (0.0..=last).contains(&x) && (0.0..=last).contains(&y)

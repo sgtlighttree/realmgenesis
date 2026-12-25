@@ -67,6 +67,10 @@ pub enum Command {
     TakeTool(Option<Tool>),
     /// Settle the people again with the current settings.
     UpdatePeople,
+    /// Bake a close-up of this square and keep it in the world.
+    MakeCloseUp(rg_geo::Window),
+    /// Take one (by its id) out of the world.
+    RemoveCloseUp(u32),
     /// Save the planet view as a PNG in `~/RealmGenesis/shots/` (F12). Rendered by the app
     /// itself, so it needs no screen-recording permission.
     SaveScreenshot,

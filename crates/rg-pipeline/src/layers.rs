@@ -628,7 +628,7 @@ pub fn layer_has_rivers(layer: Layer) -> bool {
 ///   draws the same line;
 /// - **bigger rivers are a little wider** (the size bonus, up to half a texel of a
 ///   2048-wide image), growing along each reach.
-pub fn bake_rivers(w: u32, h: u32, rivers: &[rg_erosion::RiverSegment]) -> Vec<u8> {
+pub fn bake_rivers(w: u32, h: u32, rivers: &[rg_erosion::RiverSegment], windows: &[Window]) -> Vec<u8> {
     use crate::river_lines::{bonus_texels, Courses, STEPS};
     let mut img = RiverField::new(w, h);
     let to_px = |d: DVec3| -> (f64, f64) {
@@ -645,7 +645,7 @@ pub fn bake_rivers(w: u32, h: u32, rivers: &[rg_erosion::RiverSegment]) -> Vec<u
         img.line(from, to, bonus);
     };
     // The curves are shared with the near view's lines (`river_lines.rs`).
-    let courses = Courses::new(rivers);
+    let courses = Courses::new(rivers, windows);
     for i in courses.drawn() {
         let reach = courses.reach(i);
         let mut prev = reach.at(0.0);

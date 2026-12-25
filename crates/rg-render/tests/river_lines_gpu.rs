@@ -60,17 +60,17 @@ fn scene(lon: f64) -> Option<Scene> {
             rivers.push(RiverSegment { from: node(n), to: node(n + 1), area_km2: 2.1e4 * 1.4f32.powi(n as i32) });
         }
     }
-    let lines: Vec<Vec<RiverPoint>> = river_lines::river_lines(&rivers, &sampler, LEVEL, FIELD.0)
+    let lines: Vec<Vec<RiverPoint>> = river_lines::river_lines(&rivers, &[], &sampler, LEVEL, FIELD.0)
         .iter()
-        .map(|l| l.iter().map(|p| RiverPoint { dir: p.dir, height_m: p.height_m as f32, bonus: p.bonus as f32, water: None }).collect())
+        .map(|l| l.iter().map(|p| RiverPoint { dir: p.dir, height_m: p.height_m as f32, bonus: p.bonus as f32, water: None, close: None }).collect())
         .collect();
     let mut r = PlanetRenderer::new(&device, &queue, &rg_terrain::tile_indices(), TILE_CELLS, 900);
     r.set_layer(&device, &queue, &LayerImage { width: 1, height: 1, rgba: vec![200, 200, 200, 255] });
     r.set_heights(&device, &queue, &HeightImage { width: 1, height: 1, metres: vec![500.0] });
     r.set_river_lines(&device, &lines, R);
     r.resize(&device, SIZE);
-    let field = RiverImage { width: FIELD.0, height: FIELD.1, field: layers::bake_rivers(FIELD.0, FIELD.1, &rivers) };
-    Some(Scene { device, queue, r, generator: TileGenerator { sampler }, lines, field, clock: 0.0 })
+    let field = RiverImage { width: FIELD.0, height: FIELD.1, field: layers::bake_rivers(FIELD.0, FIELD.1, &rivers, &[]) };
+    Some(Scene { device, queue, r, generator: TileGenerator { sampler, planet_level: LEVEL }, lines, field, clock: 0.0 })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -96,6 +96,7 @@ impl Scene {
                     tau_px: 2.0,
                     max_cell_px: self.r.max_cell_px,
                     max_level: LEVEL,
+                    planet_cell_m: 0.0,
                     now_s: self.clock,
                 });
                 if wanted.wanted.is_empty() && !wanted.animating {
@@ -120,6 +121,7 @@ impl Scene {
                         max_height_m: t.max_height_m,
                         child_error_m: t.child_error_m,
                         parent_error_m: t.parent_error_m,
+                        finest: t.finest,
                     };
                     self.r.tiles.insert(&self.device, up, self.clock);
                 }

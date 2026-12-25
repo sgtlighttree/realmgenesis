@@ -67,7 +67,7 @@ impl<T> Drop for Job<T> {
 impl<T: Send + 'static> Job<T> {
     /// Run `work` on a thread. It gets a function to report progress with, which returns false
     /// when it should stop, and gives back `None` when it did.
-    fn spawn(name: &str, now_s: f64, work: impl FnOnce(&dyn Fn(Progress) -> bool) -> Option<T> + Send + 'static) -> Result<Self, String> {
+    pub fn spawn(name: &str, now_s: f64, work: impl FnOnce(&dyn Fn(Progress) -> bool) -> Option<T> + Send + 'static) -> Result<Self, String> {
         let (tx, rx) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);

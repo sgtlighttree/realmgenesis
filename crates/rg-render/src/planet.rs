@@ -5,6 +5,7 @@
 //! (metres, used for 2D hillshade). The globe additionally uses a displaced mesh.
 
 use crate::terrain::{TileCache, TileInstance, TileVertex};
+use crate::close_ups::{CloseUpImage, CloseUps};
 use crate::rivers::{handover, LineView, RiverLines, RiverPoint};
 use crate::EarthCamera;
 use bytemuck::{Pod, Zeroable};
@@ -174,6 +175,9 @@ pub struct PlanetRenderer {
     /// Rivers as lines, for the near view.
     river_lines: RiverLines,
     fjords: RiverLines,
+    close_ups: CloseUps,
+    /// Their rivers.
+    close_rivers: RiverLines,
     /// Split threshold (projected cell size, px) used by selection; geomorphing must use
     /// the same scale so a tile equals its parent exactly where the parent would be drawn.
     pub max_cell_px: f64,
@@ -200,7 +204,7 @@ impl PlanetRenderer {
         };
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("planet"),
-            entries: &[
+            entries: &[&[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -236,7 +240,7 @@ impl PlanetRenderer {
                     count: None,
                 },
                 tex_entry(6, wgpu::TextureSampleType::Float { filterable: true }),
-            ],
+            ][..], &CloseUps::layout()[..]].concat(),
         });
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("planet globals"),
@@ -318,10 +322,12 @@ impl PlanetRenderer {
         let (albedo, heights) = Self::make_textures(device, 1, 1, 1, 1);
         let gradient = Self::make_gradient_texture(device, 1);
         let rivers = Self::make_river_texture(device, 1, 1);
-        let bind_group = Self::make_bind_group(device, &bgl, &globals, &albedo, &sampler, &heights, &gradient, &clamp_sampler, &rivers);
+        let close_ups = CloseUps::new(device);
+        let bind_group = Self::make_bind_group(device, &bgl, &globals, &albedo, &sampler, &heights, &gradient, &clamp_sampler, &rivers, &close_ups);
         let tiles = TileCache::new(device, tile_indices, tile_cells, tile_capacity);
         let river_lines = RiverLines::new(device, &bgl, SAMPLES);
         let fjords = RiverLines::new(device, &bgl, SAMPLES);
+        let close_rivers = RiverLines::new(device, &bgl, SAMPLES);
         let mut r = Self {
             tile_pipeline,
             map_pipeline,
@@ -337,6 +343,8 @@ impl PlanetRenderer {
             tiles,
             river_lines,
             fjords,
+            close_ups,
+            close_rivers,
             max_cell_px: 6.0,
             targets: None,
         };
@@ -402,7 +410,9 @@ impl PlanetRenderer {
         gradient: &wgpu::Texture,
         clamp_sampler: &wgpu::Sampler,
         rivers: &wgpu::Texture,
+        close_ups: &CloseUps,
     ) -> wgpu::BindGroup {
+        let close_views = close_ups.views();
         let gradient_view = gradient.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
@@ -410,7 +420,7 @@ impl PlanetRenderer {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("planet"),
             layout: bgl,
-            entries: &[
+            entries: &[&[
                 wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -427,7 +437,7 @@ impl PlanetRenderer {
                     binding: 6,
                     resource: wgpu::BindingResource::TextureView(&rivers.create_view(&Default::default())),
                 },
-            ],
+            ][..], &close_ups.entries(&close_views)[..]].concat(),
         })
     }
 
@@ -442,6 +452,7 @@ impl PlanetRenderer {
             &self.gradient,
             &self.clamp_sampler,
             &self.rivers,
+            &self.close_ups,
         );
     }
 
@@ -465,6 +476,19 @@ impl PlanetRenderer {
     /// (`set_rivers`), which they take over from when zooming in. Empty = field only.
     pub fn set_river_lines(&mut self, device: &wgpu::Device, lines: &[Vec<RiverPoint>], radius_m: f64) {
         self.river_lines.set(device, lines, radius_m);
+    }
+
+    /// Replace the close-ups and their rivers (lines as in [`Self::set_river_lines`], whose points
+    /// have `close`). Their colours follow with [`Self::set_close_up_colours`]. `planet_cell_m`: how far apart the planet's own heights are.
+    pub fn set_close_ups(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, images: &[CloseUpImage], rivers: &[Vec<RiverPoint>], radius_m: f64, planet_cell_m: f64) {
+        self.close_ups.set(device, queue, images, planet_cell_m);
+        self.close_rivers.set(device, rivers, radius_m);
+        self.rebind(device);
+    }
+
+    /// The layer's colours (RGBA8 sRGB) for close-up `k`.
+    pub fn set_close_up_colours(&mut self, queue: &wgpu::Queue, k: usize, rgba: &[u8]) {
+        self.close_ups.set_colours(queue, k, rgba);
     }
 
     /// Replace the layer (albedo) texture.
@@ -636,6 +660,9 @@ impl PlanetRenderer {
             self.river_lines.prepare(queue, &view);
         }
         self.fjords.prepare(queue, &view);
+        if field_rows > 1 {
+            self.close_rivers.prepare(queue, &view);
+        }
         let g = Globals {
             view_proj: cam.view_proj(aspect, clearance_m).to_cols_array_2d(),
             sun_dir: [s.x as f32, s.y as f32, s.z as f32, style.sea_floor],
@@ -706,6 +733,9 @@ impl PlanetRenderer {
             }
             if lines_on > 0.0 {
                 self.river_lines.draw(&mut pass, mode);
+            }
+            if field_rows > 1 {
+                self.close_rivers.draw(&mut pass, mode);
             }
             // Over the rivers that run where the water is now.
             self.fjords.draw(&mut pass, mode);

@@ -227,7 +227,7 @@ fn write_all(world: &World, width: u32, dir: &Path, name: &str, on_progress: &dy
     let (fjords_name, mut fjords_png) = mask("fjords", "Part of the pixel that is fjord, 0 to 255")?;
     let fjords = world.hydrology.as_ref().map_or(BTreeMap::new(), |hy| coverage(&fjord_lines(hy, &rows.ground.sampler, 3), radius_m, width, height));
     // One byte per pixel for the whole image: the only product that isn't made in bands.
-    let river_field = world.hydrology.as_ref().map(|hy| layers::bake_rivers(width, height, &hy.rivers));
+    let river_field = world.hydrology.as_ref().map(|hy| layers::bake_rivers(width, height, &hy.rivers, &[]));
 
     // States, cultures and religions: a coloured map and one with a grey level for each (`atlas::key`).
     let mut people = Vec::new();

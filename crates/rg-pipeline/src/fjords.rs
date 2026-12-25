@@ -139,7 +139,7 @@ pub fn fjord_lines(hydrology: &Hydrology, surface: &TerrainSampler, tile_level: 
             })
         })
         .collect();
-    let courses = Courses::new(&rivers);
+    let courses = Courses::new(&rivers, &[]);
     let is_land = |d: DVec3| surface.macro_height(d) > 0.0;
     let mut sea = DVec3::Z;
     // Two reaches that meet share the same point.

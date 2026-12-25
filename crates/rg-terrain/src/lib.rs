@@ -10,8 +10,10 @@
 //! removed after Matt signed off on R2; see git history before the s03 removal commit.
 
 pub mod gradient;
+mod patch;
 pub mod tile;
 
+pub use patch::{is_near, Patch};
 pub use tile::{tile_indices, TileData, TileGenerator, TILE_CELLS};
 
 use glam::DVec3;
@@ -24,17 +26,36 @@ use std::sync::Arc;
 pub struct TerrainSampler {
     pub macro_h: Arc<CubeField<f32>>,
     pub radius_m: f64,
+    /// Windows with finer heights. They don't overlap.
+    pub patches: Arc<Vec<Patch>>,
 }
 
 impl TerrainSampler {
     pub fn new(macro_h: Arc<CubeField<f32>>, radius_m: f64) -> Self {
-        Self { macro_h, radius_m }
+        Self { macro_h, radius_m, patches: Arc::default() }
     }
 
-    /// Height of the displayed surface at a unit direction, metres above sea level.
+    /// The same planet without its patches.
+    pub fn bare(&self) -> Self {
+        Self::new(self.macro_h.clone(), self.radius_m)
+    }
+
+    /// Height of the displayed surface at a unit direction, metres above sea level: in a patch its
+    /// own, as fine as it has them.
+    pub fn macro_height(&self, dir: DVec3) -> f64 {
+        self.height_at(dir, 0.0)
+    }
+
+    /// The same for a picture whose samples lie `cell_m` apart.
+    pub fn height_at(&self, dir: DVec3, cell_m: f64) -> f64 {
+        let planet = || self.planet_height(dir);
+        self.patches.iter().find_map(|p| p.height(dir, cell_m, planet)).unwrap_or_else(planet)
+    }
+
+    /// The planet's own surface.
     /// Bicubic, except where the bicubic and the drained (routing) interpolant disagree about
     /// land vs sea: there the drained one wins, so coastlines match the rivers and lakes.
-    pub fn macro_height(&self, dir: DVec3) -> f64 {
+    fn planet_height(&self, dir: DVec3) -> f64 {
         let drained = self.macro_h.sample_drained(dir);
         let smooth = self.macro_h.sample_smooth(dir);
         if (smooth > 0.0) == (drained > 0.0) { smooth } else { drained }

@@ -218,6 +218,7 @@ pub struct RealmApp {
     close_requested: bool,
     /// World generation running on a background thread (native only; see `worldgen.rs`).
     gen_job: Option<GenJob>,
+    pub close_ups: crate::close_ups::CloseUps,
     /// The people being settled again after a change of their settings.
     pub people_job: Option<PeopleJob>,
     /// The settings that job works with.
@@ -276,6 +277,7 @@ impl RealmApp {
             view_rect: egui::Rect::ZERO,
             ui_shot_done: Default::default(),
             gen_job: None,
+            close_ups: Default::default(),
             people_job: None,
             people_params: Default::default(),
             people_history: Default::default(),
@@ -315,6 +317,7 @@ impl RealmApp {
     /// `RG_EXAG=<×>` and `RG_KEEP_RELIEF=1` (relief); `RG_CONV_SMOOTH=<km>` (uplift blend); `RG_SHOT=<png>` saves the planet view once the
     /// world, normals and tiles have settled (`RG_SHOT_UI=1`: the whole window), and `RG_SHOT_EXIT=1` then quits;
     /// `RG_SAVE=1` saves the first world, `RG_LOAD=1` starts from the latest saved one;
+    /// `RG_CLOSE_UP=<lat>,<lon>,<km>` makes a close-up there first;
     /// `RG_SELECT=<lat>,<lon>` opens the card of the state there.
     fn apply_env_overrides(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
@@ -450,6 +453,10 @@ impl RealmApp {
             if let Some((lat, lon)) = var("RG_SELECT").and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?)))) {
                 self.people.select_at = Some((lat.to_radians(), lon.to_radians()));
             }
+            if let Some(v) = var("RG_CLOSE_UP").map(|v| v.split(',').filter_map(|x| x.trim().parse::<f64>().ok()).collect::<Vec<_>>())
+                && let [lat, lon, km] = v[..] {
+                    self.close_ups.at_start = Some(crate::close_ups::window(lat, lon, km, self.params.tectonics.radius_m));
+                }
             if var("RG_PEOPLE").as_deref() == Some("0") {
                 self.people.shown = false;
             }
@@ -505,6 +512,14 @@ impl RealmApp {
             let what = job.latest.map_or("starting", |p| p.stage.label());
             return Some(format!("{frame} Settling the people · {what} · {:.1} s", now_s - job.started_s));
         }
+        if let Some(job) = &self.close_ups.job {
+            let what = match job.latest {
+                Some(p) if p.steps > 0 => format!("{} {}/{}", p.stage.label(), p.step, p.steps),
+                Some(p) => p.stage.label().to_string(),
+                None => "starting".to_string(),
+            };
+            return Some(format!("{frame} Making a close-up · {what} · {:.0} s · Esc to cancel", now_s - job.started_s));
+        }
         if let Some(job) = &self.export_job {
             return Some(format!("{frame} Exporting maps · {}%", job.percent()));
         }
@@ -554,8 +569,13 @@ impl RealmApp {
             Command::TakeTool(t) => crate::ui::people_tools::take(self, t),
             Command::UpdatePeople if self.generating() => {}
             Command::UpdatePeople => self.update_people(rs),
+            Command::MakeCloseUp(window) => crate::close_ups::start(self, window),
+            Command::RemoveCloseUp(id) => crate::close_ups::remove(self, rs, id),
             Command::ToggleConsole => self.console_open = !self.console_open,
             Command::CancelGeneration => {
+                if let Some(job) = &self.close_ups.job {
+                    job.cancel();
+                }
                 if let Some(job) = &self.people_job {
                     job.cancel();
                 }
@@ -761,7 +781,9 @@ impl RealmApp {
             }
             self.equirect = Some(eq);
             self.stats.bake_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            self.close_ups.new_world();
             self.start_tiles(rs);
+            self.show_close_ups(rs);
             self.build_river_lines(rs);
         }
         self.bake_layer(rs);
@@ -775,6 +797,27 @@ impl RealmApp {
         );
     }
 
+    /// The same after a close-up came or went. The planet itself didn't change, so only what shows
+    /// the close-up is made again.
+    pub fn after_close_ups_changed(&mut self, rs: &egui_wgpu::RenderState) {
+        let (Some(world), Some(r)) = (self.world.as_ref(), self.renderer.as_mut()) else { return };
+        let sampler = rg_pipeline::close_up::display_sampler(world);
+        self.feeder.change_patches(TileGenerator { sampler: sampler.clone(), planet_level: self.max_tile_level }, &mut r.tiles);
+        self.terrain = Some(sampler);
+        self.show_close_ups(rs);
+        self.build_river_lines(rs);
+        self.bake_layer(rs);
+        crate::ui::people::rebuild(self);
+    }
+
+    /// Hand the close-ups to the renderer, all but their colours (`bake_layer`).
+    fn show_close_ups(&mut self, rs: &egui_wgpu::RenderState) {
+        let (Some(world), Some(terrain), Some(r)) = (self.world.as_ref(), self.terrain.as_ref(), self.renderer.as_mut()) else { return };
+        let rivers = crate::close_ups::river_lines(world, RIVER_FIELD_SIZE.0);
+        let planet_cell_m = rg_terrain::tile::cell_size_m(self.max_tile_level, terrain.radius_m) * 2.0;
+        r.set_close_ups(&rs.device, &rs.queue, &crate::close_ups::images(world), &rivers, terrain.radius_m, planet_cell_m);
+    }
+
     /// Rivers as lines for the near view (`docs/design/river-lines.md`). Needs `start_tiles`
     /// first: the lines lie on the finest terrain tiles. Which layers show rivers is decided
     /// in `bake_layer`; the lines only depend on the world.
@@ -784,8 +827,10 @@ impl RealmApp {
         };
         let t0 = web_time::Instant::now();
         let rivers = world.hydrology.as_ref().map_or(&[][..], |hy| &hy.rivers);
+        // They are the planet's own: inside a close-up they aren't drawn.
+        let (terrain, windows) = (&terrain.bare(), rg_pipeline::close_up::windows(world));
         let lines: Vec<Vec<rg_render::RiverPoint>> =
-            rg_pipeline::river_lines::river_lines(rivers, terrain, self.max_tile_level, RIVER_FIELD_SIZE.0)
+            rg_pipeline::river_lines::river_lines(rivers, &windows, terrain, self.max_tile_level, RIVER_FIELD_SIZE.0)
                 .into_iter()
                 .map(|line| {
                     let point = |p: rg_pipeline::river_lines::LinePoint| rg_render::RiverPoint {
@@ -793,12 +838,14 @@ impl RealmApp {
                         height_m: p.height_m as f32,
                         bonus: p.bonus as f32,
                         water: None,
+                        close: None,
                     };
                     line.into_iter().map(point).collect()
                 })
                 .collect();
         r.set_river_lines(&rs.device, &lines, terrain.radius_m);
-        self.fjords = world.hydrology.as_ref().map_or(Vec::new(), |hy| rg_pipeline::fjords::fjord_lines(hy, terrain, self.max_tile_level));
+        let fjords = world.hydrology.as_ref().map_or(Vec::new(), |hy| rg_pipeline::fjords::fjord_lines(hy, terrain, self.max_tile_level));
+        self.fjords = rg_pipeline::close_up::without_own_fjords(world, fjords);
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         self.log(format!("  River lines: {} from {} reaches in {ms:.0} ms", lines.len(), rivers.len()));
     }
@@ -809,7 +856,7 @@ impl RealmApp {
         let radius = world.params.tectonics.radius_m;
         // R2 (s03): the display is the committed macro surface (smooth bicubic), lit per
         // pixel from the baked gradient. The streamed detail network is gone from the app.
-        let sampler = rg_pipeline::terrain_sampler(world);
+        let sampler = rg_pipeline::close_up::display_sampler(world);
         let macro_res = world.tectonics.height_m.res;
         // Tile cells of half a macro cell: 64 · 2^L ≥ 2 · res.
         self.max_tile_level = ((2.0 * macro_res as f64 / rg_terrain::TILE_CELLS as f64).log2().ceil().max(2.0)) as u8;
@@ -821,7 +868,7 @@ impl RealmApp {
             self.camera.distance_m *= scale;
         }
         if let Some(r) = self.renderer.as_mut() {
-            self.feeder.set_world(TileGenerator { sampler: sampler.clone() }, &mut r.tiles, &rs.device, now_s());
+            self.feeder.set_world(TileGenerator { sampler: sampler.clone(), planet_level: self.max_tile_level }, &mut r.tiles, &rs.device, now_s());
         }
         self.start_normals(rs, &sampler);
         self.terrain = Some(sampler);
@@ -878,12 +925,15 @@ impl RealmApp {
         };
         let t0 = web_time::Instant::now();
         let rgba = eq.bake(world, self.layer);
+        for (k, c) in world.close_ups.iter().enumerate() {
+            r.set_close_up_colours(&rs.queue, k, &c.paint(world, self.layer));
+        }
         r.set_layer(&rs.device, &rs.queue, &LayerImage { width: eq.width, height: eq.height, rgba });
         // Rivers: their own distance-field texture, finer than the layer (s08b).
         let rivers = match &world.hydrology {
             Some(hy) if rg_pipeline::layers::layer_has_rivers(self.layer) => {
                 let (w, h) = RIVER_FIELD_SIZE;
-                rg_render::RiverImage { width: w, height: h, field: rg_pipeline::layers::bake_rivers(w, h, &hy.rivers) }
+                rg_render::RiverImage { width: w, height: h, field: rg_pipeline::layers::bake_rivers(w, h, &hy.rivers, &rg_pipeline::close_up::windows(world)) }
             }
             _ => rg_render::RiverImage { width: 1, height: 1, field: vec![255] },
         };
@@ -893,7 +943,7 @@ impl RealmApp {
             // None on layers without water.
             let colours = rg_pipeline::fjords::colours(world, self.layer, &self.fjords).unwrap_or_default();
             let ribbon = |((_, line), rgb): (&(_, Vec<rg_pipeline::fjords::FjordPoint>), _)| -> Vec<rg_render::RiverPoint> {
-                line.iter().map(|p| rg_render::RiverPoint { dir: p.dir, height_m: p.height_m as f32, bonus: 0.0, water: Some((p.half_m as f32, rgb)) }).collect()
+                line.iter().map(|p| rg_render::RiverPoint { dir: p.dir, height_m: p.height_m as f32, bonus: 0.0, water: Some((p.half_m as f32, rgb)), close: None }).collect()
             };
             r.set_fjords(&rs.device, &self.fjords.iter().zip(colours).map(ribbon).collect::<Vec<_>>(), terrain.radius_m);
         }
@@ -920,7 +970,8 @@ impl RealmApp {
         // (smoothed, so panning over ridges doesn't jolt the view).
         if let Some(t) = self.terrain.as_ref() {
             let target_dir = rg_render::earth_camera::dir(self.camera.lat, self.camera.lon);
-            let h = ground_at(t, target_dir);
+            // As coarse as it looks from here, or every ridge of a close-up would lift the view.
+            let h = t.height_at(target_dir, self.camera.distance_m / 50.0).max(0.0) * exag;
             let k = if self.camera.target_height_m == 0.0 { 1.0 } else { 0.25 };
             self.camera.target_height_m += (h - self.camera.target_height_m) * k;
             self.settling = (h - self.camera.target_height_m).abs() > 0.5;
@@ -939,7 +990,9 @@ impl RealmApp {
         // screen pixels (eye-to-target distance, so tilt doesn't change it).
         if self.surface_texel_m > 0.0 {
             let focal_px = size_px[1].max(1) as f64 / (2.0 * (0.5 * self.camera.fov_y).tan());
-            self.zoom_floor_m = self.surface_texel_m * focal_px / self.display.max_px_per_texel.max(1.0);
+            let target = rg_render::earth_camera::dir(self.camera.lat, self.camera.lon);
+            let texel_m = self.world.as_ref().map_or(self.surface_texel_m, |w| crate::close_ups::texel_m(w, target, self.surface_texel_m));
+            self.zoom_floor_m = texel_m * focal_px / self.display.max_px_per_texel.max(1.0);
             if self.camera.distance_m < self.zoom_floor_m {
                 self.camera.distance_m = self.zoom_floor_m;
                 self.camera.tilt = self.camera.tilt.min(self.camera.max_tilt());
@@ -958,7 +1011,8 @@ impl RealmApp {
                 fov_y: self.camera.fov_y,
                 tau_px: 2.0,
                 max_cell_px: r.max_cell_px,
-                max_level: self.max_tile_level,
+                max_level: self.feeder.max_level(),
+                planet_cell_m: rg_terrain::tile::cell_size_m(self.max_tile_level, radius),
                 now_s: now,
             });
             // While a new world is generating, the old one's tiles wait (CPU for generation).
@@ -993,7 +1047,7 @@ impl RealmApp {
         r.render(&rs.device, &rs.queue, self.view, &self.camera, clearance, exag, &self.map, &self.style);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((path, wait)) = self.pending_shot.clone() {
-            let settled = self.world.is_some() && self.gen_job.is_none() && self.normals_job.is_none() && !self.streaming;
+            let settled = self.world.is_some() && self.gen_job.is_none() && !self.close_ups.busy() && self.normals_job.is_none() && !self.streaming;
             // Borders and names are drawn over the planet by egui, so they are only in a picture
             // of the window.
             let people = self.people.shown && self.world.as_ref().is_some_and(|w| w.alive.is_some());
@@ -1032,7 +1086,9 @@ impl RealmApp {
     pub fn describe(&self, lat: f64, lon: f64) -> Option<String> {
         let w = self.world.as_ref()?;
         let d = rg_pipeline::layers::dir(lat, lon);
-        let h = w.tectonics.height_m.sample_drained(d) as f32;
+        // In a close-up what it shows, elsewhere the planet's own sample.
+        let close = self.terrain.as_ref().filter(|t| t.patches.iter().any(|p| rg_terrain::is_near(&p.window, d, 0.0)));
+        let h = close.map_or_else(|| w.tectonics.height_m.sample_drained(d), |t| t.macro_height(d)) as f32;
         let s = rg_pipeline::layers::ClimateSample::at(w, lat, lon, h);
         let ns = if lat >= 0.0 { 'N' } else { 'S' };
         let ew = if lon >= 0.0 { 'E' } else { 'W' };
@@ -1067,6 +1123,10 @@ impl eframe::App for RealmApp {
         self.poll_generation(&rs, ui.ctx());
         self.poll_export(ui.ctx());
         self.poll_people(&rs, ui.ctx());
+        crate::close_ups::poll(self, &rs, ui.ctx());
+        if self.world.is_some() && let Some(window) = self.close_ups.at_start.take() {
+            self.push(Command::MakeCloseUp(window));
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_normals(&rs, ui.ctx());
         // Deferred (slow) commands queued last frame run now, after their busy message

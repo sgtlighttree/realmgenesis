@@ -24,18 +24,180 @@ struct Globals {
 @group(0) @binding(5) var grad_smp: sampler;
 @group(0) @binding(6) var river_tex: texture_2d<f32>;
 
+// Close-ups (close_ups.rs): windows with finer ground and colours of their own.
+struct CloseUp {
+    centre: vec4<f32>, // xyz: direction, w: samples per radian
+    east: vec4<f32>,   // xyz: axis, w: sine of the centre's latitude
+    north: vec4<f32>,  // xyz: axis, w: cosine of it
+    place: vec4<f32>,  // centre's latitude and longitude, metres between samples
+};
+struct CloseUps {
+    info: vec4<f32>, // how many, samples along a side, the planet's own cell (m)
+    items: array<CloseUp, 8>,
+};
+@group(0) @binding(7) var<uniform> close_ups: CloseUps;
+// Slope towards the window's east and north, height (m), water (1) or not (0).
+@group(0) @binding(8) var close_ground: texture_2d_array<f32>;
+@group(0) @binding(9) var close_colour: texture_2d_array<f32>;
+@group(0) @binding(10) var close_smp: sampler;
+
 const PI: f32 = 3.14159265358979;
 
 fn lonlat_to_uv(lon: f32, lat: f32) -> vec2<f32> {
     return vec2<f32>(fract(lon / (2.0 * PI) + 0.5), clamp(0.5 - lat / PI, 0.0, 1.0));
 }
 
-// Layer colour with rivers tinted in. Rivers come from their own, finer texture as a
+// ---------------------------------------------------------------- close-ups
+
+// Where a place lies in a close-up. weight: 0 outside, 1 well inside.
+struct Inside {
+    weight: f32,
+    k: i32,
+    uv: vec2<f32>,
+    lod: f32, // level whose texels are about as big as a pixel
+};
+
+// `flat_at`: the place on the window's plane, in radians east and north of its centre.
+fn inside_of(k: i32, flat_at: vec2<f32>, m_per_px: f32) -> Inside {
+    let n = close_ups.info.y;
+    let at = vec2<f32>(flat_at.x, -flat_at.y) * close_ups.items[k].centre.w + 0.5 * (n - 1.0);
+    let edge = min(min(at.x, at.y), n - 1.0 - max(at.x, at.y));
+    var o: Inside;
+    o.k = k;
+    o.uv = (at + 0.5) / n;
+    o.weight = smoothstep(0.0, 0.02 * n, edge);
+    o.lod = max(log2(m_per_px / close_ups.items[k].place.z), 0.0);
+    return o;
+}
+
+fn close_up_globe(up: vec3<f32>, m_per_px: f32) -> Inside {
+    var none: Inside;
+    for (var k = 0; k < i32(close_ups.info.x); k++) {
+        let c = close_ups.items[k];
+        let ahead = dot(up, c.centre.xyz);
+        if (ahead > 0.5) {
+            let o = inside_of(k, vec2<f32>(dot(up, c.east.xyz), dot(up, c.north.xyz)) / ahead, m_per_px);
+            if (o.weight > 0.0) {
+                return o;
+            }
+        }
+    }
+    return none;
+}
+
+// Sine and 1 - cosine, to the last digits also for small angles. WGSL promises only 1/2048 for
+// its own, which is 3 km on the ground. |x| up to pi.
+fn fine_sine(x: f32) -> vec2<f32> {
+    let h = 0.5 * x; // at most pi/2
+    let h2 = h * h;
+    let s = h * (1.0 + h2 * (-1.0 / 6.0 + h2 * (1.0 / 120.0 + h2 * (-1.0 / 5040.0 + h2 * (1.0 / 362880.0 - h2 / 39916800.0)))));
+    let c = 1.0 + h2 * (-0.5 + h2 * (1.0 / 24.0 + h2 * (-1.0 / 720.0 + h2 * (1.0 / 40320.0 - h2 / 3628800.0))));
+    return vec2<f32>(2.0 * s * c, 2.0 * s * s);
+}
+
+// The same from longitude and latitude, by the small differences to the window's centre.
+fn close_up_map(lon: f32, lat: f32, m_per_px: f32) -> Inside {
+    var none: Inside;
+    for (var k = 0; k < i32(close_ups.info.x); k++) {
+        let c = close_ups.items[k];
+        let d_lon = lon - c.place.y;
+        let l = fine_sine(d_lon - 2.0 * PI * round(d_lon / (2.0 * PI)));
+        let p = fine_sine(lat - c.place.x);
+        let cos_lat = c.north.w * (1.0 - p.y) - c.east.w * p.x;
+        let ahead = 1.0 - p.y - c.north.w * cos_lat * l.y;
+        if (ahead > 0.5) {
+            let o = inside_of(k, vec2<f32>(cos_lat * l.x, p.x + c.east.w * cos_lat * l.y) / ahead, m_per_px);
+            if (o.weight > 0.0) {
+                return o;
+            }
+        }
+    }
+    return none;
+}
+
+fn close_ground_at(p: Inside, more_lod: f32) -> vec4<f32> {
+    return textureSampleLevel(close_ground, close_smp, p.uv, p.k, p.lod + more_lod);
+}
+
+// Slopes read `more` levels coarser than a pixel. Their texels then cover several pixels, so four
+// reads around the place round them off, or their grid would show.
+fn close_slope(p: Inside, more: f32) -> vec2<f32> {
+    let h = 0.5 * exp2(p.lod + more) / close_ups.info.y * min(more, 1.0);
+    var sum = vec2<f32>(0.0);
+    for (var k = 0; k < 4; k++) {
+        let off = vec2<f32>(f32(k & 1) - 0.5, f32(k >> 1u) - 0.5) * 2.0 * h;
+        sum += textureSampleLevel(close_ground, close_smp, p.uv + off, p.k, p.lod + more).xy;
+    }
+    return 0.25 * sum;
+}
+
+// Relief of the sea floor, as `sea_floor_shade`: read as coarsely as the planet's, which looks
+// deeper (the strength fits its slopes).
+fn close_floor_shade(p: Inside, strength: f32) -> f32 {
+    let as_planet = log2(close_ups.info.z / close_ups.items[p.k].place.z);
+    let slope = close_slope(p, max(as_planet - p.lod, 0.0));
+    return mix(1.0, slope_shade(slope, 25.0), strength);
+}
+
+// Relief on the map. Real slopes need less exaggeration than the planet's smooth ones.
+fn close_map_shade(p: Inside) -> f32 {
+    let texel_m = close_ups.items[p.k].place.z * exp2(p.lod);
+    let ex = g.params.w * clamp(pow(texel_m / close_ups.info.z, 0.6), 0.15, 1.0);
+    return mix(1.0, slope_shade(close_ground_at(p, 0.0).xy, ex), g.params.x);
+}
+
+// Light from the north-west on a slope (rise to the east and to the north), 1.0 on flat ground.
+fn slope_shade(slope: vec2<f32>, ex: f32) -> f32 {
+    let n = normalize(vec3<f32>(-slope * ex, 1.0));
+    let light = normalize(vec3<f32>(-0.6, 0.6, 0.7));
+    return clamp(dot(n, light) / light.z, 0.35, 1.6);
+}
+
+// The ground at a place on the globe, planet or close-up.
+struct GroundAt {
+    normal: vec3<f32>, // as the light sees it, exaggerated
+    steep: f32,        // 1 - cosine of the slope that shows bare rock
+    water: bool,
+};
+
+fn ground_at(up: vec3<f32>, st: vec2<f32>, face: u32, height_m: f32, p: Inside) -> GroundAt {
+    let exag = g.params.w;
+    var o: GroundAt;
+    o.normal = surface_normal(up, st, face, exag);
+    o.steep = 1.0 - dot(o.normal, up);
+    o.water = height_m < 0.0;
+    if (p.weight > 0.0) {
+        // From afar heights are exaggerated a lot, which suits the planet's gentle slopes. Real ones
+        // are read more coarsely then, at most as coarsely as the planet's.
+        let as_planet = log2(close_ups.info.z / close_ups.items[p.k].place.z);
+        let slope = close_slope(p, clamp(as_planet - 1.0 - p.lod, 0.0, max(log2(exag / 1.5), 0.0)));
+        let axes = close_ups.items[p.k];
+        let rise = axes.east.xyz * slope.x + axes.north.xyz * slope.y;
+        let own = normalize(up - exag * (rise - up * dot(rise, up)));
+        o.normal = normalize(mix(o.normal, own, p.weight));
+        // Near, real slopes show rock where they are steep; from afar it is the planet's rule.
+        let steep = mix(1.0 - inverseSqrt(1.0 + dot(slope, slope)), 1.0 - dot(own, up), smoothstep(1.5, 8.0, exag));
+        o.steep = mix(o.steep, steep, p.weight);
+        if (p.weight > 0.5) {
+            o.water = close_ground_at(p, 0.0).w > 0.5;
+        }
+    }
+    return o;
+}
+
+// How many metres of ground a pixel covers, between its longer and its shorter side.
+fn pixel_m(up: vec3<f32>) -> f32 {
+    let a = length(dpdx(up));
+    let b = length(dpdy(up));
+    return max(sqrt(a * b), 0.35 * max(a, b)) * g.params.z;
+}
+
+// Layer colour with rivers tinted in. In a close-up its own colours; its rivers are lines. Rivers come from their own, finer texture as a
 // distance field (s08b, `rg_pipeline::layers::bake_rivers`): `r · 8 − 2` = texels from the
 // nearest river's centre line, less its size bonus; 1.0 = no river near. A river is drawn
 // about 1.2 px wide on screen at any zoom (plus the bonus), not as a baked band that the
 // view magnifies.
-fn albedo(lon: f32, lat: f32) -> vec3<f32> {
+fn albedo(lon: f32, lat: f32, p: Inside) -> vec3<f32> {
     let uv = lonlat_to_uv(lon, lat);
     let t = textureSampleLevel(albedo_tex, albedo_smp, uv, 0.0);
     let r = textureSampleLevel(river_tex, albedo_smp, uv, 0.0).r;
@@ -53,7 +215,11 @@ fn albedo(lon: f32, lat: f32) -> vec3<f32> {
     let fade = clamp(1.5 / tpp, 0.35, 1.0);
     // (No early return: the derivatives above need uniform control flow.)
     let cover = clamp(half_px + 0.5 - d_px, 0.0, 1.0) * fade * step(r, 0.985) * g.river_lod.x;
-    return mix(t.rgb, g.river.xyz, cover);
+    let planet = mix(t.rgb, g.river.xyz, cover);
+    if (p.weight <= 0.0) {
+        return planet;
+    }
+    return mix(planet, textureSampleLevel(close_colour, close_smp, p.uv, p.k, p.lod).rgb, p.weight);
 }
 
 // The local (east, north) frame, exactly as `rg_terrain::gradient::east_north` bakes it.
@@ -195,30 +361,30 @@ fn fs_tile(i: TileOut) -> @location(0) vec4<f32> {
     let lon = atan2(up.y, up.x);
     let lat = asin(clamp(up.z, -1.0, 1.0));
     let grid = graticule(lon, lat);
-    let normal = surface_normal(up, i.st, i.face, g.params.w);
-    let colour = albedo(lon, lat);
+    let p = close_up_globe(up, pixel_m(up));
+    let ground = ground_at(up, i.st, i.face, i.height_m, p);
+    let colour = albedo(lon, lat, p);
     // The water is lit as a flat surface; the floor below it only tints its colour.
-    let floor = select(1.0, sea_floor_shade(colour, lon, lat), i.height_m < 0.0);
-    return vec4<f32>(shade_ground(colour * floor, up, normal, i.height_m, i.rel, grid), 1.0);
+    let floor = select(1.0, sea_floor_shade(colour, lon, lat, p), ground.water);
+    return vec4<f32>(shade_ground(colour * floor, up, ground, i.rel, grid), 1.0);
 }
 
 // Light the ground: `colour` is its own colour, `rel` its position relative to the eye, `grid`
 // the lat/lon grid's strength there. River lines (rivers.wgsl) are lit by this too.
-fn shade_ground(colour: vec3<f32>, up: vec3<f32>, normal: vec3<f32>, height_m: f32, rel: vec3<f32>, grid: f32) -> vec3<f32> {
+fn shade_ground(colour: vec3<f32>, up: vec3<f32>, ground: GroundAt, rel: vec3<f32>, grid: f32) -> vec3<f32> {
     var base = colour;
     // Steep slopes show bare rock whatever the biome (the biome layer is ~km-scale).
-    if (height_m > 0.0) {
-        let slope = 1.0 - dot(normal, up);
-        let rock = smoothstep(0.12, 0.35, slope) * g.params.x;
+    if (!ground.water) {
+        let rock = smoothstep(0.12, 0.35, ground.steep) * g.params.x;
         base = mix(base, vec3<f32>(0.20, 0.18, 0.16), rock * 0.7);
     }
     let sun = normalize(g.sun_dir.xyz);
     let dist = length(rel);
     let view = -rel / max(dist, 1e-3);
-    let ocean = height_m < 0.0;
+    let ocean = ground.water;
     var n = up;
     if (!ocean) {
-        n = normalize(mix(up, normal, g.params.x));
+        n = normalize(mix(up, ground.normal, g.params.x));
     }
     // Wrapped diffuse keeps the day side readable. Under a high sun a colour looks as on the flat map.
     let diffuse = clamp((dot(n, sun) + 0.25) / 1.25, 0.0, 1.0);
@@ -261,7 +427,10 @@ fn vs_map(@builtin(vertex_index) vi: u32) -> MapOut {
 
 // Hillshade from the height texture, lit from the north-west as on printed maps: what to
 // multiply the colour by, 1.0 on flat ground.
-fn map_hillshade(uv: vec2<f32>, lat: f32) -> f32 {
+fn map_hillshade(uv: vec2<f32>, lat: f32, p: Inside) -> f32 {
+    if (p.weight > 0.5) {
+        return close_map_shade(p);
+    }
     if (height_at(uv) <= 0.0 || g.params.x <= 0.0) {
         return 1.0;
     }
@@ -269,10 +438,13 @@ fn map_hillshade(uv: vec2<f32>, lat: f32) -> f32 {
 }
 
 // The same for the sea floor, as on maps of the oceans. `colour` is the water's: ice hides it.
-fn sea_floor_shade(colour: vec3<f32>, lon: f32, lat: f32) -> f32 {
+fn sea_floor_shade(colour: vec3<f32>, lon: f32, lat: f32, p: Inside) -> f32 {
     let strength = g.sun_dir.w * (1.0 - smoothstep(0.10, 0.25, colour.r));
     if (strength <= 0.0) {
         return 1.0;
+    }
+    if (p.weight > 0.5) {
+        return close_floor_shade(p, strength);
     }
     return mix(1.0, hillshade(lonlat_to_uv(lon, lat), lat, 25.0), strength);
 }
@@ -285,10 +457,12 @@ fn hillshade(uv: vec2<f32>, lat: f32, ex: f32) -> f32 {
     let coslat = max(cos(lat), 0.05);
     let dx = (height_at(uv + vec2<f32>(du, 0.0)) - height_at(uv - vec2<f32>(du, 0.0))) / (2.0 * px_m * coslat);
     let dy = (height_at(uv - vec2<f32>(0.0, dv)) - height_at(uv + vec2<f32>(0.0, dv))) / (2.0 * px_m);
-    let n = normalize(vec3<f32>(-dx * ex, -dy * ex, 1.0));
-    let light = normalize(vec3<f32>(-0.6, 0.6, 0.7));
-    let shade = dot(n, light) / light.z;
-    return clamp(shade, 0.35, 1.6);
+    return slope_shade(vec2<f32>(dx, dy), ex);
+}
+
+// Metres north to south that a pixel of the map covers.
+fn map_pixel_m() -> f32 {
+    return g.map.z / g.river.w * g.params.z;
 }
 
 @fragment
@@ -302,11 +476,16 @@ fn fs_map(i: MapOut) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0045, 0.0056, 0.007, 1.0);
     }
     let uv = lonlat_to_uv(lon, lat);
-    var c = albedo(lon, lat);
-    if (height_at(uv) < 0.0) {
-        c *= sea_floor_shade(c, lon, lat);
+    let p = close_up_map(lon, lat, map_pixel_m());
+    var c = albedo(lon, lat, p);
+    var water = height_at(uv) < 0.0;
+    if (p.weight > 0.5) {
+        water = close_ground_at(p, 0.0).w > 0.5;
+    }
+    if (water) {
+        c *= sea_floor_shade(c, lon, lat, p);
     } else {
-        c *= map_hillshade(uv, lat);
+        c *= map_hillshade(uv, lat, p);
     }
     return vec4<f32>(mix(c, vec3<f32>(1.0), grid), 1.0);
 }

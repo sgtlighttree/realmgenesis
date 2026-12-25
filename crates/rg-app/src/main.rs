@@ -5,6 +5,7 @@
 #![allow(clippy::disallowed_methods)]
 
 mod app;
+mod close_ups;
 mod commands;
 mod console;
 mod exporting;

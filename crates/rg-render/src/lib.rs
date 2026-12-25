@@ -8,6 +8,7 @@
 #![allow(clippy::disallowed_methods)]
 
 pub mod camera;
+mod close_ups;
 pub mod earth_camera;
 pub mod graticule;
 pub mod mesh;
@@ -20,4 +21,5 @@ pub use earth_camera::EarthCamera;
 pub use mesh::{PlanetMesh, Vertex};
 pub use terrain::{SelectView, Selection, TileCache, TileInstance, TileUpload, TileVertex};
 pub use planet::{GradientImage, HeightImage, LayerImage, MapView, PlanetRenderer, RenderStyle, RiverImage, ViewMode};
-pub use rivers::RiverPoint;
+pub use close_ups::{CloseUpImage, MOST_CLOSE_UPS};
+pub use rivers::{CloseRiver, RiverPoint};

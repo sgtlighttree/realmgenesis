@@ -5,7 +5,7 @@
 //! moving: the distance field for the far view (`layers::bake_rivers`) and the lines for the
 //! near view ([`river_lines`], drawn by `rg_render::rivers`).
 
-use rg_geo::DetMath;
+use rg_geo::{DetMath, Window};
 use crate::layers::{RIVER_FIELD_BIAS, RIVER_FIELD_SPAN};
 use glam::DVec3;
 use rg_erosion::RiverSegment;
@@ -43,6 +43,11 @@ pub fn bonus_texels(bonus: f64, field_width: u32) -> f64 {
     (bonus * (field_width as f64 / 2048.0)).min(RIVER_FIELD_BIAS - 0.1)
 }
 
+/// The size bonus of a river with this much land above it, in the same texels.
+pub fn bonus_of(area_km2: f64, field_width: u32) -> f64 {
+    bonus_texels(width_of(area_km2), field_width)
+}
+
 /// How the river segments connect, and which of them are drawn.
 pub struct Courses<'a> {
     rivers: &'a [RiverSegment],
@@ -52,10 +57,13 @@ pub struct Courses<'a> {
     donor: Vec<Option<usize>>,
     /// Stubs (a headwater that joins a bigger river within two hops) aren't drawn.
     hidden: Vec<bool>,
+    /// Drawn as a straight line: across the edge of a close-up, whose own river starts or ends where
+    /// the straight line between the nodes cuts the edge.
+    straight: Vec<bool>,
 }
 
 impl<'a> Courses<'a> {
-    pub fn new(rivers: &'a [RiverSegment]) -> Self {
+    pub fn new(rivers: &'a [RiverSegment], windows: &[Window]) -> Self {
         let by_from: HashMap<_, usize> = rivers.iter().enumerate().map(|(i, s)| (key(s.from), i)).collect();
         let next: Vec<Option<usize>> = rivers.iter().map(|s| by_from.get(&key(s.to)).copied()).collect();
         // Per segment: how many drawn segments flow into it, and the biggest of them.
@@ -92,7 +100,9 @@ impl<'a> Courses<'a> {
                 }
             }
         }
-        Self { rivers, next, donor, hidden }
+        let inside = |w: &Window, d: DVec3| w.place(d).is_some_and(|at| w.contains(at));
+        let straight = rivers.iter().map(|s| windows.iter().any(|w| inside(w, s.from) != inside(w, s.to))).collect();
+        Self { rivers, next, donor, hidden, straight }
     }
 
     /// The segments that are drawn, in order.
@@ -127,6 +137,7 @@ impl<'a> Courses<'a> {
             p1,
             p2,
             p3: self.next[i].map_or(p2 + (p2 - p1), |j| self.rivers[j].to),
+            straight: self.straight[i],
             side: p1.cross(chord).normalize_or_zero() * chord.length(),
             wander: (wander(p1, 1), wander(p1, 2)),
             w1,
@@ -146,12 +157,16 @@ pub struct Reach {
     wander: (f64, f64),
     w1: f64,
     w2: f64,
+    straight: bool,
 }
 
 impl Reach {
     /// The point at `t` (0 = upstream node, 1 = downstream node), a unit direction.
     pub fn at(&self, t: f64) -> DVec3 {
         let (p0, p1, p2, p3) = (self.p0, self.p1, self.p2, self.p3);
+        if self.straight {
+            return (p1 + (p2 - p1) * t).normalize();
+        }
         let (t2, t3) = (t * t, t * t * t);
         let c = 0.5 * ((2.0 * p1) + (p2 - p0) * t + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 + (3.0 * p1 - p0 - 3.0 * p2 + p3) * t3);
         // Sideways wander, zero (and flat) at both nodes so reaches join smoothly.
@@ -181,9 +196,9 @@ pub struct LinePoint {
 /// renderer can line up the joints. Lines end at the coast.
 ///
 /// `tile_level` is the finest terrain tile level the app draws, `field_width` the width of the
-/// river field the lines take over from.
-pub fn river_lines(rivers: &[RiverSegment], surface: &TerrainSampler, tile_level: u8, field_width: u32) -> Vec<Vec<LinePoint>> {
-    let courses = Courses::new(rivers);
+/// river field the lines take over from, `windows` where the world's close-ups are.
+pub fn river_lines(rivers: &[RiverSegment], windows: &[Window], surface: &TerrainSampler, tile_level: u8, field_width: u32) -> Vec<Vec<LinePoint>> {
+    let courses = Courses::new(rivers, windows);
     let mut lines = Vec::new();
     for i in courses.drawn() {
         let reach = courses.reach(i);
@@ -306,7 +321,7 @@ mod tests {
     fn mesh_height_matches_the_tiles() {
         let s = surface();
         let level = 3;
-        let tile = TileGenerator { sampler: s.clone() }.generate(rg_geo::TileId { face: CubeFace::PosY, level, x: 2, y: 5 });
+        let tile = TileGenerator { sampler: s.clone(), planet_level: level }.generate(rg_geo::TileId { face: CubeFace::PosY, level, x: 2, y: 5 });
         let n = TILE_CELLS as usize + 1;
         let vertex = |k: usize| (DVec3::from(tile.positions[k].map(f64::from)) + tile.center, tile.heights[k].max(0.0) as f64);
         for (i, j) in [(0, 0), (10, 3), (40, 63), (63, 20)] {
@@ -324,7 +339,7 @@ mod tests {
     fn lines_stop_at_the_shore_and_join_up() {
         let s = surface();
         let rivers = river();
-        let lines = river_lines(&rivers, &s, 3, 8192);
+        let lines = river_lines(&rivers, &[], &s, 3, 8192);
         // Hops 0–8 start on land (the last of them reaches the sea); hop 9 is all at sea.
         assert_eq!(lines.len(), 9);
         for l in &lines {
@@ -352,8 +367,8 @@ mod tests {
         // Every line point lies on the centre line of the distance field.
         let (w, h) = (8192u32, 4096u32);
         let rivers = river();
-        let field = crate::layers::bake_rivers(w, h, &rivers);
-        for l in river_lines(&rivers, &surface(), 3, w) {
+        let field = crate::layers::bake_rivers(w, h, &rivers, &[]);
+        for l in river_lines(&rivers, &[], &surface(), 3, w) {
             for p in &l[1..l.len() - 1] {
                 let x = (p.dir.y.atan2_det(p.dir.x) + PI) / (2.0 * PI) * w as f64;
                 let y = (PI / 2.0 - p.dir.z.asin_det()) / PI * h as f64;

@@ -32,6 +32,7 @@ pub fn to_upload(t: TileData) -> TileUpload {
         max_height_m: t.max_height_m,
         child_error_m: t.child_error_m,
         parent_error_m: t.parent_error_m,
+        finest: t.finest,
     }
 }
 
@@ -97,6 +98,23 @@ impl TileFeeder {
         self.generator = Some(generator);
     }
 
+    /// The planet is the same, but close-ups came or went: only tiles that show those are made again,
+    /// and until then the old ones stay.
+    pub fn change_patches(&mut self, generator: TileGenerator, cache: &mut TileCache) {
+        self.new_epoch();
+        let old = self.generator.as_ref().map_or(&[][..], |g| &g.sampler.patches);
+        let new = &generator.sampler.patches[..];
+        let only_in = |a: &'_ [rg_terrain::Patch], b: &[rg_terrain::Patch]| a.iter().map(|p| p.window).filter(|w| b.iter().all(|q| q.window != *w)).collect::<Vec<_>>();
+        let changed = [only_in(old, new), only_in(new, old)].concat();
+        cache.outdate(|id| changed.iter().any(|w| generator.touches(id, w)));
+        self.generator = Some(generator);
+    }
+
+    /// The finest level the world has anywhere.
+    pub fn max_level(&self) -> u8 {
+        self.generator.as_ref().map_or(0, |g| g.max_level())
+    }
+
     /// Request `wanted` (most important first) and upload whatever has finished.
     pub fn update(&mut self, wanted: &[TileId], cache: &mut TileCache, device: &wgpu::Device, now_s: f64) {
         self.last_generated = 0;
@@ -126,7 +144,7 @@ impl TileFeeder {
                 if self.in_flight.len() >= cap {
                     break;
                 }
-                if !self.in_flight.contains(id) && !cache.contains(id) {
+                if !self.in_flight.contains(id) && !cache.is_current(id) {
                     self.in_flight.insert(*id);
                     self.pool.submit(self.epoch, *id, generator.clone());
                 }
@@ -138,7 +156,7 @@ impl TileFeeder {
             const BUDGET_S: f64 = 0.006;
             let t0 = web_time::Instant::now();
             for id in wanted {
-                if cache.contains(id) {
+                if cache.is_current(id) {
                     continue;
                 }
                 cache.insert(device, to_upload(generator.generate(*id)), now_s);

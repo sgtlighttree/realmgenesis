@@ -387,7 +387,7 @@ pub fn click(app: &mut RealmApp, at: Option<Pos2>, lat: f64, lon: f64) {
     if named.is_some() {
         return select(app, named);
     }
-    let dry = app.terrain.as_ref().is_some_and(|t| t.macro_height(dir) > 0.0);
+    let dry = app.terrain.as_ref().is_some_and(|t| t.bare().macro_height(dir) > 0.0);
     // `water` knows only the middle of each cell: on a coast, the ground decides.
     let water = app.world.as_ref().and_then(|w| w.alive.as_ref()?.water_at(dir)).map(|w| Thing { kind: w.what.kind(), id: w.id });
     let water = water.filter(|w| !dry || w.kind == Kind::Lake);

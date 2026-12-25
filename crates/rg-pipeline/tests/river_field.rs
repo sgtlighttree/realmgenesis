@@ -14,7 +14,7 @@ use std::f64::consts::PI;
 fn the_field_is_byte_identical_to_the_frozen_one() {
     let rivers = network();
     for (w, h) in [(2048, 1024), (4096, 2048)] {
-        let (new, old) = (bake_rivers(w, h, &rivers), frozen_bake_rivers(w, h, &rivers));
+        let (new, old) = (bake_rivers(w, h, &rivers, &[]), frozen_bake_rivers(w, h, &rivers));
         assert!(old.iter().filter(|&&v| v < 128).count() > 10_000, "the network must cover something");
         let differing = new.iter().zip(&old).filter(|(a, b)| a != b).count();
         assert_eq!(differing, 0, "{w} x {h}");
