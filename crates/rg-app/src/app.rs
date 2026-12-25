@@ -149,6 +149,48 @@ pub fn now_s() -> f64 {
     T0.with(|t0| t0.elapsed().as_secs_f64())
 }
 
+/// Something the app is busy with, for the line at the bottom.
+pub struct Work {
+    pub what: String,
+    /// How far it is, 0..1.
+    pub share: Option<f32>,
+    /// Esc stops it.
+    pub stops: bool,
+}
+
+/// What the view shows: for the globe a distance, for the map a width.
+#[derive(Clone, Copy, Debug)]
+struct Pose {
+    lat: f64,
+    lon: f64,
+    distance_m: f64,
+    width_rad: f64,
+}
+
+/// The view on its way to a place.
+pub struct Flight {
+    from: Pose,
+    to: Pose,
+    start_s: f64,
+}
+
+impl Flight {
+    /// Along the shortest way, slow at both ends, from higher up in the middle if it is far.
+    fn at(&self, t: f64) -> Pose {
+        let s = smoothstep(0.0, 1.0, t);
+        let (p, q) = (rg_pipeline::layers::dir(self.from.lat, self.from.lon), rg_pipeline::layers::dir(self.to.lat, self.to.lon));
+        let angle = p.angle_between(q);
+        let side = (q - p * p.dot(q)).normalize_or_zero();
+        let d = p * (s * angle).cos() + side * (s * angle).sin();
+        let up = 1.0 + angle * (std::f64::consts::PI * s).sin();
+        let between = |a: f64, b: f64| (a.max(1e-9).ln() * (1.0 - s) + b.max(1e-9).ln() * s).exp() * up;
+        if t >= 1.0 {
+            return self.to;
+        }
+        Pose { lat: d.z.clamp(-1.0, 1.0).asin(), lon: d.y.atan2(d.x), distance_m: between(self.from.distance_m, self.to.distance_m), width_rad: between(self.from.width_rad, self.to.width_rad) }
+    }
+}
+
 pub struct RealmApp {
     pub params: WorldParams,
     pub display: DisplayParams,
@@ -157,6 +199,8 @@ pub struct RealmApp {
     /// The file it is in.
     #[cfg(not(target_arch = "wasm32"))]
     pub document: crate::documents::Document,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub autosave: crate::autosave::Autosave,
     pub layer: Layer,
     pub view: ViewMode,
     pub camera: EarthCamera,
@@ -177,9 +221,11 @@ pub struct RealmApp {
     /// Whether the controls sidebar is shown. `None` until the first frame, when it
     /// defaults to hidden on narrow (phone-sized) screens.
     pub show_panel: Option<bool>,
-    /// What the app has been doing (the status-bar console).
+    /// What the window remembers: the open tab, the search, the ruler.
+    pub shell: ui::shell::Shell,
+    pub flight: Option<Flight>,
+    /// What the app has been doing (the developer window).
     pub console: Console,
-    pub console_open: bool,
     /// The parameters of the worlds generated this session, oldest first (s06).
     pub world_history: Vec<rg_pipeline::WorldParams>,
     /// Coast source / import / brush UI state (R3).
@@ -256,11 +302,13 @@ impl RealmApp {
             world: None,
             #[cfg(not(target_arch = "wasm32"))]
             document: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            autosave: Default::default(),
             layer: Layer::Satellite,
             view: ViewMode::Globe,
             camera: EarthCamera::new(6_371_000.0),
             map: MapView::default(),
-            style: RenderStyle::default(),
+            style: RenderStyle { graticule: false, ..Default::default() },
             stats: FrameStats::default(),
             adapter_info: String::new(),
             busy: None,
@@ -270,7 +318,8 @@ impl RealmApp {
             settling: false,
             show_panel: None,
             console: Console::new(),
-            console_open: false,
+            shell: Default::default(),
+            flight: None,
             coasts: Default::default(),
             people: Default::default(),
             legend_rect: None,
@@ -308,6 +357,20 @@ impl RealmApp {
             deferred: Vec::new(),
         };
         app.apply_env_overrides();
+        // Started by a script or for a file, it goes straight to the world; else it asks what kind.
+        // (`RG_WELCOME=1`: ask all the same.)
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let set = |k: &str| std::env::var_os(k).is_some();
+            let scripted = std::env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with("RG_"));
+            let file = matches!(app.pending.first(), Some(Command::OpenWorld(_)));
+            if set("RG_WELCOME") || !(scripted || file) {
+                app.pending.clear();
+                app.shell.welcome = true;
+            }
+            app.shell.recent = crate::documents::recent();
+            app.shell.copies = crate::autosave::copies();
+        }
         if let Some(rs) = cc.wgpu_render_state.as_ref() {
             let info = rs.adapter.get_info();
             app.adapter_info = format!("{} · {:?}", info.name, info.backend);
@@ -532,43 +595,76 @@ impl RealmApp {
         fits.then(|| rg_pipeline::vector::RegionalMap { centre_deg: [lat.to_degrees(), lon.to_degrees()], size_km: [width.round().max(1.0), height.round().max(1.0)] })
     }
 
-    /// A live one-line description of ongoing work for the status bar, or `None` when idle.
-    /// The spinner frame and elapsed time come from the clock, so the line visibly ticks even
-    /// inside a long step.
-    pub fn activity(&self, now_s: f64) -> Option<String> {
-        const SPIN: [char; 4] = ['|', '/', '-', '\\'];
-        let frame = SPIN[((now_s * 8.0) as usize) % SPIN.len()];
-        if let Some(job) = &self.gen_job {
-            let what = match job.latest {
-                Some(p) if p.steps > 0 => format!("{} step {}/{}", p.stage.label(), p.step, p.steps),
-                Some(p) => p.stage.label().to_string(),
-                None => "starting".to_string(),
-            };
-            let elapsed = now_s - job.started_s;
-            if job.cancelling() {
-                return Some(format!("{frame} Cancelling · finishing {what} · {elapsed:.1} s"));
+    /// What is being worked on, or `None` when idle.
+    pub fn work(&self, now_s: f64) -> Option<Work> {
+        use rg_pipeline::Stage;
+        /// The steps in words, and how far the whole is when each begins (measured at Normal; a
+        /// finer world stays longer in the later ones).
+        fn step(s: Stage) -> (&'static str, f32, f32) {
+            match s {
+                Stage::Tectonics => ("Continents and mountains", 0.0, 0.12),
+                Stage::ClimatePre => ("The first winds and rain", 0.12, 0.28),
+                Stage::Erosion => ("Rivers carve the land", 0.28, 0.68),
+                Stage::Refine => ("Finer valleys and ridges", 0.68, 0.72),
+                Stage::Climate => ("Climate, currents and biomes", 0.72, 0.85),
+                Stage::Towns => ("People settle", 0.85, 0.9),
+                Stage::Realms => ("Cultures and states", 0.9, 0.95),
+                Stage::Names => ("Names", 0.95, 0.96),
+                Stage::Roads => ("Roads and trade", 0.96, 1.0),
+                Stage::CloseUp => ("Close-up", 0.0, 1.0),
             }
-            return Some(format!("{frame} Generating world · {what} · {elapsed:.1} s · Esc to cancel"));
+        }
+        if let Some(job) = &self.gen_job {
+            let Some(p) = job.latest else { return Some(Work { what: "Starting".into(), share: Some(0.0), stops: true }) };
+            let (what, from, to) = step(p.stage);
+            if job.cancelling() {
+                return Some(Work { what: "Stopping…".into(), share: Some(from), stops: false });
+            }
+            let part = if p.steps > 0 { p.step as f32 / p.steps as f32 } else { 0.0 };
+            return Some(Work { what: what.into(), share: Some(from + (to - from) * part), stops: true });
         }
         if let Some(job) = &self.people_job {
-            let what = job.latest.map_or("starting", |p| p.stage.label());
-            return Some(format!("{frame} Settling the people · {what} · {:.1} s", now_s - job.started_s));
+            let (what, from, _) = job.latest.map_or(("People settle", 0.85, 0.9), |p| step(p.stage));
+            return Some(Work { what: what.into(), share: Some(((from - 0.85) / 0.15).max(0.0)), stops: true });
         }
         if let Some(job) = &self.close_ups.job {
             let (what, share) = crate::close_ups::progress(job);
-            let share = if share > 0.0 { format!(" {:.0}%", share * 100.0) } else { String::new() };
-            return Some(format!("{frame} Making a close-up · {what}{share} · {:.0} s · Esc to cancel", now_s - job.started_s));
+            return Some(Work { what: format!("Close-up: {what} · {:.0} s", now_s - job.started_s), share: Some(share), stops: true });
         }
         if let Some(job) = &self.export_job {
-            return Some(format!("{frame} Exporting maps · {}%", job.percent()));
-        }
-        if self.view == ViewMode::Globe && self.stats.tiles_in_flight > 0 {
-            return Some(format!(
-                "{frame} Streaming terrain · loading {} · {} drawn",
-                self.stats.tiles_in_flight, self.stats.tiles_drawn
-            ));
+            return Some(Work { what: "Exporting".into(), share: Some(job.percent() as f32 / 100.0), stops: false });
         }
         None
+    }
+
+    /// Turn the view to a place, showing about `km` around it (0: as much as now).
+    pub fn fly_to(&mut self, to: glam::DVec3, km: f64) {
+        let (lat, lon) = (to.z.clamp(-1.0, 1.0).asin().clamp(-1.5, 1.5), to.y.atan2(to.x));
+        let radius_km = self.camera.radius_m / 1000.0;
+        let aspect = self.view_aspect.max(0.2);
+        let distance_m = if km > 0.0 { km * 1000.0 / (2.0 * (0.5 * self.camera.fov_y).tan()) } else { self.camera.distance_m };
+        let width_rad = if km > 0.0 { km / radius_km * aspect / lat.cos().max(0.1) } else { self.map.width_rad };
+        let to = Pose { lat, lon, distance_m: distance_m.min(self.camera.max_distance()), width_rad: width_rad.min(std::f64::consts::TAU) };
+        self.flight = Some(Flight { from: self.pose(), to, start_s: now_s() });
+    }
+
+    fn pose(&self) -> Pose {
+        let (lat, lon) = if self.view == ViewMode::Globe { (self.camera.lat, self.camera.lon) } else { (self.map.center_lat, self.map.center_lon) };
+        Pose { lat, lon, distance_m: self.camera.distance_m, width_rad: self.map.width_rad }
+    }
+
+    /// The next step of a flight. Call before the view is drawn.
+    pub fn fly(&mut self, now_s: f64) {
+        const SECONDS: f64 = 0.9;
+        let Some(f) = &self.flight else { return };
+        let t = ((now_s - f.start_s) / SECONDS).clamp(0.0, 1.0);
+        let p = f.at(t);
+        (self.camera.lat, self.camera.lon, self.camera.distance_m) = (p.lat, p.lon, p.distance_m.min(self.camera.max_distance()));
+        self.camera.tilt = self.camera.tilt.min(self.camera.max_tilt());
+        (self.map.center_lat, self.map.center_lon, self.map.width_rad) = (p.lat, p.lon, p.width_rad.min(std::f64::consts::TAU));
+        if t >= 1.0 {
+            self.flight = None;
+        }
     }
 
     /// Say in the status bar and the console how something went.
@@ -626,7 +722,21 @@ impl RealmApp {
                 }
             }
             Command::RemoveCloseUp(id) => crate::close_ups::remove(self, rs, id),
-            Command::ToggleConsole => self.console_open = !self.console_open,
+            Command::ToggleConsole => self.shell.developer = !self.shell.developer,
+            Command::Welcome(on) => {
+                self.shell.welcome = on && !self.generating();
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.shell.copies = crate::autosave::copies();
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::NewWorld(kind) if crate::documents::ask_before_new(self, kind) => {}
+            Command::NewWorld(kind) => ui::welcome::begin(self, kind),
+            Command::ShowFolder => {
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::files::show_folder(self);
+            }
             Command::CancelGeneration => {
                 if let Some(job) = &self.close_ups.job {
                     job.cancel();
@@ -640,6 +750,7 @@ impl RealmApp {
                 }
             }
             Command::ResetCamera => {
+                self.flight = None;
                 self.camera = EarthCamera::new(self.camera.radius_m);
                 self.map = MapView::default();
             }
@@ -714,6 +825,7 @@ impl RealmApp {
                 }
                 // The new world shows the imported land itself now, unless it is being moved.
                 self.coasts.show_mask &= self.coasts.placing;
+                self.shell.measure = None;
                 #[cfg(not(target_arch = "wasm32"))]
                 self.document.new_world(self.world.as_ref().map(|w| &w.params), &world.params);
                 self.world = Some(Arc::new(world));
@@ -726,7 +838,7 @@ impl RealmApp {
                     t.climate_ms
                 ));
                 if self.world.as_ref().is_some_and(|w| w.alive.is_none() && rg_pipeline::alive::can_populate(w)) {
-                    self.log("⚠ Its people couldn't settle. That is a bug. \"Settle people\" in the sidebar tries again.");
+                    self.log("⚠ Its people couldn't settle. That is a bug. \"Settle people\" under Peoples tries again.");
                 }
             }
             Poll::Cancelled => {
@@ -1258,6 +1370,7 @@ impl eframe::App for RealmApp {
         #[cfg(not(target_arch = "wasm32"))]
         if !self.close_requested {
             crate::documents::ask(self, ui.ctx(), &rs);
+            crate::autosave::poll(self, ui.ctx());
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.quit_first && self.world.is_some() && self.gen_job.is_none() && !self.close_ups.busy() && self.pending.is_empty() {

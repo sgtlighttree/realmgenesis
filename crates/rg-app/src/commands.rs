@@ -33,8 +33,14 @@ pub enum Command {
     /// Stop or resume background terrain-tile generation. Stopping also drops every
     /// queued tile, so the CPU goes quiet within one tile's time.
     ToggleTileStreaming,
-    /// Show or hide the console panel above the status bar.
+    /// Show or hide the developer window (timings, log).
     ToggleConsole,
+    /// The first screen, with kinds of worlds to begin with: show it, or go back to the world.
+    Welcome(bool),
+    /// Begin another world of this kind.
+    NewWorld(crate::ui::welcome::Kind),
+    /// Open `~/RealmGenesis/` in the Finder.
+    ShowFolder,
     /// Stop the world generation in progress (Esc). It stops at the next checkpoint; the
     /// previous world stays.
     CancelGeneration,

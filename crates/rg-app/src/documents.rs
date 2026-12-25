@@ -8,12 +8,13 @@ use rg_pipeline::World;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use crate::ui::welcome::Kind;
 
 pub const EXTENSION: &str = "rgworld";
 
 /// What someone makes by hand or sets, as opposed to what the seed gives.
 #[derive(Clone)]
-struct Work {
+pub struct Work {
     coasts: rg_pipeline::mask::Conditioning,
     planet: rg_pipeline::PlanetParams,
     people: rg_pipeline::alive::AliveParams,
@@ -56,6 +57,8 @@ enum Next {
     Open(Open),
     /// Make another world, which would drop this one's close-ups.
     Make(Command),
+    /// Begin with another kind of world.
+    New(Kind),
 }
 
 pub struct Document {
@@ -117,6 +120,43 @@ pub fn ask_before(app: &mut RealmApp, c: &Command) -> bool {
     lost
 }
 
+/// The same before another kind of world, which takes over no coasts and settings either.
+pub fn ask_before_new(app: &mut RealmApp, kind: Kind) -> bool {
+    let lost = app.close_ups.making().is_some() || unsaved(app);
+    if lost {
+        app.document.asking = Some(Next::New(kind));
+    }
+    lost
+}
+
+/// Worlds opened or saved lately, the last one first, then the others in the folder.
+pub fn recent() -> Vec<PathBuf> {
+    let Ok(dir) = folder() else { return Vec::new() };
+    let mut all: Vec<PathBuf> = fs::read_to_string(dir.join(RECENT)).unwrap_or_default().lines().map(PathBuf::from).collect();
+    let time = |e: &fs::DirEntry| e.metadata().and_then(|m| m.modified()).ok();
+    let mut others: Vec<_> = fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| (time(&e), e.path())).collect();
+    others.sort();
+    all.extend(others.into_iter().rev().map(|o| o.1));
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|p| p.extension().is_some_and(|x| x == EXTENSION) && p.exists() && seen.insert(p.clone()));
+    all.truncate(12);
+    all
+}
+
+const RECENT: &str = "recent.txt";
+
+/// Put it at the top of the list of recent worlds. A list that can't be written isn't worth a word.
+fn remember(app: &mut RealmApp, path: &Path) {
+    let path = path.canonicalize().unwrap_or(path.to_path_buf());
+    app.shell.recent.retain(|p| *p != path);
+    app.shell.recent.insert(0, path);
+    app.shell.recent.truncate(12);
+    if let Ok(dir) = folder() {
+        let list: Vec<_> = app.shell.recent.iter().map(|p| p.to_string_lossy()).collect();
+        let _ = fs::write(dir.join(RECENT), list.join("\n"));
+    }
+}
+
 /// The folder for worlds, made if it isn't there.
 pub fn folder() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).ok_or("can't find the home folder")?;
@@ -173,27 +213,41 @@ fn dialog() -> rfd::FileDialog {
 
 fn save_to(app: &mut RealmApp, path: PathBuf) -> Result<String, String> {
     let world = app.world.as_ref().ok_or("nothing to save yet")?;
-    // Edits that the people haven't followed yet go into the file too. Loading works them out.
-    let waiting = world.alive.is_some() && !world.params.alive.edits.same_places(&app.params.alive.edits);
-    let with_edits = waiting.then(|| {
-        let mut w = World::clone(world);
-        w.params.alive = app.params.alive.clone();
-        if let Some(a) = &mut w.alive {
-            a.behind = true;
-        }
-        w
-    });
-    let world = with_edits.as_ref().unwrap_or(world);
-    write(world, &path)?;
-    app.document.saved = Work::of(&world.params, Some(world));
+    let (world, waiting) = with_edits(app, world);
+    write(&world, &path)?;
+    app.document.saved = Work::of(&world.params, Some(&world));
     let note = if waiting { ". Your last edits are in it; the app finishes them when it opens the file" } else { "" };
     let done = format!("Saved {}{note}", path.display());
+    remember(app, &path);
     app.document.path = Some(path);
     Ok(done)
 }
 
+/// The world as a file should have it, and whether edits wait in it.
+fn with_edits(app: &RealmApp, world: &Arc<World>) -> (Arc<World>, bool) {
+    // Edits that the people haven't followed yet go into the file too. Loading works them out.
+    let waiting = world.alive.is_some() && !world.params.alive.edits.same_places(&app.params.alive.edits);
+    if !waiting {
+        return (Arc::clone(world), false);
+    }
+    let mut w = World::clone(world);
+    w.params.alive = app.params.alive.clone();
+    if let Some(a) = &mut w.alive {
+        a.behind = true;
+    }
+    (Arc::new(w), true)
+}
+
+/// The world if it holds work that no file has, and what that is.
+pub fn to_copy(app: &RealmApp) -> Option<(Arc<World>, Work)> {
+    let world = app.world.as_ref().filter(|_| unsaved(app))?;
+    let (world, _) = with_edits(app, world);
+    let work = Work::of(&world.params, Some(&world));
+    (work != app.document.saved).then_some((world, work))
+}
+
 /// Into a file beside it first, so that a crash or a full disk can't destroy the last good save.
-fn write(world: &World, path: &Path) -> Result<(), String> {
+pub fn write(world: &World, path: &Path) -> Result<(), String> {
     let unfinished = path.with_extension("rgworld-unfinished");
     let mut file = std::io::BufWriter::new(fs::File::create(&unfinished).map_err(|e| format!("can't write {}: {e}", unfinished.display()))?);
     let written = rg_pipeline::file::to_file(world).write_to(&mut file).map_err(|e| e.to_string());
@@ -230,9 +284,16 @@ fn open_now(app: &mut RealmApp, which: Open, rs: &egui_wgpu::RenderState) -> Res
     let read = rg_world::WorldFile::read_from(std::io::BufReader::new(file)).map_err(|e| e.to_string());
     let world = read.and_then(|f| rg_pipeline::file::from_file(&f)).map_err(|e| format!("can't open {}: {e}", path.display()))?;
     app.params = world.params.clone();
-    app.document = Document { saved: Work::of(&world.params, Some(&world)), path: Some(path.clone()), ..Default::default() };
+    // A copy the app made isn't a file of its own: it still has to be saved somewhere.
+    let copy = crate::autosave::is_copy(&path);
+    app.document = if copy { Document::default() } else { Document { saved: Work::of(&world.params, Some(&world)), path: Some(path.clone()), ..Default::default() } };
     app.world = Some(Arc::new(world));
     app.people_job = None;
+    app.shell.welcome = false;
+    app.shell.measure = None;
+    if !copy {
+        remember(app, &path);
+    }
     app.people_history.clear();
     app.coasts.opened(&app.params.tectonics.conditioning);
     app.after_world_changed(rs, true);
@@ -280,7 +341,7 @@ pub fn ask(app: &mut RealmApp, ctx: &egui::Context, rs: &egui_wgpu::RenderState)
             ui.label("A close-up is still being made. It can only be saved once it's done: to keep it, stay until then.");
         }
         if can_save && not_in_world {
-            ui.label("Coasts changed since the last \"Generate world\" aren't part of the world, and can't be saved. To keep them, stay and generate first.");
+            ui.label("Coasts changed since the world was made aren't part of it yet, and can't be saved. To keep them, stay and choose \"Apply changes\" first.");
         }
         if can_save && not_followed {
             ui.label("Its climate or people don't follow the sliders yet. It is saved as it is shown.");
@@ -313,8 +374,9 @@ pub fn ask(app: &mut RealmApp, ctx: &egui::Context, rs: &egui_wgpu::RenderState)
                 app.document.leave = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            Next::Open(_) | Next::Make(_) if app.generating() => app.log("Busy generating a world; that will have to wait until it's done."),
+            Next::Open(_) | Next::Make(_) | Next::New(_) if app.generating() => app.log("Busy generating a world; that will have to wait until it's done."),
             Next::Make(c) => app.start_generation(c),
+            Next::New(kind) => crate::ui::welcome::begin(app, kind),
             Next::Open(which) => {
                 let opened = open_now(app, which, rs);
                 app.tell(opened);

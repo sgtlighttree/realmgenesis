@@ -98,6 +98,14 @@ fn run(app: &mut RealmApp, c: &Command, rs: &egui_wgpu::RenderState) -> Result<S
     }
 }
 
+/// Show the folder of worlds in the Finder or its like.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn show_folder(app: &mut RealmApp) {
+    let program = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
+    let shown = folder().and_then(|dir| std::process::Command::new(program).arg(&dir).spawn().map(|_| String::new()).map_err(|_| format!("The files are in {}", dir.display())));
+    app.tell(shown);
+}
+
 /// Where F12 screenshots go: `~/RealmGenesis/shots/shot-<unix seconds>.png`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn shot_path() -> Result<std::path::PathBuf, String> {

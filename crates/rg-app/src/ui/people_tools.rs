@@ -361,7 +361,7 @@ pub fn bar(app: &mut RealmApp, ui: &egui::Ui, view: Rect) {
         return take(app, None);
     }
     let mut done = false;
-    let at = view.left_top() + egui::vec2(52.0, 8.0); // beside the button for the sidebar
+    let at = view.left_top() + super::TOOL_BAR;
     egui::Area::new(egui::Id::unique("people-tool")).fixed_pos(at).constrain_to(view).show(ui.ctx(), |ui| {
         egui::Frame::window(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {

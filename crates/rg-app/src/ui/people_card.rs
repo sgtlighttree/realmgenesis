@@ -1,5 +1,6 @@
 //! The Peoples section of the sidebar and the card of the selected town, state or culture.
 
+use super::widgets::Slide;
 use super::theme;
 use crate::app::RealmApp;
 use crate::commands::Command;
@@ -387,24 +388,27 @@ fn relations(app: &mut RealmApp, ui: &mut egui::Ui, id: u32, rows: &[RelationRow
     to
 }
 
-/// Turn the view to a thing and select it.
+/// Where a thing is, and what the view should show around it, km. Its size orders things of a kind.
+pub fn place_of(a: &Alive, thing: Thing) -> Option<(glam::DVec3, f64)> {
+    let r = &a.realms;
+    let across = |land_km2: f64| (land_km2.sqrt() * 2.2).clamp(500.0, 9000.0);
+    match thing.kind {
+        Kind::Settlement => a.society.settlements.iter().find(|t| t.id.0 == thing.id).map(|t| (t.dir, 250.0 + (t.population as f64).sqrt() * 0.4)),
+        Kind::State => r.states.iter().find(|s| s.id.0 == thing.id).map(|s| (s.seat, across(s.land_km2))),
+        Kind::People => r.cultures.iter().find(|c| c.id.0 == thing.id).map(|c| (c.hearth, across(c.land_km2))),
+        Kind::Region => r.provinces.iter().find(|p| p.id.0 == thing.id).map(|p| (p.seat, across(p.land_km2))),
+        Kind::Landmark => a.landmark(thing.id).map(|l| (l.at, 200.0)),
+        Kind::Religion => a.religions.iter().find(|r| r.id.0 == thing.id).map(|r| (r.at, across(r.land_km2))),
+        _ => a.nature.iter().find(|p| p.what.kind() == thing.kind && p.id == thing.id).map(|p| (p.at, (p.room_km * 3.5).clamp(300.0, 12_000.0))),
+    }
+}
+
+/// Turn the view to a thing and select it. The distance stays as it is.
 fn go(app: &mut RealmApp, thing: Thing) {
     app.push(Command::Select(Some(thing)));
-    let Some(a) = app.world.as_ref().and_then(|w| w.alive.as_ref()) else { return };
-    let r = &a.realms;
-    let at = match thing.kind {
-        Kind::Settlement => a.society.settlements.iter().find(|t| t.id.0 == thing.id).map(|t| t.dir),
-        Kind::State => r.states.iter().find(|s| s.id.0 == thing.id).map(|s| s.seat),
-        Kind::People => r.cultures.iter().find(|c| c.id.0 == thing.id).map(|c| c.hearth),
-        Kind::Region => r.provinces.iter().find(|p| p.id.0 == thing.id).map(|p| p.seat),
-        Kind::Landmark => a.landmark(thing.id).map(|l| l.at),
-        Kind::Religion => a.religions.iter().find(|r| r.id.0 == thing.id).map(|r| r.at),
-        _ => a.nature.iter().find(|p| p.what.kind() == thing.kind && p.id == thing.id).map(|p| p.at),
-    };
-    if let Some(d) = at {
-        let (lat, lon) = (d.z.clamp(-1.0, 1.0).asin(), d.y.atan2(d.x));
-        (app.camera.lat, app.camera.lon) = (lat, lon);
-        (app.map.center_lat, app.map.center_lon) = (lat, lon);
+    let at = app.world.as_ref().and_then(|w| place_of(w.alive.as_ref()?, thing));
+    if let Some((d, _)) = at {
+        app.fly_to(d, 0.0);
     }
 }
 
@@ -420,8 +424,8 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
     let Some(thing) = app.people.selected.filter(|_| app.people.shown) else { return };
     let Some(mut card) = app.people.card.take() else { return };
     let width = 250.0;
-    let place = egui::pos2((view.right() - width - 30.0).max(view.left() + 8.0), view.top() + 52.0);
-    let height = (view.height() - 80.0).max(200.0); // a long card scrolls
+    let place = egui::pos2((view.right() - width - 30.0).max(view.left() + 8.0), view.top() + 10.0);
+    let height = (view.height() - 90.0).max(200.0); // a long card scrolls
     let (mut close, mut to) = (false, None);
     egui::Window::new("people-card").title_bar(false).resizable(false).fixed_pos(place).constrain_to(view).show(ui.ctx(), |ui| scrolling(ui, height, |ui| {
         ui.set_width(width);
@@ -631,7 +635,7 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
 }
 
 /// 102287 → "102,287".
-fn grouped(n: u32) -> String {
+pub fn grouped(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
@@ -646,7 +650,7 @@ fn grouped(n: u32) -> String {
 fn town_buttons(app: &mut RealmApp, ui: &mut egui::Ui, id: u32, t: &mut TownCard) {
     let edit = |app: &mut RealmApp, e| app.push(Command::EditPeople(e));
     ui.horizontal(|ui| {
-        let field = ui.add(egui::DragValue::new(&mut t.people).range(100..=50_000_000).speed(t.now as f64 * 0.01).update_while_editing(false).suffix(" people").custom_formatter(|n, _| grouped(n as u32)).custom_parser(|t| t.replace([',', ' '], "").trim_end_matches("people").parse().ok()));
+        let field = ui.add(egui::DragValue::new(&mut t.people).range(100..=50_000_000).speed(t.now as f64 * 0.01).update_while_editing(false).suffix(" people").custom_formatter(|n, _| grouped(n as u64)).custom_parser(|t| t.replace([',', ' '], "").trim_end_matches("people").parse().ok()));
         let field = field.on_hover_text("Drag, or click and type. A larger seat makes a stronger state.");
         if (field.drag_stopped() || field.changed() && !field.dragged()) && t.people != t.now {
             t.now = t.people;
@@ -689,7 +693,6 @@ fn town_buttons(app: &mut RealmApp, ui: &mut egui::Ui, id: u32, t: &mut TownCard
 
 /// The Peoples section of the sidebar.
 pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
-    theme::section(ui, "Peoples");
     if let Some(a) = app.world.as_ref().and_then(|w| w.alive.as_ref()) {
         let text = format!(
             "{} people · {} towns · {} states · {} cultures",
@@ -712,25 +715,20 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
                 TechLevel::EarlyModern => "Early modern",
                 TechLevel::EarlyIndustrial => "Early industrial",
             };
+            ui.label("Age").on_hover_text("How many people the land can feed, and how many of them live in towns.");
             egui::ComboBox::from_id_salt("tech").selected_text(word(p.settle.tech)).show_ui(ui, |ui| {
                 for t in [TechLevel::EarlyFarming, TechLevel::Classical, TechLevel::Medieval, TechLevel::EarlyModern, TechLevel::EarlyIndustrial] {
                     changed |= ui.selectable_value(&mut p.settle.tech, t, word(t)).changed();
                 }
             });
-            ui.label("technology").on_hover_text("How many people the land can feed, and how many of them live in towns.");
         });
-        let mut slider = |ui: &mut egui::Ui, s: egui::Slider, tip: &str| {
-            // A number being typed counts once it is finished.
-            let r = ui.add(s.update_while_editing(false)).on_hover_text(tip);
-            changed |= r.drag_stopped() || (r.changed() && !r.dragged());
-        };
-        slider(ui, egui::Slider::new(&mut p.settle.settlement_density, 0.0..=3.0).text("towns ×"), "0 leaves only the capitals.");
-        let mut n = p.realms.cultures.unwrap_or(0);
-        let auto = |n: f64, _: std::ops::RangeInclusive<usize>| if n < 0.5 { "auto".to_string() } else { format!("{n:.0}") };
-        slider(ui, egui::Slider::new(&mut n, 0..=60).custom_formatter(auto).text("cultures"), "auto: by how much good land there is.");
-        p.realms.cultures = (n > 0).then_some(n);
-        slider(ui, egui::Slider::new(&mut p.realms.lesser_states, 0.0..=4.0).text("small states ×"), "How many small states there are beside each large one.");
-        slider(ui, egui::Slider::new(&mut p.realms.reach, 0.2..=3.0).logarithmic(true).text("reach ×"), "How far states hold land. Less leaves more land to nobody.");
+        let mut slide = |ui: &mut egui::Ui, s: Slide, v: &mut f64| changed |= s.show(ui, v).done;
+        slide(ui, Slide::new("Towns", 0.0..=3.0).decimals(1).suffix(" ×").ends("only capitals", "many"), &mut p.settle.settlement_density);
+        let mut n = p.realms.cultures.unwrap_or(0) as f64;
+        slide(ui, Slide::new("Cultures", 0.0..=60.0).zero("as many as fit").tip("As many as fit: by how much good land there is."), &mut n);
+        p.realms.cultures = (n > 0.0).then_some(n as _);
+        slide(ui, Slide::new("Small states", 0.0..=4.0).decimals(1).suffix(" ×").ends("only large ones", "many").tip("How many small states there are beside each large one."), &mut p.realms.lesser_states);
+        slide(ui, Slide::new("Reach of the states", 0.2..=3.0).decimals(1).suffix(" ×").logarithmic().ends("much wilderness", "all land held").tip("How far states hold land. Less leaves more land to nobody."), &mut p.realms.reach);
     });
     let (has_world, has_people) = (app.world.is_some(), app.world.as_ref().is_some_and(|w| w.alive.is_some()));
     if app.world.as_ref().is_some_and(|w| w.alive.is_none() && rg_pipeline::alive::can_populate(w)) {
@@ -791,6 +789,6 @@ mod tests {
 
     #[test]
     fn numbers_have_commas() {
-        assert_eq!([7, 100, 4500, 102_287, 1_000_000].map(grouped), ["7", "100", "4,500", "102,287", "1,000,000"]);
+        assert_eq!([7u64, 100, 4500, 102_287, 1_000_000].map(grouped), ["7", "100", "4,500", "102,287", "1,000,000"]);
     }
 }

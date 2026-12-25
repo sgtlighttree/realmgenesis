@@ -5,6 +5,8 @@
 #![allow(clippy::disallowed_methods)]
 
 mod app;
+#[cfg(not(target_arch = "wasm32"))]
+mod autosave;
 mod close_ups;
 mod commands;
 mod console;

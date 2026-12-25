@@ -2,7 +2,8 @@
 //! world has (`docs/design/close-ups.md`).
 
 use super::brush::Canvas;
-use super::theme::{self, section};
+use super::theme;
+use super::widgets::note;
 use crate::app::RealmApp;
 use crate::close_ups;
 use crate::commands::Command;
@@ -46,12 +47,13 @@ pub fn take(app: &mut RealmApp, placing: bool) {
     app.close_up_tool.placing = placing;
 }
 
-/// The part of the sidebar.
-pub fn controls(app: &mut RealmApp, ui: &mut egui::Ui) {
-    section(ui, "Close-ups");
+/// The part of the Land tab.
+pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
+    theme::section(ui, "Close-ups");
+    ui.label(note("Works a piece of land out in detail: valleys, ridges, lakes, coasts and small rivers."));
     app.close_up_tool.pointed = None;
     let Some(world) = app.world.clone() else {
-        ui.weak("Generate a world first.");
+        ui.label(note("Make a world first."));
         return;
     };
     ui.horizontal(|ui| {
@@ -72,7 +74,7 @@ pub fn controls(app: &mut RealmApp, ui: &mut egui::Ui) {
     } else {
         let label = if app.close_up_tool.placing { "Click a place…" } else { "Choose a place" };
         let button = ui.add_enabled(refused.is_none(), egui::Button::new(label).selected(app.close_up_tool.placing));
-        let hint = "Works a piece of land out in detail: valleys, ridges, lakes, coasts and small rivers. Takes about a minute. It is saved with the world; a new world starts without.";
+        let hint = "Takes about a minute. It is saved with the world; a new world starts without.";
         if button.on_hover_text(hint).on_disabled_hover_text(refused.unwrap_or_default()).clicked() {
             let on = !app.close_up_tool.placing;
             take(app, on);
@@ -182,7 +184,7 @@ pub fn bar(app: &mut RealmApp, ui: &egui::Ui, view: Rect) {
         return;
     }
     let mut done = false;
-    let at = view.left_top() + egui::vec2(52.0, 8.0); // beside the button for the sidebar
+    let at = view.left_top() + super::TOOL_BAR;
     egui::Area::new(egui::Id::unique("close-up-tool")).fixed_pos(at).constrain_to(view).show(ui.ctx(), |ui| {
         egui::Frame::window(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
