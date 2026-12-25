@@ -7,13 +7,18 @@ use rg_geo::DetMath;
 /// latitude (radians), for a planet with `axial_tilt_deg` (Thornthwaite 1948; the
 /// high-temperature branch above 26.5 °C after Willmott et al. 1985).
 pub fn thornthwaite_pet_mm(temps_c: &[f32; 12], lat_rad: f64, axial_tilt_deg: f64) -> f64 {
+    thornthwaite_monthly_mm(temps_c, lat_rad, axial_tilt_deg).iter().sum()
+}
+
+/// The same month by month, mm.
+pub fn thornthwaite_monthly_mm(temps_c: &[f32; 12], lat_rad: f64, axial_tilt_deg: f64) -> [f64; 12] {
+    let mut out = [0.0; 12];
     let heat: f64 = temps_c.iter().map(|&t| if t > 0.0 { (t as f64 / 5.0).powf_det(1.514) } else { 0.0 }).sum();
     if heat <= 0.0 {
-        return 0.0;
+        return out;
     }
     let a = 6.75e-7 * heat.powi_det(3) - 7.71e-5 * heat.powi_det(2) + 1.792e-2 * heat + 0.49239;
     let days = [31.0, 28.0, 31.0, 30.0, 31.0, 30.0, 31.0, 31.0, 30.0, 31.0, 30.0, 31.0];
-    let mut total = 0.0;
     let mut doy = 0.0;
     for (m, &t) in temps_c.iter().enumerate() {
         let t = t as f64;
@@ -27,9 +32,9 @@ pub fn thornthwaite_pet_mm(temps_c: &[f32; 12], lat_rad: f64, axial_tilt_deg: f6
         let decl = (axial_tilt_deg.to_radians()) * (std::f64::consts::TAU * (284.0 + mid) / 365.0).sin_det();
         let cos_h = (-lat_rad.tan_det() * decl.tan_det()).clamp(-1.0, 1.0);
         let daylength = 24.0 / std::f64::consts::PI * cos_h.acos_det();
-        total += unadjusted.max(0.0) * (daylength / 12.0) * (days[m] / 30.0);
+        out[m] = unadjusted.max(0.0) * (daylength / 12.0) * (days[m] / 30.0);
     }
-    total
+    out
 }
 
 /// Annual runoff, mm, from precipitation and potential evapotranspiration (mm), by the

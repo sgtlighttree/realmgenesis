@@ -250,7 +250,7 @@ fn change(a: &ClimateFields, b: &ClimateFields) -> (f32, f32, f32) {
 #[test]
 fn one_more_round_changes_little() {
     let input = ClimateInput { height_m: earth_like_height(180, 90), crest_m: None };
-    let run = |rounds| climate_to(&PlanetParams::default(), &input, &Tune::default(), rounds, crate::physics::CLOSE);
+    let run = |rounds| climate_to(&PlanetParams::default(), &input, &Tune::default(), rounds, crate::physics::CLOSE, None);
     let base = run(crate::physics::ROUNDS);
     for more in [1, 2, 5] {
         let (mean, much, rain) = change(&base, &run(crate::physics::ROUNDS + more));
@@ -266,7 +266,7 @@ fn rain_is_solved_to_the_end() {
         let planet = PlanetParams { radius_m, ..Default::default() };
         for height_m in [earth_like_height(180, 90), LatLonGrid::filled(90, 45, 100.0f32)] {
             let input = ClimateInput { height_m, crest_m: None };
-            let run = |close| climate_to(&planet, &input, &Tune::default(), 3, close);
+            let run = |close| climate_to(&planet, &input, &Tune::default(), 3, close, None);
             let (_, _, rain) = change(&run(crate::physics::CLOSE), &run(0.0));
             println!("radius {radius_m}: {rain} mm");
             assert!(rain < 25.0, "radius {radius_m}: {rain} mm from the solution");

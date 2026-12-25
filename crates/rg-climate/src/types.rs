@@ -60,6 +60,20 @@ pub struct ClimateFields {
     pub wind_u: Vec<[f32; 12]>,
     /// Prevailing surface wind, northward component, m/s per month.
     pub wind_v: Vec<[f32; 12]>,
+    /// The sea's currents, m/s eastward and northward: the mean of the year, as the model has no
+    /// other. 0 on land. Empty in a world read
+    /// from a file: they aren't saved yet.
+    pub current_u: Vec<f32>,
+    pub current_v: Vec<f32>,
+    /// Temperature and rain before the author painted on them (`by_hand`). None: nobody did.
+    pub before_paint: Option<Box<Months>>,
+}
+
+/// Twelve months of temperature (°C) and rain (mm) for every cell.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Months {
+    pub temp_c: Vec<[f32; 12]>,
+    pub precip_mm: Vec<[f32; 12]>,
 }
 
 impl ClimateFields {

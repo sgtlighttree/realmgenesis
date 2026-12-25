@@ -3045,6 +3045,7 @@ dependencies = [
  "glam",
  "png",
  "rg-geo",
+ "serde",
 ]
 
 [[package]]

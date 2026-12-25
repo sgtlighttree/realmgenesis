@@ -311,6 +311,10 @@ fn read_climate(f: &WorldFile, prefix: &str, width: u32, height: u32) -> Result<
         koppen: LatLonGrid::from_vec(width, height, koppen),
         wind_u: months("wind_u")?,
         wind_v: months("wind_v")?,
+        // Not in the file yet (docs/swarm/climate-hand.md, "State").
+        current_u: Vec::new(),
+        current_v: Vec::new(),
+        before_paint: None,
     };
     Ok((LatLonGrid::from_vec(width, height, floats(f, &format!("{prefix}climate.heights"), n)?), climate))
 }

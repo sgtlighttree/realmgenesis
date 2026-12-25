@@ -280,13 +280,25 @@ pub fn climate(planet: &PlanetParams, input: &ClimateInput) -> ClimateFields {
 }
 
 pub fn climate_with(planet: &PlanetParams, input: &ClimateInput, tune: &Tune) -> ClimateFields {
-    climate_to(planet, input, tune, ROUNDS, CLOSE)
+    climate_to(planet, input, tune, ROUNDS, CLOSE, None)
+}
+
+/// What an author adds to the physics (`by_hand`), for every cell.
+pub struct Push {
+    /// How much of the moisture is held back on the way, per m: it goes down as `exp(-wall * m)`.
+    pub wall: Vec<f32>,
+    /// Heat brought to the sea, W/m². It does nothing on land.
+    pub heat: Vec<f32>,
+}
+
+pub(crate) fn climate_pushed(planet: &PlanetParams, input: &ClimateInput, push: Option<&Push>) -> ClimateFields {
+    climate_to(planet, input, &Tune::default(), ROUNDS, CLOSE, push)
 }
 
 /// The same with another number of rounds, and rain solved until no cell's filling moves by
 /// more than `close`: the tests check that more of either changes little.
-pub(crate) fn climate_to(planet: &PlanetParams, input: &ClimateInput, tune: &Tune, rounds: usize, close: f32) -> ClimateFields {
-    let m = Model::new(planet, input, tune);
+pub(crate) fn climate_to(planet: &PlanetParams, input: &ClimateInput, tune: &Tune, rounds: usize, close: f32, push: Option<&Push>) -> ClimateFields {
+    let m = Model { push, ..Model::new(planet, input, tune) };
     let warm = m.conveyor();
     let mut s = State::new(&m);
     for round in 0..rounds {
@@ -431,6 +443,7 @@ impl State {
 
 struct Model<'a> {
     t: &'a Tune,
+    push: Option<&'a Push>,
     w: usize,
     h: usize,
     cells: Cells,
@@ -520,6 +533,7 @@ impl<'a> Model<'a> {
         let sunless = year.iter().map(|s| (((1.0 - s / all) / 0.477 * 2.0 + 1.0) / 3.0).clamp(0.0, 1.0)).collect();
         Self {
             t,
+            push: None,
             w,
             h,
             cells: Cells::new(planet),
@@ -581,6 +595,7 @@ impl<'a> Model<'a> {
         let sunless = c.rows(&self.sunless);
         let well = c.down(&s.well);
         let (sea_u, sea_v) = (c.down(&s.sea_u), c.down(&s.sea_v));
+        let brought_by_hand: Option<Field> = self.push.map(|p| c.down(&(0..self.w * self.h).map(|i| if self.land[i] { 0.0 } else { p.heat[i] }).collect::<Vec<_>>()));
         let dt = 365.0 * DAY_S / (12 * STEPS) as f32;
         let mut now = c.down(&s.now);
         // What moves the heat, and what a month's rain does to it.
@@ -660,6 +675,7 @@ impl<'a> Model<'a> {
                         - rising * sea * (1.0 - ice)
                         + t.sea_north * sea * (1.0 - ice) * (1.0 - sunless[y]) * (17.5 * sunless[y] * sunless[y] - 1.5);
                     b.diag[i] = b.west[i] + b.east[i] + b.north[i] + b.south[i] + t.glow_per_k + well[i] + damp + store;
+                    let gain = brought_by_hand.as_ref().map_or(gain, |h| gain + h[i]);
                     b.rhs[i] = gain + store * here;
                 }
                 b.solve(&mut now, &mut stack, 1);
@@ -972,7 +988,9 @@ impl<'a> Model<'a> {
             // Only the air above the higher of the two, and above the crests, gets across.
             let over = |from: usize, to: usize| {
                 let climb = (self.high[to] - self.high[from]).max(0.0) + 0.5 * t.crests * (self.crest[from] + self.crest[to]);
-                (-climb / t.barrier).exp_det()
+                let Some(push) = self.push else { return (-climb / t.barrier).exp_det() };
+                let way = if from / w == to / w { self.dx[y] } else { self.dy };
+                (-climb / t.barrier - 0.5 * (push.wall[from] + push.wall[to]) * way).exp_det()
             };
             let k = mix(ea) / (self.dx[y] * self.dx[y]);
             let u = 0.5 * (wind.carry_u[i] + wind.carry_u[ea]) / self.dx[y];
@@ -1057,6 +1075,9 @@ impl<'a> Model<'a> {
             wind_v: months(&|i, m| s.wind[m].v[i]),
             temp_c,
             precip_mm,
+            current_u: s.sea_u,
+            current_v: s.sea_v,
+            before_paint: None,
         }
     }
 }
