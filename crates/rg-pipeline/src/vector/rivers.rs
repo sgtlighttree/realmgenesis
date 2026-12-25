@@ -84,10 +84,13 @@ fn stroke_width(area_km2: f64) -> f64 {
     0.5 + 0.5 * (area_km2 / 2.0e4).max(1.0).log10_det()
 }
 
+/// The colour of rivers and lakes' shores.
+pub const WATER: [u8; 3] = [84, 128, 156];
+
 /// The layer "Rivers", grouped by order with the smallest streams first, so that the big rivers
 /// lie on top. Empty for a world without erosion.
 pub fn river_layer(world: &World) -> MapLayer {
-    let style = Style { fill: None, stroke: Some([84, 128, 156]), stroke_width: 0.5, dash: None };
+    let style = Style { fill: None, stroke: Some(WATER), stroke_width: 0.5, dash: None };
     let mut layer = MapLayer::new("Rivers", style, Vec::new());
     let Some(hydrology) = &world.hydrology else { return layer };
     let segments = &hydrology.rivers;

@@ -25,7 +25,11 @@ fn make() -> World {
 type Client = RunningService<RoleClient, ()>;
 
 async fn client(w: World) -> Client {
-    let server = rg_mcp::server::Server::new(w, "test.rgworld".into()).unwrap();
+    client_of(w, "there is no such file.rgworld".into()).await
+}
+
+async fn client_of(w: World, path: std::path::PathBuf) -> Client {
+    let server = rg_mcp::server::Server::new(w, path);
     let (here, there) = tokio::io::duplex(1 << 16);
     tokio::spawn(async move { server.serve(there).await.unwrap().waiting().await });
     ().serve(here).await.unwrap()
@@ -79,6 +83,14 @@ async fn an_agent_finds_its_way() {
         assert!(!wrong && size == Some([1536, 768]));
     }
 
+    // Distances go to the nearest point: a sea port is at its sea and at home in its state.
+    for (kind, most) in [("state", 0.0), ("sea", 200.0)] {
+        let (_, near, _) = ask(&c, "find", json!({ "kind": kind, "near": { "id": id }, "limit": 1 })).await;
+        assert!(near["things"][0]["distance_km"].as_f64().unwrap() <= most, "{near}");
+    }
+    let (_, here, _) = ask(&c, "at", json!({ "places": [{ "id": id }] })).await;
+    assert!(here[0]["nearest_named_sea"].is_object() && here[0]["coast"]["about_km"].as_f64().unwrap() <= 250.0, "{here}");
+
     // Refusals say what is wrong.
     for (tool, args, says) in [
         ("look", json!({ "layer": "smell" }), "satellite"),
@@ -88,12 +100,37 @@ async fn an_agent_finds_its_way() {
         ("look", json!({ "at": { "lat": 1.0, "lon": 1.0 }, "width_km": 100.0, "height_km": 0.0001 }), ""),
         ("find", json!({ "kind": "dragon" }), "mountains"),
         ("find", json!({ "within_km": 10.0 }), "near"),
+        ("find", json!({ "port": "harbour" }), "river"),
+        ("find", json!({ "kind": "river", "min_population": 5 }), "min_population"),
+        ("find", json!({ "name": "!!" }), "letters"),
+        ("at", json!({ "places": [] }), "1 to 20"),
         ("find", json!({ "near": { "lat": 1.0 } }), "lon"),
         ("find", json!({ "near": { "name": "Nowhere at all" } }), "Nowhere at all"),
     ] {
         let (wrong, said, _) = ask(&c, tool, args.clone()).await;
         assert!(wrong && said.as_str().unwrap().contains(says), "{args}: {said}");
     }
+}
+
+#[tokio::test]
+async fn a_world_that_is_saved_again_is_read_again() {
+    let path = std::env::temp_dir().join(format!("rg-mcp-{}.rgworld", std::process::id()));
+    let save = |w: &World| {
+        let mut bytes = Vec::new();
+        rg_pipeline::file::to_file(w).write_to(&mut bytes).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+    };
+    let mut w = world();
+    save(&w);
+    let c = client_of(w.clone(), path.clone()).await;
+    assert!(ask(&c, "world", json!({})).await.1["counts"].is_object());
+    w.alive = None;
+    save(&w);
+    // The last text says that it is new; the one before has the answer.
+    let (_, said, _) = ask(&c, "world", json!({})).await;
+    assert!(said.as_str().unwrap().contains("saved this world again"), "{said}");
+    assert!(ask(&c, "world", json!({})).await.1["people"].as_str().unwrap().contains("nobody"));
+    std::fs::remove_file(&path).unwrap();
 }
 
 #[tokio::test]

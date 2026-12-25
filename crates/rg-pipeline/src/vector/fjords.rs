@@ -38,6 +38,23 @@ pub fn fjord_layer(world: &World, sea: [u8; 3]) -> MapLayer {
     layer
 }
 
+/// The fjords as areas in the colour of the sea on `layer`, without those that close-ups have
+/// themselves: for on top of the ground.
+pub(crate) fn fjords_over(world: &World, layer: crate::layers::Layer) -> MapLayer {
+    let mut out = MapLayer::new("Fjords", Style::default(), Vec::new());
+    let Some(hydrology) = &world.hydrology else { return out };
+    let radius_m = world.params.tectonics.radius_m;
+    let lines = crate::close_up::without_own_fjords(world, fjord_lines(hydrology, &crate::terrain_sampler(world), 3));
+    let colours = crate::fjords::colours(world, layer, &lines);
+    for (k, (_, line)) in lines.iter().enumerate() {
+        // The first and last point are guides.
+        let mut f = Feature::new(String::new(), Shape::Area(untangled(&banks(&line[1..line.len() - 1], radius_m), radius_m)));
+        f.fill = Some(colours.as_ref().map_or(super::rivers::WATER, |c| c[k]));
+        out.features.push(f);
+    }
+    out
+}
+
 /// Down the right bank and back up the left one: the water is on the left.
 fn banks(points: &[FjordPoint], radius_m: f64) -> Vec<DVec3> {
     let bank = |k: usize, side: f64| {

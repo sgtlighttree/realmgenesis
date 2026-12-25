@@ -223,6 +223,10 @@ impl CloseUp {
         self.lake_level_m[i] > self.height_m[i]
     }
 
+    pub fn is_fjord(&self, i: usize) -> bool {
+        self.water[i] == Water::Fjord
+    }
+
     pub fn is_sea(&self, i: usize) -> bool {
         self.water[i] != Water::None
     }

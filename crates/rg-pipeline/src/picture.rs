@@ -2,12 +2,11 @@
 //! (`docs/design/agent-api.md`) and tests. The ground is painted here, pixel by pixel; lines and
 //! names come as an SVG to be drawn on top.
 
-use crate::close_up::CloseUp;
 use crate::export_raster::Ground;
 use crate::layers::{self, Layer};
-use crate::vector::{self, MapLayer, RegionalMap};
+use crate::vector::{self, Feature, MapLayer, RegionalMap, Shape};
 use crate::World;
-use glam::DVec2;
+use glam::{DVec2, DVec3};
 use rg_names::Kind;
 use rg_tectonics::util::par_map;
 use vector::svg_out::Sheet;
@@ -48,12 +47,12 @@ impl View {
     }
 
     /// The place (unit direction) at a pixel, counted from the top left corner.
-    pub fn dir(&self, world: &World, x: f64, y: f64) -> Result<glam::DVec3, String> {
+    pub fn dir(&self, world: &World, x: f64, y: f64) -> Result<DVec3, String> {
         Ok(self.sheet(world)?.unplace(DVec2::new(x, y)))
     }
 
     /// The pixel of a place, if it is in the picture.
-    pub fn pixel(&self, world: &World, dir: glam::DVec3) -> Option<[f64; 2]> {
+    pub fn pixel(&self, world: &World, dir: DVec3) -> Option<[f64; 2]> {
         let sheet = self.sheet(world).ok()?;
         let p = sheet.place(dir)?;
         (p.cmpge(DVec2::ZERO).all() && p.cmple(sheet.size()).all()).then(|| p.to_array())
@@ -66,19 +65,38 @@ pub struct GroundAt {
     /// Of a lake: its level. The sea is at 0 or below: its bed.
     pub height_m: f32,
     pub lake: bool,
+    /// A close-up's fjord. (The planet's are lines: `fjords::fjord_lines`.)
+    pub fjord: bool,
 }
 
-pub fn ground_at(world: &World, dir: glam::DVec3) -> GroundAt {
+pub fn ground_at(world: &World, dir: DVec3) -> GroundAt {
     seen_at(world, &Ground::new(world), dir)
 }
 
-fn seen_at(world: &World, planet: &Ground, dir: glam::DVec3) -> GroundAt {
-    if let Some((c, k)) = world.close_ups.iter().find_map(|c| Some((c, sample(c, dir)?))) {
+fn seen_at(world: &World, planet: &Ground, dir: DVec3) -> GroundAt {
+    if let Some((c, at)) = world.close_ups.iter().find_map(|c| Some((c, c.window.place(dir).filter(|&p| c.window.contains(p))?))) {
+        // What it is comes from the nearest sample, how high it is from the four around: in steps,
+        // a picture finer than the samples was covered by the shadows of their edges.
+        let (n, (x, y)) = (c.window.n, at);
+        let nearest = y.round() as usize * n + x.round() as usize;
+        let (x0, y0) = ((x as usize).min(n - 2), (y as usize).min(n - 2));
+        let (fx, fy) = ((x - x0 as f64) as f32, (y - y0 as f64) as f32);
+        let between = |f: &dyn Fn(usize) -> f32| {
+            let row = |y: usize| f(y * n + x0) * (1.0 - fx) + f(y * n + x0 + 1) * fx;
+            row(y0) * (1.0 - fy) + row(y0 + 1) * fy
+        };
         // What is land is above 0 for every layer, however low it lies.
-        return GroundAt { height_m: if c.is_sea(k) { c.height_m[k].min(-0.01) } else { c.top_m(k).max(0.01) }, lake: c.is_lake(k) };
+        let height_m = if c.is_sea(nearest) {
+            between(&|k| c.height_m[k]).min(-0.01)
+        } else if c.is_lake(nearest) {
+            c.top_m(nearest).max(0.01)
+        } else {
+            between(&|k| c.top_m(k)).max(0.01)
+        };
+        return GroundAt { height_m, lake: c.is_lake(nearest), fjord: c.is_fjord(nearest) };
     }
     let height_m = planet.height_m(dir);
-    GroundAt { height_m, lake: planet.is_lake(dir, height_m) }
+    GroundAt { height_m, lake: planet.is_lake(dir, height_m), fjord: false }
 }
 
 /// The ground of one layer with light from the north-west, RGB8, row by row. Not for layers of
@@ -90,10 +108,11 @@ pub fn ground(world: &World, view: &View, layer: Layer) -> Result<Vec<u8>, Strin
     let sheet = view.sheet(world)?;
     let [w, h] = view.size().map(|v| v as usize);
     let planet = Ground::new(world);
-    let places: Vec<glam::DVec3> = par_map(w * h, |i| sheet.unplace(DVec2::new((i % w) as f64 + 0.5, (i / w) as f64 + 0.5)));
+    let places: Vec<DVec3> = par_map(w * h, |i| sheet.unplace(DVec2::new((i % w) as f64 + 0.5, (i / w) as f64 + 0.5)));
     let seen: Vec<(f32, bool)> = par_map(w * h, |i| {
         let g = seen_at(world, &planet, places[i]);
-        (g.height_m, g.lake)
+        // As the app shows them: like the coastal water they open into, however deep.
+        (if g.fjord && layer == Layer::Satellite { g.height_m.max(-60.0) } else { g.height_m }, g.lake)
     });
     let mut out = layers::paint_places(world, layer, &places, &seen);
     // Slopes look flat on a map of a continent: steeper there.
@@ -118,17 +137,55 @@ pub fn ground(world: &World, view: &View, layer: Layer) -> Result<Vec<u8>, Strin
     Ok(out)
 }
 
-/// The sample of a close-up at a place.
-fn sample(c: &CloseUp, dir: glam::DVec3) -> Option<usize> {
-    let (x, y) = c.window.place(dir).filter(|&p| c.window.contains(p))?;
-    Some(y.round() as usize * c.window.n + x.round() as usize)
+/// The parts of a line outside all close-ups.
+fn outside(world: &World, points: &[DVec3]) -> Vec<Vec<DVec3>> {
+    let inside = |d: DVec3| world.close_ups.iter().any(|c| c.window.place(d).is_some_and(|p| c.window.contains(p)));
+    let mut out = vec![Vec::new()];
+    for (k, &p) in points.iter().enumerate() {
+        if k > 0 && inside(p) != inside(points[k - 1]) {
+            // Where it crosses the edge.
+            let (mut out_there, mut in_there) = if inside(p) { (points[k - 1], p) } else { (p, points[k - 1]) };
+            for _ in 0..12 {
+                let middle = (out_there + in_there).normalize();
+                *if inside(middle) { &mut in_there } else { &mut out_there } = middle;
+            }
+            if inside(p) {
+                out.last_mut().expect("never empty").push(out_there);
+                out.push(Vec::new());
+            } else {
+                out.last_mut().expect("never empty").push(out_there);
+            }
+        }
+        if !inside(p) {
+            out.last_mut().expect("never empty").push(p);
+        }
+    }
+    out.retain(|line| line.len() > 1);
+    out
 }
 
-/// Rivers and, if anybody lives there and `people` says so, roads, borders, towns and names, for on
+/// The planet's rivers, up to the close-ups, which have their own.
+fn planet_rivers(world: &World) -> MapLayer {
+    let mut layer = vector::rivers::river_layer(world);
+    if !world.close_ups.is_empty() {
+        let cut = |f: Feature| match &f.shape {
+            Shape::Line { points, .. } => outside(world, points).into_iter().map(|points| Feature { shape: Shape::Line { points, closed: false }, ..f.clone() }).collect(),
+            _ => vec![f],
+        };
+        layer.features = std::mem::take(&mut layer.features).into_iter().flat_map(cut).collect();
+    }
+    layer
+}
+
+/// The colour of rivers in [`lines`].
+pub const RIVER: [u8; 3] = [70, 118, 160];
+
+/// Rivers, fjords in the colour of the sea on `layer` and, if anybody lives there and `people` says so, roads, borders, towns and names, for on
 /// top of [`ground`]: an SVG as large as the picture.
-pub fn lines(world: &World, view: &View, people: bool) -> Result<String, String> {
+pub fn lines(world: &World, view: &View, layer: Layer, people: bool) -> Result<String, String> {
     let sheet = Sheet { ocean: None, halo: Some([255, 255, 255]), ..view.sheet(world)? };
-    let mut layers = vector::water_lines(world);
+    let mut layers = vec![planet_rivers(world), vector::fjords::fjords_over(world, layer)];
+    layers[0].style.stroke = Some(RIVER);
     layers.extend(close_rivers(world, view));
     if people {
         layers.extend(vector::people_on_top(world, Kind::State, &sheet, POINT, Detail::Shown));
@@ -147,7 +204,7 @@ fn close_rivers(world: &World, view: &View) -> Option<MapLayer> {
         }
     }
     rivers.retain(|r| r.1.len() > 1);
-    let style = vector::Style { fill: None, stroke: Some([70, 118, 160]), stroke_width: 0.6, dash: None };
+    let style = vector::Style { fill: None, stroke: Some(RIVER), stroke_width: 0.6, dash: None };
     (!rivers.is_empty()).then(|| MapLayer::lines("Rivers up close", style, rivers))
 }
 
@@ -208,7 +265,7 @@ mod tests {
         println!("{land} land, {sea} sea, {wrong} wrong");
         assert!(land > 1000 && sea > 1000 && wrong < (land + sea) / 50);
         assert!(ground(&w, &v, Layer::States).is_err());
-        let svg = lines(&w, &v, true).unwrap();
+        let svg = lines(&w, &v, Layer::Satellite, true).unwrap();
         assert!(svg.contains("id=\"Towns\"") && svg.contains("paint-order") && !svg.contains("id=\"Land\""));
     }
 }

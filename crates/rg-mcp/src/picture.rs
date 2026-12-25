@@ -31,7 +31,7 @@ pub const LAYERS: [(&str, Layer); 12] = [
 ];
 
 pub fn layer(word: &str) -> Result<Layer, String> {
-    LAYERS.iter().find(|l| l.0 == word).map(|l| l.1).ok_or_else(|| format!("no layer is called \"{word}\"; there are {}", LAYERS.map(|l| l.0).join(", ")))
+    LAYERS.iter().find(|l| l.0.eq_ignore_ascii_case(word.trim())).map(|l| l.1).ok_or_else(|| format!("no layer is called \"{word}\"; there are {}", LAYERS.map(|l| l.0).join(", ")))
 }
 
 impl Painter {
@@ -67,7 +67,7 @@ impl Painter {
                 to[..3].copy_from_slice(from);
                 to[3] = 255;
             }
-            picture::lines(world, view, names)?
+            picture::lines(world, view, layer, names)?
         };
         let options = usvg::Options { fontdb: self.fonts.clone(), ..Default::default() };
         let tree = usvg::Tree::from_str(&svg, &options).map_err(|e| format!("can't draw the map: {e}"))?;

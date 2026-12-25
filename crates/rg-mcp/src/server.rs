@@ -16,8 +16,9 @@ use rmcp::{tool, tool_handler, tool_router, ServerHandler};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::SystemTime;
 
 const INSTRUCTIONS: &str = "RealmGenesis: one fantasy planet from a file, to look at and ask about; nothing can be changed. \
 Start with `world`. `look` makes maps: look at one before you describe a landscape, and give any later place as a pixel of it. \
@@ -63,33 +64,52 @@ pub struct Describe {
 struct Open {
     world: World,
     path: PathBuf,
+    /// The file as it was read: when it was written, and how long it is.
+    stamp: Option<(SystemTime, u64)>,
     index: Index,
     painter: Painter,
-    /// The views of the pictures made so far, for places given as pixels.
-    pictures: Mutex<Vec<View>>,
+    /// The views of the pictures made so far, for places given as pixels. They outlive a new
+    /// version of the file.
+    pictures: Arc<Mutex<Vec<View>>>,
 }
 
 #[derive(Clone)]
 pub struct Server {
-    open: Arc<Open>,
+    open: Arc<Mutex<Arc<Open>>>,
+    /// Pictures are made one after the other: each uses every core and some 100 MB.
+    one_picture: Arc<Mutex<()>>,
     tool_router: ToolRouter<Self>,
 }
 
 /// An answer, or a sentence on why there is none, which the agent can act on.
 type Answer = Result<Vec<ContentBlock>, String>;
 
+/// A panic elsewhere leaves nothing half done behind any of the locks here.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let about = std::fs::metadata(path).ok()?;
+    Some((about.modified().ok()?, about.len()))
+}
+
 fn text(v: &Value) -> Vec<ContentBlock> {
     vec![ContentBlock::text(v.to_string())]
 }
 
 impl Open {
+    fn new(world: World, path: PathBuf, stamp: Option<(SystemTime, u64)>, pictures: Arc<Mutex<Vec<View>>>) -> Self {
+        let index = Index::new(&world);
+        Self { world, path, stamp, index, painter: Painter::new(), pictures }
+    }
+
     fn radius_km(&self) -> f64 {
         self.world.params.tectonics.radius_m / 1000.0
     }
 
-    fn views(&self) -> std::sync::MutexGuard<'_, Vec<View>> {
-        // Only whole views are ever pushed, so a panic elsewhere leaves nothing half done.
-        self.pictures.lock().unwrap_or_else(|e| e.into_inner())
+    fn views(&self) -> MutexGuard<'_, Vec<View>> {
+        lock(&self.pictures)
     }
 
     fn place(&self, s: &Spot) -> Result<DVec3, String> {
@@ -120,16 +140,17 @@ impl Open {
                 json!({ "id": c.id, "lat": round(lat, 2), "lon": round(lon, 2), "width_km": round(c.window.size_m / 1000.0, 0) })
             }).collect::<Vec<_>>(),
         });
-        match &w.alive {
-            None => out["people"] = json!("nobody lives here yet"),
-            Some(a) => {
+        match (&w.alive, &self.index.empty) {
+            (_, Some(why)) => out["people"] = json!(why),
+            (None, None) => {}
+            (Some(a), None) => {
                 let count = |list: &str| self.index.count(list);
                 out["people"] = json!(round(a.realms.states.iter().map(|s| s.people).sum::<f64>(), -5));
                 out["counts"] = json!({ "towns": count("places"), "states": count("states"), "provinces": count("provinces"), "cultures": count("cultures"), "religions": count("religions"), "rivers, seas, lakes, ranges and fjords with a name": count("features"), "landmarks": count("landmarks") });
                 out["travel"] = self.index.modes.clone();
                 for kind in ["state", "sea"] {
                     let s = Search { kind: Some(kind.into()), limit: Some(12), ..Default::default() };
-                    out[format!("largest_{kind}s")] = self.index.find(&s, None, self.radius_km())?["things"].take();
+                    out[format!("largest_{kind}s")] = self.index.find(w, &s, None)?["things"].take();
                 }
             }
         }
@@ -144,7 +165,11 @@ impl Open {
             Some(at) => {
                 let (lat, lon) = degrees(self.place(at)?);
                 let width = l.width_km.unwrap_or(1000.0);
-                Some(RegionalMap { centre_deg: [lat, lon], size_km: [width, l.height_km.unwrap_or(width)] })
+                let height = l.height_km.unwrap_or(width);
+                if width > 20.0 * height || height > 20.0 * width {
+                    return Err(format!("{width} × {height} km is too narrow for a picture"));
+                }
+                Some(RegionalMap { centre_deg: [lat, lon], size_km: [width, height] })
             }
         };
         let view = View { map, long_side: if map.is_some() { PICTURE } else { WORLD_PICTURE } };
@@ -164,6 +189,7 @@ impl Open {
             "km_per_pixel": round(view.km_per_px(&self.world), 2),
             "projection": if map.is_some() { "true to area, north is up in the middle" } else { "equirectangular; km_per_pixel is for the equator" },
             "colours": colours(shown),
+            "lines": if shown.is_people() { Value::Null } else { json!({ "rivers": hex(rg_pipeline::picture::RIVER), "fjords": "as wide as they are, in the colour of the sea" }) },
             "next": format!("a place in it: {{\"picture\": {number}, \"x\": …, \"y\": …}}"),
         });
         if map.is_some() {
@@ -185,7 +211,7 @@ impl Open {
     fn find(&self, s: &Search) -> Answer {
         self.someone()?;
         let near = s.near.as_ref().map(|n| self.place(n)).transpose()?;
-        Ok(text(&self.index.find(s, near, self.radius_km())?))
+        Ok(text(&self.index.find(&self.world, s, near)?))
     }
 
     fn describe(&self, d: &Describe) -> Answer {
@@ -197,16 +223,19 @@ impl Open {
     }
 
     fn someone(&self) -> Result<(), String> {
-        if self.world.alive.is_some() { Ok(()) } else { Err("nobody lives in this world yet, so nothing has a name; `look` and `at` work".into()) }
+        self.index.empty.clone().map_or(Ok(()), Err)
     }
+}
+
+fn hex(c: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
 }
 
 /// What the colours of a layer mean, in words.
 fn colours(layer: Layer) -> Value {
     if layer.is_people() {
-        return json!("each has its own; the names say which");
+        return json!("each has its own, but some share one. Small ones have no name on the map: `at` tells whose a place is");
     }
-    let hex = |c: [u8; 3]| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
     match legend(layer) {
         Legend::Ramp { unit, ticks, colour_at, .. } => json!({ "unit": unit, "at": ticks.iter().map(|&t| (hex(colour_at(t)), t)).collect::<Vec<_>>() }),
         Legend::Swatches { items, .. } => items.iter().map(|(c, name)| (hex(*c), json!(name))).collect(),
@@ -217,16 +246,37 @@ fn colours(layer: Layer) -> Value {
 #[tool_router(router = tool_router)]
 impl Server {
     /// Reads the world's names and places, which takes a second or two.
-    pub fn new(world: World, path: PathBuf) -> Result<Self, String> {
-        let index = Index::new(&world)?;
-        let open = Open { world, path, index, painter: Painter::new(), pictures: Mutex::default() };
-        Ok(Self { open: Arc::new(open), tool_router: Self::tool_router() })
+    pub fn new(world: World, path: PathBuf) -> Self {
+        let stamp = stamp(&path);
+        let open = Open::new(world, path, stamp, Arc::default());
+        Self { open: Arc::new(Mutex::new(Arc::new(open))), one_picture: Arc::default(), tool_router: Self::tool_router() }
+    }
+
+    /// The world as the file has it now, and whether that is new. While the file is being written,
+    /// or if it is gone, the one read last.
+    fn current(open: &Mutex<Arc<Open>>) -> (Arc<Open>, bool) {
+        let mut open = lock(open);
+        let now = stamp(&open.path);
+        if now.is_none() || now == open.stamp {
+            return (open.clone(), false);
+        }
+        let Ok(world) = crate::open(&open.path) else { return (open.clone(), false) };
+        *open = Arc::new(Open::new(world, open.path.clone(), now, open.pictures.clone()));
+        (open.clone(), true)
     }
 
     /// Runs one question on another thread, so that the server goes on answering.
     async fn ask(&self, f: impl FnOnce(&Open) -> Answer + Send + 'static) -> CallToolResult {
         let open = self.open.clone();
-        match tokio::task::spawn_blocking(move || f(&open)).await {
+        let answer = move || -> Answer {
+            let (open, new) = Self::current(&open);
+            let mut content = f(&open)?;
+            if new {
+                content.push(ContentBlock::text("The author has saved this world again since your last question. This answer is from the new file; earlier ones may be out of date."));
+            }
+            Ok(content)
+        };
+        match tokio::task::spawn_blocking(answer).await {
             Ok(Ok(content)) => CallToolResult::success(content),
             Ok(Err(why)) => CallToolResult::error(vec![ContentBlock::text(why)]),
             Err(_) => CallToolResult::error(vec![ContentBlock::text("that went wrong inside RealmGenesis; the world is unharmed, and other questions work")]),
@@ -240,10 +290,15 @@ impl Server {
 
     #[tool(description = "A map as a picture, of the whole world or around a place. Later calls can give a place as a pixel of it. Outside close-ups the ground is only as fine as `cell_km` in `world`: below about 200 km wide it is smooth there.", annotations(read_only_hint = true))]
     async fn look(&self, Parameters(p): Parameters<Look>) -> CallToolResult {
-        self.ask(move |o| o.look(&p)).await
+        let one = self.one_picture.clone();
+        self.ask(move |o| {
+            let _turn = lock(&one);
+            o.look(&p)
+        })
+        .await
     }
 
-    #[tool(description = "What is at some places: land, lake or sea, height, climate, state, province, culture, religion, and the nearest towns, rivers and landmarks with distance and bearing.", annotations(read_only_hint = true))]
+    #[tool(description = "What is at some places: land, lake or sea, height, climate, state, province, culture, religion, and the nearest sea, towns, rivers and landmarks with distance and bearing.", annotations(read_only_hint = true))]
     async fn at(&self, Parameters(p): Parameters<At>) -> CallToolResult {
         self.ask(move |o| o.at(&p)).await
     }

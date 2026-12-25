@@ -21,7 +21,7 @@ pub fn open(path: &Path) -> Result<rg_pipeline::World, String> {
 /// Answer an MCP client on standard input and output until it hangs up.
 pub fn serve(path: &Path) -> Result<(), String> {
     use rmcp::ServiceExt;
-    let server = server::Server::new(open(path)?, path.to_path_buf())?;
+    let server = server::Server::new(open(path)?, path.to_path_buf());
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
     let done = runtime.block_on(async {
         let running = server.serve(rmcp::transport::stdio()).await.map_err(|e| e.to_string())?;
