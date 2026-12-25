@@ -2,8 +2,10 @@
 //! rock and uplift under it.
 
 use rg_geo::DetMath;
+use crate::ice::IceAge;
 use crate::window::Window;
 use glam::DVec3;
+use rg_erosion::glacial::{ice_flux, ice_share, IceShape, Snowfall};
 use rg_erosion::refine_aged::{AgedLand, BAND_K, BAND_M, BAND_UPLIFT, PATCH_K};
 use rg_erosion::transient::{corners, hilltop_yr, plain_fall, river_law, Walk};
 use rg_erosion::{lithology, ErosionParams};
@@ -29,7 +31,14 @@ pub struct PlanetInput<'a> {
     /// How the crust moved, from the planet's Normal stage.
     pub history: &'a AgedLand,
     pub erosion: &'a ErosionParams,
+    /// Glaciers in the valleys; None = rivers only.
+    pub ice: Option<IceAge<'a>>,
 }
+
+/// Height above the snow line where all rain stays as ice, m, and how much faster ice melts below
+/// it than it gathers above.
+pub const FULL_ICE_M: f64 = 500.0;
+pub const MELT_RATIO: f64 = 1.5;
 
 /// The input, prepared once for any number of windows.
 pub struct Planet<'a> {
@@ -48,6 +57,8 @@ pub struct Crossing {
     /// The edge node of the window where it crosses.
     pub at: usize,
     pub drainage_m2: f64,
+    /// The committed node the river comes from.
+    pub from: usize,
     /// Leaving: the committed node the river flows to next. Entering: None.
     pub to: Option<usize>,
 }
@@ -130,7 +141,12 @@ impl<'a> Planet<'a> {
         let ln_rock = (l[0] * (1.0 - x) + l[1] * x) * (1.0 - y) + (l[2] * (1.0 - x) + l[3] * x) * y;
         let (ages, soft) = (&self.input.erosion.ages, if soft > 0.0 { soft } else { 1.0 });
         let (k, m) = river_law(ages.k * soft * (ln_rock + PATCH_K * patch - BAND_K * band).exp_det(), soft, ages);
-        (k * (1.0 + self.read(dir, |a| self.input.history.ice_speed[a] as f64 - 1.0)), m)
+        (k * self.ice_speed(dir), m)
+    }
+
+    /// How many times faster than rivers alone glaciers made erosion here (part of the above).
+    pub fn ice_speed(&self, dir: DVec3) -> f64 {
+        1.0 + self.read(dir, |a| self.input.history.ice_speed[a] as f64 - 1.0)
     }
 
     /// Uplift in each epoch, m/yr. `ground_m`: the committed height, for islands of their own.
@@ -202,6 +218,41 @@ impl<'a> Planet<'a> {
         self.rivers.neighbors(a).iter().copied().max_by(|&b, &c| towards(b).total_cmp(&towards(c))).map(|b| b as usize)
     }
 
+    /// Ice that flows out of a river node in an average ice age, m² (`glacial::ice_flux`), from the
+    /// committed rivers above it.
+    pub fn ice_m2(&self, a: usize, age: &IceAge) -> f64 {
+        let mut nodes = vec![a];
+        let mut receiver = vec![0u32];
+        let mut k = 0;
+        while k < nodes.len() {
+            for &b in self.rivers.neighbors(nodes[k]) {
+                if self.receiver(b as usize) == Some(nodes[k]) {
+                    nodes.push(b as usize);
+                    receiver.push(k as u32);
+                }
+            }
+            k += 1;
+        }
+        let r = self.input.radius_m;
+        let dir = |k: usize| self.rivers.dir[nodes[k]];
+        let share: Vec<f64> = nodes.iter().map(|&b| ice_share(self.height(b), age.snow_line_m.sample(self.rivers.dir[b]) as f64, FULL_ICE_M)).collect();
+        if share.iter().all(|&s| s <= 0.0) {
+            return 0.0;
+        }
+        ice_flux(
+            &Snowfall {
+                receiver: &receiver,
+                order: &(0..nodes.len() as u32).collect::<Vec<_>>(),
+                length_m: &(0..nodes.len()).map(|k| (dir(k) - dir(receiver[k] as usize)).length() * r).collect::<Vec<_>>(),
+                cell_m2: &nodes.iter().map(|&b| self.rivers.weight[b] as f64 * 4.0 * std::f64::consts::PI * r * r).collect::<Vec<_>>(),
+                rain: &(0..nodes.len()).map(|k| self.runoff(dir(k))).collect::<Vec<_>>(),
+                share: &share,
+                melt_ratio: MELT_RATIO,
+            },
+            &IceShape::default(),
+        )[0]
+    }
+
     /// River nodes inside the window or within `margin_m` of it, in node order.
     pub fn nodes_near(&self, w: &Window, margin_m: f64) -> Vec<usize> {
         // Only cells of the faces that can touch the window's circle are visited.
@@ -247,7 +298,7 @@ impl<'a> Planet<'a> {
             let t = meets(inside.0, outside.0).min(meets(inside.1, outside.1));
             let at = |a: f64, b: f64| (a + (b - a) * t).round().clamp(0.0, last) as usize;
             let at = at(inside.1, outside.1) * w.n + at(inside.0, outside.0);
-            out.push(Crossing { at, drainage_m2: self.drainage_m2(a), to: (!entering).then_some(b) });
+            out.push(Crossing { at, drainage_m2: self.drainage_m2(a), from: a, to: (!entering).then_some(b) });
         }
         out
     }

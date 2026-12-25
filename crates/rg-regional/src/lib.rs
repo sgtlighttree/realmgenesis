@@ -9,8 +9,10 @@
 //! - [`window`]: the window's projection and its grid.
 //! - [`planet`]: the committed planet as the window sees it: heights, river tree, rock, uplift.
 //! - [`bake`]: the solve.
+//! - [`ice`]: what the glaciers of the ice ages did to it.
 
 pub mod bake;
+pub mod ice;
 pub mod planet;
 pub mod window;
 
@@ -18,5 +20,6 @@ pub mod window;
 mod tests;
 
 pub use bake::{bake, Bake, BakeParams};
+pub use ice::IceAge;
 pub use planet::{Planet, PlanetInput};
 pub use window::Window;

@@ -1,9 +1,8 @@
 //! Glaciers: where ice forms, where it flows, and how it cuts.
 //!
-//! **Not used by any solver yet.** This is the tested core of `docs/design/peaks-and-glacial.md`:
-//! plain arrays in, plain arrays out, no grid and no climate types. It is meant for grids fine
-//! enough to hold a valley glacier (the 150–300 m regional bakes), not for the planet's 10–31 km
-//! cells.
+//! The core of `docs/design/peaks-and-glacial.md`: plain arrays in, plain arrays out, no grid and no
+//! climate types. Cutting is meant for grids fine enough to hold a valley glacier (the 150–300 m
+//! regional bakes, `rg_regional::ice`), not for the planet's 10–31 km cells.
 //!
 //! 1. **Snow line** ([`equilibrium_line_m`]). Glaciers gain and lose the same amount of ice where
 //!    summer temperature `T` and yearly precipitation `P` satisfy `P = 957 + 264.1·T` (Ohmura &

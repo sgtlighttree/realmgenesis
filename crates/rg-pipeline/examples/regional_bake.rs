@@ -10,7 +10,7 @@
 //!
 //! Options (environment): `RG_RES` and the other world overrides (`common/mod.rs`; 896 = Ultra),
 //! `RG_WORLD=<file.rgworld>` bakes a saved world instead of a seed, `RG_ROUNDS`, `RG_RIVERS=0`
-//! hides rivers, `RG_CACHE=<dir>` keeps the generated world and its history between runs
+//! hides rivers, `RG_ICE=0` leaves out the glaciers, `RG_CACHE=<dir>` keeps the generated world and its history between runs
 //! (delete it after changing the generator).
 #[path = "common/mod.rs"]
 mod common;
@@ -18,7 +18,7 @@ use rg_geo::DetMath;
 use common::env;
 use rg_erosion::refine_aged::AgedLand;
 use rg_geo::CubeField;
-use rg_pipeline::regional::{crust_history, erosion_params, planet_input, CrustHistory};
+use rg_pipeline::regional::{crust_history, erosion_params, ice_line, planet_input, CrustHistory};
 use rg_pipeline::World;
 use rg_regional::{bake, Bake, BakeParams, Planet, Window};
 use rg_world::{Chunk, WorldFile};
@@ -36,7 +36,8 @@ fn main() {
     let hydrology = world.hydrology.as_ref().expect("a world with rivers");
     let erosion = erosion_params(&world.params);
     let t0 = Instant::now();
-    let planet = Planet::new(planet_input(&world, hydrology, &history, &erosion));
+    let ice = ice_line(&world).filter(|_| env::<u8>("RG_ICE").is_none_or(|v| v != 0));
+    let planet = Planet::new(planet_input(&world, hydrology, &history, ice.as_ref(), &erosion));
     let window = Window::new(lat, lon, size_km * 1000.0, n as usize, world.params.tectonics.radius_m);
     eprintln!("planet prepared in {:.1} s", t0.elapsed().as_secs_f64());
     let t1 = Instant::now();

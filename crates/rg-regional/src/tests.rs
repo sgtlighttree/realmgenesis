@@ -89,7 +89,7 @@ fn world() -> World {
 }
 
 fn planet(w: &World) -> Planet<'_> {
-    Planet::new(PlanetInput { radius_m: RADIUS_M, height_m: &w.height, drainage_km2: &w.drainage, flow_dir: &w.flow, lake_depth_m: &w.lake, runoff: None, history: &w.aged, erosion: &w.erosion })
+    Planet::new(PlanetInput { radius_m: RADIUS_M, height_m: &w.height, drainage_km2: &w.drainage, flow_dir: &w.flow, lake_depth_m: &w.lake, runoff: None, history: &w.aged, erosion: &w.erosion, ice: None })
 }
 
 fn inland() -> Window {

@@ -250,6 +250,19 @@ pub fn generate_with_progress(params: &WorldParams, on: &dyn Fn(Progress) -> boo
 /// in mm/yr when lakes are on.
 type Eroded = (rg_erosion::ErosionResult, CubeField<f32>, Option<(CubeField<f32>, CubeField<f32>)>);
 
+/// The snow line of an average ice age, m. None without glacier wear.
+fn ice_age_line(params: &WorldParams, heights: &LatLonGrid<f32>, climate: &ClimateFields, res: u32) -> Option<CubeField<f32>> {
+    (params.erosion.ages.glacier_cut > 0.0).then(|| {
+        let line = fjords::snow_line(heights, climate, AVERAGE_ICE_AGE * params.erosion.fjords.colder_c);
+        let mut out = CubeField::<f32>::new(res);
+        let samples: Vec<_> = out.iter_samples().map(|(k, _, _, _, d)| (k, d)).collect();
+        for (k, d) in samples {
+            out.data[k] = line.sample(d.z.clamp(-1.0, 1.0).asin_det(), d.y.atan2_det(d.x));
+        }
+        out
+    })
+}
+
 /// How much colder than today the average of the ice ages was, as a share of the coldest one:
 /// 500 m lower snow lines instead of 900-1,000.
 const AVERAGE_ICE_AGE: f64 = 0.54;
@@ -276,15 +289,7 @@ fn erode_canonical(params: &WorldParams, tectonics: &TectonicSnapshot, plates: &
     if !stage(Stage::Erosion) {
         return None;
     }
-    // On average the last 2.6 million years were about half as much colder as the coldest ice age.
-    let ice_line = (params.erosion.ages.glacier_cut > 0.0).then(|| fjords::snow_line(&heights0, &climate0, AVERAGE_ICE_AGE * params.erosion.fjords.colder_c)).map(|line| {
-        let mut out = CubeField::<f32>::new(params.tectonics.res);
-        let samples: Vec<_> = out.iter_samples().map(|(k, _, _, _, d)| (k, d)).collect();
-        for (k, d) in samples {
-            out.data[k] = line.sample(d.z.clamp(-1.0, 1.0).asin_det(), d.y.atan2_det(d.x));
-        }
-        out
-    });
+    let ice_line = ice_age_line(params, &heights0, &climate0, params.tectonics.res);
     let on_step = |step, steps| on(Progress { stage: Stage::Erosion, step, steps });
     let r = rg_erosion::erode_climate_with_progress(tectonics, params.tectonics.radius_m, &ep, Some(&runoff), lakes, Some((&params.tectonics, plates)), ice_line.as_ref(), &on_step)?;
     let lakes = lakes.is_some().then_some((wb.runoff_mm, net_evap));

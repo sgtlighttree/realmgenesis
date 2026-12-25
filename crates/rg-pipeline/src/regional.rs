@@ -5,10 +5,10 @@
 //! changed since the world was saved, the window's texture differs from what it would have
 //! been; its large shapes don't, because the committed heights rule there.
 
-use crate::{erode_canonical, Hydrology, Progress, World, WorldParams};
+use crate::{erode_canonical, ice_age_line, Hydrology, Progress, World, WorldParams};
 use rg_erosion::refine_aged::AgedLand;
 use rg_geo::CubeField;
-use rg_regional::PlanetInput;
+use rg_regional::{IceAge, PlanetInput};
 
 /// The parts of the Normal stage that a bake reads.
 pub struct CrustHistory {
@@ -32,8 +32,8 @@ pub fn crust_history(params: &WorldParams, on: &dyn Fn(Progress) -> bool) -> Opt
     Some(CrustHistory { aged: eroded.aged?, runoff })
 }
 
-/// The world as a bake's input. `erosion` must carry the world's seed (`erosion_params`).
-pub fn planet_input<'a>(world: &'a World, hydrology: &'a Hydrology, history: &'a CrustHistory, erosion: &'a rg_erosion::ErosionParams) -> PlanetInput<'a> {
+/// The world as a bake's input. `ice_line_m`: [`ice_line`], or None for rivers only. `erosion` must carry the world's seed (`erosion_params`).
+pub fn planet_input<'a>(world: &'a World, hydrology: &'a Hydrology, history: &'a CrustHistory, ice_line_m: Option<&'a CubeField<f32>>, erosion: &'a rg_erosion::ErosionParams) -> PlanetInput<'a> {
     PlanetInput {
         radius_m: world.params.tectonics.radius_m,
         height_m: &world.tectonics.height_m,
@@ -43,7 +43,14 @@ pub fn planet_input<'a>(world: &'a World, hydrology: &'a Hydrology, history: &'a
         runoff: Some(&history.runoff),
         history: &history.aged,
         erosion,
+        ice: ice_line_m.map(|snow_line_m| IceAge { snow_line_m, fjords: crate::fjords::allowed(&world.params) }),
     }
+}
+
+/// The snow line of an average ice age on this world's own climate, m, for glaciers in a bake. None
+/// if the world was made without glacier wear.
+pub fn ice_line(world: &World) -> Option<CubeField<f32>> {
+    ice_age_line(&world.params, &world.climate_heights, &world.climate, world.params.erosion.canonical_res.max(64))
 }
 
 /// The world's erosion settings as generation used them: its random streams follow the world.

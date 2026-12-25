@@ -30,11 +30,16 @@ pub fn snow_line(heights: &LatLonGrid<f32>, climate: &ClimateFields, colder_c: f
     LatLonGrid::from_vec(climate.width, climate.height, (0..climate.temp_c.len()).map(line).collect())
 }
 
+/// Whether the sea may cut fjords into this world's coast.
+pub fn allowed(params: &crate::WorldParams) -> bool {
+    let p = &params.erosion.fjords;
+    p.enabled && (p.on_drawn_coasts || !params.tectonics.conditioning.is_drawn())
+}
+
 /// `bed_m`: height of the river bed per node of the height field's grid.
 pub fn of_world(params: &crate::WorldParams, height_m: &CubeField<f32>, bed_m: Option<&[f32]>, hydrology: &Hydrology, climate_heights: &LatLonGrid<f32>, climate: &ClimateFields) -> Vec<FjordReach> {
     let p = &params.erosion.fjords;
-    let drawn = params.tectonics.conditioning.is_drawn();
-    let Some(bed_m) = bed_m.filter(|_| p.enabled && (p.on_drawn_coasts || !drawn) && height_m.res == hydrology.flow_dir.res) else { return Vec::new() };
+    let Some(bed_m) = bed_m.filter(|_| allowed(params) && height_m.res == hydrology.flow_dir.res) else { return Vec::new() };
     let grid = Grid::new(height_m.res);
     let n = grid.n;
     let of = |f: &CubeField<f32>| -> Vec<f32> { par_map(n, |i| f.data[grid.node_sample[i] as usize]) };
