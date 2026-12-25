@@ -7,6 +7,16 @@ use crate::ui::people_tools::Tool;
 use rg_pipeline::Layer;
 use rg_render::ViewMode;
 
+/// Which world to open.
+#[derive(Clone, Debug)]
+pub enum Open {
+    /// The one saved last.
+    Latest,
+    /// Let the user pick a file.
+    Ask,
+    File(std::path::PathBuf),
+}
+
 #[derive(Clone, Debug)]
 pub enum Command {
     /// Rebuild the planet from the current parameters (tectonics + climate).
@@ -28,10 +38,11 @@ pub enum Command {
     /// Stop the world generation in progress (Esc). It stops at the next checkpoint; the
     /// previous world stays.
     CancelGeneration,
-    /// Save the world file (native only for now).
+    /// Save the world into its file (native only).
     SaveWorld,
-    /// Load the most recent world file.
-    LoadWorld,
+    /// Ask for a name first.
+    SaveWorldAs,
+    OpenWorld(Open),
     /// Write the maps for Blender and After Effects (`docs/design/exports-raster.md`): heights,
     /// colour and masks. Sent again while it runs, it stops the export.
     ExportMaps,

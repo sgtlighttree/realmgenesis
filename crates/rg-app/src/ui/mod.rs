@@ -14,7 +14,7 @@ pub mod people_tools;
 pub mod theme;
 
 use crate::app::RealmApp;
-use crate::commands::Command;
+use crate::commands::{Command, Open};
 use rg_pipeline::Layer;
 use rg_render::ViewMode;
 use theme::section;
@@ -46,32 +46,49 @@ pub fn draw(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
 }
 
 fn shortcuts(app: &mut RealmApp, ui: &mut egui::Ui) {
+    // These always work, also while a slider or a text field has the keyboard.
+    let file = ui.input_mut(|i| {
+        use egui::{Key, Modifiers};
+        // ⇧⌘S first: ⌘S would take it too.
+        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S) {
+            Some(Command::SaveWorldAs)
+        } else if i.consume_key(Modifiers::COMMAND, Key::S) {
+            Some(Command::SaveWorld)
+        } else {
+            i.consume_key(Modifiers::COMMAND, Key::O).then_some(Command::OpenWorld(Open::Ask))
+        }
+    });
+    if let Some(c) = file {
+        app.push(c);
+    }
     if ui.ctx().egui_wants_keyboard_input() {
         return;
     }
     let (view, selected, tool) = (app.view, app.people.selected.is_some(), app.people.tool.is_some() || app.close_up_tool.placing);
     let keys = ui.input(|i| {
         let mut v = Vec::new();
-        if i.key_pressed(egui::Key::G) {
+        // Of the press itself: in a slow frame the ⌘ of ⌘R can be up again by now.
+        let pressed = |key: egui::Key| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: k, pressed: true, modifiers, .. } if *k == key && !modifiers.command && !modifiers.ctrl));
+        if pressed(egui::Key::G) {
             v.push(Command::Regenerate);
         }
-        if i.key_pressed(egui::Key::R) {
+        if pressed(egui::Key::R) {
             v.push(Command::RandomizeSeed);
         }
-        if i.key_pressed(egui::Key::Escape) && !tool {
+        if pressed(egui::Key::Escape) && !tool {
             // First the tool in hand (`people_tools::keys`), then the open card, then the work in the background.
             v.push(if selected { Command::Select(None) } else { Command::CancelGeneration });
         }
-        if i.key_pressed(egui::Key::B) {
+        if pressed(egui::Key::B) {
             v.push(Command::TogglePeople);
         }
-        if i.key_pressed(egui::Key::H) {
+        if pressed(egui::Key::H) {
             v.push(Command::TogglePanel);
         }
-        if i.key_pressed(egui::Key::F12) {
+        if pressed(egui::Key::F12) {
             v.push(Command::SaveScreenshot);
         }
-        if i.key_pressed(egui::Key::M) {
+        if pressed(egui::Key::M) {
             v.push(Command::SetView(if view == ViewMode::Globe { ViewMode::Map } else { ViewMode::Globe }));
         }
         let nums = [
@@ -85,7 +102,7 @@ fn shortcuts(app: &mut RealmApp, ui: &mut egui::Ui) {
             egui::Key::Num8,
         ];
         for (k, l) in nums.iter().zip(Layer::ALL) {
-            if i.key_pressed(*k) {
+            if pressed(*k) {
                 v.push(Command::SetLayer(l));
             }
         }
@@ -289,13 +306,28 @@ fn controls(app: &mut RealmApp, ui: &mut egui::Ui) {
 
     // ---------------------------------------------------------------- files
     section(ui, "File");
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let path = app.document.path.as_deref();
+        let name = path.and_then(|p| p.file_name()).map_or("not saved yet".into(), |n| n.to_string_lossy());
+        let label = ui.label(egui::RichText::new(name).small().color(theme::MUTED));
+        if let Some(p) = path {
+            label.on_hover_text(p.display().to_string());
+        }
+    }
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Save").on_hover_text("~/RealmGenesis/world-<seed>.rgworld").clicked() {
+        if ui.button("Save").on_hover_text("Into the file named above (⌘S). A world that isn't in a file yet gets a new one in ~/RealmGenesis/.").clicked() {
             app.push(Command::SaveWorld);
         }
+        if ui.button("Save as…").on_hover_text("Under a name you choose (⇧⌘S).").clicked() {
+            app.push(Command::SaveWorldAs);
+        }
         ui.add_enabled_ui(!busy, |ui| {
-            if ui.button("Load latest").clicked() {
-                app.push(Command::LoadWorld);
+            if ui.button("Open…").on_hover_text("A saved world (⌘O). You can also drop the file on the window.").clicked() {
+                app.push(Command::OpenWorld(Open::Ask));
+            }
+            if ui.button("Open latest").on_hover_text("The world in ~/RealmGenesis/ that was saved last.").clicked() {
+                app.push(Command::OpenWorld(Open::Latest));
             }
         });
         let export = if app.exporting() { "Stop export" } else { "Export maps" };

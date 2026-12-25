@@ -1,18 +1,15 @@
-//! Save, load and export. Native builds use a fixed folder, `~/RealmGenesis/`, so no file
-//! dialog dependency is needed for the MVP. The web preview can't write files from inside
-//! its sandbox, so it reports that instead.
+//! Commands that write files. Exports go to `~/RealmGenesis/`; the world's own file is in
+//! `documents.rs`. The web preview can't write files from inside its sandbox, so it reports that
+//! instead.
 
 use crate::app::RealmApp;
 use crate::commands::Command;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::documents::folder;
 
 pub fn handle(app: &mut RealmApp, c: Command, rs: &egui_wgpu::RenderState) {
     let result = run(app, &c, rs);
-    let msg = match result {
-        Ok(msg) => msg,
-        Err(e) => format!("⚠ {e}"),
-    };
-    app.log(msg.clone());
-    app.status = msg;
+    app.tell(result);
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -25,58 +22,10 @@ fn run(app: &mut RealmApp, c: &Command, rs: &egui_wgpu::RenderState) -> Result<S
     use rg_pipeline::alive::Scope;
     use std::fs;
     let dir = folder()?;
-    fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
     match c {
-        Command::SaveWorld => {
-            let w = app.world.as_ref().ok_or("nothing to save yet")?;
-            let path = dir.join(format!("world-{}.rgworld", w.params.tectonics.seed));
-            // Into a file beside it first, so that a crash or a full disk can't destroy the
-            // last good save.
-            let unfinished = path.with_extension("rgworld-unfinished");
-            let mut file = std::io::BufWriter::new(fs::File::create(&unfinished).map_err(|e| e.to_string())?);
-            // Edits that the people haven't followed yet go into the file too. Loading works
-            // them out.
-            let waiting = w.alive.is_some() && w.params.tectonics.seed == app.params.tectonics.seed && !w.params.alive.edits.same_places(&app.params.alive.edits);
-            let world_file = if waiting {
-                let mut with_edits = rg_pipeline::World::clone(w);
-                with_edits.params.alive = app.params.alive.clone();
-                if let Some(a) = &mut with_edits.alive {
-                    a.behind = true;
-                }
-                rg_pipeline::file::to_file(&with_edits)
-            } else {
-                rg_pipeline::file::to_file(w)
-            };
-            world_file.write_to(&mut file).map_err(|e| e.to_string())?;
-            file.into_inner().map_err(|e| e.to_string())?.sync_all().map_err(|e| e.to_string())?;
-            fs::rename(&unfinished, &path).map_err(|e| e.to_string())?;
-            let note = if waiting { ". Your last edits are in it; the app finishes them when it opens the file" } else { "" };
-            Ok(format!("Saved {}{note}", path.display()))
-        }
-        Command::LoadWorld => {
-            let latest = fs::read_dir(&dir)
-                .map_err(|e| e.to_string())?
-                .filter_map(|e| e.ok())
-                .filter(|e| e.path().extension().is_some_and(|x| x == "rgworld"))
-                .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
-                .ok_or(format!("no .rgworld files in {}", dir.display()))?
-                .path();
-            let file = fs::File::open(&latest).map_err(|e| e.to_string())?;
-            let wf = rg_world::WorldFile::read_from(std::io::BufReader::new(file)).map_err(|e| e.to_string())?;
-            let world = rg_pipeline::file::from_file(&wf)?;
-            app.params = world.params.clone();
-            app.world = Some(std::sync::Arc::new(world));
-            app.people_job = None;
-            app.people_history.clear();
-            app.after_world_changed(rs, true);
-            // Saved before the people had followed the last edits.
-            let edits = &app.params.alive.edits;
-            let unfinished = |w: &rg_pipeline::World| w.alive.as_ref().is_some_and(|a| a.behind) && !edits.same_places(&Default::default());
-            if app.world.as_ref().is_some_and(|w| unfinished(w)) {
-                app.push(Command::UpdatePeople);
-            }
-            Ok(format!("Loaded {}", latest.display()))
-        }
+        Command::SaveWorld => crate::documents::save(app),
+        Command::SaveWorldAs => crate::documents::save_as(app),
+        Command::OpenWorld(which) => crate::documents::open(app, which.clone(), rs),
         Command::ExportMaps => {
             if let Some(job) = &app.export_job {
                 job.cancel();
@@ -147,14 +96,6 @@ fn run(app: &mut RealmApp, c: &Command, rs: &egui_wgpu::RenderState) -> Result<S
         }
         _ => Ok(String::new()),
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn folder() -> Result<std::path::PathBuf, String> {
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .ok_or("can't find the home folder")?;
-    Ok(std::path::PathBuf::from(home).join("RealmGenesis"))
 }
 
 /// Where F12 screenshots go: `~/RealmGenesis/shots/shot-<unix seconds>.png`.

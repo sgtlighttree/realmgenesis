@@ -8,6 +8,8 @@ mod app;
 mod close_ups;
 mod commands;
 mod console;
+#[cfg(not(target_arch = "wasm32"))]
+mod documents;
 mod exporting;
 mod files;
 mod history;
@@ -21,6 +23,7 @@ mod ui;
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     // `realmgenesis mcp <world file>`: no window, an agent asks (docs/design/agent-api.md).
+    // `realmgenesis <world file>` opens it (app.rs).
     let mut words = std::env::args_os().skip(1);
     if words.next().is_some_and(|w| w == "mcp") {
         let done = match words.next() {

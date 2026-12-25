@@ -154,6 +154,9 @@ pub struct RealmApp {
     pub display: DisplayParams,
     /// Shared with the thread that settles its people again; changes go through `Arc::make_mut`.
     pub world: Option<Arc<World>>,
+    /// The file it is in.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub document: crate::documents::Document,
     pub layer: Layer,
     pub view: ViewMode,
     pub camera: EarthCamera,
@@ -246,6 +249,8 @@ impl RealmApp {
             params: WorldParams::default(),
             display: DisplayParams::default(),
             world: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            document: Default::default(),
             layer: Layer::Satellite,
             view: ViewMode::Globe,
             camera: EarthCamera::new(6_371_000.0),
@@ -328,8 +333,13 @@ impl RealmApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let var = |k: &str| std::env::var(k).ok();
+            use crate::commands::Open;
+            // `realmgenesis klerga.rgworld`
+            if let Some(file) = std::env::args_os().nth(1).map(std::path::PathBuf::from).filter(|f| f.extension().is_some_and(|x| x == crate::documents::EXTENSION)) {
+                self.pending = vec![Command::OpenWorld(Open::File(file))];
+            }
             if var("RG_LOAD").is_some() {
-                self.pending = vec![Command::LoadWorld];
+                self.pending = vec![Command::OpenWorld(Open::Latest)];
             }
             if let Some(s) = var("RG_SEED").and_then(|v| v.parse().ok()) {
                 self.params.tectonics.seed = s;
@@ -550,6 +560,15 @@ impl RealmApp {
         None
     }
 
+    /// Say in the status bar and the console how something went.
+    pub fn tell(&mut self, result: Result<String, String>) {
+        let msg = result.unwrap_or_else(|e| format!("⚠ {e}"));
+        if !msg.is_empty() {
+            self.log(msg.clone());
+            self.status = msg;
+        }
+    }
+
     pub fn push(&mut self, c: Command) {
         self.pending.push(c);
     }
@@ -557,7 +576,7 @@ impl RealmApp {
     fn apply(&mut self, c: Command, rs: &egui_wgpu::RenderState) {
         match c {
             // Enforced here, not only by disabled buttons: the G/R shortcuts bypass buttons.
-            Command::Regenerate | Command::RandomizeSeed | Command::RerunClimate | Command::LoadWorld
+            Command::Regenerate | Command::RandomizeSeed | Command::RerunClimate | Command::OpenWorld(_)
                 if self.generating() =>
             {
                 self.log("Busy generating a world; that will have to wait until it's done.");
@@ -618,7 +637,7 @@ impl RealmApp {
                     Err(e) => self.log(format!("⚠ {e}")),
                 }
             }
-            Command::SaveWorld | Command::LoadWorld | Command::ExportMaps | Command::ExportView | Command::ExportCloseUp(_) | Command::ExportGazetteer(_) | Command::ExportArms(_) => {
+            Command::SaveWorld | Command::SaveWorldAs | Command::OpenWorld(_) | Command::ExportMaps | Command::ExportView | Command::ExportCloseUp(_) | Command::ExportGazetteer(_) | Command::ExportArms(_) => {
                 crate::files::handle(self, c, rs);
             }
         }
@@ -682,6 +701,8 @@ impl RealmApp {
                 }
                 // The new world shows the imported land itself now, unless it is being moved.
                 self.coasts.show_mask &= self.coasts.placing;
+                #[cfg(not(target_arch = "wasm32"))]
+                self.document.new_world(self.world.as_ref().map(|w| w.params.tectonics.seed), world.params.tectonics.seed);
                 self.world = Some(Arc::new(world));
                 self.after_world_changed(rs, true);
                 self.log(format!(
@@ -1218,6 +1239,10 @@ impl eframe::App for RealmApp {
         // Coast edits made this frame (panel or viewport) become one undo entry per gesture.
         let before = crate::history::Snapshot { cond: self.params.tectonics.conditioning.clone(), file_name: self.coasts.file_name.clone() };
         ui::draw(self, ui, &rs);
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.close_requested {
+            crate::documents::ask(self, ui.ctx(), &rs);
+        }
         let pointer_down = ui.input(|i| i.pointer.any_down());
         if !self.pending.is_empty() {
             ui.ctx().request_repaint(); // commands run at the start of a frame

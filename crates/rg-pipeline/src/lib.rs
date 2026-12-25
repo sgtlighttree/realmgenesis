@@ -23,7 +23,8 @@ pub mod vector;
 use rg_geo::DetMath;
 pub use rg_tectonics::mask;
 
-use rg_climate::{ClimateFields, ClimateInput, LatLonGrid, PlanetParams};
+pub use rg_climate::PlanetParams;
+use rg_climate::{ClimateFields, ClimateInput, LatLonGrid};
 use rg_erosion::{ErosionParams, ErosionStats, RiverSegment};
 use rg_geo::CubeField;
 use rg_tectonics::plates::PlateModel;

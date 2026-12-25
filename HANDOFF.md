@@ -14,7 +14,11 @@ Also done: boats on the bends of their rivers (close-ups too), the planet's fjor
 
 Imported maps tried by hand (2026-12-25): dark land on white paper was read inside out, a tint covered the finished world, JPEGs weren't taken; all fixed.
 
-1. Walk through by hand, still open: saved and reloaded with close-ups, a new climate during a job.
+**Worlds are files now (2026-12-25):** Open…, Save as…, ⌘S, ⌘O, `realmgenesis <file>`, a file dropped on the window; a new world never takes another one's file (it was `world-<seed>`, overwritten silently); a question before unsaved work by hand is lost. `rg-app/src/documents.rs`. **To check on Matt's Mac:** the file dialogs, and whether ⌘Q asks too (closing the window does).
+
+Tried by hand: saved and reopened with close-ups, a new climate with one shown.
+
+1. Walk through by hand, still open: a new climate during a job.
 2. Close-ups aren't in the regional SVG. Small sea specks beside their coasts.
 3. Long straight stretches on flat coasts; steep one-cell islands; a thin straight line on the sea floor near -66/100 (seed 50, Ultra).
 

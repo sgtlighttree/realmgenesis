@@ -115,6 +115,16 @@ impl Default for CoastUi {
 }
 
 impl CoastUi {
+    /// Another world was opened: its coasts are in it already, and those of the last one can't be
+    /// brought back into it.
+    pub fn opened(&mut self, c: &Conditioning) {
+        self.history = EditHistory::default();
+        self.history.generated = Some(c.clone());
+        (self.show_mask, self.placing, self.brush) = (false, false, None);
+        self.drawing.clear();
+        self.sync_from_mask(c);
+    }
+
     /// The panel's placement fields and caches, read back from the mask after the edits
     /// changed under them (undo, redo, cancel, restoring an older world).
     fn sync_from_mask(&mut self, c: &Conditioning) {
@@ -956,18 +966,22 @@ fn import_file(c: &mut Conditioning, st: &mut CoastUi, path: &std::path::Path, c
 pub fn handle_drops(app: &mut RealmApp, ui: &egui::Ui, rect: egui::Rect) {
     let (hovering, dropped) = ui.ctx().input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.clone()));
     if hovering {
-        let r = egui::Rect::from_center_size(rect.center(), egui::vec2(320.0, 48.0));
+        let r = egui::Rect::from_center_size(rect.center(), egui::vec2(520.0, 48.0));
         ui.painter().rect_filled(r, 6.0, super::theme::PANEL.gamma_multiply(0.92));
         ui.painter().text(
             r.center(),
             egui::Align2::CENTER_CENTER,
-            "Drop a .png, .jpg or .svg to import a coastline",
+            "Drop a .png, .jpg or .svg to import a coastline, or a world to open it",
             egui::FontId::proportional(15.0),
             super::theme::TEXT,
         );
     }
     // Every dropped file becomes its own layer (s08b: only the first used to).
-    let mut paths: Vec<std::path::PathBuf> = dropped.iter().map(|f| f.path().to_path_buf()).collect();
+    let paths = dropped.iter().map(|f| f.path().to_path_buf());
+    let (worlds, mut paths): (Vec<std::path::PathBuf>, Vec<_>) = paths.partition(|p| p.extension().is_some_and(|x| x == "rgworld"));
+    if let Some(world) = worlds.into_iter().next() {
+        app.push(crate::commands::Command::OpenWorld(crate::commands::Open::File(world)));
+    }
     if !app.coasts.debug_drops.is_empty() && std::env::var("RG_DROP_BUTTON").is_err() {
         ui.ctx().request_repaint();
         paths.extend(next_debug_drop(&mut app.coasts));
