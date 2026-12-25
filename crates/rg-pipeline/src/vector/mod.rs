@@ -4,6 +4,7 @@
 //! and the writers turn [`MapLayer`]s into files. Anything made of unit-vector rings or lines
 //! (borders, roads, routes) can be a layer, see [`MapLayer::polygons`] and [`MapLayer::lines`].
 
+pub(crate) mod close_ups;
 pub mod extract;
 pub mod geojson;
 pub mod project;
@@ -304,6 +305,7 @@ pub(crate) fn region_svg(world: &World, layers: &[MapLayer], kind: Kind, sheet: 
             }
         }
     }
+    close_ups::put_in(world, &mut layers, &within, 1000.0 * sheet.km_per_unit(world.params.tectonics.radius_m / 1000.0));
     svg(&with_people(world, &layers, kind, sheet, unit, detail), sheet, title)
 }
 

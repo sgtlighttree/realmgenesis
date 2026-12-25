@@ -4,7 +4,7 @@
 
 use crate::export_raster::Ground;
 use crate::layers::{self, Layer};
-use crate::vector::{self, Feature, MapLayer, RegionalMap, Shape};
+use crate::vector::{self, MapLayer, RegionalMap};
 use crate::World;
 use glam::{DVec2, DVec3};
 use rg_names::Kind;
@@ -137,43 +137,10 @@ pub fn ground(world: &World, view: &View, layer: Layer) -> Result<Vec<u8>, Strin
     Ok(out)
 }
 
-/// The parts of a line outside all close-ups.
-fn outside(world: &World, points: &[DVec3]) -> Vec<Vec<DVec3>> {
-    let inside = |d: DVec3| world.close_ups.iter().any(|c| c.window.place(d).is_some_and(|p| c.window.contains(p)));
-    let mut out = vec![Vec::new()];
-    for (k, &p) in points.iter().enumerate() {
-        if k > 0 && inside(p) != inside(points[k - 1]) {
-            // Where it crosses the edge.
-            let (mut out_there, mut in_there) = if inside(p) { (points[k - 1], p) } else { (p, points[k - 1]) };
-            for _ in 0..12 {
-                let middle = (out_there + in_there).normalize();
-                *if inside(middle) { &mut in_there } else { &mut out_there } = middle;
-            }
-            if inside(p) {
-                out.last_mut().expect("never empty").push(out_there);
-                out.push(Vec::new());
-            } else {
-                out.last_mut().expect("never empty").push(out_there);
-            }
-        }
-        if !inside(p) {
-            out.last_mut().expect("never empty").push(p);
-        }
-    }
-    out.retain(|line| line.len() > 1);
-    out
-}
-
 /// The planet's rivers, up to the close-ups, which have their own.
 fn planet_rivers(world: &World) -> MapLayer {
     let mut layer = vector::rivers::river_layer(world);
-    if !world.close_ups.is_empty() {
-        let cut = |f: Feature| match &f.shape {
-            Shape::Line { points, .. } => outside(world, points).into_iter().map(|points| Feature { shape: Shape::Line { points, closed: false }, ..f.clone() }).collect(),
-            _ => vec![f],
-        };
-        layer.features = std::mem::take(&mut layer.features).into_iter().flat_map(cut).collect();
-    }
+    vector::close_ups::cut_out(world, &mut layer);
     layer
 }
 

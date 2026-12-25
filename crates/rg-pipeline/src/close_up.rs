@@ -7,6 +7,7 @@ use crate::layers::{self, Layer};
 use crate::regional::{crust_history, erosion_params, ice_line, planet_input, CrustHistory};
 use crate::{Progress, Stage, World};
 use rg_geo::{CubeField, DetMath, Window};
+use rg_noise::gradient3;
 use rg_regional::{Bake, BakeParams, Planet};
 use rg_terrain::{Patch, TerrainSampler};
 use rg_world::{Chunk, WorldFile};
@@ -162,6 +163,10 @@ fn with_ends(line: Vec<FjordPoint>, stays: &dyn Fn(&FjordPoint) -> bool) -> Vec<
     out
 }
 
+/// How far apart the bends of a river on a plain are, and how far they reach to each side, in samples.
+const BEND_SAMPLES: f64 = 16.0;
+const WANDER_SAMPLES: f64 = 7.0;
+
 /// One point of a close-up's river, for drawing.
 #[derive(Clone, Copy, Debug)]
 pub struct RiverPoint {
@@ -284,6 +289,10 @@ impl CloseUp {
         let donor = self.donors(&river);
         let at = self.curves(&donor, &river);
         let point = |i: usize, size_of: usize| RiverPoint::new(self.window.dir(at[i].0, at[i].1), self.top_m(i).max(0.0), self.drainage_km2[size_of]);
+        // Water that leaves the window runs along its edge. A river that has both ends there is only that.
+        let edge = |i: usize| (i % n).min(i / n).min(n - 1 - i % n).min(n - 1 - i / n);
+        let near = |a: usize, b: usize| (a % n).abs_diff(b % n).max((a / n).abs_diff(b / n)) < 12;
+        let only_edge = |a: usize, b: usize| edge(a) < 4 && edge(b) < 4 && near(a, b);
         let mut lines = Vec::new();
         for spring in (0..n * n).filter(|&i| river(i) && donor[i] == u32::MAX) {
             let mut line = vec![point(spring, spring), point(spring, spring)];
@@ -298,7 +307,9 @@ impl CloseUp {
                 i = next;
             }
             line.push(line[line.len() - 1]);
-            lines.push(line);
+            if !only_edge(spring, i) {
+                lines.push(line);
+            }
         }
         lines
     }
@@ -324,10 +335,21 @@ impl CloseUp {
     }
 
     /// Where each sample is drawn. From sample to sample a river has only eight directions. The mean
-    /// with its neighbours up and down the stream, twice, makes curves of them.
+    /// with its neighbours up and down the stream, twice, makes curves of them. On level ground, where
+    /// the water found its way straight across, a river wanders to both sides.
     fn curves(&self, donor: &[u32], river: &dyn Fn(usize) -> bool) -> Vec<(f64, f64)> {
         let n = self.window.n;
         let mut at: Vec<(f64, f64)> = (0..n * n).map(|i| ((i % n) as f64, (i / n) as f64)).collect();
+        for i in (0..n * n).filter(|&i| river(i)) {
+            let level = self.levelness(i);
+            if level > 0.0 {
+                // One smooth shift of the whole plain, so that side rivers still meet the bigger one.
+                let d = self.window.dir(at[i].0, at[i].1);
+                let turns = self.window.radius_m / (BEND_SAMPLES * self.window.cell_m());
+                let shift = |salt| WANDER_SAMPLES * level * (gradient3(d * turns, salt) + 0.5 * gradient3(d * 2.0 * turns, salt + 7));
+                at[i] = (at[i].0 + shift(0xBE4D), at[i].1 + shift(0xBE4E));
+            }
+        }
         for _ in 0..2 {
             let of = |i: usize| {
                 if donor[i] == u32::MAX || !river(i) {
@@ -339,6 +361,25 @@ impl CloseUp {
             at = (0..n * n).map(of).collect();
         }
         at
+    }
+
+    /// 1 on a plain, 0 where a river has a valley to stay in and at the edge of the window.
+    fn levelness(&self, i: usize) -> f64 {
+        const AROUND: usize = 4;
+        let n = self.window.n;
+        let (x, y) = (i % n, i / n);
+        let to_edge = x.min(y).min(n - 1 - x).min(n - 1 - y);
+        if to_edge <= AROUND {
+            return 0.0;
+        }
+        let rise = [-1i64, 0, 1]
+            .iter()
+            .flat_map(|v| [-1i64, 0, 1].map(|u| (i as i64 + AROUND as i64 * (v * n as i64 + u)) as usize))
+            // It ends in the lake or the sea where it did.
+            .map(|j| if self.is_sea(j) || self.is_lake(j) { f32::MAX } else { (self.height_m[j] - self.height_m[i]).abs() })
+            .fold(0.0, f32::max);
+        // Four samples are 600 m to 2 km.
+        (1.0 - (rise as f64 - 4.0) / 11.0).clamp(0.0, 1.0) * ((to_edge - AROUND) as f64 / 12.0).min(1.0)
     }
 
     /// Its rivers, for boats to follow.
@@ -584,7 +625,7 @@ pub(crate) mod tests {
     use crate::alive::tests::small_world;
 
     /// A made-up close-up: hills, a lake, sea and a fjord. (A real bake takes most of a minute.)
-    fn made_up(id: u32, lat: f64) -> CloseUp {
+    pub(crate) fn made_up(id: u32, lat: f64) -> CloseUp {
         let window = Window::new(lat, 30.0, 300_000.0, SAMPLES, 6_371_000.0);
         let n = SAMPLES;
         let height_m: Vec<f32> = (0..n * n).map(|i| (3000.0 * ((i % n) as f64 * 0.01).sin_det() * ((i / n) as f64 * 0.013).cos_det()) as f32 + 0.003).collect();
@@ -659,11 +700,13 @@ pub(crate) mod tests {
         for y in 100..900 {
             let i = y * n + 500;
             c.receiver[i] = (i + n) as u32;
+            c.height_m[i] = 60.0; // they run in valleys
             c.drainage_km2[i] = 1000.0 + y as f32 + if y >= 400 { 700.0 } else { 0.0 };
         }
         for k in 1..=200 {
             let i = (400 - k) * n + 500 - k;
             c.receiver[i] = (i + n + 1) as u32;
+            c.height_m[i] = 60.0;
             c.drainage_km2[i] = 700.0 - k as f32;
         }
         c
@@ -705,6 +748,24 @@ pub(crate) mod tests {
         // The small one keeps its size to the end, and bigger rivers are seen from further off.
         assert_eq!(lines[0][201].area_km2, 699.0);
         assert!(lines[1][700].seen_m > lines[0][100].seen_m && lines[1][700].width_m > lines[1][10].width_m);
+    }
+
+    #[test]
+    fn rivers_wander_on_a_plain() {
+        let mut c = with_rivers();
+        c.height_m[..900 * SAMPLES].fill(100.0);
+        let mut lines = c.rivers();
+        lines.sort_by_key(|l| l.len());
+        let line: Vec<(f64, f64)> = lines[1].iter().map(|p| c.window.place(p.dir).unwrap()).collect();
+        let off = |p: &(f64, f64)| p.0 - 500.0;
+        let (least, most) = (line.iter().map(off).fold(0.0, f64::min), line.iter().map(off).fold(0.0, f64::max));
+        assert!(least < -1.5 && most > 1.5 && least > -12.0 && most < 12.0, "{least} {most}");
+        // No sudden steps, also not at the sea, where it still ends.
+        assert!(line.windows(2).all(|p| (p[1].0 - p[0].0).hypot_det(p[1].1 - p[0].1) < 3.0));
+        assert!(off(&line[801]).abs() < 0.01);
+        // The small one still meets it.
+        let join = lines[0][201].dir;
+        assert!(lines[1].iter().any(|p| p.dir == join));
     }
 
     #[test]

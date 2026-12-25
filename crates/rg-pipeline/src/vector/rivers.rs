@@ -80,7 +80,7 @@ pub(crate) fn trace(courses: &Courses, areas: &[f32]) -> Vec<River> {
 
 /// Line width on the map, in SVG units. A map convention, not the river's real width: it grows
 /// with the logarithm of the basin.
-fn stroke_width(area_km2: f64) -> f64 {
+pub(super) fn stroke_width(area_km2: f64) -> f64 {
     0.5 + 0.5 * (area_km2 / 2.0e4).max(1.0).log10_det()
 }
 
