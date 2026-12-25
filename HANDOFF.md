@@ -20,7 +20,7 @@ Tried by hand: saved and reopened with close-ups, a new climate with one shown.
 
 1. Walk through by hand, still open: a new climate during a job.
 2. Close-ups aren't in the regional SVG. Small sea specks beside their coasts.
-3. Long straight stretches on flat coasts; steep one-cell islands; a thin straight line on the sea floor near -66/100 (seed 50, Ultra).
+3. Long straight stretches on flat coasts; steep one-cell islands.
 
 **New on the roadmap (Matt, 2026-12-25):** an MCP server / API for agents that blend an existing world in (ROADMAP.md, "Agents as co-authors"). Design: `docs/design/agent-api.md`. **Stage 1 is built:** crate `rg-mcp`, `realmgenesis mcp <world file>`, read-only, reviewed. Stage 2 waits for Matt's answers (§8 there).
 

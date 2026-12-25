@@ -298,3 +298,4 @@ Suite on `13e6403` (stage 8): **green, 349 passed**, clippy clean, gates unchang
 - Shortcuts read the modifiers of the key press, not of the frame: in a slow frame ⌘S was lost and ⌘R could count as R (a new random world). ⌘S works while a slider has the keyboard.
 - Checked under Xvfb: opened by argument, close-up made, closed with "Save", reopened (close-up there), colder climate with the close-up shown, ⌘S, closed without a question. File dialogs can't be tried here.
 - The disk was full once: 12 GB of raw height dumps from December 23 deleted (own experiments, old land algorithm).
+- **The straight line on the sea floor** (seed 50, -66/100) was a ridge's rift valley that ran up onto a shelf and stopped there. What spreading leaves on the floor now fades out where the sea is shallow (10% at 200 m, all of it from 2,200 m on; `finish` in relief.rs). Looked at in Ultra: gone, deep floor unchanged.

@@ -600,7 +600,10 @@ pub fn finish(grid: &Grid, p: &Params, crust: &Crust, c: &Composed, offset: f32,
             let det = if crust.cont[a] {
                 0.3 * c.parts[a][1] as f64
             } else {
-                c.parts[a][2] as f64 + 0.5 * c.parts[a][1] as f64
+                // What spreading left lies buried where the sea is shallow: a ridge's rift valley
+                // that ran up onto a shelf stopped there like a scratch.
+                let bare = 0.1 + 0.9 * smoothstep(200.0, 2200.0, depth);
+                bare * c.parts[a][2] as f64 + 0.5 * c.parts[a][1] as f64
             };
             h = raise_sea_floor(depth, c.parts[a][0] as f64 + det).min(-1.0);
         }
