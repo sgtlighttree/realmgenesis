@@ -247,7 +247,10 @@ fn open_now(app: &mut RealmApp, which: Open, rs: &egui_wgpu::RenderState) -> Res
 
 /// The question before work is lost, on top of everything. Call once a frame.
 pub fn ask(app: &mut RealmApp, ctx: &egui::Context, rs: &egui_wgpu::RenderState) {
-    if ctx.input(|i| i.viewport().close_requested()) && !app.document.leave && (app.close_ups.making().is_some() || unsaved(app)) {
+    let at_risk = !app.document.leave && (app.close_ups.making().is_some() || unsaved(app));
+    #[cfg(target_os = "macos")]
+    crate::mac::WORK_AT_RISK.store(at_risk, std::sync::atomic::Ordering::Relaxed);
+    if ctx.input(|i| i.viewport().close_requested()) && at_risk {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         app.document.asking = Some(Next::Quit);
     }

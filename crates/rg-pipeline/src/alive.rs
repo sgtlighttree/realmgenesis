@@ -19,6 +19,7 @@ pub mod trade;
 mod ways;
 mod winding;
 pub use winding::as_drawn;
+pub(crate) use winding::Near;
 
 use rg_terrain::{is_land, lake_share};
 use rg_geo::DetMath;

@@ -203,6 +203,9 @@ pub struct RealmApp {
     /// A screenshot to save after the next render: (path, wait until the world, normals and
     /// tiles have all settled). F12, or `RG_SHOT=<path>` at startup for scripted looks.
     pending_shot: Option<(std::path::PathBuf, bool)>,
+    /// `RG_QUIT=1`: quit once the first world is there, the way the system does it (⌘Q, the Dock).
+    /// `RG_SHOT` then waits for the question that comes up if work would be lost.
+    quit_first: bool,
     /// Quit after the scripted screenshot (`RG_SHOT_EXIT=1`).
     exit_after_shot: bool,
     /// `RG_SHOT_UI=1`: the scripted screenshot is the whole window (panels, overlays and all)
@@ -280,6 +283,7 @@ impl RealmApp {
             exit_after_shot: false,
             close_requested: false,
             shot_ui: false,
+            quit_first: false,
             ui_shot_due: None,
             bare_view: false,
             view_aspect: 1.5,
@@ -326,7 +330,9 @@ impl RealmApp {
     /// `RG_RIVER_LINES=0` (rivers from the distance field at every zoom, for comparisons);
     /// `RG_EXAG=<×>` and `RG_KEEP_RELIEF=1` (relief); `RG_CONV_SMOOTH=<km>` (uplift blend); `RG_SHOT=<png>` saves the planet view once the
     /// world, normals and tiles have settled (`RG_SHOT_UI=1`: the whole window), and `RG_SHOT_EXIT=1` then quits;
-    /// `RG_SAVE=1` saves the first world, `RG_LOAD=1` starts from the latest saved one;
+    /// `RG_SAVE=1` saves the first world, `RG_LOAD=1` starts from the latest saved one, `RG_LOAD=ask` with
+    /// the file dialog;
+    /// `RG_QUIT=1` quits once the world is there, as ⌘Q does; `RG_SHOT` then shows the question;
     /// `RG_CLOSE_UP=<lat>,<lon>,<km>` makes a close-up there first;
     /// `RG_SELECT=<lat>,<lon>` opens the card of the state there.
     fn apply_env_overrides(&mut self) {
@@ -338,9 +344,10 @@ impl RealmApp {
             if let Some(file) = std::env::args_os().nth(1).map(std::path::PathBuf::from).filter(|f| f.extension().is_some_and(|x| x == crate::documents::EXTENSION)) {
                 self.pending = vec![Command::OpenWorld(Open::File(file))];
             }
-            if var("RG_LOAD").is_some() {
-                self.pending = vec![Command::OpenWorld(Open::Latest)];
+            if let Some(which) = var("RG_LOAD") {
+                self.pending = vec![Command::OpenWorld(if which == "ask" { Open::Ask } else { Open::Latest })];
             }
+            self.quit_first = var("RG_QUIT").is_some();
             if let Some(s) = var("RG_SEED").and_then(|v| v.parse().ok()) {
                 self.params.tectonics.seed = s;
             }
@@ -1135,7 +1142,8 @@ impl RealmApp {
         r.render(&rs.device, &rs.queue, self.view, &self.camera, clearance, exag, &self.map, &self.style);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((path, wait)) = self.pending_shot.clone() {
-            let settled = self.world.is_some() && self.gen_job.is_none() && !self.close_ups.busy() && self.normals_job.is_none() && !self.streaming;
+            let asked = std::env::var_os("RG_QUIT").is_none() || self.document.asks();
+            let settled = asked && self.world.is_some() && self.gen_job.is_none() && !self.close_ups.busy() && self.normals_job.is_none() && !self.streaming;
             // Borders and names are drawn over the planet by egui, so they are only in a picture
             // of the window.
             let people = self.people.shown && self.world.as_ref().is_some_and(|w| w.alive.is_some());
@@ -1246,6 +1254,15 @@ impl eframe::App for RealmApp {
         #[cfg(not(target_arch = "wasm32"))]
         if !self.close_requested {
             crate::documents::ask(self, ui.ctx(), &rs);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.quit_first && self.world.is_some() && self.gen_job.is_none() && !self.close_ups.busy() && self.pending.is_empty() {
+            self.quit_first = false;
+            eprintln!("Quitting…");
+            #[cfg(target_os = "macos")]
+            crate::mac::quit();
+            #[cfg(not(target_os = "macos"))]
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
         let pointer_down = ui.input(|i| i.pointer.any_down());
         if !self.pending.is_empty() {

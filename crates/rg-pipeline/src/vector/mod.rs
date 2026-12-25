@@ -218,7 +218,62 @@ pub(crate) fn with_people(world: &World, ground: &[MapLayer], kind: Kind, sheet:
     let coast = MapLayer { name: "Coastline".into(), style: Style { fill: None, ..ground[0].style.clone() }, ..ground[0].clone() };
     layers.splice(1..1, [atlas::areas(a, &notes(world), kind, land_of(ground)), coast]);
     layers.extend(people_on_top(world, kind, sheet, unit, detail));
+    borders_on_rivers(&mut layers);
     layers
+}
+
+/// Where a border lies on a river, draw it in long dashes, so that the river shows: a layer
+/// "State borders on rivers" (or Culture, Religion) under the one it comes from.
+fn borders_on_rivers(layers: &mut Vec<MapLayer>) {
+    const KM: f64 = 1.0 / 6371.0;
+    /// The river is no further away than this.
+    const ON: f64 = 2.5 * KM;
+    /// Shorter stretches, on a river or off it, stay with what comes before.
+    const SHORTEST: f64 = 15.0 * KM;
+    let Some(k) = layers.iter().position(|l| ["State borders", "Culture borders", "Religion borders"].contains(&l.name.as_str())) else { return };
+    let mut points = Vec::new();
+    for f in layers.iter().filter(|l| l.name == "Rivers").flat_map(|l| &l.features) {
+        let Shape::Line { points: line, .. } = &f.shape else { continue };
+        for p in line.windows(2) {
+            let steps = (p[0].distance(p[1]) / (0.5 * ON)).ceil().max(1.0);
+            points.extend((0..steps as usize).map(|s| p[0].lerp(p[1], s as f64 / steps)));
+        }
+        points.extend(line.last());
+    }
+    let rivers = crate::alive::Near::new(points, ON);
+    let (mut free, mut wet) = (Vec::new(), Vec::new());
+    for f in std::mem::take(&mut layers[k].features) {
+        let Shape::Line { points: line, .. } = &f.shape else { continue };
+        // The first point of each stretch, and whether it is on a river.
+        let mut parts: Vec<(usize, bool)> = Vec::new();
+        for (i, p) in line.windows(2).enumerate() {
+            let on = p.iter().all(|&p| rivers.nearest(p).is_some());
+            if parts.last().is_none_or(|l| l.1 != on) {
+                parts.push((i, on));
+            }
+        }
+        let long = |from: usize, to: usize| line[from..=to].windows(2).map(|p| p[0].distance(p[1])).sum::<f64>() >= SHORTEST;
+        let last = line.len() - 1;
+        let ends: Vec<usize> = parts.iter().skip(1).map(|p| p.0).chain([last]).collect();
+        let mut kept: Vec<(usize, bool)> = Vec::new();
+        for (&(from, on), &to) in parts.iter().zip(&ends) {
+            match kept.last() {
+                None => kept.push((from, on && long(from, to))),
+                Some(before) if before.1 != on && long(from, to) => kept.push((from, on)),
+                _ => {}
+            }
+        }
+        for (i, &(from, on)) in kept.iter().enumerate() {
+            let to = kept.get(i + 1).map_or(last, |n| n.0);
+            let part = Feature { shape: Shape::Line { points: line[from..=to].to_vec(), closed: false }, ..f.clone() };
+            if on { &mut wet } else { &mut free }.push(part);
+        }
+    }
+    layers[k].features = free;
+    if !wet.is_empty() {
+        let on = MapLayer { name: format!("{} on rivers", layers[k].name), style: Style { dash: Some([10.0, 5.0]), ..layers[k].style.clone() }, features: wet, within: None };
+        layers.insert(k, on);
+    }
 }
 
 /// The part of [`with_people`] that covers nothing: roads, borders, towns and names.
@@ -454,6 +509,27 @@ pub(crate) mod tests {
             assert!((area_on_sphere(&flat) / vector - 1.0).abs() < 1e-3, "{name}");
             assert_eq!(crossings(&all_rings(&flat)), 0, "{name}");
         }
+    }
+
+    /// A border that comes to a river, follows it and leaves it: only that stretch is dashed, and
+    /// nothing of the line is lost.
+    #[test]
+    fn borders_let_rivers_show() {
+        let at = |east: f64, north: f64| DVec3::new(1.0, east / 6371.0, north / 6371.0).normalize();
+        let river = MapLayer::lines("Rivers", Style::default(), [("".to_string(), (0..5).map(|k| at(40.0 * k as f64, 0.0)).collect())]);
+        let mut line: Vec<DVec3> = (0..10).map(|k| at(20.0, 40.0 - 4.0 * k as f64)).collect();
+        line.extend((0..20).map(|k| at(20.0 + 5.0 * k as f64, 0.0)));
+        line.extend((1..10).map(|k| at(115.0, -4.0 * k as f64)));
+        let border = MapLayer::lines("State borders", Style::default(), [("A / B".to_string(), line.clone())]);
+        let mut layers = vec![river, border];
+        borders_on_rivers(&mut layers);
+        let points = |l: &MapLayer| l.features.iter().map(|f| if let Shape::Line { points, .. } = &f.shape { points.clone() } else { panic!() }).collect::<Vec<_>>();
+        assert_eq!([&layers[1].name[..], &layers[2].name[..]], ["State borders on rivers", "State borders"]);
+        let (wet, dry) = (points(&layers[1]), points(&layers[2]));
+        assert_eq!((wet.len(), dry.len()), (1, 2));
+        assert!(wet[0].len() >= 20 && layers[1].features[0].name == "A / B");
+        let joined: Vec<DVec3> = [&dry[0][..], &wet[0][1..], &dry[1][1..]].concat();
+        assert_eq!(joined, line);
     }
 
     #[test]

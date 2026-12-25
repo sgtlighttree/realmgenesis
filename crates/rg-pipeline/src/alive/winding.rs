@@ -49,7 +49,7 @@ const ONTO_STATE: f64 = 40.0 * KM;
 
 /// Points by the cube of space they are in, to find those less than half a cube away.
 #[derive(Clone, Default)]
-struct Near {
+pub(crate) struct Near {
     /// How far to look: half a cube.
     size: f64,
     /// Only asked for one cube at a time, so their order doesn't matter.
@@ -58,7 +58,7 @@ struct Near {
 }
 
 impl Near {
-    fn new(points: Vec<DVec3>, size: f64) -> Near {
+    pub(crate) fn new(points: Vec<DVec3>, size: f64) -> Near {
         let mut cubes: HashMap<[i32; 3], Vec<u32>> = HashMap::new();
         for (k, &p) in points.iter().enumerate() {
             cubes.entry((p / (2.0 * size)).to_array().map(|v| v.floor() as i32)).or_default().push(k as u32);
@@ -78,7 +78,7 @@ impl Near {
     }
 
     /// The nearest point and how far it is, if that is less than the size.
-    fn nearest(&self, d: DVec3) -> Option<(usize, f64)> {
+    pub(crate) fn nearest(&self, d: DVec3) -> Option<(usize, f64)> {
         let mut best = (self.size, None);
         for p in self.around(d) {
             let far = self.points[p as usize].distance(d);

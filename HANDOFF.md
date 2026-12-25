@@ -14,7 +14,7 @@ Also done: boats on the bends of their rivers (close-ups too), the planet's fjor
 
 Imported maps tried by hand (2026-12-25): dark land on white paper was read inside out, a tint covered the finished world, JPEGs weren't taken; all fixed.
 
-**Worlds are files now (2026-12-25):** Open…, Save as…, ⌘S, ⌘O, `realmgenesis <file>`, a file dropped on the window; a new world never takes another one's file (it was `world-<seed>`, overwritten silently); a question before unsaved work by hand is lost. `rg-app/src/documents.rs`. **To check on Matt's Mac:** the file dialogs, and whether ⌘Q asks too (`mac.rs`; it type-checks here, nobody has pressed it yet; the Dock's Quit ends the app without a question).
+**Worlds are files now (2026-12-25):** Open…, Save as…, ⌘S, ⌘O, `realmgenesis <file>`, a file dropped on the window; a new world never takes another one's file (it was `world-<seed>`, overwritten silently); a question before unsaved work by hand is lost. `rg-app/src/documents.rs`. **On the Mac** every way to quit (⌘Q, menu, Dock) asks too (`mac.rs`: winit's delegate gets `applicationShouldTerminate:`). CI tries that and the file dialog on a real Mac at every push (`build.yml`, "Try it on the Mac"; pictures in the artifact `looks-on-the-mac`).
 
 Tried by hand: saved and reopened with close-ups, a new climate with one shown.
 
@@ -24,7 +24,7 @@ Borders and roads wind, and borders lie on their rivers, also in close-ups (`rg-
 
 Looked at and left as they are: straight stretches on flat coasts (natural at 450 km), steep one-cell islands.
 
-Open, small: the Dock's Quit ends the app without a question; in the SVG a solid border hides the river it lies on.
+In the SVG a border on a river is dashed, so the river shows.
 
 **New on the roadmap (Matt, 2026-12-25):** an MCP server / API for agents that blend an existing world in (ROADMAP.md, "Agents as co-authors"). Design: `docs/design/agent-api.md`. **Stage 1 is built:** crate `rg-mcp`, `realmgenesis mcp <world file>`, read-only, reviewed. Stage 2 waits for Matt's answers (§8 there).
 

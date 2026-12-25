@@ -49,7 +49,7 @@ fn main() -> eframe::Result {
     };
     eframe::run_native("RealmGenesis", options, Box::new(|cc| {
         #[cfg(target_os = "macos")]
-        mac::quit_closes_the_window();
+        mac::ask_before_quitting();
         Ok(Box::new(app::RealmApp::new(cc)))
     }))
 }
