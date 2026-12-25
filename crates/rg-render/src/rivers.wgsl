@@ -226,7 +226,7 @@ fn fs_river(i: RiverOut) -> @location(0) vec4<f32> {
     // Lit exactly like the ground it lies on.
     let up = normalize(i.up);
     let lon = atan2(up.y, up.x);
-    let lat = asin(clamp(up.z, -1.0, 1.0));
+    let lat = latitude(up);
     let grid = graticule(lon, lat);
     let on_face = cube_face(up);
     // Wide water is lit as the sea is: flat.
@@ -248,7 +248,7 @@ fn wrap_pi(a: f32) -> f32 {
 
 fn river_lonlat(p: vec4<f32>, group: u32) -> vec2<f32> {
     let d = normalize(river_groups.centre[group].xyz + p.xyz);
-    return vec2<f32>(atan2(d.y, d.x), asin(clamp(d.z, -1.0, 1.0)));
+    return vec2<f32>(atan2(d.y, d.x), latitude(d));
 }
 
 // Vertices 0–3, 4–7 and 8–11 are the same ribbon one world-width further west, in place, and

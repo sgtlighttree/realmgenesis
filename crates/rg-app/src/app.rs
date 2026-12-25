@@ -5,7 +5,7 @@ use crate::worldgen::{GenJob, PeopleJob, Poll};
 use crate::ui;
 use rg_pipeline::{Equirect, Layer, World, WorldParams};
 use crate::tiles::TileFeeder;
-use rg_render::{EarthCamera, GradientImage, HeightImage, LayerImage, MapView, PlanetRenderer, RenderStyle, SelectView, ViewMode};
+use rg_render::{ClimateImage, EarthCamera, GradientImage, HeightImage, LayerImage, LayerLook, MapView, PlanetRenderer, RenderStyle, SelectView, ViewMode};
 use rg_terrain::{TerrainSampler, TileGenerator};
 use std::sync::Arc;
 
@@ -937,11 +937,27 @@ impl RealmApp {
             return;
         };
         let t0 = web_time::Instant::now();
-        let rgba = eq.bake(world, self.layer);
+        // Areas have sharp borders, so they need a finer picture.
+        let (w, h) = RIVER_FIELD_SIZE;
+        let image = match rg_pipeline::layers::bake_areas(world, self.layer, w, h) {
+            Some(rgba) => LayerImage { width: w, height: h, rgba },
+            None => LayerImage { width: eq.width, height: eq.height, rgba: eq.bake(world, self.layer) },
+        };
         for (k, c) in world.close_ups.iter().enumerate() {
             r.set_close_up_colours(&rs.queue, k, &self.close_ups.colours(world, c, self.layer));
         }
-        r.set_layer(&rs.device, &rs.queue, &LayerImage { width: eq.width, height: eq.height, rgba });
+        r.set_layer(&rs.device, &rs.queue, &image);
+        let look = match self.layer {
+            l if l.is_people() => LayerLook::Areas { sea: rg_pipeline::layers::PEOPLE_SEA, lake: rg_pipeline::layers::lake_color(l) },
+            Layer::Koppen => {
+                let c = &world.climate;
+                let (data, colours) = (rg_pipeline::layers::climate_images(world), rg_pipeline::layers::koppen_colours());
+                r.set_climate(&rs.device, &rs.queue, &ClimateImage { width: c.width, height: c.height, data, rule: rg_pipeline::layers::CLIMATE_RULE, colours });
+                LayerLook::ClimateZones
+            }
+            _ => LayerLook::Picture,
+        };
+        r.set_look(look);
         // Rivers: their own distance-field texture, finer than the layer (s08b).
         let rivers = match &world.hydrology {
             Some(hy) if rg_pipeline::layers::layer_has_rivers(self.layer) => {

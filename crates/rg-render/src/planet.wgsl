@@ -13,6 +13,9 @@ struct Globals {
     lod: vec4<f32>,      // x: px per radian, y: cell px where tiles show their parent surface, z: morph range px, w: lat/lon grid spacing in degrees (0 = off)
     river: vec4<f32>,    // xyz: river tint (linear), w: viewport width px
     river_lod: vec4<f32>, // strength of x: the river field, y: river lines (rivers.wgsl); z: metres per field texel, w: field texels per px at the view centre
+    look: vec4<f32>,     // x: 0 the layer is a picture, 1 areas of one colour each, 2 climate zones
+    area_sea: vec4<f32>, // the colours of the sea and of lakes on a layer of areas (linear)
+    area_lake: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -43,8 +46,21 @@ struct CloseUps {
 // The planet's coast (x) and the shores of its lakes (y): 128/255 on the line, more on land and in
 // lakes (rg_pipeline::layers::bake_coast).
 @group(0) @binding(11) var coast_tex: texture_2d_array<f32>;
+// The climate model's months: temperature (°C, layers 0 to 2), rain (mm, 3 to 5), and the height it
+// saw (m, layer 6).
+@group(0) @binding(12) var climate_tex: texture_2d_array<f32>;
+struct Zones {
+    rule: vec4<f32>,               // how warmth and rain change with height, see `zone`
+    colours: array<vec4<f32>, 31>, // linear, by `rg_climate::Koppen`'s numbers
+};
+@group(0) @binding(13) var<uniform> zones: Zones;
 
 const PI: f32 = 3.14159265358979;
+
+// Not `asin`: some drivers' has a jump at 30°, which drew that parallel twice.
+fn latitude(d: vec3<f32>) -> f32 {
+    return atan2(d.z, length(d.xy));
+}
 
 fn lonlat_to_uv(lon: f32, lat: f32) -> vec2<f32> {
     return vec2<f32>(fract(lon / (2.0 * PI) + 0.5), clamp(0.5 - lat / PI, 0.0, 1.0));
@@ -283,6 +299,156 @@ fn layer_sides(uv: vec2<f32>) -> Sides {
     return o;
 }
 
+// A difference of longitudes, the short way round.
+fn turn(a: f32) -> f32 {
+    return a - 2.0 * PI * round(a / (2.0 * PI));
+}
+
+// A layer of areas in one colour each (states, cultures): the colour that most of the texels around
+// have, so borders are lines and not blurred. `per_px`: texels per pixel.
+fn area(uv: vec2<f32>, per_px: f32) -> vec3<f32> {
+    let size = vec2<i32>(textureDimensions(albedo_tex));
+    let at = uv * vec2<f32>(size);
+    let f = at - floor(at) - 0.5;
+    var rgb: array<vec3<f32>, 9>;
+    var part: array<f32, 9>;
+    var mean = vec3<f32>(0.0);
+    for (var k = 0; k < 9; k++) {
+        let off = vec2<i32>(k % 3, k / 3) - 1;
+        // Share of the texel in a smooth 3 x 3 window around the place.
+        let side = 0.5 + vec2<f32>(off) * f;
+        let w = select(0.5 * side * side, 0.75 - f * f, off == vec2<i32>(0));
+        rgb[k] = texel(vec2<i32>(floor(at)) + off, size).rgb;
+        part[k] = w.x * w.y;
+        mean += rgb[k] * part[k];
+    }
+    var most = 0.0;
+    var best = rgb[4];
+    for (var k = 0; k < 9; k++) {
+        var sum = 0.0;
+        for (var j = 0; j < 9; j++) {
+            sum += select(0.0, part[j], all(rgb[j] == rgb[k]));
+        }
+        if (sum > most) {
+            most = sum;
+            best = rgb[k];
+        }
+    }
+    var next = 0.0;
+    var other = best;
+    for (var k = 0; k < 9; k++) {
+        var sum = 0.0;
+        for (var j = 0; j < 9; j++) {
+            sum += select(0.0, part[j], all(rgb[j] == rgb[k]));
+        }
+        if (sum > next && any(rgb[k] != best)) {
+            next = sum;
+            other = rgb[k];
+        }
+    }
+    // Across a straight border the shares part by 1.5 per texel.
+    let cover = clamp(0.5 + (most - next) / (1.5 * max(per_px, 1e-4)), 0.5, 1.0);
+    return mix(mix(other, best, cover), mean, smoothstep(0.5, 1.0, per_px));
+}
+
+// The colour of the climate zones in a pixel on land. `across`: how longitude and latitude change
+// over a pixel, to the right (xy) and down (zw).
+fn zone_colour(lon: f32, lat: f32, across: vec4<f32>) -> vec3<f32> {
+    let size = vec2<i32>(textureDimensions(climate_tex));
+    let at = lonlat_to_uv(lon, lat) * vec2<f32>(size) - 0.5;
+    let first = vec2<i32>(floor(at));
+    // The climate at the four cells around. Between them it changes evenly: it is `a + b x + c y +
+    // d x y`. The pixel is far smaller than a cell, so these do for all of it.
+    var a: array<vec4<f32>, 7>;
+    var b: array<vec4<f32>, 7>;
+    var c: array<vec4<f32>, 7>;
+    var d: array<vec4<f32>, 7>;
+    let x = vec2<i32>((first.x + size.x) % size.x, (first.x + 1 + size.x) % size.x);
+    let y = clamp(vec2<i32>(first.y, first.y + 1), vec2<i32>(0), vec2<i32>(size.y - 1));
+    for (var m = 0; m < 7; m++) {
+        let v = textureLoad(climate_tex, vec2<i32>(x.x, y.x), m, 0);
+        let right = textureLoad(climate_tex, vec2<i32>(x.y, y.x), m, 0);
+        let below = textureLoad(climate_tex, vec2<i32>(x.x, y.y), m, 0);
+        a[m] = v;
+        b[m] = right - v;
+        c[m] = below - v;
+        d[m] = textureLoad(climate_tex, vec2<i32>(x.y, y.y), m, 0) - right - below + v;
+    }
+    // Four places in the pixel, for smooth borders.
+    var rgb = vec3<f32>(0.0);
+    for (var k = 0; k < 4; k++) {
+        let s = vec2<f32>(f32(k & 1), f32(k >> 1u)) * 0.5 - 0.25;
+        let off = s.x * across.xy + s.y * across.zw;
+        let f = at - floor(at) + off * vec2<f32>(0.5, -1.0) / PI * vec2<f32>(size);
+        var got: array<vec4<f32>, 7>;
+        for (var m = 0; m < 7; m++) {
+            got[m] = a[m] + b[m] * f.x + c[m] * f.y + d[m] * f.x * f.y;
+        }
+        rgb += 0.25 * zones.colours[zone(&got, lonlat_to_uv(lon + off.x, lat + off.y), lat + off.y)].rgb;
+    }
+    return rgb;
+}
+
+// The Köppen class of a place, from the climate there, as `rg_pipeline::layers::ClimateSample` and
+// `rg_climate::Koppen::classify` have it (test `zones_gpu`).
+fn zone(climate: ptr<function, array<vec4<f32>, 7>>, uv: vec2<f32>, lat: f32) -> u32 {
+    let got = *climate;
+    let up = max(height_at(uv), 0.0) - got[6].x;
+    let one = vec4<f32>(1.0);
+    let year = dot(got[3] + got[4] + got[5], one);
+    let more = exp(zones.rule.y * max(1.0 - year / zones.rule.z, 0.0) * clamp(up, -2000.0, 2000.0));
+
+    // Peel et al. 2007, in the order of `Koppen::classify`.
+    var hot = -1e9;
+    var cold = 1e9;
+    var warm_months = 0;
+    var mean_t = 0.0;
+    var sum = vec2<f32>(0.0); // rain in winter, in summer
+    var dry = vec2<f32>(1e9);
+    var wet = vec2<f32>(0.0);
+    for (var m = 0; m < 12; m++) {
+        let t = got[m / 4][m % 4] - zones.rule.x * up;
+        let p = max(got[3 + m / 4][m % 4] * more, 0.0);
+        hot = max(hot, t);
+        cold = min(cold, t);
+        warm_months += select(0, 1, t > 10.0);
+        mean_t += t / 12.0;
+        let half = select(0, 1, (m >= 3 && m <= 8) == (lat >= 0.0));
+        sum[half] += p;
+        dry[half] = min(dry[half], p);
+        wet[half] = max(wet[half], p);
+    }
+    let rain = sum.x + sum.y;
+    let driest = min(dry.x, dry.y);
+    if (hot < 10.0) {
+        return select(30u, 29u, hot > 0.0);
+    }
+    var need = 2.0 * mean_t + 14.0;
+    if (sum.x >= 0.7 * rain) {
+        need = 2.0 * mean_t;
+    } else if (sum.y >= 0.7 * rain) {
+        need = 2.0 * mean_t + 28.0;
+    }
+    need = max(need, 0.0);
+    if (rain < 10.0 * need) {
+        return select(6u, 4u, rain < 5.0 * need) + select(1u, 0u, mean_t >= 18.0);
+    }
+    if (cold >= 18.0) {
+        return select(select(3u, 2u, driest >= 100.0 - rain / 25.0), 1u, driest >= 60.0);
+    }
+    let dry_summer = dry.y < 40.0 && dry.y < wet.x / 3.0;
+    let dry_winter = dry.x < wet.y / 10.0;
+    let second = select(select(2u, 1u, dry_winter), 0u, dry_summer);
+    var third = select(select(2u, 1u, warm_months >= 4), 0u, hot >= 22.0);
+    if (cold > 0.0) {
+        return 8u + 3u * second + third;
+    }
+    if (third == 2u && cold <= -38.0) {
+        third = 3u;
+    }
+    return 17u + 4u * second + third;
+}
+
 struct Texel {
     rgb: vec3<f32>,
     kind: i32, // 0: sea, 1: lake, 2: land
@@ -301,6 +467,15 @@ fn texel(at: vec2<i32>, size: vec2<i32>) -> Texel {
 fn albedo(lon: f32, lat: f32, p: Inside) -> Sides {
     let uv = lonlat_to_uv(lon, lat);
     var o = layer_sides(uv);
+    let across = vec4<f32>(turn(dpdx(lon)), dpdx(lat), turn(dpdy(lon)), dpdy(lat));
+    if (g.look.x == 1.0) {
+        o.land = area(uv, max(abs(across.y), abs(across.w)) / PI * f32(textureDimensions(albedo_tex).y));
+        o.sea = g.area_sea.rgb;
+        o.lake = g.area_lake.rgb;
+        o.has_lake = true;
+    } else if (g.look.x == 2.0) {
+        o.land = zone_colour(lon, lat, across);
+    }
     let r = textureSampleLevel(river_tex, albedo_smp, uv, 0.0).r;
     // River texels per screen pixel, from how fast lat and lon change across the screen
     // (the lon term is capped: it jumps at the ±180° seam and near the poles).
@@ -461,7 +636,7 @@ fn vs_tile(v: TileIn) -> TileOut {
 fn fs_tile(i: TileOut) -> @location(0) vec4<f32> {
     let up = normalize(i.up);
     let lon = atan2(up.y, up.x);
-    let lat = asin(clamp(up.z, -1.0, 1.0));
+    let lat = latitude(up);
     let grid = graticule(lon, lat);
     let p = close_up_globe(up, pixel_m(up));
     let cover = land_cover(i.st, i.face);

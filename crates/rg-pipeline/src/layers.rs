@@ -159,6 +159,41 @@ impl Equirect {
     }
 }
 
+/// The climate for a renderer that works out Köppen's zones for every pixel: seven images as in
+/// `rg_render::ClimateImage`.
+pub fn climate_images(world: &World) -> Vec<[f32; 4]> {
+    let c = &world.climate;
+    let months = |of: &[[f32; 12]], m: usize| of.iter().map(|v| [v[m], v[m + 1], v[m + 2], v[m + 3]]).collect::<Vec<_>>();
+    let mut out: Vec<[f32; 4]> = [&c.temp_c, &c.precip_mm].iter().flat_map(|of| [0, 4, 8].map(|m| months(of, m))).flatten().collect();
+    out.extend(world.climate_heights.data.iter().map(|h| [h.max(0.0), 0.0, 0.0, 0.0]));
+    out
+}
+
+/// How warmth and rain change with height inside a climate cell, for the same renderer.
+pub const CLIMATE_RULE: [f32; 3] = [LAPSE, RAIN_WITH_HEIGHT, WET_MM];
+
+/// Köppen's colours by the class's number; 0 is no class.
+pub fn koppen_colours() -> [Rgb; 31] {
+    std::array::from_fn(|k| Koppen::from_u8(k as u8).map_or(KOPPEN_OCEAN, |c| c.color()))
+}
+
+/// Who holds each place, for layers that show people: one colour per state, culture or religion,
+/// RGBA8 sRGB. It goes on under the sea and lakes. `None` for other layers.
+pub fn bake_areas(world: &World, layer: Layer, width: u32, height: u32) -> Option<Vec<u8>> {
+    if !layer.is_people() {
+        return None;
+    }
+    let areas = world.alive.as_ref().and_then(|a| Areas::new(a, layer, width, height));
+    let mut out = vec![0u8; (width * height * 4) as usize];
+    par_rows(&mut out, width as usize * 4, |y, row| {
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let [r, g, b] = areas.as_ref().and_then(|a| a.colour(x, y)).unwrap_or(NOBODYS_LAND);
+            px.copy_from_slice(&[r, g, b, 255]);
+        }
+    });
+    Some(out)
+}
+
 /// The coast and the shores of lakes for the renderer, on the cube's faces: samples along a cell's
 /// side times the planet's cells, and per face that many plus one squared. The cells' centres are
 /// samples, so no small island is lost. Two bytes each: land against sea, lake against land. 128 on the line, more on land or in a lake, full range at `COAST_SPAN` of
@@ -253,63 +288,86 @@ fn min_lake_nodes(res: u32, radius_m: f64) -> usize {
     (MIN_LAKE_KM2 / (cell_km * cell_km)).ceil().max(1.0) as usize
 }
 
-/// The lakes to draw, above 0 in the cells that count as lake (more than 2 m of standing water);
-/// [`lake_share`] has their shores. No speckle, but the lakes an imported map has itself are kept at any size
-/// (Laguna de Bay has 900 km²).
+/// The lakes to draw, above 0 in the cells that count as lake; [`lake_share`] has their shores.
+/// Lakes of more than 2 m of standing water, without speckle. Of any size and depth: the lakes an
+/// imported map has itself (Laguna de Bay has 900 km²), and those where a river ends. In dry
+/// country big rivers can end in very shallow ones, like Lake Eyre's, and would stop in a field.
 pub(crate) fn shown_lakes(world: &World) -> Option<rg_geo::CubeField<f32>> {
-    let depth = &world.hydrology.as_ref()?.lake_depth_m;
+    let hy = world.hydrology.as_ref()?;
+    let depth = &hy.lake_depth_m;
     let t = &world.params.tectonics;
-    let mut out = visible_lakes(depth, min_lake_nodes(depth.res, t.radius_m));
+    let mut out = visible_lakes(depth, min_lake_nodes(depth.res, t.radius_m), &river_ends(&hy.rivers));
     let maps: Vec<_> = t.conditioning.masks.iter().filter(|m| m.enabled && m.lakes.is_some()).collect();
     if !maps.is_empty() {
         let cell_m = std::f64::consts::FRAC_PI_2 * t.radius_m / depth.res as f64;
         for (k, _, _, _, d) in depth.iter_samples() {
             if depth.data[k] > 0.0 && out.data[k] <= 0.0 && maps.iter().any(|m| m.is_lake(d, t.radius_m, cell_m)) {
-                out.data[k] = depth.data[k];
+                out.data[k] = depth.data[k] - 2.0;
             }
         }
     }
-    out.data.iter_mut().for_each(|d| *d -= 2.0);
     Some(out)
 }
 
-/// `depth` with every lake of fewer than `min_nodes` nodes set to 0. Lakes are flooded per
-/// cube face (4-neighbours), so a lake cut by a cube edge is judged per side.
-fn visible_lakes(depth: &rg_geo::CubeField<f32>, min_nodes: usize) -> rg_geo::CubeField<f32> {
-    let mut out = depth.clone();
-    let n = depth.samples_per_edge() as i64;
-    let mut seen = vec![false; depth.data.len()];
-    let mut stack: Vec<(i64, i64)> = Vec::new();
-    let mut lake: Vec<usize> = Vec::new();
+/// Where rivers end: in the sea or in a lake without an outflow.
+fn river_ends(rivers: &[rg_erosion::RiverSegment]) -> Vec<DVec3> {
+    let from: std::collections::BTreeSet<_> = rivers.iter().map(|r| place_key(r.from)).collect();
+    rivers.iter().map(|r| r.to).filter(|&d| !from.contains(&place_key(d))).collect()
+}
+
+/// A direction rounded to about 6 m on the ground, so equal places compare equal.
+fn place_key(d: DVec3) -> [i64; 3] {
+    (d * 1e6).to_array().map(|v| v.round() as i64)
+}
+
+/// Water above 2 m in every lake of at least `min_nodes` samples, all its water in every lake with
+/// one of `ends`, and nothing in the others. Lakes are flooded across the cube's edges too, where
+/// two or three samples are the same place.
+fn visible_lakes(depth: &rg_geo::CubeField<f32>, min_nodes: usize, ends: &[DVec3]) -> rg_geo::CubeField<f32> {
+    let mut out = rg_geo::CubeField { res: depth.res, data: depth.data.iter().map(|d| d.min(0.0) - 2.0).collect::<Vec<f32>>() };
+    let n = depth.samples_per_edge();
+    let per_face = (n * n) as usize;
+    let on_edge = |i: u32, j: u32| i == 0 || j == 0 || i + 1 == n || j + 1 == n;
+    let mut same: std::collections::BTreeMap<[i64; 3], Vec<usize>> = Default::default();
     for face in rg_geo::CubeFace::ALL {
-        for j in 0..n {
-            for i in 0..n {
-                let k = depth.index(face, i as u32, j as u32);
-                if seen[k] || depth.data[k] <= 0.0 {
-                    continue;
-                }
-                seen[k] = true;
-                lake.clear();
-                stack.push((i, j));
-                while let Some((a, b)) = stack.pop() {
-                    lake.push(depth.index(face, a as u32, b as u32));
-                    for (x, y) in [(a + 1, b), (a - 1, b), (a, b + 1), (a, b - 1)] {
-                        if x < 0 || y < 0 || x >= n || y >= n {
-                            continue;
-                        }
-                        let kk = depth.index(face, x as u32, y as u32);
-                        if !seen[kk] && depth.data[kk] > 0.0 {
-                            seen[kk] = true;
-                            stack.push((x, y));
-                        }
-                    }
-                }
-                if lake.len() < min_nodes {
-                    for &kk in &lake {
-                        out.data[kk] = 0.0;
-                    }
+        for (i, j) in (0..n).flat_map(|a| [(a, 0), (a, n - 1), (0, a), (n - 1, a)]) {
+            let k = depth.index(face, i, j);
+            if depth.data[k] > 0.0 {
+                same.entry(place_key(depth.sample_dir(face, i, j))).or_default().push(k);
+            }
+        }
+    }
+    let place = |k: usize| (rg_geo::CubeFace::ALL[k / per_face], (k % per_face) as u32 % n, (k % per_face) as u32 / n);
+    let copies = |k: usize| -> &[usize] {
+        let (face, i, j) = place(k);
+        if on_edge(i, j) { same.get(&place_key(depth.sample_dir(face, i, j))).map_or(&[], |v| v) } else { &[] }
+    };
+    let is_end: std::collections::BTreeSet<usize> = ends.iter().map(|&d| depth.nearest_index(d)).collect();
+    let mut seen = vec![false; depth.data.len()];
+    for start in 0..depth.data.len() {
+        if seen[start] || depth.data[start] <= 0.0 {
+            continue;
+        }
+        seen[start] = true;
+        let (mut lake, mut next, mut ends_here) = (vec![start], 0, false);
+        while next < lake.len() {
+            let k = lake[next];
+            next += 1;
+            ends_here |= is_end.contains(&k);
+            let (face, i, j) = place(k);
+            let beside = [(1, 0), (-1, 0), (0, 1), (0, -1)].map(|(a, b)| (i.checked_add_signed(a), j.checked_add_signed(b)));
+            let beside = beside.into_iter().filter_map(|(a, b)| Some((a.filter(|&a| a < n)?, b.filter(|&b| b < n)?)));
+            for kk in beside.map(|(a, b)| depth.index(face, a, b)).chain(copies(k).iter().copied()) {
+                if !seen[kk] && depth.data[kk] > 0.0 {
+                    seen[kk] = true;
+                    lake.push(kk);
                 }
             }
+        }
+        if ends_here {
+            lake.iter().for_each(|&k| out.data[k] = depth.data[k]);
+        } else if lake.len() >= min_nodes {
+            lake.iter().for_each(|&k| out.data[k] = depth.data[k] - 2.0);
         }
     }
     out
@@ -527,13 +585,10 @@ pub(crate) fn satellite(s: &ClimateSample, h: f32, lat: f64) -> Rgb {
         c = palette::mix(c, [120, 112, 106], ((h - 2200.0) / 1200.0).clamp(0.0, 0.8));
     }
     // Snow cover where the year is cold enough.
-    if warmest > 0.0 {
-        let snow = ((-(mean_t + snow_fine) - 4.0) / 10.0)
-            .clamp(0.0, 0.85)
-            .max(((-(warmest + snow_fine) + 1.5) / 4.0).clamp(0.0, 1.0));
-        c = palette::mix(c, [234, 238, 244], snow);
-    }
-    c
+    let snow = ((-(mean_t + snow_fine) - 4.0) / 10.0)
+        .clamp(0.0, 0.85)
+        .max(((-(warmest + snow_fine) + 1.5) / 4.0).clamp(0.0, 1.0));
+    palette::mix(c, [234, 238, 244], snow)
 }
 
 fn plates_color(world: &World, lat: f64, lon: f64, h: f32) -> Rgb {
@@ -558,7 +613,7 @@ fn plates_color(world: &World, lat: f64, lon: f64, h: f32) -> Rgb {
 /// Margin colours (R3): active coasts (trench + cordillera or arc) and passive ones (wide
 /// shelf, sediment wedge).
 /// Sea, and land nobody holds, in [`Layer::States`] and [`Layer::Cultures`].
-pub(crate) const PEOPLE_SEA: Rgb = [38, 52, 68];
+pub const PEOPLE_SEA: Rgb = [38, 52, 68];
 pub const NOBODYS_LAND: Rgb = [136, 132, 124];
 
 /// Perfectly flat ground, and sea less than 2 m deep, in [`Layer::HeightBands`].
@@ -635,7 +690,7 @@ pub fn sea_color(world: &World, layer: Layer, d: glam::DVec3) -> Option<Rgb> {
     }
 }
 
-pub(crate) fn lake_color(layer: Layer) -> Rgb {
+pub fn lake_color(layer: Layer) -> Rgb {
     match layer {
         Layer::States | Layer::Cultures | Layer::Religions => [52, 74, 98],
         Layer::Satellite => [44, 92, 124],
@@ -770,8 +825,22 @@ mod lake_tests {
                 f.data[k] = 50.0;
             }
         }
-        let v = visible_lakes(&f, 4);
-        assert_eq!(v.data[one], 0.0, "a one-node pit is hidden");
-        assert_eq!(v.data[f.index(face, 9, 9)], 50.0, "a 9-node lake is kept");
+        let v = visible_lakes(&f, 4, &[]);
+        assert!(v.data[one] < 0.0, "a one-node pit is hidden");
+        assert_eq!(v.data[f.index(face, 9, 9)], 48.0, "a 9-node lake is kept");
+        let v = visible_lakes(&f, 4, &[f.sample_dir(face, 2, 2)]);
+        assert!(v.data[one] > 0.0, "but not where a river ends");
+    }
+
+    /// A lake across the cube's edge is one lake: shown on both sides or on neither.
+    #[test]
+    fn lakes_go_on_across_the_cubes_edges() {
+        let corner = glam::DVec3::new(1.0, 1.0, 1.0).normalize();
+        for at in [glam::DVec3::new(1.0, 0.999, 0.1).normalize(), corner] {
+            let f = CubeField::<f32>::from_fn(16, |d| if d.angle_between(at) < 0.15 { 1.0 } else { 0.0 });
+            let shown = |v: &CubeField<f32>| v.data.iter().filter(|&&d| d > 0.0).count();
+            assert_eq!(shown(&visible_lakes(&f, 4, &[])), 0, "too shallow");
+            assert_eq!(shown(&visible_lakes(&f, 1000, &[at])), f.data.iter().filter(|&&d| d > 0.0).count());
+        }
     }
 }

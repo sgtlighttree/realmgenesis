@@ -230,8 +230,13 @@ pub fn drained_interp(a: f64, b: f64, c: f64, d: f64, fx: f64, fy: f64) -> f64 {
 impl<T: Copy> CubeField<T> {
     /// Nearest-sample lookup at a unit direction (for categorical fields like plate ids).
     pub fn nearest(&self, dir: DVec3) -> T {
+        self.data[self.nearest_index(dir)]
+    }
+
+    /// Which sample that is.
+    pub fn nearest_index(&self, dir: DVec3) -> usize {
         let (face, i, j) = self.nearest_sample(dir);
-        self.data[self.index(face, i, j)]
+        self.index(face, i, j)
     }
 
     /// Where that sample is.

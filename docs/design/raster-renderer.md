@@ -126,3 +126,11 @@ The planet knows land and sea per cell (31 km at Normal, 10 km at Ultra). A line
 - **Sharp at any zoom:** `bake_coast` writes the two shares (land against sea, lake against land) into a two-channel texture on the cube's faces, six times 2049² at Ultra (50 MB). Every cell's centre is a texel, so no small island is lost. The shader finds the line in it per pixel and takes each side's colour only from pixels of that kind.
 - **One rule for all:** exports and close-ups read the same heights. Roads, ships, landmarks and towns ask `rg_terrain::is_land` and `lake_share`, not the sign of a height read between cells: that puts the coast near the sea cell's centre, and roads ran 1% of their length through the shown sea.
 - **Still blocky:** climate zones and bare rock, which come from the layer picture's own cells.
+
+## Layers up close (s11, 2026-12-25)
+
+A layer is a picture 2,048 to 4,096 pixels wide, so mixing its pixels blurs and steps every sharp border. `LayerLook` says how a layer is drawn:
+
+- **Picture:** mixed as before (Satellite, Elevation, temperatures, ...).
+- **Areas** (States, Cultures, Religions): the picture is 8,192 wide and has the owners also under water. The shader takes the colour that most of the 3 x 3 texels around have. From afar, where a pixel is wider than a texel, it mixes.
+- **ClimateZones** (Köppen): the shader has the climate's months (360 x 180, seven RGBA32F images) and classifies four places in each pixel with the heights from the height picture. The rules are in Rust and in WGSL; `tests/zones_gpu.rs` compares them for all 30 classes. Change both. Exports still use the Rust one, at their own size.

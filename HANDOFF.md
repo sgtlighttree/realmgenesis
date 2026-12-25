@@ -6,6 +6,19 @@ The current state, for the next session. History lives in `docs/session-logs/`. 
 
 R1 un-grid/coherence (done differently) → R2 raster renderer (done) → **R3 coastline conditioning + plate plausibility pass + coastal bathymetry (built s05; Matt's feedback next)** → R3b open-ocean seafloor → R4 regional bakes → R5 exports → alive world. Table with definitions: `ROADMAP.md` top. Matt: land terrain "largely satisfied"; active coasts: automatic + repaintable ("both").
 
+## Punch list: "until you're satisfied with the product" (Matt, 2026-12-25)
+
+Use the app as Matt would; fix what is ugly or broken. Done: blocky coasts, climate zones, rock in snow, state colours, rivers that stop short of lakes.
+
+1. Walk through by hand: new world, zoom anywhere, close-ups made, saved and reloaded, eight at once, a new climate during a job, imported map.
+2. Exports by eye with the new coasts (raster, SVG); the web build still compiles.
+3. Boats' dotted lines cut the bends of their rivers when seen up close.
+4. Close-ups: rivers that run along the edge, blunt ends of fjords.
+5. Long straight stretches on flat coasts; steep one-cell islands; a thin straight line on the sea floor near -66/100 (seed 50, Ultra).
+6. Baking the coast takes 2 s on the UI's thread.
+7. Normal is very plain from 300 km up.
+8. Fresh review of the changes since `351703c`.
+
 ## s11 (2026-12-24, cloud): the living world, stages 1-8
 
 Log: `docs/session-logs/2026-12-24-s11-living-world.md`. Branch `claude/determined-bell-57z80n`, **PR #3** into `claude/peaceful-brahmagupta-rkl4y0` (open; new commits join it until it is merged).
@@ -28,7 +41,7 @@ Log: `docs/session-logs/2026-12-24-s11-living-world.md`. Branch `claude/determin
 - **Glacier wear (s11): on by default** (slider "glacier wear ×", `glacier_cut`; Matt: "Keep going" after the before/after picture): cold mountains no longer stand kilometres above the snow line (six seeds and Ultra match Earth; peaks-and-glacial.md §4 "As built"). Every new world changed; saved worlds stay without it. **Ice in regional bakes** (same document §5): see the next line.
 - **Glaciers in regional bakes (s11), built:** troughs, finger lakes and fjords at 200 m cells (`rg-regional/src/ice.rs`; peaks-and-glacial.md §5 "As built", with the targets missed). `RG_ICE=0` in the example `regional_bake` leaves them out. Bakes have the planet's coast. **Next:** summit heights, ice sheets and trough lakes on the planet (same document §4, §7, §8).
 - **Close-ups (s11), all four stages built:** regional bakes in the app (sidebar "Close-ups": 150, 300 or 600 km, choose a place, about a minute; go to, export, remove). Part of the world and its file (schema 8). Spec `docs/design/close-ups.md`; code `rg-pipeline/src/{close_up,export_close_up}.rs`, `rg-terrain/src/patch.rs`, `rg-render/src/close_ups.rs`, app `close_ups.rs` + `ui/close_ups.rs`. Blender recipe: `exports-raster.md`. Reviewed, nine findings fixed. **Open:** a river can run along a close-up's edge; planet fjords end bluntly at one; memory and speed with eight close-ups on a real GPU.
-- **Coasts and lake shores (s11):** drawn between the cells' centres, the same line on globe, map, exports and close-ups (`rg-terrain/src/coast.rs`; raster-renderer.md, last section). **Open:** climate zones and bare rock are still blocky up close.
+- **Coasts and lake shores (s11):** drawn between the cells' centres, the same line on globe, map, exports and close-ups (`rg-terrain/src/coast.rs`; raster-renderer.md, last section). Climate zones and areas of people are sharp at any zoom (`LayerLook`).
 - **Climate (s11): a warm ocean layer** thaws the Norwegian Sea (-6.5 to -0.5 °C in January, Earth +6) and brings Western Europe's winter to Earth's; the `climate-coasts` agent's other two ideas made climate zones worse and were dropped (climate-physics.md, last section). New worlds change a little.
 
 ## s10 (2026-12-22, cloud): terrain verdict, import fixes, agent swarm
