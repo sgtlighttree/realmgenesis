@@ -80,6 +80,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
     let near = planet.nodes_near(w, 2.0 * planet.cell_m());
     let mut surface: Vec<f64> = par_map(n, |i| planet.surface.macro_height(grid.dir[i]));
     drop_specks(planet, w, &grid, &near, band_m, &mut surface);
+    let mut fjord = fjords(planet, w, &grid, &mut surface);
     let sea: Vec<bool> = surface.iter().map(|&h| h <= 0.0).collect();
     let Lakes { level, closed } = lakes(planet, &grid, &near, &mut surface);
     let crossings = planet.crossings(w, &near);
@@ -264,7 +265,6 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
 
     // --- Glaciers ---
     let mut level = level;
-    let mut fjord = vec![false; n];
     let ice = planet.input.ice.as_ref().and_then(|age| {
         let mut ice_in = vec![0.0; n];
         for c in crossings.iter().filter(|c| c.to.is_none() && !given[c.at]) {
@@ -495,6 +495,53 @@ fn drop_specks(planet: &Planet, w: &Window, grid: &Grid, near: &[usize], band_m:
             piece.iter().for_each(|&i| surface[i] = to);
         }
     }
+}
+
+/// The planet's fjords: their beds in `surface`, and where they are. The rivers find them as sea.
+fn fjords(planet: &Planet, w: &Window, grid: &Grid, surface: &mut [f64]) -> Vec<bool> {
+    /// Shores wander by up to this share of the half width, over about this many metres.
+    const UNEVEN: f64 = 0.35;
+    const UNEVEN_M: f64 = 6_000.0;
+    let cell = w.cell_m();
+    // How far each sample is inside a fjord: 0 at the shore, 1 in the middle, and the depth there.
+    let mut inside = vec![(0.0f64, 0.0f64); surface.len()];
+    for line in &planet.input.fjords {
+        for pair in line.windows(2) {
+            let (Some(p), Some(q)) = (w.place(pair[0].dir), w.place(pair[1].dir)) else { continue };
+            let reach = (1.0 + UNEVEN) * pair[0].half_m.max(pair[1].half_m) / cell;
+            let last = (w.n - 1) as f64;
+            let (left, right) = (p.0.min(q.0) - reach, p.0.max(q.0) + reach);
+            let (top, bottom) = (p.1.min(q.1) - reach, p.1.max(q.1) + reach);
+            if right < 0.0 || bottom < 0.0 || left > last || top > last {
+                continue;
+            }
+            let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+            for y in top.max(0.0).ceil() as usize..=bottom.min(last) as usize {
+                for x in left.max(0.0).ceil() as usize..=right.min(last) as usize {
+                    let (ex, ey) = (x as f64 - p.0, y as f64 - p.1);
+                    let t = ((ex * dx + ey * dy) / (dx * dx + dy * dy).max(1e-12)).clamp(0.0, 1.0);
+                    let mix = |a: f64, b: f64| a + (b - a) * t;
+                    let i = y * w.n + x;
+                    // At the edge as wide as the globe's, which goes on there.
+                    let own = smoothstep(0.0, 0.1 * last, w.from_edge(i) as f64);
+                    let uneven = UNEVEN * own * roughness(grid.dir[i], w.radius_m, UNEVEN_M, 2.0 * cell, salt(planet.input.erosion.seed, 83));
+                    let half = mix(pair[0].half_m, pair[1].half_m) * (1.0 + uneven);
+                    let far = (ex - t * dx).hypot_det(ey - t * dy) * cell;
+                    let share = 1.0 - far / half.max(1.0);
+                    if share > inside[i].0 {
+                        inside[i] = (share, mix(pair[0].depth_m, pair[1].depth_m));
+                    }
+                }
+            }
+        }
+    }
+    let is = |i: usize| inside[i].0 > 0.0;
+    let out: Vec<bool> = (0..surface.len()).map(|i| is(i) && surface[i] > 0.0).collect();
+    for i in (0..surface.len()).filter(|&i| out[i]) {
+        // Steep sides, flat bottom.
+        surface[i] = -(inside[i].1 * (1.0 - (1.0 - inside[i].0).powi_det(4))).max(5.0);
+    }
+    out
 }
 
 /// The planet's lakes with the shores the globe shows, and beds below their water in `surface`.

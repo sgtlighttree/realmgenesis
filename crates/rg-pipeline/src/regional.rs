@@ -8,7 +8,7 @@
 use crate::{erode_canonical, ice_age_line, run_climate, Hydrology, Progress, World, WorldParams};
 use rg_erosion::refine_aged::AgedLand;
 use rg_geo::CubeField;
-use rg_regional::{IceAge, PlanetInput};
+use rg_regional::{FjordBed, IceAge, PlanetInput};
 
 /// The parts of the Normal stage that a bake reads.
 pub struct CrustHistory {
@@ -45,7 +45,16 @@ pub fn planet_input<'a>(world: &'a World, hydrology: &'a Hydrology, history: &'a
         history: &history.aged,
         erosion,
         ice: ice_line_m.map(|snow_line_m| IceAge { snow_line_m, fjords: crate::fjords::allowed(&world.params) }),
+        fjords: fjord_beds(world, hydrology),
     }
+}
+
+/// The fjords as the globe shows them.
+fn fjord_beds(world: &World, hydrology: &Hydrology) -> Vec<Vec<FjordBed>> {
+    let bed = |p: &crate::fjords::FjordPoint| FjordBed { dir: p.dir, half_m: p.half_m, depth_m: p.depth_m };
+    let lines = crate::fjords::fjord_lines(hydrology, &crate::terrain_sampler(world), 0);
+    // The first and last point are guides.
+    lines.iter().map(|(_, line)| line[1..line.len() - 1].iter().map(bed).collect()).collect()
 }
 
 /// The snow line of an average ice age, m, for glaciers in a bake: on the climate the land was

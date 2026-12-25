@@ -244,8 +244,12 @@ fn region_svg(world: &World, layers: &[MapLayer], sheet: &Sheet, title: &str) ->
     // With a little around it, so that nothing changes at the frame.
     let around = sheet.size() * 0.05;
     let within = |d: DVec3| sheet.place(d).is_some_and(|p| p.cmpge(-around).all() && p.cmple(sheet.size() + around).all());
-    // Pieces of 8 km become 1 km long, or 2 km on a large map.
-    let times = if sheet.km_per_unit(world.params.tectonics.radius_m / 1000.0) < 1.5 { 3 } else { 2 };
+    // Pieces of 8 km become 2 km long on a large map, 1 km on a smaller one, 500 m below 200 km.
+    let times = match sheet.km_per_unit(world.params.tectonics.radius_m / 1000.0) {
+        km if km < 0.1 => 4,
+        km if km < 1.5 => 3,
+        _ => 2,
+    };
     let mut layers = layers.to_vec();
     for l in &mut layers {
         let (f, contours): (&dyn Fn(DVec3) -> f64, bool) = match l.name.as_str() {

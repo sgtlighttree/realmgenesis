@@ -35,6 +35,17 @@ pub struct PlanetInput<'a> {
     pub erosion: &'a ErosionParams,
     /// Glaciers in the valleys; None = rivers only.
     pub ice: Option<IceAge<'a>>,
+    /// The fjords the globe shows, as lines. A window has them at the same places.
+    pub fjords: Vec<Vec<FjordBed>>,
+}
+
+/// One point along a fjord.
+#[derive(Clone, Copy, Debug)]
+pub struct FjordBed {
+    pub dir: DVec3,
+    /// Half the width of the water and its depth in the middle, m.
+    pub half_m: f64,
+    pub depth_m: f64,
 }
 
 /// Height above the snow line where all rain stays as ice, m, and how much faster ice melts below

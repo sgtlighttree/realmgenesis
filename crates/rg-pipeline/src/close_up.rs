@@ -20,8 +20,8 @@ pub const SIZES_KM: [f64; 3] = [150.0, 300.0, 600.0];
 /// As many as a world can have (the renderer's textures take 17 MB each).
 pub const MOST: usize = 8;
 /// Goes up when bakes change, so a file says which rules made it. 2: the planet's own coasts and
-/// lake shores.
-const MADE_BY: u32 = 2;
+/// lake shores. 3: the planet's own fjords.
+const MADE_BY: u32 = 3;
 
 /// What stands on a sample, apart from lakes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,7 +124,9 @@ pub fn without_own_fjords(world: &World, lines: Vec<(DVec3, Vec<FjordPoint>)>) -
     }
     let mut out = Vec::new();
     for (mouth, line) in lines {
-        let stays = |p: &FjordPoint| !world.close_ups.iter().any(|c| c.has_fjord_near(p.dir, p.half_m));
+        let line = with_ends(line, &|p| !world.close_ups.iter().any(|c| c.has_fjord_near(p.dir, p.half_m) && !c.at_edge(p.dir)));
+        // At its very edge a close-up fades into the globe: there both are drawn.
+        let stays = |p: &FjordPoint| !world.close_ups.iter().any(|c| c.has_fjord_near(p.dir, p.half_m) && !c.at_edge(p.dir));
         // The first and last point are guides.
         let mut k = 1;
         while k + 1 < line.len() {
@@ -134,6 +136,28 @@ pub fn without_own_fjords(world: &World, lines: Vec<(DVec3, Vec<FjordPoint>)>) -
             }
             k += run + 1;
         }
+    }
+    out
+}
+
+/// `line` with a point more on both sides of every place where `stays` changes.
+fn with_ends(line: Vec<FjordPoint>, stays: &dyn Fn(&FjordPoint) -> bool) -> Vec<FjordPoint> {
+    let mut out = vec![line[0]];
+    for pair in line.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let at = |t: f64| {
+            let mix = |p: f64, q: f64| p + (q - p) * t;
+            FjordPoint { dir: a.dir.lerp(b.dir, t).normalize(), height_m: mix(a.height_m, b.height_m), half_m: mix(a.half_m, b.half_m), depth_m: mix(a.depth_m, b.depth_m), fades: false }
+        };
+        if stays(&a) != stays(&b) {
+            let (mut lo, mut hi) = (0.0, 1.0);
+            for _ in 0..8 {
+                let mid = 0.5 * (lo + hi);
+                if stays(&at(mid)) == stays(&a) { lo = mid } else { hi = mid }
+            }
+            out.extend([at(lo), at(hi)]);
+        }
+        out.push(b);
     }
     out
 }
@@ -215,6 +239,11 @@ impl CloseUp {
         layers::paint_window(world, layer, &self.window, &heights, &lakes)
     }
 
+    fn at_edge(&self, dir: DVec3) -> bool {
+        let last = (self.window.n - 1) as f64;
+        self.window.place(dir).is_none_or(|(x, y)| x.min(y).min(last - x).min(last - y) < 0.015 * last)
+    }
+
     fn has_fjord_near(&self, dir: DVec3, reach_m: f64) -> bool {
         let Some((x, y)) = self.window.place(dir).filter(|&at| self.window.contains(at)) else { return false };
         let n = self.window.n;
@@ -247,30 +276,9 @@ impl CloseUp {
     /// there.
     pub fn rivers(&self) -> Vec<Vec<RiverPoint>> {
         let n = self.window.n;
-        let least_km2 = (RIVER_SAMPLES * (self.window.cell_m() * 1e-3).powi_det(2)) as f32;
-        let wet = |i: usize| self.is_sea(i) || self.is_lake(i);
-        let river = |i: usize| self.drainage_km2[i] >= least_km2 && !wet(i) && self.receiver[i] as usize != i;
-        // The biggest river that flows into each sample.
-        let mut donor = vec![u32::MAX; n * n];
-        for i in (0..n * n).filter(|&i| river(i)) {
-            let d = &mut donor[self.receiver[i] as usize];
-            if *d == u32::MAX || self.drainage_km2[*d as usize] < self.drainage_km2[i] {
-                *d = i as u32;
-            }
-        }
-        // From sample to sample a river has only eight directions. The mean with its neighbours up
-        // and down the stream, twice, makes curves of them.
-        let mut at: Vec<(f64, f64)> = (0..n * n).map(|i| ((i % n) as f64, (i / n) as f64)).collect();
-        for _ in 0..2 {
-            let of = |i: usize| {
-                if donor[i] == u32::MAX || !river(i) {
-                    return at[i];
-                }
-                let (a, b, c) = (at[donor[i] as usize], at[i], at[self.receiver[i] as usize]);
-                (0.25 * a.0 + 0.5 * b.0 + 0.25 * c.0, 0.25 * a.1 + 0.5 * b.1 + 0.25 * c.1)
-            };
-            at = (0..n * n).map(of).collect();
-        }
+        let river = |i: usize| self.is_river(i);
+        let donor = self.donors(&river);
+        let at = self.curves(&donor, &river);
         let point = |i: usize, size_of: usize| RiverPoint::new(self.window.dir(at[i].0, at[i].1), self.top_m(i).max(0.0), self.drainage_km2[size_of]);
         let mut lines = Vec::new();
         for spring in (0..n * n).filter(|&i| river(i) && donor[i] == u32::MAX) {
@@ -289,6 +297,128 @@ impl CloseUp {
             lines.push(line);
         }
         lines
+    }
+
+    fn is_river(&self, i: usize) -> bool {
+        let least_km2 = (RIVER_SAMPLES * (self.window.cell_m() * 1e-3).powi_det(2)) as f32;
+        self.drainage_km2[i] >= least_km2 && !self.is_sea(i) && !self.is_lake(i) && self.receiver[i] as usize != i
+    }
+
+    /// The biggest river that flows into each sample; `u32::MAX`: none.
+    fn donors(&self, river: &dyn Fn(usize) -> bool) -> Vec<u32> {
+        let mut donor = vec![u32::MAX; self.receiver.len()];
+        for i in (0..donor.len()).filter(|&i| river(i)) {
+            let d = &mut donor[self.receiver[i] as usize];
+            if *d == u32::MAX || self.drainage_km2[*d as usize] < self.drainage_km2[i] {
+                *d = i as u32;
+            }
+        }
+        donor
+    }
+
+    /// Where each sample is drawn. From sample to sample a river has only eight directions. The mean
+    /// with its neighbours up and down the stream, twice, makes curves of them.
+    fn curves(&self, donor: &[u32], river: &dyn Fn(usize) -> bool) -> Vec<(f64, f64)> {
+        let n = self.window.n;
+        let mut at: Vec<(f64, f64)> = (0..n * n).map(|i| ((i % n) as f64, (i / n) as f64)).collect();
+        for _ in 0..2 {
+            let of = |i: usize| {
+                if donor[i] == u32::MAX || !river(i) {
+                    return at[i];
+                }
+                let (a, b, c) = (at[donor[i] as usize], at[i], at[self.receiver[i] as usize]);
+                (0.25 * a.0 + 0.5 * b.0 + 0.25 * c.0, 0.25 * a.1 + 0.5 * b.1 + 0.25 * c.1)
+            };
+            at = (0..n * n).map(of).collect();
+        }
+        at
+    }
+
+    /// Its rivers, for boats to follow.
+    pub fn waterways(&self) -> Waterways<'_> {
+        let river = |i: usize| self.is_river(i);
+        Waterways { of: self, at: self.curves(&self.donors(&river), &river) }
+    }
+}
+
+/// The rivers of a close-up, for lines that follow them.
+pub struct Waterways<'a> {
+    of: &'a CloseUp,
+    /// Where each sample is drawn.
+    at: Vec<(f64, f64)>,
+}
+
+impl Waterways<'_> {
+    /// `way` down one of the planet's rivers, with the parts that are in this close-up along its own.
+    pub fn refine(&self, way: Vec<DVec3>) -> Vec<DVec3> {
+        let w = &self.of.window;
+        let inside = |d: DVec3| w.place(d).is_some_and(|p| w.contains(p));
+        let mut out = Vec::with_capacity(way.len());
+        let mut k = 0;
+        while k < way.len() {
+            let run = way[k..].iter().take_while(|&&d| inside(d)).count();
+            // Its first points can be on an arm that this close-up doesn't have.
+            let from = (0..run.saturating_sub(1)).find_map(|s| self.follow(&way[k + s..k + run]).map(|f| (s, f)));
+            match from {
+                Some((skipped, (line, upto))) => {
+                    // The towns at both ends stay.
+                    out.extend(&way[k..k + skipped]);
+                    out.extend((k == 0 && skipped == 0).then_some(way[0]));
+                    out.extend(line);
+                    out.extend(&way[k + skipped + upto..k + run]);
+                    k += run;
+                    if k == way.len() && skipped + upto == run {
+                        out.push(way[k - 1]);
+                    }
+                }
+                None => {
+                    out.extend(&way[k..k + run.max(1)]);
+                    k += run.max(1);
+                }
+            }
+        }
+        out
+    }
+
+    /// The river along `way`, and from which point of `way` on it goes on without it: a river can
+    /// end in a fjord.
+    fn follow(&self, way: &[DVec3]) -> Option<(Vec<DVec3>, usize)> {
+        /// The close-up's river can be this far from the planet's: a cell of it is 31 km wide.
+        const BESIDE_KM: f64 = 20.0;
+        /// The arms of a river that count as the river itself, by their share of its water.
+        const ARM: f32 = 0.25;
+        let (c, w) = (self.of, &self.of.window);
+        let place = |d: DVec3| w.place(d).unwrap_or((f64::INFINITY, f64::INFINITY));
+        let cell_km = w.cell_m() / 1000.0;
+        let far = |i: usize, to: (f64, f64)| (self.at[i].0 - to.0).hypot_det(self.at[i].1 - to.1) * cell_km;
+        let (first, last) = (place(way[0]), place(way[way.len() - 1]));
+        let reach = BESIDE_KM / cell_km;
+        let range = |v: f64| (v - reach).max(0.0) as usize..=((v + reach) as usize).min(w.n - 1);
+        let mut beside: Vec<usize> = range(first.1).flat_map(|y| range(first.0).map(move |x| y * w.n + x)).filter(|&i| c.is_river(i) && far(i, first) < BESIDE_KM).collect();
+        let area = |i: usize| c.drainage_km2[i];
+        let largest = beside.iter().copied().max_by(|&i, &j| area(i).total_cmp(&area(j)).then(j.cmp(&i)))?;
+        beside.retain(|&i| area(i) >= ARM * area(largest));
+        beside.sort_by(|&i, &j| far(i, first).total_cmp(&far(j, first)));
+        let down = |i: usize| std::iter::successors(Some(i), |&k| Some(c.receiver[k] as usize).filter(|&r| r != k));
+        let start = beside.into_iter().find(|&i| down(i).take_while(|&k| k == largest || far(k, first) < BESIDE_KM).any(|k| k == largest))?;
+        let river: Vec<usize> = down(start).take_while(|&i| !c.is_sea(i)).collect();
+        // It passes the last point, or it ends at a fjord that `way` goes on along.
+        let nearest = |to: (f64, f64)| (0..river.len()).map(|k| (far(river[k], to), k)).min_by(|p, q| p.0.total_cmp(&q.0));
+        let (off, at_last) = nearest(last)?;
+        let (end, upto) = if off < BESIDE_KM {
+            (at_last, way.len())
+        } else {
+            let end = river.len() - 1;
+            let off = |k: &usize| far(river[end], place(way[*k]));
+            let k = (0..way.len()).min_by(|p, q| off(p).total_cmp(&off(q)))?;
+            if off(&k) >= BESIDE_KM {
+                return None;
+            }
+            (end, k + 1)
+        };
+        // Every other sample, and the last one.
+        let line = (0..=end).filter(|k| k % 2 == 0 || *k == end).map(|k| self.at[river[k]]).map(|(x, y)| w.dir(x, y));
+        (end > 0).then(|| (line.collect(), upto))
     }
 }
 
@@ -533,6 +663,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_boat_changes_to_the_close_ups_river() {
+        let c = with_rivers();
+        let to = |x: f64, y: f64| c.window.dir(x, y);
+        // The planet's river runs beside it, from outside to the sea.
+        let way: Vec<DVec3> = (-5..=17).map(|k| to(510.0, 50.0 * k as f64 + 45.0)).collect();
+        let place = |d: &DVec3| c.window.place(*d).unwrap();
+        let fine = c.waterways().refine(way.clone());
+        let ys: Vec<f64> = fine.iter().map(|d| place(d).1).collect();
+        assert!((ys[0] + 205.0).abs() < 1e-6 && (ys[ys.len() - 1] - 895.0).abs() < 1e-6);
+        let on_it = fine.iter().map(place).filter(|p| (p.0 - 500.0).abs() < 1.0 && p.1 >= 100.0 && p.1 < 900.0).count();
+        assert!(on_it > 390, "{on_it}");
+        assert!(ys.windows(2).all(|p| p[1] >= p[0] - 1e-6), "never back up");
+        // Between two towns on it.
+        let part = c.waterways().refine(vec![to(503.0, 300.0), to(510.0, 500.0), to(503.0, 700.0)]);
+        assert!(part.len() > 190 && place(&part[0]).0 > 502.0 && place(&part[part.len() - 1]).0 > 502.0);
+        // No river here.
+        let far = vec![to(900.0, 300.0), to(900.0, 500.0)];
+        assert_eq!(c.waterways().refine(far.clone()), far);
+    }
+
+    #[test]
     fn rivers_run_from_spring_to_sea_and_join() {
         let c = with_rivers();
         let mut lines = c.rivers();
@@ -573,17 +724,17 @@ pub(crate) mod tests {
         for y in 400..600 {
             c.water[y * SAMPLES + 495..y * SAMPLES + 505].fill(Water::Fjord);
         }
-        let point = |y: f64| FjordPoint { dir: c.window.dir(500.0, y), height_m: 0.0, half_m: 500.0 };
+        let point = |y: f64| FjordPoint { dir: c.window.dir(500.0, y), height_m: 0.0, half_m: 500.0, depth_m: 300.0, fades: false };
         let line: Vec<FjordPoint> = (0..=20).map(|k| point(k as f64 * 50.0)).collect();
         let lines = vec![(DVec3::X, line)];
         assert_eq!(without_own_fjords(&w, lines.clone())[0].1.len(), 21);
         w.close_ups = vec![Arc::new(c)];
         let left = without_own_fjords(&w, lines);
-        // 0-350 (the guide at 400 is in it), and 650-950.
+        // Up to its water at 400 and on from 600, both cut exactly there.
         let ys = |k: usize| left[k].1.iter().map(|p| w.close_ups[0].window.place(p.dir).unwrap().1.round() as i32).collect::<Vec<_>>();
         assert_eq!(left.len(), 2);
-        assert_eq!((ys(0)[0], ys(0)[ys(0).len() - 1]), (0, 400));
-        assert_eq!((ys(1)[0], ys(1)[ys(1).len() - 1]), (600, 1000));
+        assert_eq!((ys(0)[0], ys(0)[ys(0).len() - 1]), (0, 397));
+        assert_eq!((ys(1)[0], ys(1)[ys(1).len() - 1]), (603, 1000));
     }
 
     #[test]

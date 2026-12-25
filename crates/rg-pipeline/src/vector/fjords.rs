@@ -105,7 +105,7 @@ mod tests {
     fn a_tight_bend_leaves_no_hole() {
         // 30 km that turn by 90 degrees in a bend of 1 km, 6 km wide.
         let r = 6.371e6;
-        let at = |x: f64, y: f64| FjordPoint { dir: DVec3::new(x * 1e3 / r, y * 1e3 / r, 1.0).normalize(), height_m: 0.0, half_m: 3000.0 };
+        let at = |x: f64, y: f64| FjordPoint { dir: DVec3::new(x * 1e3 / r, y * 1e3 / r, 1.0).normalize(), height_m: 0.0, half_m: 3000.0, depth_m: 300.0, fades: false };
         let mut points: Vec<FjordPoint> = (0..15).map(|k| at(k as f64, 0.0)).collect();
         points.extend((0..=6).map(|k| (k as f64 * 15.0).to_radians()).map(|a| at(15.0 + a.sin_det(), 1.0 - a.cos_det())));
         points.extend((2..16).map(|k| at(16.0, k as f64)));

@@ -133,10 +133,18 @@ impl<'a> Courses<'a> {
         /// 31 km wide.
         const BESIDE_KM: f64 = 25.0;
         const ASTRAY_KM: f64 = 50.0;
+        const ARM: f32 = 0.25;
         let (first, last) = (line[0], line[line.len() - 1]);
         let far = |p: DVec3, q: DVec3| p.distance(q) * radius_km;
-        // Of the rivers beside the town the largest, like the boats' own choice.
-        let start = self.drawn().filter(|&i| far(self.rivers[i].from, first) < BESIDE_KM).max_by(|&i, &j| self.rivers[i].area_km2.total_cmp(&self.rivers[j].area_km2).then(j.cmp(&i)))?;
+        // Of the rivers beside the town the largest, from the point nearest to the town on. That may
+        // be on an arm of it, if the arm isn't much smaller.
+        let mut beside: Vec<usize> = self.drawn().filter(|&i| far(self.rivers[i].from, first) < BESIDE_KM).collect();
+        let area = |i: usize| self.rivers[i].area_km2;
+        let largest = beside.iter().copied().max_by(|&i, &j| area(i).total_cmp(&area(j)).then(j.cmp(&i)))?;
+        beside.retain(|&i| area(i) >= ARM * area(largest));
+        beside.sort_by(|&i, &j| far(self.rivers[i].from, first).total_cmp(&far(self.rivers[j].from, first)));
+        let leads_there = |i: usize| std::iter::successors(Some(i), |&k| self.next[k]).take_while(|&k| area(k) <= area(largest)).any(|k| k == largest);
+        let start = beside.into_iter().find(|&i| leads_there(i))?;
         let mut way: Vec<DVec3> = Vec::new();
         let mut at = Some(start);
         // The nearest it has come to the other town, and where.
@@ -239,7 +247,10 @@ pub fn boat_lines(world: &World) -> Vec<Option<Vec<DVec3>>> {
     let (Some(a), Some(hy)) = (&world.alive, &world.hydrology) else { return Vec::new() };
     let courses = Courses::new(&hy.rivers, &crate::close_up::windows(world));
     let km = world.params.tectonics.radius_m / 1000.0;
-    a.routes.sea.iter().map(|s| if s.river { courses.follow(&s.line, km) } else { None }).collect()
+    let finer: Vec<_> = world.close_ups.iter().map(|c| c.waterways()).collect();
+    // In a close-up it is the close-up's own river.
+    let way = |line: &[DVec3]| Some(finer.iter().fold(courses.follow(line, km)?, |way, w| w.refine(way)));
+    a.routes.sea.iter().map(|s| if s.river { way(&s.line) } else { None }).collect()
 }
 
 /// Every drawn river as lines on the terrain, about one per reach. The first and last point of
@@ -450,6 +461,11 @@ mod tests {
         assert!(way[1..way.len() - 1].iter().all(|&d| to_river(d) < 1e-9));
         assert!(way.iter().any(|d| d.distance(nodes[3]) < 1e-9), "it goes round the bend");
         assert!(way.windows(2).all(|p| p[1].z < p[0].z + 2e-3), "and never back up");
+        // With nodes close together it still starts at the town, not at the lowest node beside it.
+        let many: Vec<DVec3> = (0..=40).map(|k| at(0.0, 3.0 - 0.05 * k as f64)).collect();
+        let rivers: Vec<RiverSegment> = many.windows(2).enumerate().map(|(k, n)| RiverSegment { from: n[0], to: n[1], area_km2: 3e5 + k as f32 }).collect();
+        let way = Courses::new(&rivers, &[]).follow(&[at(0.01, 2.8), at(0.01, 1.5)], 6371.0).unwrap();
+        assert!(way[0].distance(way[1]) * 6371.0 < 5.0, "{} km", way[0].distance(way[1]) * 6371.0);
         // Nobody follows a river that goes elsewhere.
         assert!(courses.follow(&[at(0.0, 2.5), at(3.0, 2.5)], 6371.0).is_none());
     }

@@ -51,7 +51,8 @@ pub enum LayerLook {
     ClimateZones,
     /// Land as seen from space, worked out for every pixel from [`ClimateImage`]. Sea and lakes come
     /// from the layer.
-    Satellite,
+    /// `lake` is the colour of one that is smaller than the texels of the layer (sRGB).
+    Satellite { lake: [u8; 3] },
 }
 
 /// The climate for [`LayerLook::ClimateZones`].
@@ -795,7 +796,7 @@ impl PlanetRenderer {
             LayerLook::Picture => (0.0, [0.0; 4], [0.0; 4]),
             LayerLook::Areas { sea, lake } => (1.0, linear(sea), linear(lake)),
             LayerLook::ClimateZones => (2.0, [0.0; 4], [0.0; 4]),
-            LayerLook::Satellite => (3.0, [0.0; 4], [0.0; 4]),
+            LayerLook::Satellite { lake } => (3.0, [0.0; 4], linear(lake)),
         };
         let g = Globals {
             look: [look, 0.0, 0.0, 0.0],

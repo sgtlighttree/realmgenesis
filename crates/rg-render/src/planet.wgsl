@@ -380,7 +380,8 @@ fn zone_colour(lon: f32, lat: f32, across: vec4<f32>) -> vec3<f32> {
     for (var k = 0; k < 4; k++) {
         let s = vec2<f32>(f32(k & 1), f32(k >> 1u)) * 0.5 - 0.25;
         let off = s.x * across.xy + s.y * across.zw;
-        let f = at - floor(at) + off * vec2<f32>(0.5, -1.0) / PI * vec2<f32>(size);
+        // Around a pole a pixel can span many cells.
+        let f = at - floor(at) + clamp(off * vec2<f32>(0.5, -1.0) / PI * vec2<f32>(size), vec2<f32>(-0.5), vec2<f32>(0.5));
         var got: array<vec4<f32>, 7>;
         for (var m = 0; m < 7; m++) {
             got[m] = a[m] + b[m] * f.x + c[m] * f.y + d[m] * f.x * f.y;
@@ -559,6 +560,11 @@ fn albedo(lon: f32, lat: f32, p: Inside) -> Sides {
         o.land = zone_colour(lon, lat, across);
     } else if (g.look.x == 3.0) {
         o.land = satellite_ground(uv, lat);
+        if (!o.has_lake) {
+            // Smaller than the texels of the layer.
+            o.lake = g.area_lake.rgb;
+            o.has_lake = true;
+        }
     }
     let r = textureSampleLevel(river_tex, albedo_smp, uv, 0.0).r;
     // River texels per screen pixel, from how fast lat and lon change across the screen

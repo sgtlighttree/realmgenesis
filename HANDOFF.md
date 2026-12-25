@@ -10,16 +10,13 @@ R1 un-grid/coherence (done differently) → R2 raster renderer (done) → **R3 c
 
 Use the app as Matt would; fix what is ugly or broken. Done: blocky coasts, climate zones, rock in snow, state colours, rivers that stop short of lakes.
 
-1. Walk through by hand: new world, zoom anywhere, close-ups made, saved and reloaded, eight at once, a new climate during a job, imported map.
-2. ~~Exports by eye; the web build compiles.~~ Done; new button "Map of this view" (regional SVG). Open: close-ups aren't in it.
-3. Boats' dotted lines cut the bends of their rivers when seen up close.
-4. Close-ups: rivers that run along the edge, blunt ends of fjords.
-5. Long straight stretches on flat coasts; steep one-cell islands; a thin straight line on the sea floor near -66/100 (seed 50, Ultra).
-6. Baking the coast takes 2 s on the UI's thread.
-7. Normal is very plain from 300 km up.
-8. Fresh review of the changes since `351703c`.
+Also done: boats on the bends of their rivers (close-ups too), the planet's fjords as real water in close-ups, "Map of this view", first minute, eight close-ups at once, both reviews' findings.
 
-**New on the roadmap (Matt, 2026-12-25):** an MCP server / API for agents that blend an existing world in (ROADMAP.md, "Agents as co-authors"). After this list; design first.
+1. Walk through by hand, still open: saved and reloaded with close-ups, a new climate during a job, imported map.
+2. Close-ups aren't in the regional SVG. Short river stubs at their edges; small sea specks beside their coasts.
+3. Long straight stretches on flat coasts; steep one-cell islands; a thin straight line on the sea floor near -66/100 (seed 50, Ultra).
+
+**New on the roadmap (Matt, 2026-12-25):** an MCP server / API for agents that blend an existing world in (ROADMAP.md, "Agents as co-authors"). After this list. Design: `docs/design/agent-api.md` (reviewed; first step is a read-only `rg-mcp` on a world file).
 
 ## s11 (2026-12-24, cloud): the living world, stages 1-8
 

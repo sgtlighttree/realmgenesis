@@ -503,7 +503,9 @@ impl RealmApp {
             ViewMode::Globe => (self.camera.lat, self.camera.lon, 2.0 * (0.5 * self.camera.fov_y).tan() * self.camera.distance_m / 1000.0),
             ViewMode::Map => (self.map.center_lat, self.map.center_lon, self.map.width_rad * radius_km / self.view_aspect),
         };
-        let width = height * self.view_aspect;
+        // The flat map of the world is stretched from west to east.
+        let stretch = if self.view == ViewMode::Map { lat.cos().max(0.05) } else { 1.0 };
+        let width = height * self.view_aspect * stretch;
         let fits = width.max(height) <= LARGEST_KM.min(1.25 * radius_km);
         let lon = lon - (lon / std::f64::consts::TAU).round() * std::f64::consts::TAU;
         fits.then(|| rg_pipeline::vector::RegionalMap { centre_deg: [lat.to_degrees(), lon.to_degrees()], size_km: [width.round().max(1.0), height.round().max(1.0)] })
@@ -978,7 +980,7 @@ impl RealmApp {
                     ground: rg_pipeline::layers::ground_colours(),
                 };
                 r.set_climate(&rs.device, &rs.queue, &image);
-                if self.layer == Layer::Koppen { LayerLook::ClimateZones } else { LayerLook::Satellite }
+                if self.layer == Layer::Koppen { LayerLook::ClimateZones } else { LayerLook::Satellite { lake: rg_pipeline::layers::lake_color(Layer::Satellite) } }
             }
             _ => LayerLook::Picture,
         };
@@ -997,7 +999,7 @@ impl RealmApp {
             // None on layers without water.
             let colours = rg_pipeline::fjords::colours(world, self.layer, &self.fjords).unwrap_or_default();
             let ribbon = |((_, line), rgb): (&(_, Vec<rg_pipeline::fjords::FjordPoint>), _)| -> Vec<rg_render::RiverPoint> {
-                line.iter().map(|p| rg_render::RiverPoint { dir: p.dir, height_m: p.height_m as f32, bonus: 0.0, water: Some((p.half_m as f32, rgb)), close: None }).collect()
+                line.iter().map(|p| rg_render::RiverPoint { dir: p.dir, height_m: p.height_m as f32, bonus: 0.0, water: Some(rg_render::WideWater { half_m: p.half_m as f32, rgb, fades: p.fades }), close: None }).collect()
             };
             r.set_fjords(&rs.device, &self.fjords.iter().zip(colours).map(ribbon).collect::<Vec<_>>(), terrain.radius_m);
         }

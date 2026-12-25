@@ -98,7 +98,7 @@ fn run(app: &mut RealmApp, c: &Command, rs: &egui_wgpu::RenderState) -> Result<S
             let seed = w.params.tectonics.seed;
             let folder = dir.join(format!("export-{seed}"));
             let [lat, lon] = region.centre_deg;
-            let side = |v: f64, plus, minus| format!("{:.1}{}", v.abs(), if v < 0.0 { minus } else { plus });
+            let side = |v: f64, plus, minus| format!("{:.2}{}", v.abs(), if v < 0.0 { minus } else { plus });
             let name = format!("world-{seed}_view_{}_{}_{:.0}km", side(lat, 'N', 'S'), side(lon, 'E', 'W'), region.size_km[0]);
             let msg = format!("Writing {}", folder.join(format!("{name}.svg")).display());
             app.export_job = Some(crate::exporting::ExportJob::region(w.clone(), region, folder, name)?);

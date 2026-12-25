@@ -114,8 +114,11 @@ pub struct FjordPoint {
     pub dir: DVec3,
     /// Height of the terrain mesh there, m (see `river_lines::mesh_height`).
     pub height_m: f64,
-    /// Half the width of the water, m.
+    /// Half the width of the water, m, and how deep it is in the middle.
     pub half_m: f64,
+    pub depth_m: f64,
+    /// The end in the open sea.
+    pub fades: bool,
 }
 
 /// The fjords as lines, about one per reach, each with the sea reach at its mouth (for the water's
@@ -148,20 +151,20 @@ pub fn fjord_lines(hydrology: &Hydrology, surface: &TerrainSampler, tile_level: 
     for (f, &i) in hydrology.fjords.iter().zip(&at) {
         let reach = courses.reach(i);
         let mouth = !is_land(f.to);
-        if mouth {
-            sea = f.to;
-        }
         let head = !goes_on.contains(&key(f.from));
         let step = 1.0 / STEPS as f64;
-        // Most of the part in the sea isn't drawn.
-        // On the layers the coast is soft, so it takes a third of a cell to be surely in the water.
+        // Most of the part in the sea isn't drawn. A little is: its end is straight, the coast isn't.
         let shore = (1..=STEPS).find(|&k| !is_land(reach.at(k as f64 * step))).unwrap_or(STEPS);
-        let last = if mouth { (shore + STEPS / 3).min(STEPS) } else { STEPS };
+        let last = if mouth { (shore + 1).min(STEPS) } else { STEPS };
+        if mouth {
+            // The colour of the water it opens into.
+            sea = reach.at(last as f64 * step);
+        }
         let point = |dir: DVec3, t: f64| {
             let width = f.width_m[0] as f64 + (f.width_m[1] - f.width_m[0]) as f64 * t;
             // Narrow at the inner end, open towards the sea.
             let shape = if head { (0.25 + 1.5 * t).min(1.0) } else { 1.0 } * if mouth { 1.0 + 0.5 * (t * STEPS as f64 / last as f64).powi_det(2) } else { 1.0 };
-            FjordPoint { dir, height_m: mesh_height(surface, tile_level, dir), half_m: 0.5 * width * shape }
+            FjordPoint { dir, height_m: mesh_height(surface, tile_level, dir), half_m: 0.5 * width * shape, depth_m: f.depth_m[0] as f64 + (f.depth_m[1] - f.depth_m[0]) as f64 * t, fades: mouth && t >= last as f64 * step - 1.0e-9 }
         };
         let before = courses.donor(i).filter(|_| !head).map_or(reach.at(-step), |d| courses.reach(d).at(1.0 - step));
         let after = courses.next(i).filter(|_| !mouth).map_or(reach.at((last + 1) as f64 * step), |j| courses.reach(j).at(step));
@@ -230,7 +233,7 @@ mod tests {
         let r = 6.371e6;
         let at = |lat: f64, lon: f64| crate::layers::dir(lat.to_radians(), lon.to_radians());
         let line = |lat: f64, lon: f64| {
-            let point = |k: i32| FjordPoint { dir: at(60.0 + lat * k as f64, 180.0 + lon * k as f64), height_m: 0.0, half_m: 2500.0 };
+            let point = |k: i32| FjordPoint { dir: at(60.0 + lat * k as f64, 180.0 + lon * k as f64), height_m: 0.0, half_m: 2500.0, depth_m: 300.0, fades: false };
             vec![(DVec3::Z, (-6..=6).map(point).collect::<Vec<_>>())]
         };
         for lines in [line(0.0, 0.18), line(0.09, 0.0)] {

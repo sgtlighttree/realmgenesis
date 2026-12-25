@@ -5,6 +5,7 @@ use super::{Alive, rg_names::Kind, society_grid};
 use glam::{DVec2, DVec3};
 use super::LandmarkKind;
 use rg_realms::NOBODY;
+use rg_geo::CubeField;
 use rg_settle::{Settlement, SettlementClass};
 
 /// How a town is drawn. The last two numbers are zoom levels: ground km per point at which the
@@ -74,13 +75,7 @@ pub struct Area {
 /// All states, cultures (`Kind::People`), religions or provinces (`Kind::Region`), most people first.
 /// Only what is on the map counts (`shown`), so a state that reaches into it has its name there.
 pub fn areas(a: &Alive, kind: Kind, radius_km: f64, shown: impl Fn(DVec3) -> bool) -> Vec<Area> {
-    let r = &a.realms;
-    let (field, all): (_, Vec<(u32, DVec3, f64)>) = match kind {
-        Kind::People => (&r.culture, r.cultures.iter().map(|c| (c.id.0, c.hearth, c.people)).collect()),
-        Kind::Religion => (&a.religion, a.religions.iter().map(|r| (r.id.0, r.at, r.people)).collect()),
-        Kind::Region => (&r.province, r.provinces.iter().map(|p| (p.id.0, p.seat, p.people)).collect()),
-        _ => (&r.state, r.states.iter().map(|s| (s.id.0, s.seat, s.people)).collect()),
-    };
+    let (field, all) = holders(a, kind);
     let grid = society_grid();
     let owner = |n: usize| {
         let k = grid.node_sample[n] as usize;
@@ -96,6 +91,50 @@ pub fn areas(a: &Alive, kind: Kind, radius_km: f64, shown: impl Fn(DVec3) -> boo
             (best.at, best.room_km) = (grid.dir[n], room_km);
         }
     }
+    by_people(all, out)
+}
+
+/// [`areas`] on a map of a few hundred km, where the cells of `areas` (39 km) are too coarse: at
+/// `points`, which cover it in `rows` of equal length, `step_km` apart.
+pub fn areas_close(a: &Alive, kind: Kind, points: &[DVec3], rows: usize, step_km: f64) -> Vec<Area> {
+    let (field, all) = holders(a, kind);
+    let cols = points.len() / rows;
+    let owner: Vec<u16> = points
+        .iter()
+        .map(|&d| {
+            let k = field.nearest_index(d);
+            if a.society.land_km2.data[k] > 0.0 { field.data[k] } else { NOBODY }
+        })
+        .collect();
+    let at = |k: usize| DVec2::new((k % cols) as f64, (k / cols) as f64);
+    let edge = |k: usize| {
+        let (x, y) = (k % cols, k / cols);
+        let inner = x > 0 && y > 0 && x + 1 < cols && y + 1 < rows;
+        !inner || owner[k] == NOBODY || [k - 1, k + 1, k - cols, k + cols].iter().any(|&j| owner[j] != owner[k])
+    };
+    let edges: Vec<DVec2> = (0..points.len()).filter(|&k| edge(k)).map(at).collect();
+    let mut out: Vec<Area> = all.iter().map(|&(id, at, _)| Area { id, at, room_km: 0.0 }).collect();
+    for k in (0..points.len()).filter(|&k| owner[k] != NOBODY) {
+        let room_km = edges.iter().map(|e| e.distance_squared(at(k))).fold(f64::INFINITY, f64::min).sqrt() * step_km;
+        if let Some(best) = out.get_mut(owner[k] as usize).filter(|b| room_km > b.room_km) {
+            (best.at, best.room_km) = (points[k], room_km);
+        }
+    }
+    by_people(all, out)
+}
+
+/// Id, seat and people of each state, culture, religion or province, and who holds what.
+fn holders(a: &Alive, kind: Kind) -> (&CubeField<u16>, Vec<(u32, DVec3, f64)>) {
+    let r = &a.realms;
+    match kind {
+        Kind::People => (&r.culture, r.cultures.iter().map(|c| (c.id.0, c.hearth, c.people)).collect()),
+        Kind::Religion => (&a.religion, a.religions.iter().map(|r| (r.id.0, r.at, r.people)).collect()),
+        Kind::Region => (&r.province, r.provinces.iter().map(|p| (p.id.0, p.seat, p.people)).collect()),
+        _ => (&r.state, r.states.iter().map(|s| (s.id.0, s.seat, s.people)).collect()),
+    }
+}
+
+fn by_people(all: Vec<(u32, DVec3, f64)>, out: Vec<Area>) -> Vec<Area> {
     let mut order: Vec<(f64, Area)> = all.iter().map(|s| s.2).zip(out).collect();
     order.sort_by(|p, q| q.0.total_cmp(&p.0));
     order.into_iter().map(|p| p.1).collect()

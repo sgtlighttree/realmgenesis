@@ -21,11 +21,19 @@ pub struct RiverPoint {
     pub height_m: f32,
     /// Half-width added to the thinnest line, in river-field texels.
     pub bonus: f32,
-    /// For water with a width of its own (fjords): half of it, m, and its colour, sRGB. The bonus
-    /// doesn't count then.
-    pub water: Option<(f32, [u8; 3])>,
+    /// For water with a width of its own (fjords). The bonus doesn't count then.
+    pub water: Option<WideWater>,
     /// For the rivers of a close-up.
     pub close: Option<CloseRiver>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct WideWater {
+    pub half_m: f32,
+    /// sRGB.
+    pub rgb: [u8; 3],
+    /// It fades out towards this point (in the open sea).
+    pub fades: bool,
 }
 
 /// A river of a close-up: drawn inside the close-ups only, where the planet's aren't.
@@ -229,9 +237,9 @@ impl RiverLines {
                         pos: rel.as_vec3().to_array(),
                         height_m: p.height_m,
                         bonus: if guide { -1.0 } else { p.bonus },
-                        half_m: p.water.map_or(p.close.map_or(0.0, |c| c.half_m), |w| w.0.max(1.0)),
+                        half_m: p.water.map_or(p.close.map_or(0.0, |c| c.half_m), |w| w.half_m.max(1.0) * if w.fades { -1.0 } else { 1.0 }),
                         seen_m: p.close.map_or(0.0, |c| c.seen_m),
-                        colour: p.water.map_or([0; 4], |w| [w.1[0], w.1[1], w.1[2], 255]),
+                        colour: p.water.map_or([0; 4], |w| [w.rgb[0], w.rgb[1], w.rgb[2], 255]),
                         group: slot as u32,
                     });
                 }

@@ -22,4 +22,4 @@ pub use mesh::{PlanetMesh, Vertex};
 pub use terrain::{SelectView, Selection, TileCache, TileInstance, TileUpload, TileVertex};
 pub use planet::{ClimateImage, CoastImage, GradientImage, HeightImage, LayerImage, LayerLook, MapView, PlanetRenderer, RenderStyle, RiverImage, ViewMode};
 pub use close_ups::{CloseUpImage, MOST_CLOSE_UPS};
-pub use rivers::{CloseRiver, RiverPoint};
+pub use rivers::{CloseRiver, RiverPoint, WideWater};

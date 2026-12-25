@@ -51,7 +51,9 @@ Globe and map share the lookup: colour, slope, water and hillshade come from the
 
 **Rivers.** The same line drawing as the planet's (`rivers.rs`), from `receiver` and `drainage`; small ones fade in with the zoom. A distance field in the colour's alpha was planned first: a line in it can't be thinner than a texel, which is up to 38 px at the zoom floor, and one field has one size of river for all distances. The planet's river field and lines are left out inside a window. Reaches that cross a window's edge are drawn straight, without the planet's wander, so they meet the window's river.
 
-**Fjords.** The window's own are sea. A planet's ribbon is left out only where the close-up has its fjord; near the edge it has none.
+**Fjords.** The planet's fjords are sea in the bake (`PlanetInput::fjords`), at the same places with uneven shores, so its rivers run into them and the walls rise from the water (`MADE_BY` 3; before, the planet's ribbon lay flat on the close-up's ground). Its glaciers can dig more. The planet's ribbon ends exactly where the close-up's water begins.
+
+**Boats** follow the close-up's own rivers inside it (`CloseUp::waterways`).
 
 **Zoom.** The floor is a number of px per texel (32, a setting). It becomes a function of the target: the close-up's texel inside, rising with the distance outside, so that panning out lifts the camera gently.
 

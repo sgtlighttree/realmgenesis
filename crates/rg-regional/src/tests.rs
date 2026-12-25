@@ -2,7 +2,7 @@
 
 use rg_geo::DetMath;
 use crate::planet::Crossing;
-use crate::{bake, Bake, BakeParams, IceAge, Planet, PlanetInput, Window};
+use crate::{bake, Bake, BakeParams, FjordBed, IceAge, Planet, PlanetInput, Window};
 use glam::DVec3;
 use rg_erosion::refine_aged::AgedLand;
 use rg_erosion::{priority_flood_fill, ErosionParams, Network};
@@ -93,7 +93,7 @@ fn planet(w: &World) -> Planet<'_> {
 }
 
 fn with_ice<'a>(w: &'a World, ice: Option<IceAge<'a>>) -> Planet<'a> {
-    Planet::new(PlanetInput { radius_m: RADIUS_M, height_m: &w.height, drainage_km2: &w.drainage, flow_dir: &w.flow, lake_depth_m: &w.lake, lakes: w.lake.clone(), runoff: None, history: &w.aged, erosion: &w.erosion, ice })
+    Planet::new(PlanetInput { radius_m: RADIUS_M, height_m: &w.height, drainage_km2: &w.drainage, flow_dir: &w.flow, lake_depth_m: &w.lake, lakes: w.lake.clone(), runoff: None, history: &w.aged, erosion: &w.erosion, ice, fjords: Vec::new() })
 }
 
 fn inland() -> Window {
@@ -337,4 +337,30 @@ fn glaciers_leave_closed_lakes_and_dry_basins_alone() {
     let dry = lakes(&world, ice);
     let wet = (0..dry.len()).filter(|&i| before[i].is_finite() && dry[i].is_finite()).count();
     assert!(wet < 30, "{wet} lake samples on the floor of a dry basin");
+}
+
+#[test]
+fn a_fjord_of_the_globe_is_water_that_rivers_flow_into() {
+    let (world, w) = (world(), coast());
+    let plain = baked(&planet(&world), w);
+    // Along the middle row, from the sea 40 km inland.
+    let row = w.n / 2 * w.n;
+    let sea = |x: usize| plain.height_m[row + x] <= 0.0;
+    let shore = (1..w.n).find(|&x| sea(x) != sea(x - 1)).expect("a coast");
+    let inland = |km: f64| shore as f64 + if sea(shore) { -1.0 } else { 1.0 } * km * 1000.0 / w.cell_m();
+    let point = |km: f64| FjordBed { dir: w.dir(inland(km), (w.n / 2) as f64), half_m: 2_000.0, depth_m: 400.0 };
+    let line = (-1..=8).map(|k| point(5.0 * k as f64)).collect();
+    let mut p = planet(&world);
+    p.input.fjords = vec![line];
+    let b = baked(&p, w);
+    assert!(plain.fjord.iter().all(|f| !f));
+    let km2 = b.fjord.iter().filter(|&&f| f).count() as f64 * (w.cell_m() / 1000.0).powi_det(2);
+    println!("{km2:.0} km2 of fjord");
+    assert!((100.0..240.0).contains(&km2), "{km2} km2, 40 km long and 4 km wide");
+    assert!((0..b.fjord.len()).all(|i| !b.fjord[i] || b.height_m[i] < 0.0));
+    let middle = row + inland(20.0) as usize;
+    assert!(b.fjord[middle] && b.height_m[middle] < -300.0);
+    let into = (0..b.fjord.len()).filter(|&i| !b.fjord[i] && b.fjord[b.receiver[i] as usize]).map(|i| b.drainage_km2[i]).fold(0.0, f32::max);
+    println!("largest river into it: {into:.0} km2");
+    assert!(into > 20.0);
 }

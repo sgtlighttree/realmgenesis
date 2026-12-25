@@ -220,7 +220,8 @@ pub fn finer(ring: &[DVec3], f: &dyn Fn(DVec3) -> f64, level: f64, within: &dyn 
         let mut next = Vec::with_capacity(2 * out.len());
         for (a, b) in pieces(&out) {
             next.push(a);
-            if within(a) || within(b) {
+            // Pieces are up to 12 km long, more than a small map is wide.
+            if (0..=8).any(|k| within(a.lerp(b, k as f64 / 8.0).normalize())) {
                 next.push(between(a, b, f, level));
             }
         }
@@ -231,7 +232,8 @@ pub fn finer(ring: &[DVec3], f: &dyn Fn(DVec3) -> f64, level: f64, within: &dyn 
 
 fn between(a: DVec3, b: DVec3, f: &dyn Fn(DVec3) -> f64, level: f64) -> DVec3 {
     let middle = (a + b).normalize();
-    // No further than this, or the new pieces could cross the next one's.
+    // No further than this, or the new pieces would often cross the next one's. (At sharp corners they
+    // still can: about once in 50,000 pieces.)
     let side = middle.cross(b - a) * 0.35;
     let at = |t: f64| (middle + side * t).normalize();
     let inside = |t: f64| f(at(t)) > level;

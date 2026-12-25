@@ -98,7 +98,7 @@ fn the_shader_finds_the_same_climate() {
     let share = wrong.len() as f64 / seen.iter().sum::<u32>() as f64;
     assert!(share < 1e-3, "{} pixels differ ({share:.4}), such as {:?}", wrong.len(), &wrong[..wrong.len().min(8)]);
 
-    r.set_look(LayerLook::Satellite);
+    r.set_look(LayerLook::Satellite { lake: [40, 80, 120] });
     r.render(&device, &queue, ViewMode::Map, &cam, cam.altitude_m(), 1.0, &map, &style);
     let (_, _, rgba) = r.read_output(&device, &queue).unwrap();
     let ours = eq.bake(&world, layers::Layer::Satellite);
