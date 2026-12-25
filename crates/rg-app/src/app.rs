@@ -223,6 +223,8 @@ pub struct RealmApp {
     /// The planet view on screen, points.
     pub view_rect: egui::Rect,
     ui_shot_done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// It has been asked for and isn't there yet.
+    ui_shot_waits: bool,
     close_requested: bool,
     /// World generation running on a background thread (native only; see `worldgen.rs`).
     gen_job: Option<GenJob>,
@@ -289,6 +291,7 @@ impl RealmApp {
             view_aspect: 1.5,
             view_rect: egui::Rect::ZERO,
             ui_shot_done: Default::default(),
+            ui_shot_waits: false,
             gen_job: None,
             close_ups: Default::default(),
             close_up_tool: Default::default(),
@@ -1288,9 +1291,16 @@ impl eframe::App for RealmApp {
                 done.store(true, std::sync::atomic::Ordering::Relaxed);
                 ctx.request_repaint();
             })));
+            self.ui_shot_waits = true;
+        }
+        // The picture comes with the frames drawn after it, and nothing is drawn while another
+        // window covers this one: ask the GPU for it.
+        if self.ui_shot_waits {
+            let _ = rs.device.poll(eframe::wgpu::PollType::Poll);
             ui.ctx().request_repaint();
         }
         if self.ui_shot_done.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            self.ui_shot_waits = false;
             self.bare_view = false;
             ui.ctx().request_repaint();
             self.close_requested = self.exit_after_shot;
