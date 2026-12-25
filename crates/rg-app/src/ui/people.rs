@@ -7,7 +7,7 @@ use super::armies::{self, ArmyMark};
 use super::nature::{self, NatureMark};
 use super::people_card::Card;
 use super::people_tools::{Hand, Tool};
-use super::ways::{self, Ways, runs};
+use super::ways::{self, Course, Ways};
 use crate::app::RealmApp;
 use crate::people_edits::Thing;
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2};
@@ -126,7 +126,7 @@ impl Spot {
 }
 
 struct BorderMark {
-    line: Vec<Spot>,
+    course: Course,
     /// Against land nobody holds.
     frontier: bool,
     /// Who is on both sides (ids).
@@ -185,12 +185,12 @@ fn area_name(a: &Alive, kind: Kind, id: u32) -> String {
 
 /// Everything that stays the same until the world changes.
 fn marks(world: &World, terrain: &TerrainSampler) -> Marks {
-    let Some(a) = &world.alive else { return Marks::default() };
+    let Some(a) = &rg_pipeline::alive::as_drawn(world) else { return Marks::default() };
     let spot = |dir: DVec3| Spot::on(terrain, dir);
     let name = |kind, id| a.name(kind, id).map_or(String::new(), |n| n.text.clone());
     let areas = |kind: Kind, borders: &Borders, ids: Vec<u32>| {
         let id = |owner: u16| ids.get(owner as usize).copied();
-        let mark = |b: &Border| BorderMark { line: b.line.iter().map(|&d| spot(d)).collect(), frontier: b.kind == BorderKind::Frontier, sides: [id(b.left), id(b.right)], stance: None };
+        let mark = |b: &Border| BorderMark { course: Course::new(&b.line, terrain), frontier: b.kind == BorderKind::Frontier, sides: [id(b.left), id(b.right)], stance: None };
         let borders = borders.lines.iter().filter(|b| b.kind != BorderKind::Water).map(mark).collect();
         let area = |s: labels::Area| AreaMark { id: s.id, name: area_name(a, kind, s.id), at: spot(s.at), room_km: s.room_km };
         Areas { borders, names: labels::areas(a, kind, terrain.radius_m / 1000.0, |_| true).into_iter().map(area).collect() }
@@ -202,7 +202,7 @@ fn marks(world: &World, terrain: &TerrainSampler) -> Marks {
     let religions = areas(Kind::Religion, &a.religion_borders, a.religions.iter().map(|r| r.id.0).collect());
     let ids: Vec<u32> = r.provinces.iter().map(|p| p.id.0).collect();
     let state_of = |o: u16| r.provinces.get(o as usize).map(|p| p.state);
-    let line = |b: &Border| BorderMark { line: b.line.iter().map(|&d| spot(d)).collect(), frontier: state_of(b.left) != state_of(b.right), sides: [b.left, b.right].map(|o| ids.get(o as usize).copied()), stance: None };
+    let line = |b: &Border| BorderMark { course: Course::new(&b.line, terrain), frontier: state_of(b.left) != state_of(b.right), sides: [b.left, b.right].map(|o| ids.get(o as usize).copied()), stance: None };
     let area = |p: labels::Area| AreaMark { id: p.id, name: area_name(a, Kind::Region, p.id), at: spot(p.at), room_km: p.room_km };
     let provinces = Areas {
         borders: r.province_borders.lines.iter().filter(|b| b.kind != BorderKind::Water).map(line).collect(),
@@ -566,25 +566,25 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         ViewMode::Globe => f32::INFINITY,
         ViewMode::Map => (PI / app.map.width_rad) as f32 * rect.width(),
     };
+    let (lat, lon, horizon) = match app.view {
+        // A little further than the horizon at sea level, for what is on mountains behind it.
+        ViewMode::Globe => (app.camera.lat, app.camera.lon, (app.camera.radius_m / app.camera.eye().length()).min(1.0).acos() + 0.05),
+        ViewMode::Map => (app.map.center_lat, app.map.center_lon, app.map.width_rad),
+    };
+    let centre = DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
     if v.roads || v.trade {
-        let (lat, lon, horizon) = match app.view {
-            // A little further than the horizon at sea level, for roads on mountains behind it.
-            ViewMode::Globe => (app.camera.lat, app.camera.lon, (app.camera.radius_m / app.camera.eye().length()).min(1.0).acos() + 0.05),
-            ViewMode::Map => (app.map.center_lat, app.map.center_lon, app.map.width_rad),
-        };
-        let centre = DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
         v.marks.ways.draw(&painter, &screen, v.trade, centre, horizon, half_world);
     }
     let provinces = v.provinces && kind == Kind::State && v.km_per_pt <= labels::PROVINCE_KM;
     if provinces {
-        for b in v.marks.provinces.borders.iter().filter(|b| !b.frontier) {
-            for run in runs(&screen, &b.line, half_world) {
+        for b in v.marks.provinces.borders.iter().filter(|b| !b.frontier && b.course.is_within(horizon, centre)) {
+            for run in b.course.runs(&screen, half_world) {
                 painter.extend(Shape::dashed_line(&run, Stroke::new(1.3, PROVINCE_LINE), 7.0, 3.0));
             }
         }
     }
     if v.borders {
-        for b in &areas.borders {
+        for b in areas.borders.iter().filter(|b| b.course.is_within(horizon, centre)) {
             let ink = b.stance.filter(|s| *s == Stance::War).map_or(INK, stance_ink);
             draw_border(&painter, &screen, b, ink, half_world);
         }
@@ -596,7 +596,7 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     }
     if let Some(Thing { kind: Kind::Region, id }) = v.selected {
         for b in v.marks.provinces.borders.iter().filter(|b| b.sides.contains(&Some(id))) {
-            for run in runs(&screen, &b.line, half_world) {
+            for run in b.course.runs(&screen, half_world) {
                 painter.add(Shape::line(run, Stroke::new(1.8, GOLD)));
             }
         }
@@ -728,7 +728,7 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
 }
 
 fn draw_border(painter: &Painter, screen: &Screen, b: &BorderMark, ink: Color32, half_world: f32) {
-    for run in runs(screen, &b.line, half_world) {
+    for run in b.course.runs(screen, half_world) {
         if b.frontier {
             painter.extend(Shape::dashed_line(&run, Stroke::new(2.6, HALO), 5.0, 4.0));
             painter.extend(Shape::dashed_line(&run, Stroke::new(1.2, ink), 5.0, 4.0));

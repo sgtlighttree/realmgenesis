@@ -235,7 +235,7 @@ fn write_all(world: &World, width: u32, dir: &Path, name: &str, on_progress: &dy
 
     // States, cultures and religions: a coloured map and one with a grey level for each (`atlas::key`).
     let mut people = Vec::new();
-    if let Some(a) = &world.alive {
+    if let Some(a) = &crate::alive::as_drawn(world) {
         for (kind, layer) in [("states", Layer::States), ("cultures", Layer::Cultures), ("religions", Layer::Religions)] {
             let Some(areas) = Areas::new(a, layer, width, height) else { continue };
             let note = format!("Map of {kind}, sRGB; see {name}_peoples.json. Equirectangular.");

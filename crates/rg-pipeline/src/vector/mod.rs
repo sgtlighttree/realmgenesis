@@ -213,7 +213,7 @@ pub(crate) enum Detail {
 /// cultures (`Kind::People`) or religions. `unit` is the length of a point of text in units of the SVG.
 pub(crate) fn with_people(world: &World, ground: &[MapLayer], kind: Kind, sheet: &Sheet, unit: f64, detail: Detail) -> Vec<MapLayer> {
     let mut layers = ground.to_vec();
-    let Some(a) = &world.alive else { return layers };
+    let Some(a) = &crate::alive::as_drawn(world) else { return layers };
     // The coast again on top of the colours, which cover half of its line.
     let coast = MapLayer { name: "Coastline".into(), style: Style { fill: None, ..ground[0].style.clone() }, ..ground[0].clone() };
     layers.splice(1..1, [atlas::areas(a, &notes(world), kind, land_of(ground)), coast]);
@@ -223,7 +223,7 @@ pub(crate) fn with_people(world: &World, ground: &[MapLayer], kind: Kind, sheet:
 
 /// The part of [`with_people`] that covers nothing: roads, borders, towns and names.
 pub(crate) fn people_on_top(world: &World, kind: Kind, sheet: &Sheet, unit: f64, detail: Detail) -> Vec<MapLayer> {
-    let Some(a) = &world.alive else { return Vec::new() };
+    let Some(a) = &crate::alive::as_drawn(world) else { return Vec::new() };
     // The kilometres of a point decide what is worth showing.
     let km_per_pt = if detail == Detail::All { 0.0 } else { sheet.km_per_unit(world.params.tectonics.radius_m / 1000.0) * unit };
     let mut layers: Vec<MapLayer> = atlas::ways(world, a).into();
@@ -357,7 +357,7 @@ pub fn export_vectors(world: &World, options: &VectorOptions, extra: &[MapLayer]
         put(format!("{name}_map.svg"), svg(&states, &sheet, name))?;
         go_on(0.6)?;
         let mut layers = states;
-        if let Some(a) = &world.alive {
+        if let Some(a) = &crate::alive::as_drawn(world) {
             for (kind, file) in [(Kind::People, "cultures"), (Kind::Religion, "religions")] {
                 put(format!("{name}_{file}.svg"), svg(&with_people(world, &ground, kind, &sheet, WORLD_POINT, Detail::All), &sheet, name))?;
             }

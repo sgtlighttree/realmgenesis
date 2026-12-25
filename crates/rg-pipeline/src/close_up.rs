@@ -382,6 +382,19 @@ impl CloseUp {
         (1.0 - (rise as f64 - 4.0) / 11.0).clamp(0.0, 1.0) * ((to_edge - AROUND) as f64 / 12.0).min(1.0)
     }
 
+    /// The rivers with at least so much land above them, for borders: the points where they are drawn,
+    /// and which one comes after each.
+    pub(crate) fn courses(&self, least_km2: f32) -> (Vec<DVec3>, Vec<Option<u32>>) {
+        let river = |i: usize| self.drainage_km2[i] >= least_km2 && self.is_river(i);
+        let of: Vec<usize> = (0..self.receiver.len()).filter(|&i| river(i)).collect();
+        if of.is_empty() {
+            return Default::default();
+        }
+        let at = self.curves(&self.donors(&river), &river);
+        let number = |i: usize| of.binary_search(&i).ok().map(|k| k as u32);
+        (of.iter().map(|&i| self.window.dir(at[i].0, at[i].1)).collect(), of.iter().map(|&i| number(self.receiver[i] as usize)).collect())
+    }
+
     /// Its rivers, for boats to follow.
     pub fn waterways(&self) -> Waterways<'_> {
         let river = |i: usize| self.is_river(i);

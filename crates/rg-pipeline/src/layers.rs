@@ -136,7 +136,7 @@ impl Equirect {
     pub fn bake(&self, world: &World, layer: Layer) -> Vec<u8> {
         let (w, h) = (self.width, self.height);
         let lakes = shown_lakes(world);
-        let areas = world.alive.as_ref().and_then(|a| Areas::new(a, layer, w, h));
+        let areas = people_on(world, layer).and_then(|a| Areas::new(&a, layer, w, h));
         let mut out = vec![0u8; (w * h * 4) as usize];
         par_rows(&mut out, w as usize * 4, |y, row| {
             let lat = lat_of_row(y as u32, h);
@@ -188,7 +188,7 @@ pub fn bake_areas(world: &World, layer: Layer, width: u32, height: u32) -> Optio
     if !layer.is_people() {
         return None;
     }
-    let areas = world.alive.as_ref().and_then(|a| Areas::new(a, layer, width, height));
+    let areas = people_on(world, layer).and_then(|a| Areas::new(&a, layer, width, height));
     let mut out = vec![0u8; (width * height * 4) as usize];
     par_rows(&mut out, width as usize * 4, |y, row| {
         for (x, px) in row.chunks_exact_mut(4).enumerate() {
@@ -257,10 +257,15 @@ fn ground_colour(world: &World, layer: Layer, (lat, lon): (f64, f64), h: f32, no
     }
 }
 
+/// The people, if this layer shows whose land it is.
+fn people_on(world: &World, layer: Layer) -> Option<std::borrow::Cow<'_, crate::alive::Alive>> {
+    matches!(layer, Layer::States | Layer::Cultures | Layer::Religions).then(|| crate::alive::as_drawn(world))?
+}
+
 /// One layer over a window's samples, RGBA8 sRGB, with the window's own heights and lakes.
 pub(crate) fn paint_window(world: &World, layer: Layer, w: &Window, heights: &[f32], lakes: &[bool]) -> Vec<u8> {
     let seed = world.params.tectonics.seed;
-    let areas = world.alive.as_ref().and_then(|a| Areas::in_window(a, layer, w));
+    let areas = people_on(world, layer).and_then(|a| Areas::in_window(&a, layer, w));
     let mut out = vec![0u8; 4 * w.n * w.n];
     par_rows(&mut out, w.n * 4, |y, row| {
         for (x, px) in row.chunks_exact_mut(4).enumerate() {

@@ -42,19 +42,23 @@ pub struct Ways {
 
 struct Way {
     what: What,
+    course: Course,
+    /// 0..1, see `Trade`.
+    busy: f32,
+}
+
+/// A line on the planet, as roads and borders are.
+pub struct Course {
     line: Vec<Spot>,
     /// Every fourth point, for views from far away.
     coarse: Vec<Spot>,
     /// It lies within `reach` radians of `centre`.
     centre: DVec3,
     reach: f64,
-    /// 0..1, see `Trade`.
-    busy: f32,
 }
 
-/// `boats`: the rivers' own lines, see `river_lines::boat_lines`.
-pub fn ways(routes: &Routes, trade: &Trade, boats: &[Option<Vec<DVec3>>], terrain: &TerrainSampler) -> Ways {
-    let way = |what: What, line: &[DVec3], busy: Option<&f32>| {
+impl Course {
+    pub fn new(line: &[DVec3], terrain: &TerrainSampler) -> Course {
         let line: Vec<Spot> = line.iter().map(|&d| Spot::on(terrain, d)).collect();
         let mut coarse: Vec<Spot> = line.iter().step_by(4).copied().collect();
         if line.len() % 4 != 1 {
@@ -62,8 +66,23 @@ pub fn ways(routes: &Routes, trade: &Trade, boats: &[Option<Vec<DVec3>>], terrai
         }
         let centre = line[line.len() / 2].dir;
         let reach = line.iter().map(|s| s.dir.angle_between(centre)).fold(0.0, f64::max);
-        Way { what, line, coarse, centre, reach, busy: busy.copied().unwrap_or(0.0) }
-    };
+        Course { line, coarse, centre, reach }
+    }
+
+    /// Whether any of it can be at most `far` radians from `centre`.
+    pub fn is_within(&self, far: f64, centre: DVec3) -> bool {
+        self.centre.angle_between(centre) <= far + self.reach
+    }
+
+    /// The parts in view, as [`runs`].
+    pub fn runs(&self, screen: &Screen, half_world: f32) -> Vec<Vec<Pos2>> {
+        runs(screen, if screen.km_per_pt() > 2.5 { &self.coarse } else { &self.line }, half_world)
+    }
+}
+
+/// `boats`: the rivers' own lines, see `river_lines::boat_lines`.
+pub fn ways(routes: &Routes, trade: &Trade, boats: &[Option<Vec<DVec3>>], terrain: &TerrainSampler) -> Ways {
+    let way = |what: What, line: &[DVec3], busy: Option<&f32>| Way { what, course: Course::new(line, terrain), busy: busy.copied().unwrap_or(0.0) };
     let roads = routes.roads.iter().enumerate().map(|(k, r)| way(What::Road(r.class), &r.line, trade.roads.get(k)));
     let ships = routes.sea.iter().enumerate().map(|(k, s)| {
         let what = if s.river { What::Boat } else if s.ferry { What::Ferry } else { What::Ship };
@@ -87,8 +106,8 @@ impl Ways {
                 continue;
             }
             let near = (1.5 - km_per_pt / far).clamp(0.6, 1.3) as f32; // thinner from afar
-            for w in self.ways.iter().filter(|w| w.what == what && w.centre.angle_between(centre) <= horizon + w.reach) {
-                w.draw(painter, screen, km_per_pt, half_world, near, None);
+            for w in self.ways.iter().filter(|w| w.what == what && w.course.is_within(horizon, centre)) {
+                w.draw(painter, screen, half_world, near, None);
             }
         }
     }
@@ -96,16 +115,15 @@ impl Ways {
     fn draw_trade(&self, painter: &Painter, screen: &Screen, km_per_pt: f64, centre: DVec3, horizon: f64, half_world: f32) {
         // From far away only the great routes, or the map is a tangle.
         let least = (km_per_pt as f32 * 0.004).min(0.08);
-        let mut shown: Vec<&Way> = self.ways.iter().filter(|w| w.busy > least && w.centre.angle_between(centre) <= horizon + w.reach).collect();
+        let mut shown: Vec<&Way> = self.ways.iter().filter(|w| w.busy > least && w.course.is_within(horizon, centre)).collect();
         shown.sort_by(|p, q| p.busy.total_cmp(&q.busy));
         for w in shown {
-            let line = if km_per_pt > 2.5 { &w.coarse } else { &w.line };
             let ink = match w.what {
                 What::Road(_) => Color32::from_rgb(240, 160, 70),
                 _ => Color32::from_rgb(120, 200, 235),
             };
             let width = 0.6 + 8.0 * w.busy.powf(0.7);
-            for run in runs(screen, line, half_world) {
+            for run in w.course.runs(screen, half_world) {
                 painter.add(Shape::line(run.clone(), Stroke::new(width + 1.4, HALO)));
                 painter.add(Shape::line(run, Stroke::new(width, ink)));
             }
@@ -120,9 +138,9 @@ impl Ways {
                 let t = ((dir - p).dot(along) / along.length_squared().max(1e-18)).clamp(0.0, 1.0);
                 (p + along * t).distance(dir)
             };
-            w.line.windows(2).map(piece).fold(f64::INFINITY, f64::min)
+            w.course.line.windows(2).map(piece).fold(f64::INFINITY, f64::min)
         };
-        let shown = self.ways[..self.roads].iter().enumerate().filter(|(_, w)| km_per_pt <= w.what.far() && w.centre.angle_between(dir) <= w.reach + reach);
+        let shown = self.ways[..self.roads].iter().enumerate().filter(|(_, w)| km_per_pt <= w.what.far() && w.course.is_within(reach, dir));
         shown.map(|(k, w)| (far(w), k)).filter(|w| w.0 <= reach).min_by(|p, q| p.0.total_cmp(&q.0)).map(|w| w.1)
     }
 
@@ -134,15 +152,14 @@ impl Ways {
                 Leg::Ship(k, _) => self.roads + k as usize,
             };
             if let Some(w) = self.ways.get(k) {
-                w.draw(painter, screen, 0.0, half_world, 1.4, Some(ink));
+                w.draw(painter, screen, half_world, 1.4, Some(ink));
             }
         }
     }
 }
 
 impl Way {
-    fn draw(&self, painter: &Painter, screen: &Screen, km_per_pt: f64, half_world: f32, thick: f32, ink: Option<Color32>) {
-        let line = if km_per_pt > 2.5 { &self.coarse } else { &self.line };
+    fn draw(&self, painter: &Painter, screen: &Screen, half_world: f32, thick: f32, ink: Option<Color32>) {
         let (own, width, dash) = match self.what {
             What::Road(RoadClass::Main) => (Color32::from_rgb(226, 122, 74), 1.9, None),
             What::Road(RoadClass::Side) => (Color32::from_rgb(222, 178, 124), 1.1, None),
@@ -152,7 +169,7 @@ impl Way {
             What::Ferry => (Color32::from_rgb(230, 238, 244), 1.2, Some((2.5, 2.5))),
         };
         let stroke = Stroke::new(width * thick, ink.unwrap_or(own));
-        for run in runs(screen, line, half_world) {
+        for run in self.course.runs(screen, half_world) {
             if let Some((on, off)) = dash {
                 painter.extend(Shape::dashed_line(&run, stroke, on, off));
             } else {
