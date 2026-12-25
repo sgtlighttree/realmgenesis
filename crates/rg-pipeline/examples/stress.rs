@@ -95,7 +95,7 @@ fn live(n: u64, res: u32) -> String {
     let size_km = close_up::SIZES_KM[d.0.next_u64() as usize % 3];
     let window = |[lat, lon]: [f64; 2]| rg_geo::Window::new(lat, lon, size_km * 1000.0, close_up::SAMPLES, p.tectonics.radius_m);
     let place = (0..200).map(|_| [d.between(-90.0, 90.0), d.between(-180.0, 180.0)]).find(|&at| ground.macro_height(window(at).centre) > 0.0);
-    if let Some(at) = place.filter(|_| n % 3 == 0 && close_up::can_have(&w)) {
+    if let Some(at) = place.filter(|_| n.is_multiple_of(3) && close_up::can_have(&w)) {
         let prepared = close_up::prepare(&w, &|_| true).expect("nobody stopped it");
         let c = close_up::make(&w, &prepared, window(at), &|_| true).expect("nobody stopped it");
         assert!(c.height_m.iter().all(|h| h.is_finite()), "heights of the close-up aren't numbers");
