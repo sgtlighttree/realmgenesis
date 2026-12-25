@@ -2,11 +2,11 @@
 
 The current state, for the next session. History lives in `docs/session-logs/`. The newest log is the detail behind this file. **What to do next: `ROADMAP.md`.**
 
-## Roadmap at a glance (s03)
+## Roadmap at a glance
 
-R1 un-grid/coherence (done differently) → R2 raster renderer (done) → **R3 coastline conditioning + plate plausibility pass + coastal bathymetry (built s05; Matt's feedback next)** → R3b open-ocean seafloor → R4 regional bakes → R5 exports → alive world. Table with definitions: `ROADMAP.md` top. Matt: land terrain "largely satisfied"; active coasts: automatic + repaintable ("both").
+R1-R5, the climate and the whole alive world are built. Next: agents as co-authors (stage 1 of 5 built; stage 2 waits for Matt's answers), mountains and rivers by hand, tiles for game engines. Everything else is in `ROADMAP.md`, rewritten and checked against the code on 2026-12-25. "Next" and "open" further down in this file are from their own day: the roadmap wins.
 
-## Punch list: "until you're satisfied with the product" (Matt, 2026-12-25)
+## Punch list: "until you're satisfied with the product" (Matt, 2026-12-25; goal cleared by Matt the same day)
 
 Use the app as Matt would; fix what is ugly or broken. Done: blocky coasts, climate zones, rock in snow, state colours, rivers that stop short of lakes.
 
