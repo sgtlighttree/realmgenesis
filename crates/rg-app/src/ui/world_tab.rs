@@ -112,13 +112,8 @@ fn rivers_and_ice(app: &mut RealmApp, ui: &mut egui::Ui) {
 fn climate(app: &mut RealmApp, ui: &mut egui::Ui) {
     let p = &mut app.params.planet;
     let mut done = false;
-    let mut warmth = p.global_temp_offset_c as f64;
-    let c = Slide::new("Temperature", -15.0..=15.0).suffix(" °C").decimals(1).ends("ice age", "hothouse").tip("Warmer or colder than Earth today.").show(ui, &mut warmth);
-    p.global_temp_offset_c = warmth as _;
-    done |= c.done;
-    let mut rain = p.global_precip_mult as f64;
-    done |= Slide::new("Rain", 0.3..=2.5).suffix(" ×").decimals(1).ends("dry", "wet").show(ui, &mut rain).done;
-    p.global_precip_mult = rain as _;
+    done |= Slide::new("Temperature", -15.0..=15.0).suffix(" °C").decimals(1).ends("ice age", "hothouse").tip("Warmer or colder than Earth today.").show(ui, &mut p.global_temp_offset_c).done;
+    done |= Slide::new("Rain", 0.3..=2.5).suffix(" ×").decimals(1).ends("dry", "wet").show(ui, &mut p.global_precip_mult).done;
     more(ui, |ui| {
         let mut show = |slide: Slide, v: &mut f64| done |= slide.show(ui, v).done;
         show(Slide::new("Tilt of the axis", 0.0..=60.0).suffix("°").ends("no seasons", "strong seasons").tip("Earth: 23°."), &mut p.axial_tilt_deg);
