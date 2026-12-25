@@ -174,6 +174,33 @@ New step in `rg-regional::bake`, after the rounds and before the final agreement
 
 **Left out:** quarrying as its own process, ice flowing over passes, ice frozen to the ground (polar ice hardly cuts), sediment. The full ice-flow method of Cordonnier et al. 2023 [R] does all but the last, and takes 9.8 minutes on a GPU for 1024². Ours should take seconds.
 
+### As built (2026-12-25)
+
+`rg-regional/src/ice.rs`, used by `bake` when `PlanetInput::ice` is set (worlds with glacier wear; the line is `regional::ice_line`). Differences from the plan above:
+
+- **Only the difference counts.** The million years run twice from the finished ground, with ice and without, and the ground is lowered by the difference. Without any ice the bake is bit for bit the old one.
+- The solve's rivers already include the planet's glacier wear (`ice_speed`). Here both K and uplift are divided by it. (Slowing only the rivers let the land grow by 800 m during the run.)
+- **Ice thins towards the sides of its trough** like a parabola (`widen` now returns thickness too). Before, a side cell had half the ice, so its ground stayed 200 m higher and troughs were just sharper Vs.
+- Where a river leaves the window its glacier leaves too, or the edge acts as a dam with a lake behind it.
+- What valleys lose comes back as rebound over about a planet cell, so the window keeps the planet's mean height.
+- **Gravel** fills hollows flat from the bottom: 15,000 years x 15% of what rises upstream. The Alps rise about 1 mm/yr; their rivers carry 0.03-0.36 today and 0.62 on average since the ice left (Hinderer 2001 [abstract]). With 0.6-1.0 every lake and fjord fills up, so today's figure is used. Hollows under 8 cells or 10 m deep are full.
+- Fjords only where the sea may change the coast (`fjords::allowed`). Lakes and fjords fade out before the edge band.
+
+| Seed 50, Ultra, 200 m cells | Mountains 53° S 82° E, 250 km | Coast 63° S 90° E, 300 km |
+|---|---|---|
+| Valley floors of 500-5000 km² deeper by (median) | 170 m | 174 m |
+| Largest lakes: km², deepest, long | 110, 108 m, 63 km; 82, 105 m, 61 km | 2.6, 226 m, 4 km |
+| Fjord | none | 700 km², 393 m deep |
+| Extra time | about 15 s | about 20 s |
+
+**Targets missed:**
+
+- *Cross-section 2-4 times a river valley's:* measured below 500 m above the river, only 0.9-1.1 (1.4 for the biggest). Our river valleys are 7 km wide at that height, so a trough 1-2 km wide adds little. The troughs themselves follow the size checked on New Zealand's fjords.
+- *Lakes 230-300 m deep:* ours reach about 100 m after filling, 230-340 m before.
+- Below about 1 km a trough is five cells wide and still reads as a V.
+
+Measured with throwaway scripts; `RG_ICE=0` in the example `regional_bake` gives the picture without ice.
+
 **No cirques to speak of.** They are 0.5-1 km wide, 2-6 cells at 150-300 m. `widen` gives round valley heads. Real bowls would need a stamp at 30-50 m cells: not planned.
 
 ## 6. Fjords
