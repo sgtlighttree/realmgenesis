@@ -203,7 +203,7 @@ fn with_people(world: &World, ground: &[MapLayer], kind: Kind, sheet: &Sheet, un
     // The coast again on top of the colours, which cover half of its line.
     let coast = MapLayer { name: "Coastline".into(), style: Style { fill: None, ..ground[0].style.clone() }, ..ground[0].clone() };
     layers.splice(1..1, [atlas::areas(a, &notes(world), kind, land_of(ground)), coast]);
-    layers.extend(atlas::ways(a));
+    layers.extend(atlas::ways(world, a));
     if kind == Kind::State {
         layers.push(atlas::province_borders(a));
     }

@@ -157,7 +157,8 @@ pub fn province_borders(a: &Alive) -> MapLayer {
 }
 
 /// Roads, trails, river boats and sea routes. Those with much trade are wider.
-pub fn ways(a: &Alive) -> [MapLayer; 4] {
+pub fn ways(world: &World, a: &Alive) -> [MapLayer; 4] {
+    let boats = crate::river_lines::boat_lines(world);
     let r = &a.routes;
     let ends = |ends: [u32; 2]| {
         let town = |e: u32| r.knots[e as usize].town;
@@ -186,7 +187,7 @@ pub fn ways(a: &Alive) -> [MapLayer; 4] {
         let busy = busy(&a.trade.sea, k);
         let mut more = vec![("km", json!(s.km.round())), ("days_out", day(s.out_days)), ("days_home", day(s.home_days)), ("trade", json!(busy))];
         more.extend((!s.river).then(|| ("ferry", json!(s.ferry))));
-        Feature { stroke_width: Some(0.4 * (1.0 + 2.0 * busy)), ..line(&s.line, ends(s.ends), more) }
+        Feature { stroke_width: Some(0.4 * (1.0 + 2.0 * busy)), ..line(boats.get(k).and_then(|b| b.as_ref()).unwrap_or(&s.line), ends(s.ends), more) }
     };
     let ships = |river: bool| r.sea.iter().enumerate().filter(|s| s.1.river == river).map(ship).collect();
     [

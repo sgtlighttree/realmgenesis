@@ -209,7 +209,7 @@ fn marks(world: &World, terrain: &TerrainSampler) -> Marks {
         names: labels::areas(a, Kind::Region, terrain.radius_m / 1000.0, |_| true).into_iter().filter(|p| a.shares_state(p.id)).map(area).collect(),
     };
     let town = |(t, look): (&Settlement, Look)| TownMark { id: t.id.0, name: name(Kind::Settlement, t.id.0), at: spot(t.dir), look };
-    Marks { states, cultures, religions, provinces, towns: labels::towns(a).into_iter().map(town).collect(), landmarks: landmark_marks(a, terrain), armies: armies::marks(a, terrain), nature: nature::marks(a, terrain), ways: ways::ways(&a.routes, &a.trade, terrain) }
+    Marks { states, cultures, religions, provinces, towns: labels::towns(a).into_iter().map(town).collect(), landmarks: landmark_marks(a, terrain), armies: armies::marks(a, terrain), nature: nature::marks(a, terrain), ways: ways::ways(&a.routes, &a.trade, &rg_pipeline::river_lines::boat_lines(world), terrain) }
 }
 
 fn see_stances(a: &Alive, states: &mut Areas) {

@@ -52,7 +52,8 @@ struct Way {
     busy: f32,
 }
 
-pub fn ways(routes: &Routes, trade: &Trade, terrain: &TerrainSampler) -> Ways {
+/// `boats`: the rivers' own lines, see `river_lines::boat_lines`.
+pub fn ways(routes: &Routes, trade: &Trade, boats: &[Option<Vec<DVec3>>], terrain: &TerrainSampler) -> Ways {
     let way = |what: What, line: &[DVec3], busy: Option<&f32>| {
         let line: Vec<Spot> = line.iter().map(|&d| Spot::on(terrain, d)).collect();
         let mut coarse: Vec<Spot> = line.iter().step_by(4).copied().collect();
@@ -66,7 +67,7 @@ pub fn ways(routes: &Routes, trade: &Trade, terrain: &TerrainSampler) -> Ways {
     let roads = routes.roads.iter().enumerate().map(|(k, r)| way(What::Road(r.class), &r.line, trade.roads.get(k)));
     let ships = routes.sea.iter().enumerate().map(|(k, s)| {
         let what = if s.river { What::Boat } else if s.ferry { What::Ferry } else { What::Ship };
-        way(what, &s.line, trade.sea.get(k))
+        way(what, boats.get(k).and_then(|b| b.as_ref()).unwrap_or(&s.line), trade.sea.get(k))
     });
     Ways { ways: roads.chain(ships).collect(), roads: routes.roads.len() }
 }

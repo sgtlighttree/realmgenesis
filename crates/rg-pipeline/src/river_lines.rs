@@ -6,6 +6,7 @@
 //! near view ([`river_lines`], drawn by `rg_render::rivers`).
 
 use rg_geo::{DetMath, Window};
+use crate::World;
 use crate::layers::{RIVER_FIELD_BIAS, RIVER_FIELD_SPAN};
 use glam::DVec3;
 use rg_erosion::RiverSegment;
@@ -125,6 +126,46 @@ impl<'a> Courses<'a> {
         self.donor[i].filter(|&d| !self.hidden[d])
     }
 
+    /// The river from the first point of `line` down to its last one, which are the towns there.
+    /// `None` if no drawn river goes that way.
+    fn follow(&self, line: &[DVec3], radius_km: f64) -> Option<Vec<DVec3>> {
+        /// How far the drawn river may be from a town at it, and from the line. A cell of Normal is
+        /// 31 km wide.
+        const BESIDE_KM: f64 = 25.0;
+        const ASTRAY_KM: f64 = 50.0;
+        let (first, last) = (line[0], line[line.len() - 1]);
+        let far = |p: DVec3, q: DVec3| p.distance(q) * radius_km;
+        // Of the rivers beside the town the largest, like the boats' own choice.
+        let start = self.drawn().filter(|&i| far(self.rivers[i].from, first) < BESIDE_KM).max_by(|&i, &j| self.rivers[i].area_km2.total_cmp(&self.rivers[j].area_km2).then(j.cmp(&i)))?;
+        let mut way: Vec<DVec3> = Vec::new();
+        let mut at = Some(start);
+        // The nearest it has come to the other town, and where.
+        let mut best = (BESIDE_KM, None);
+        while let Some(i) = at {
+            let here = self.rivers[i].from;
+            if line.iter().all(|&p| far(p, here) > ASTRAY_KM) {
+                break;
+            }
+            let reach = self.reach(i);
+            for k in 0..STEPS {
+                way.push(reach.at(k as f64 / STEPS as f64));
+                let off = far(way[way.len() - 1], last);
+                if off < best.0 {
+                    best = (off, Some(way.len()));
+                }
+            }
+            at = self.next[i];
+        }
+        way.truncate(best.1?);
+        // From the point nearest to the first town on.
+        let near = |k: &usize| far(way[*k], first);
+        let from = (0..way.len()).min_by(|p, q| near(p).total_cmp(&near(q)))?;
+        let mut out = vec![first];
+        out.extend(&way[from..]);
+        out.push(last);
+        Some(out)
+    }
+
     /// The curve of segment `i`.
     pub fn reach(&self, i: usize) -> Reach {
         let s = &self.rivers[i];
@@ -189,6 +230,16 @@ pub struct LinePoint {
     pub height_m: f64,
     /// Half-width added to the thinnest line, in river-field texels.
     pub bonus: f64,
+}
+
+/// The boats' ways along the rivers as they are drawn, one for each of `routes.sea` that is on a river
+/// and can be followed. The stored line only passes the same towns: it was laid on Normal's ground
+/// and rounds the bends its own way.
+pub fn boat_lines(world: &World) -> Vec<Option<Vec<DVec3>>> {
+    let (Some(a), Some(hy)) = (&world.alive, &world.hydrology) else { return Vec::new() };
+    let courses = Courses::new(&hy.rivers, &crate::close_up::windows(world));
+    let km = world.params.tectonics.radius_m / 1000.0;
+    a.routes.sea.iter().map(|s| if s.river { courses.follow(&s.line, km) } else { None }).collect()
 }
 
 /// Every drawn river as lines on the terrain, about one per reach. The first and last point of
@@ -383,5 +434,23 @@ mod tests {
                 assert!(v + p.bonus < 0.75, "{} texels off the centre line", v + p.bonus);
             }
         }
+    }
+
+    #[test]
+    fn a_boat_follows_the_bends_of_its_river() {
+        // A river down to the south with a bend, and a line that cuts it.
+        let at = |x: f64, y: f64| crate::layers::dir(y / 100.0, x / 100.0);
+        let nodes = [(0.0, 3.0), (0.0, 2.5), (0.4, 2.2), (0.5, 1.7), (0.1, 1.4), (0.0, 1.0), (0.0, 0.5)].map(|(x, y)| at(x, y));
+        let rivers: Vec<RiverSegment> = nodes.windows(2).map(|n| RiverSegment { from: n[0], to: n[1], area_km2: 3e5 }).collect();
+        let courses = Courses::new(&rivers, &[]);
+        let line = [at(0.05, 2.52), at(0.2, 1.8), at(-0.05, 1.0)];
+        let way = courses.follow(&line, 6371.0).unwrap();
+        assert_eq!((way[0], way[way.len() - 1]), (line[0], line[2]));
+        let to_river = |d: DVec3| courses.drawn().flat_map(|i| (0..=STEPS).map(move |k| (i, k))).map(|(i, k)| courses.reach(i).at(k as f64 / STEPS as f64).distance(d)).fold(f64::INFINITY, f64::min);
+        assert!(way[1..way.len() - 1].iter().all(|&d| to_river(d) < 1e-9));
+        assert!(way.iter().any(|d| d.distance(nodes[3]) < 1e-9), "it goes round the bend");
+        assert!(way.windows(2).all(|p| p[1].z < p[0].z + 2e-3), "and never back up");
+        // Nobody follows a river that goes elsewhere.
+        assert!(courses.follow(&[at(0.0, 2.5), at(3.0, 2.5)], 6371.0).is_none());
     }
 }
