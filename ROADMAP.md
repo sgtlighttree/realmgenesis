@@ -21,7 +21,7 @@ Then the "alive world" layer (below). Matt, s03: "largely satisfied with land te
 
 **Asked for:** an MCP/API with which agents help to blend an existing world into RealmGenesis, by hand and creatively. Not a converter: the agent reads what a world already has (a hand-drawn map, a wiki, notes, an Azgaar or other export), makes choices, looks at the result, and corrects it, together with the author.
 
-**Status:** not started. A design document comes first (`docs/design/agent-api.md`), then a fresh review.
+**Status:** designed and reviewed (`docs/design/agent-api.md`). Stage 1 of 5 is built: a read-only server on a world file, `realmgenesis mcp <world file>` (how to connect it: §6 there). Nothing can be changed through it yet.
 
 What it probably needs, for that document to test:
 

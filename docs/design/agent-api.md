@@ -1,6 +1,6 @@
 # Agents as co-authors: an API and an MCP server (design, s11, 2026-12-25)
 
-Status: **reviewed by a fresh agent (2026-12-25): go, with changes. They are in the text.** Nothing is built yet. Asked for by Matt (ROADMAP.md): "an MCP/API for agents to help manually and creatively blend an existing world into RG".
+Status: **reviewed by a fresh agent (2026-12-25): go, with changes. They are in the text.** Stage 1 is built (2026-12-25, crate `rg-mcp`): see "As built" in §6. Nothing after it yet. Asked for by Matt (ROADMAP.md): "an MCP/API for agents to help manually and creatively blend an existing world into RG".
 
 ## 1. What it is for
 
@@ -147,6 +147,22 @@ Each is of use by itself.
 5. **Beside the author:** `Session`, the socket, facts as a panel, the mark, pause, refusals because of a revision.
 
 Left out of the first `change`: arms, armies, relations.
+
+### As built: stage 1
+
+`realmgenesis mcp <world file>` (the app's own program, no window) speaks MCP over stdin and stdout. To connect it to Claude Code:
+
+```
+claude mcp add realmgenesis -- /path/to/realmgenesis mcp /path/to/world.rgworld
+```
+
+Tools: `world`, `look`, `find`, `describe`, `at`. All only read. What a fresh agent found wrong when it used them, and how they work now:
+
+- **Distances go to the nearest point**, not to the middle: of a border, a shore, a river's course. Close to a big state's border, the middle was 800 km off.
+- **`look` shows what the app shows:** fjords in the colour of the sea, a close-up's own rivers and fjords in place of the planet's, heights between samples.
+- **`at` knows fjords**, gives the way to the coast (also of waters without a name) and to the nearest named sea.
+- **A question that can't have an answer is refused with the reason** (a kind that doesn't exist, a filter that doesn't fit the kind), never answered with an empty list.
+- **The file is read again** when the author saves it in the app; the next answer says so. One picture is made at a time.
 
 ## 7. How we know it works
 

@@ -44,6 +44,7 @@ Status: **draft, 2026-11-02, revised after the advisor-stand-in review (s01).** 
 | `rg-world` | World document **types and serialization only**: params, committed fields, edit layers, the command/edit log (undo/redo) | rg-geo |
 | `rg-pipeline` | Orchestration: drives the sims as `Job`s, writes results into `rg-world` | sims, rg-world, rg-gpu |
 | `rg-render` | wgpu globe and flat renderers, tile quadtree, LOD, streaming. Owns offscreen colour + **reversed-Z Depth32Float** targets; takes `&Device`/`&Queue`, never sees eframe | rg-geo, rg-gpu, wgpu |
+| `rg-mcp` | The server agents talk to (`realmgenesis mcp <world file>`): questions and pictures, read-only | rg-pipeline |
 | `rg-app` | eframe app, egui UI, commands; native `main` and wasm entry point | everything |
 
 **The living world** is put together in `rg-pipeline/src/alive.rs`: towns, states, nature, roads, trade, religions, landmarks, arms, names, then `last_step` (relations, what vassals show on their arms, armies). It is made at Normal's detail and moved onto finer ground, so that every preset has the same people. Designs: `docs/design/alive-world*.md`.
