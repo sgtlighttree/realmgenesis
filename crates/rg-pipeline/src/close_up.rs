@@ -300,8 +300,11 @@ impl CloseUp {
     }
 
     fn is_river(&self, i: usize) -> bool {
+        let n = self.window.n;
+        // On the outermost samples all the water that leaves runs along the edge to the lowest place.
+        let on_edge = [i % n, i / n].iter().any(|&v| v == 0 || v == n - 1);
         let least_km2 = (RIVER_SAMPLES * (self.window.cell_m() * 1e-3).powi_det(2)) as f32;
-        self.drainage_km2[i] >= least_km2 && !self.is_sea(i) && !self.is_lake(i) && self.receiver[i] as usize != i
+        self.drainage_km2[i] >= least_km2 && !self.is_sea(i) && !self.is_lake(i) && self.receiver[i] as usize != i && !on_edge
     }
 
     /// The biggest river that flows into each sample; `u32::MAX`: none.
@@ -780,6 +783,11 @@ pub(crate) mod tests {
         assert!(bake(&w, &ready, window, &|p| p.step < 1).is_none(), "it can't be stopped");
         let c = bake(&w, &ready, window, &|_| true).unwrap();
         assert!(c.height_m.iter().all(|h| h.is_finite()));
+        // A river ends at the edge and doesn't run along it.
+        for line in c.rivers() {
+            let on_edge = |p: &&RiverPoint| c.window.place(p.dir).is_none_or(|(x, y)| x.min(y) < 0.5 || x.max(y) > 254.5);
+            assert!(line[1..line.len() - 1].iter().filter(on_edge).count() <= 1);
+        }
         for layer in Layer::ALL {
             assert_eq!(c.paint(&w, layer).len(), 4 * 256 * 256);
         }
