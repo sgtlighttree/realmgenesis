@@ -20,9 +20,11 @@ Tried by hand: saved and reopened with close-ups, a new climate with one shown.
 
 Also done: a new climate during a bake; sea specks at the edge of close-ups; close-ups in regional maps; rivers that cut a corner outside a close-up keep their water (they ended at its edge; close-ups made before 2026-12-25 15:30 should be made again).
 
-Borders and roads wind, and borders lie on their rivers, also in close-ups (`rg-pipeline/src/alive/winding.rs`). Mac code type-checks in the cloud: `rustup target add aarch64-apple-darwin; cargo check -p rg-app --target aarch64-apple-darwin`.
+Borders and roads wind, and borders lie on their rivers, also in close-ups (`rg-pipeline/src/alive/winding.rs`; only drawn, `alive::as_drawn`: the world file keeps the plain lines). Provinces end on their state's border. Reviewed, four findings fixed. Mac code type-checks in the cloud: `rustup target add aarch64-apple-darwin; cargo check -p rg-app --target aarch64-apple-darwin`.
 
-1. Long straight stretches on flat coasts; steep one-cell islands.
+Looked at and left as they are: straight stretches on flat coasts (natural at 450 km), steep one-cell islands.
+
+Open, small: the Dock's Quit ends the app without a question; in the SVG a solid border hides the river it lies on.
 
 **New on the roadmap (Matt, 2026-12-25):** an MCP server / API for agents that blend an existing world in (ROADMAP.md, "Agents as co-authors"). Design: `docs/design/agent-api.md`. **Stage 1 is built:** crate `rg-mcp`, `realmgenesis mcp <world file>`, read-only, reviewed. Stage 2 waits for Matt's answers (§8 there).
 
