@@ -148,7 +148,7 @@ impl Stage {
             Stage::CloseUp => "close-up",
             Stage::Towns => "people and towns",
             Stage::Realms => "cultures and states",
-            Stage::Roads => "names and roads",
+            Stage::Roads => "roads, trade and beliefs",
             Stage::Names => "names",
         }
     }
