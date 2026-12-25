@@ -76,7 +76,9 @@ pub struct AgeParams {
     /// at its edges (southern Africa, the Great Plains).
     pub quiet_m_less: f64,
     /// How much glaciers wear down ground above the snow line of an average ice age
-    /// (see [`glacier_speed`]): 1 = as on Earth, 0 = not at all.
+    /// (see [`glacier_speed`]): 1 = as on Earth, 0 = not at all. Worlds saved without this setting
+    /// were made without glaciers.
+    #[serde(default)]
     pub glacier_cut: f64,
     /// Height at which uplift would stop, m: uplift is cut by the share `height / limit` and
     /// that share is spread over `spread_km` (Gaussian σ). 0 = off.
@@ -481,9 +483,6 @@ pub fn bends(grid: &Grid, base: &[bool], radius_m: f64, cell_m: f64, seed: u64) 
     par_map(grid.n, |i| if base[i] { f64::NAN } else { 50f64.to_radians() * crate::jitter::roughness_at(grid.dir[i], radius_m, 300_000.0, 2.0 * cell_m, salt(seed, 77)) })
 }
 
-/// Time a change needs from a cell's river to its hilltops, years. Upstream area grows with
-/// the distance from the divide as l^(1/0.55) (Hack's law), so summing dl / (K·Q^m) from the
-/// stream head to the cell's full length gives the cell's own crossing time × this factor.
 /// How much faster erosion gets where glaciers cover the ground, minus one, and from how far below
 /// to how far above the snow line of an average ice age that sets in, m. Fitted: on seeds 1, 3 and
 /// 50, 0.01-0.03% of the land within 60° of the equator stands above today's snow line, Earth 0.02%
@@ -491,6 +490,8 @@ pub fn bends(grid: &Grid, base: &[bool], radius_m: f64, cell_m: f64, seed: u64) 
 const ICE_FASTER: f64 = 3.0;
 const ICE_FROM_M: f64 = -200.0;
 const ICE_FULL_M: f64 = 800.0;
+/// With half as much glacier wear, a plateau loses its closed basins only this much higher, m.
+const OPENS_LATER_M: f64 = 500.0;
 
 /// How many times faster than rivers alone the ground wears down that stands this far above the
 /// snow line of an average ice age, m. On Earth nearly all mountains outside the polar regions end
@@ -508,6 +509,9 @@ pub fn river_law(k: f64, softness: f64, p: &AgeParams) -> (f64, f64) {
     (k * SAME_SPEED_M2.powf_det(less), p.m - less)
 }
 
+/// Time a change needs from a cell's river to its hilltops, years. Upstream area grows with
+/// the distance from the divide as l^(1/0.55) (Hack's law), so summing dl / (K·Q^m) from the
+/// stream head to the cell's full length gives the cell's own crossing time × this factor.
 pub fn hilltop_yr(area: f64, wet: f64, k: f64, m: f64, stream_head_km2: f64) -> f64 {
     let e = 1.0 - m / 0.55;
     let factor = (1.0 - (stream_head_km2 * 1.0e6 / area).min(1.0).powf_det(0.55 * e)) / e;
@@ -618,6 +622,8 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
     let front: Vec<f32> = par_map(n, |i| fbm(grid.dir[i], salt(ep.seed, 72), 30.0, 3, 0.5) as f32);
     let provinces = (net_evap.is_some() && p.closed_above_m > 0.0 && p.plateaus > 0.0).then(|| Provinced::new(grid, ocean, hist, &dt, p, radius_m, &front));
     let mut wet_out = vec![false; n]; // left a province because it was too wet to stay closed
+    let mut iced = vec![false; n]; // left a province because ice flows out of it
+    let mut to_sea = vec![false; n]; // its river ended in the sea in the last round
     let mut closed = vec![false; n];
     // Travel time from the sea by today's rivers, without the late start below.
     let mut river_yr = vec![0.0; n];
@@ -643,7 +649,9 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
                 ice_speed[i] = 0.5 * (ice_speed[i] + glacier_speed(mean_h[i] - line[i], p.glacier_cut));
                 (k[i], inside[i]) = (rock_k[i] * ice_speed[i], rock_inside[i] / ice_speed[i]);
                 // Lakes on a dry plateau evaporate, but ice flows out over its rim.
-                wet_out[i] |= provinces.as_ref().is_some_and(|pv| pv.inside[i]) && mean_h[i] > line[i];
+                let opens = line[i] + OPENS_LATER_M * (1.0 / p.glacier_cut - 1.0).max(0.0);
+                iced[i] |= provinces.as_ref().is_some_and(|pv| pv.inside[i]) && mean_h[i] > opens;
+                wet_out[i] |= iced[i];
             }
         }
         if let Some(pv) = &provinces {
@@ -651,7 +659,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             // Some valleys eat into a plateau much faster than others.
             let own_yr = |i: usize| (UNEVEN_CUT * front[i] as f64).exp_det() / (k[i] * wet[i].powf_det(m[i]));
             // The first round has no response times yet: every river reaches the sea.
-            let arrives = if round == 0 { vec![0.0; n] } else { pv.cut_arrives(grid, &|i| pv.inside[i] && !wet_out[i], &river_yr, &own_yr, radius_m) };
+            let arrives = if round == 0 { vec![0.0; n] } else { pv.cut_arrives(grid, &|i| pv.inside[i] && !wet_out[i], &|i| !iced[i] || to_sea[i], &river_yr, &own_yr, radius_m) };
             for i in 0..n {
                 closed[i] = pv.inside[i] && !held[i] && arrives[i].is_infinite();
                 newly_cut[i] = if pv.inside[i] && !wet_out[i] && !held[i] && !closed[i] { arrives[i] / pv.age_yr[i].max(1.0) } else { 0.0 };
@@ -726,6 +734,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         for &i in &net.stack {
             let i = i as usize;
             let rcv = net.receiver[i] as usize;
+            to_sea[i] = ocean[i] || (rcv != i && to_sea[rcv]);
             if ocean[i] || closed[i] || inland_sea[i].is_finite() {
                 river_yr[i] = 0.0;
                 // Finer presets open some of this ground: rivers would have come later than anywhere.
@@ -1055,11 +1064,12 @@ impl Provinced {
     /// When rivers from outside reach each cell, years after the uplift (infinite = not yet).
     /// They reach an outside cell after its response time, then cross the province cell by cell,
     /// `own_yr` years per metre. `inside`: the province, without the parts that overflowed to the
-    /// sea all along (their rims would stay standing as rings around ordinary land).
-    fn cut_arrives(&self, grid: &Grid, inside: &dyn Fn(usize) -> bool, river_yr: &[f64], own_yr: &dyn Fn(usize) -> f64, radius_m: f64) -> Vec<f64> {
+    /// sea all along (their rims would stay standing as rings around ordinary land). `starts`: false
+    /// for ice peaks whose rivers end inside the province: from there no cut goes out.
+    fn cut_arrives(&self, grid: &Grid, inside: &dyn Fn(usize) -> bool, starts: &dyn Fn(usize) -> bool, river_yr: &[f64], own_yr: &dyn Fn(usize) -> f64, radius_m: f64) -> Vec<f64> {
         let mut arrives = vec![f64::INFINITY; grid.n];
         let mut heap = BinaryHeap::new();
-        for i in (0..grid.n).filter(|&i| !inside(i) && grid.neighbors(i).iter().any(|&j| inside(j as usize))) {
+        for i in (0..grid.n).filter(|&i| !inside(i) && starts(i) && grid.neighbors(i).iter().any(|&j| inside(j as usize))) {
             arrives[i] = river_yr[i];
             heap.push(Reverse((arrives[i] as u64, i as u32)));
         }

@@ -224,7 +224,13 @@ pub fn from_file(f: &WorldFile) -> Result<World, String> {
     let eh = &h["erosion"];
     // Files before schema 6 listed these settings one by one; they load with today's defaults
     // (their heights are stored, so only generating them again differs).
-    let erosion = if schema >= 6 { serde_json::from_value(eh["params"].clone()).map_err(|e| format!("erosion settings: {e}"))? } else { rg_erosion::ErosionParams::default() };
+    let erosion = if schema >= 6 {
+        serde_json::from_value(eh["params"].clone()).map_err(|e| format!("erosion settings: {e}"))?
+    } else {
+        let mut p = rg_erosion::ErosionParams::default();
+        p.ages.glacier_cut = 0.0;
+        p
+    };
     let hydrology = match eh["hydrology_res"].as_u64() {
         Some(res) if schema >= 2 => Some(crate::Hydrology { height_scale: eh["height_scale"].as_f64(), ..read_hydrology(f, "", res as u32)? }),
         _ => None,
@@ -326,6 +332,13 @@ fn check_len(name: &str, got: usize, want: usize) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Worlds saved before there was glacier wear stay without it, whatever the default is.
+    #[test]
+    fn old_worlds_have_no_glacier_wear() {
+        let p: rg_erosion::ErosionParams = serde_json::from_str(r#"{ "ages": {} }"#).unwrap();
+        assert_eq!(p.ages.glacier_cut, 0.0);
+    }
 
     #[test]
     fn save_load_save_is_byte_identical() {

@@ -166,7 +166,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         let patch = crate::jitter::roughness_at(grid.dir[i], radius_m, 80_000.0, 2.0 * cell_m, salt(p.seed, 75));
         let soft = if soft > 0.0 { soft } else { 1.0 };
         let (k, m) = crate::transient::river_law(rock[i] * soft * (PATCH_K * patch - BAND_K * bands[i] as f64).exp_det(), soft, a);
-        (k * read(i, &|a| c.ice_speed[a] as f64).max(1.0), m)
+        (k * (1.0 + read(i, &|a| c.ice_speed[a] as f64 - 1.0)), m)
     })
     .into_iter()
     .unzip();

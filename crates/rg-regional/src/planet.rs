@@ -130,7 +130,7 @@ impl<'a> Planet<'a> {
         let ln_rock = (l[0] * (1.0 - x) + l[1] * x) * (1.0 - y) + (l[2] * (1.0 - x) + l[3] * x) * y;
         let (ages, soft) = (&self.input.erosion.ages, if soft > 0.0 { soft } else { 1.0 });
         let (k, m) = river_law(ages.k * soft * (ln_rock + PATCH_K * patch - BAND_K * band).exp_det(), soft, ages);
-        (k * self.read(dir, |a| self.input.history.ice_speed[a] as f64).max(1.0), m)
+        (k * (1.0 + self.read(dir, |a| self.input.history.ice_speed[a] as f64 - 1.0)), m)
     }
 
     /// Uplift in each epoch, m/yr. `ground_m`: the committed height, for islands of their own.
