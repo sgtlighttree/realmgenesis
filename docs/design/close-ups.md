@@ -47,7 +47,7 @@ Globe and map share the lookup: colour, slope, water and hillshade come from the
 
 **Relief from afar.** The globe exaggerates heights with distance (6.8× at 1000 km) and the map's hillshade is ×12. On real 300 m slopes that is all rock and black. Inside a window: bare rock from the true slope; slopes from a coarser level as exaggeration grows; the map's factor falls towards 2 as the level gets finer.
 
-**Colour.** Baked per close-up: the coast moved by up to a planet cell, so the planet's colours have sea on new land. The same function as the planet's layer picture (`ground_colour`), with the close-up's own heights (snow lines then follow real peaks).
+**Colour.** Baked per close-up: fjords move the coast, so the planet's colours have land on new sea. The same function as the planet's layer picture (`ground_colour`), with the close-up's own heights (snow lines then follow real peaks).
 
 **Rivers.** The same line drawing as the planet's (`rivers.rs`), from `receiver` and `drainage`; small ones fade in with the zoom. A distance field in the colour's alpha was planned first: a line in it can't be thinner than a texel, which is up to 38 px at the zoom floor, and one field has one size of river for all distances. The planet's river field and lines are left out inside a window. Reaches that cross a window's edge are drawn straight, without the planet's wander, so they meet the window's river.
 

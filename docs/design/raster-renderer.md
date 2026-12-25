@@ -26,7 +26,7 @@ Built and working, kept as is:
 
 - **Layout:** 6 faces × (S+1)² samples, **corner-aligned like `CubeField`** (face-edge samples duplicated). Bilinear and bicubic then agree at face edges without cross-face lookups, except for the 1-texel bicubic footprint (see seams).
 - **S = 2048** for every preset: ~4.9 km per texel at Earth radius. One code path and predictable memory. For presets coarser than 2048 it's a bicubic upsample.
-- **Height:** baked from `TerrainSampler::macro_height` in macro-only mode: Catmull-Rom, with the coast sign taken from the drained surface (s02 fix). This is a *display* cache derived from committed fields; it isn't committed, and it isn't stored in the world file. Region bakes (R4) will be committed and stored.
+- **Height:** baked from `TerrainSampler::macro_height` in macro-only mode: Catmull-Rom, brought to 0 at the coast (see "Coasts and shores" at the end; until s11 the coast sign came from the drained surface). This is a *display* cache derived from committed fields; it isn't committed, and it isn't stored in the world file. Region bakes (R4) will be committed and stored.
 - **Gradient:** the tangent-plane gradient of h (m/m) in a local (east, north) frame. It's baked by 3D central differences on the sphere (`macro_height(dir ± ε·east)`, etc.), so it crosses face edges correctly; that's the cross-face apron the reviewer asked for. The frame is singular exactly at the poles: there, fall back to a fixed tangent (`normalize_or`); it only affects a pixel or so.
 - **GPU formats:**
   - height `R32Float` in a `texture_2d_array` (6 layers), read with `textureLoad` (needs no filterable-float feature);
@@ -114,3 +114,15 @@ Reviewer findings (verified file:line in its report):
    - M is a slider, default 8.
 6. **Web:** a 2049² texture exceeds WebGL2's 2048 limit. The native and WebGPU builds are fine. The web build is optional now (native-first).
 7. Height textures: none needed on the GPU for now. Memory = ~100 MB gradient array + ~100 MB CPU height copy.
+
+## Coasts and shores (s11, 2026-12-25)
+
+The planet knows land and sea per cell (31 km at Normal, 10 km at Ultra). A line along the cells is a staircase, so it is drawn between their centres (`rg-terrain/src/coast.rs`):
+
+- **Line:** share of land over the 3 × 3 cells around a place (quadratic B-spline) minus one half, plus noise. Small bends along flat land, larger ones where the land nearby is above 200 m.
+- **What stays:** every cell's centre is what it was, and neighbouring cells stay connected (land across a side; sea also across a corner). So rivers reach the sea and towns stand on land. The bends only take the room that is left at each place.
+- **Heights** rise from 0 at the line to their own value at the cells' centres, with no steps, also across the cube's edges (test).
+- **Lakes** get their shores by the same rule.
+- **Sharp at any zoom:** `bake_coast` writes the two shares (land against sea, lake against land) into an 8192 × 4096 two-channel texture. The shader finds the line in it per pixel and takes each side's colour only from pixels of that kind.
+- Exports and close-ups read the same heights, so they have the same line.
+- **Still blocky:** climate zones and bare rock, which come from the layer picture's own cells.

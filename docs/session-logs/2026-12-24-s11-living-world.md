@@ -272,3 +272,4 @@ Suite on `13e6403` (stage 8): **green, 349 passed**, clippy clean, gates unchang
 - Clicked: go to, export, remove (no slopes left, the view backs off slowly). For test scripts: at 1 frame per second send press and release together (`xdotool click 1`), egui drops clicks over 0.8 s.
 - Suite on `6de5896` (all of close-ups): green, 377 tests. Linux, Windows and Mac make the same worlds.
 - **Started: the planet's own coast between its cells** (`TerrainSampler::planet_height`), so globe, maps and exports lose the steps too.
+- **Planet coasts and lake shores done** (`16401f2`; raster-renderer.md, last section). Looked at Normal and Ultra, globe and map, next to close-ups. The bake's own coast line is gone: it uses the planet's, so a close-up doesn't move the coast. Tried first: bends of a fixed size (cut narrow land and straits) and one that only bakes had (almost no difference to see).
