@@ -132,14 +132,19 @@ pub fn progress(job: &CloseUpJob) -> (&'static str, f32) {
 pub fn poll(app: &mut RealmApp, rs: &egui_wgpu::RenderState, ctx: &egui::Context) {
     let Some(job) = &mut app.close_ups.job else { return };
     let (started, cancelled) = (job.started_s, job.cancelling());
+    let mut why = String::new();
     let made = match job.poll().1 {
         Poll::Working => return ctx.request_repaint_after(std::time::Duration::from_millis(100)),
         Poll::Done(made) => Some(*made),
-        Poll::Cancelled | Poll::Failed => None,
+        Poll::Cancelled => None,
+        Poll::Failed(text) => {
+            why = text;
+            None
+        }
     };
     app.close_ups.job = None;
     let (Some(made), Some(world)) = (made, &mut app.world) else {
-        return app.log(if cancelled { "Close-up stopped." } else { "⚠ The close-up couldn't be made." });
+        return app.log(if cancelled { "Close-up stopped.".into() } else { format!("⚠ The close-up couldn't be made ({why}).") });
     };
     app.close_ups.prepared = Some(made.prepared);
     Arc::make_mut(world).close_ups.push(Arc::new(made.close_up));

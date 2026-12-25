@@ -712,14 +712,17 @@ impl RealmApp {
                     t.erosion_ms,
                     t.climate_ms
                 ));
+                if self.world.as_ref().is_some_and(|w| w.alive.is_none() && rg_pipeline::alive::can_populate(w)) {
+                    self.log("⚠ Its people couldn't settle. That is a bug. \"Settle people\" in the sidebar tries again.");
+                }
             }
             Poll::Cancelled => {
                 self.gen_job = None;
                 self.log(format!("Generation cancelled after {:.1} s. The previous world is still shown.", now_s() - started));
             }
-            Poll::Failed => {
+            Poll::Failed(why) => {
                 self.gen_job = None;
-                self.log("⚠ World generation failed (its thread stopped). The previous world is still shown.");
+                self.log(format!("⚠ World generation failed ({why}). That is a bug. The previous world is still shown."));
             }
         }
     }
@@ -756,16 +759,14 @@ impl RealmApp {
     fn poll_people(&mut self, rs: &egui_wgpu::RenderState, ctx: &egui::Context) {
         let Some(job) = &mut self.people_job else { return };
         let started = job.started_s;
-        let made = match job.poll().1 {
+        let (made, text) = match job.poll().1 {
             Poll::Working => return ctx.request_repaint_after(std::time::Duration::from_millis(100)),
-            Poll::Done(alive) => Some(*alive),
-            Poll::Cancelled | Poll::Failed => None,
+            Poll::Done(alive) => (Some(*alive), format!("People settled in {:.1} s", now_s() - started)),
+            Poll::Cancelled => (None, "The people stay as they were.".into()),
+            Poll::Failed(why) => (None, format!("⚠ Settling the people failed ({why}). That is a bug. They stay as they were.")),
         };
         self.people_job = None;
-        self.log(match made {
-            Some(_) => format!("People settled in {:.1} s", now_s() - started),
-            None => "The people stay as they were.".into(),
-        });
+        self.log(text);
         self.take_people(rs, made);
     }
 

@@ -12,6 +12,7 @@ enum Msg<T> {
     Progress(Progress),
     Done(Box<T>),
     Cancelled,
+    Failed(String),
 }
 
 pub enum Poll<T> {
@@ -19,8 +20,8 @@ pub enum Poll<T> {
     Done(Box<T>),
     /// Stopped at a checkpoint after `cancel` (Esc).
     Cancelled,
-    /// The thread ended without a result (it panicked).
-    Failed,
+    /// It hit a bug (panicked); what that said.
+    Failed(String),
 }
 
 /// Work on a thread that makes a `T` and reports the pipeline's stages.
@@ -39,12 +40,24 @@ pub type GenJob = Job<World>;
 /// Settling a finished world again with other settings.
 pub type PeopleJob = Job<Alive>;
 
+/// Run `work`; if it panics, what that said. The panic is printed to the terminal all the same.
+fn caught<T>(work: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).map_err(|e| {
+        let text = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()));
+        text.unwrap_or_else(|| "no reason given".into())
+    })
+}
+
 impl GenJob {
     pub fn generate(params: WorldParams, now_s: f64) -> Result<Self, String> {
         Self::spawn("world-gen", now_s, move |report| {
             let mut world = rg_pipeline::generate_with_progress(&params, report)?;
             if can_populate(&world) {
-                world.alive = Some(populate(&world, report)?);
+                // A bug here mustn't cost the finished world: it comes without people then.
+                match caught(|| populate(&world, report)) {
+                    Ok(people) => world.alive = Some(people?),
+                    Err(why) => log::error!("settling the people failed: {why}"),
+                }
             }
             Some(world)
         })
@@ -79,9 +92,10 @@ impl<T: Send + 'static> Job<T> {
                     let _ = tx.send(Msg::Progress(p));
                     !stop_flag.load(Ordering::Relaxed)
                 };
-                let msg = match work(&report) {
-                    Some(made) => Msg::Done(Box::new(made)),
-                    None => Msg::Cancelled,
+                let msg = match caught(|| work(&report)) {
+                    Ok(Some(made)) => Msg::Done(Box::new(made)),
+                    Ok(None) => Msg::Cancelled,
+                    Err(why) => Msg::Failed(why),
                 };
                 let _ = tx.send(msg);
             })
@@ -113,8 +127,26 @@ impl<T: Send + 'static> Job<T> {
                 }
                 Ok(Msg::Done(made)) => return (stage_changes, Poll::Done(made)),
                 Ok(Msg::Cancelled) => return (stage_changes, Poll::Cancelled),
+                Ok(Msg::Failed(why)) => return (stage_changes, Poll::Failed(why)),
                 Err(TryRecvError::Empty) => return (stage_changes, Poll::Working),
-                Err(TryRecvError::Disconnected) => return (stage_changes, Poll::Failed),
+                Err(TryRecvError::Disconnected) => return (stage_changes, Poll::Failed("its thread ended".into())),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_job_that_panics_says_why() {
+        let mut job: Job<u32> = Job::spawn("test", 0.0, |_| panic!("no {}", "luck")).unwrap();
+        loop {
+            match job.poll().1 {
+                Poll::Working => std::thread::yield_now(),
+                Poll::Failed(why) => return assert_eq!(why, "no luck"),
+                _ => panic!("it can't have worked"),
             }
         }
     }
