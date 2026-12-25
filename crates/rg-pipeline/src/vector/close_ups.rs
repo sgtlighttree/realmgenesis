@@ -121,7 +121,7 @@ fn join(world: &World, planet: &mut MapLayer, shown: &[&CloseUp]) {
                 // The one of its size; not a neighbour that is nearer or bigger.
                 let km2 = basin(end).max(1.0);
                 let unlike = |k: usize| (doors[k].1.max(1.0) / km2).ln_det().abs();
-                let same = (0..doors.len()).filter(|&k| doors[k].0.distance(end) < reach && unlike(k) < 0.7).min_by(|&a, &b| unlike(a).total_cmp(&unlike(b)));
+                let same = (0..doors.len()).filter(|&k| doors[k].0.distance(end) < reach && unlike(k) < 1.1).min_by(|&a, &b| unlike(a).total_cmp(&unlike(b)));
                 let Some(door) = same.map(|k| doors.swap_remove(k).0) else { continue };
                 // It turns there from a little way off.
                 let from = 2.0 * door.distance(end);
