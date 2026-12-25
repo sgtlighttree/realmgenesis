@@ -62,8 +62,13 @@ fn water_fade(half_m: f32, m_per_px: f32) -> f32 {
     return clamp(half_m / m_per_px / 0.6, 0.0, 1.0);
 }
 
+// As the texture unit decodes the layer, or the water would differ from the sea.
+fn from_srgb(c: vec3<f32>) -> vec3<f32> {
+    return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
+}
+
 fn water_colour(v: RiverIn) -> vec3<f32> {
-    return select(vec3<f32>(-1.0), pow(v.colour.rgb, vec3<f32>(2.2)), v.start_half_m > 0.0);
+    return select(vec3<f32>(-1.0), from_srgb(v.colour.rgb), v.start_half_m > 0.0);
 }
 
 // The offset (px) from joint `b` to the ribbon's corner, between the pieces a–b and b–c. Both
@@ -123,11 +128,13 @@ fn vs_river(v: RiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
         river_on_globe(v.after, v.group),
     );
     // Scaling a position towards the eye changes its depth but not its place on the screen.
-    let pull = 1.0 - RIVER_PULL_PX / g.lod.x;
+    // Wide water by half its width more: ground that rises beside it would cover its edges.
+    let halves = array<f32, 4>(v.start_half_m, v.start_half_m, v.end_half_m, v.end_half_m);
     var clip: array<vec4<f32>, 4>;
     var px: array<vec2<f32>, 4>;
     let half_view = 0.5 * viewport_px();
     for (var k = 0; k < 4; k++) {
+        let pull = max(1.0 - RIVER_PULL_PX / g.lod.x - halves[k] / max(length(p[k]), 1.0), 0.5);
         clip[k] = g.view_proj * vec4<f32>(p[k] * pull, 1.0);
         px[k] = clip[k].xy / max(clip[k].w, 1.0) * half_view;
     }
@@ -249,7 +256,9 @@ fn vs_river_map(v: RiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
     let m_per_px = tpp * g.river_lod.z;
     let half_px = select(river_half_px(select(v.start_bonus, v.end_bonus, at_end), tpp), water_half_px(half_m, m_per_px), is_wide);
     let reach = half_px + 1.0;
-    let off = river_corner(px[k - 1], px[k], px[k + 1], reach) * which.y;
+    // The map stretches east-west away from the equator. Real widths stretch with it.
+    let shrink = vec2<f32>(select(1.0, max(cos(ll[k].y), 0.05), is_wide), 1.0);
+    let off = river_corner(px[k - 1] * shrink, px[k] * shrink, px[k + 1] * shrink, reach) * which.y / shrink;
 
     var o: RiverOut;
     o.clip = vec4<f32>((px[k] + off) / half_view, 0.0, 1.0);

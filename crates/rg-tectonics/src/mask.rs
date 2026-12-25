@@ -293,6 +293,13 @@ pub struct Conditioning {
     pub strokes: Vec<Stroke>,
 }
 
+impl Conditioning {
+    /// Did somebody draw or import a coast? (Strict coasts can also be made up.)
+    pub fn is_drawn(&self) -> bool {
+        self.strict && !(self.masks.is_empty() && self.strokes.is_empty())
+    }
+}
+
 impl Default for Conditioning {
     fn default() -> Self {
         Self {

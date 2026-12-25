@@ -55,6 +55,8 @@ fn main() {
             println!("  most of them around {:.1}, {:.1} (latitude, longitude)", r.to.z.asin_det().to_degrees(), r.to.y.atan2_det(r.to.x).to_degrees());
         }
         if let Some(dir) = args.get(2) {
+            let mut w = w;
+            w.alive = rg_pipeline::alive::populate(&w, &|_| true);
             let f = std::fs::File::create(format!("{dir}/fjords-{seed}-{res}.rgworld")).unwrap();
             rg_pipeline::file::to_file(&w).write_to(std::io::BufWriter::new(f)).unwrap();
         }

@@ -273,6 +273,9 @@ pub fn places(a: &Alive, notes: &Notes) -> MapLayer {
         if p.what == What::Mountains {
             f.props.push(("summit_m".into(), json!(p.summit_m.round())));
         }
+        if p.what == What::Fjord {
+            f.props.push(("depth_m".into(), json!(-p.summit_m.round())));
+        }
         if let Some(q) = p.into.and_then(|i| a.nature.get(i as usize)) {
             f.props.push(("flows_into".into(), json!(q.what.title(&text(a, q.what.kind(), q.id)))));
         }
@@ -402,7 +405,7 @@ pub fn names(world: &World, a: &Alive, kind: Kind, sheet: &Sheet, unit: f64) -> 
         w.nature(p, &title(p));
     }
     // One group per kind. The order in a group stays.
-    w.out.sort_by_key(|f| ["Seas", "Lakes", "Rivers", "Mountains", "Landmarks", "Towns", "Provinces", "States", "Cultures", "Religions"].iter().position(|g| *g == f.group));
+    w.out.sort_by_key(|f| ["Seas", "Lakes", "Rivers", "Fjords", "Mountains", "Landmarks", "Towns", "Provinces", "States", "Cultures", "Religions"].iter().position(|g| *g == f.group));
     MapLayer::new("Names", Style::default(), w.out)
 }
 
@@ -426,9 +429,13 @@ impl Writer<'_> {
                 let places = [0.0, 1.0, -1.0, 2.0, -2.0].map(|k| at + side * k);
                 self.put(&Writing { text: title, group: "Mountains", size, spacing: size * 0.12, ink: ROCK_INK }, from.distance(to), places, upright(to - from));
             }
-            What::River if labels::river_shows(p.area_km2, self.km_per_pt) => {
+            What::River | What::Fjord => {
+                let shows = if p.what == What::River { labels::river_shows(p.area_km2, self.km_per_pt) } else { labels::fjord_shows(p.room_km, self.km_per_pt) };
+                if !shows {
+                    return;
+                }
                 let size = labels::RIVER_SIZE;
-                let writing = Writing { text: title, group: "Rivers", size, spacing: 0.4, ink: WATER_INK };
+                let writing = Writing { text: title, group: if p.what == What::River { "Rivers" } else { "Fjords" }, size, spacing: 0.4, ink: WATER_INK };
                 let frame = self.boxes.frame;
                 let course: Vec<Option<DVec2>> = p.line.iter().map(|&d| self.at(d).filter(|p| p.cmpge(frame[0]).all() && p.cmple(frame[1]).all())).collect();
                 for run in course.split(|p| p.is_none()) {
@@ -440,7 +447,6 @@ impl Writer<'_> {
                     }
                 }
             }
-            What::River => {}
         }
     }
 }
@@ -460,6 +466,13 @@ pub fn river_names(world: &World, rivers: &[(DVec3, f64)]) -> Vec<Option<String>
         }
     }
     out
+}
+
+/// The fjords that have a name, each with its mouth.
+pub fn fjord_names(world: &World) -> Vec<(DVec3, String)> {
+    let Some(a) = &world.alive else { return Vec::new() };
+    let named = a.nature.iter().filter(|p| p.what == What::Fjord);
+    named.map(|p| (p.line[p.line.len() - 1], p.what.title(&text(a, Kind::Fjord, p.id)))).collect()
 }
 
 /// Give the lakes their names.

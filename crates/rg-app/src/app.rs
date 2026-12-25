@@ -191,6 +191,8 @@ pub struct RealmApp {
     /// Deepest tile level worth drawing: its cells are half a macro cell (finer would only
     /// re-sample the same smooth surface; lighting comes from the gradient texture).
     max_tile_level: u8,
+    /// The world's fjords as lines, each with the sea at its mouth. Their colour is the layer's.
+    fjords: Vec<(glam::DVec3, Vec<rg_pipeline::fjords::FjordPoint>)>,
     /// Size of one texel of the stored surface (m), for the zoom floor. 0 = no world yet.
     surface_texel_m: f64,
     /// The zoom floor (camera distance, m) used last frame, for the HUD and settings.
@@ -262,6 +264,7 @@ impl RealmApp {
             #[cfg(not(target_arch = "wasm32"))]
             normals_job: None,
             max_tile_level: 4,
+            fjords: Vec::new(),
             surface_texel_m: 0.0,
             zoom_floor_m: 0.0,
             pending_shot: None,
@@ -795,6 +798,7 @@ impl RealmApp {
                 })
                 .collect();
         r.set_river_lines(&rs.device, &lines, terrain.radius_m);
+        self.fjords = world.hydrology.as_ref().map_or(Vec::new(), |hy| rg_pipeline::fjords::fjord_lines(hy, terrain, self.max_tile_level));
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         self.log(format!("  River lines: {} from {} reaches in {ms:.0} ms", lines.len(), rivers.len()));
     }
@@ -885,13 +889,13 @@ impl RealmApp {
         };
         r.set_rivers(&rs.device, &rs.queue, &rivers);
         // Fjords have the colour of the sea at their mouth, so they follow the layer.
-        if let (Some(hy), Some(terrain)) = (&world.hydrology, &self.terrain) {
-            let lines = rg_pipeline::fjords::fjord_lines(hy, terrain, self.max_tile_level);
-            let colours = rg_pipeline::fjords::colours(world, self.layer, &lines).unwrap_or_default();
+        if let Some(terrain) = &self.terrain {
+            // None on layers without water.
+            let colours = rg_pipeline::fjords::colours(world, self.layer, &self.fjords).unwrap_or_default();
             let ribbon = |((_, line), rgb): (&(_, Vec<rg_pipeline::fjords::FjordPoint>), _)| -> Vec<rg_render::RiverPoint> {
                 line.iter().map(|p| rg_render::RiverPoint { dir: p.dir, height_m: p.height_m as f32, bonus: 0.0, water: Some((p.half_m as f32, rgb)) }).collect()
             };
-            r.set_fjords(&rs.device, &lines.iter().zip(colours).map(ribbon).collect::<Vec<_>>(), terrain.radius_m);
+            r.set_fjords(&rs.device, &self.fjords.iter().zip(colours).map(ribbon).collect::<Vec<_>>(), terrain.radius_m);
         }
         self.stats.bake_ms = t0.elapsed().as_secs_f64() * 1000.0;
         // Data layers read better without strong relief shading or glare.

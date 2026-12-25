@@ -135,7 +135,7 @@ fn regenerating_with_one_more_town_barely_matters() {
 fn few_features_lose_their_first_choice() {
     // A crowded culture; most have fewer of everything.
     let load = [(Kind::Settlement, 200), (Kind::River, 40), (Kind::Mountain, 20), (Kind::Sea, 3), (Kind::Lake, 5),
-        (Kind::Region, 6), (Kind::State, 3), (Kind::People, 4), (Kind::Person, 40), (Kind::Landmark, 12), (Kind::Religion, 2)];
+        (Kind::Region, 6), (Kind::State, 3), (Kind::People, 4), (Kind::Person, 40), (Kind::Landmark, 12), (Kind::Religion, 2), (Kind::Fjord, 20)];
     let mut all = Vec::new();
     for r in requests(200) {
         let count = load.iter().find(|l| l.0 == r.key.kind).expect("every kind has a load").1;

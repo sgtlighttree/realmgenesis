@@ -62,7 +62,7 @@ pub struct Alive {
     pub realms: Realms,
     /// One per culture, in the order of `realms.cultures`.
     pub tongues: Vec<Tongue>,
-    /// Seas, lakes, ranges and rivers with a name.
+    /// Seas, lakes, ranges, rivers and fjords with a name.
     pub nature: Vec<Place>,
     /// Which sea or lake each water cell belongs to: index into `nature`, or `NOBODY`.
     pub water: CubeField<u16>,
@@ -355,6 +355,9 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
         None => (&w.tectonics.plate_id, &w.tectonics.crust, &w.tectonics.boundary),
     };
     let found = landmarks::find(&landmarks::Input { radius_km: radius_m / 1000.0, plate_id, crust, boundary, height_m, lake_depth_m: hy.map(|h| &h.lake_depth_m), rivers: &rivers, nature: &nature, society: &society, routes: &routes, tech: params.settle.tech });
+    if let Some(h) = &w.hydrology {
+        nature::add_fjords(&mut nature, &h.fjords, &realms, radius_m / 1000.0);
+    }
     let mut landmarks = edits.on_landmarks(seed, &found, radius_m);
     find_cultures(&mut landmarks, &realms);
     let kept = before.as_ref().map_or((&[][..], &[][..]), |b| (b.arms, b.states));
@@ -747,8 +750,8 @@ pub fn climate_words(koppen: u8) -> &'static str {
 /// the file instead of dropping what it doesn't know when it saves.
 /// 2: rivers, seas, lakes and mountain ranges. 3: borders, states and towns by hand.
 /// 4: roads and sea routes. 5: provinces, landmarks, trade and religions. 6: notes and roads by hand.
-/// 7: relations. 8: arms. 9: armies.
-pub(crate) const VERSION: u32 = 9;
+/// 7: relations. 8: arms. 9: armies. 10: fjords.
+pub(crate) const VERSION: u32 = 10;
 
 /// The JSON in `alive.lists`. Keys and enum words are for ever (alive-world.md §2.6).
 #[derive(Serialize, Deserialize)]
@@ -1052,7 +1055,9 @@ mod tests {
         let a = populate(&coarse, &|_| true).unwrap();
         fine.alive = populate(&fine, &|_| true);
         let b = fine.alive.as_ref().unwrap();
-        assert!(a.names == b.names && a.tongues == b.tongues && a.relations == b.relations && a.arms == b.arms && a.armies == b.armies);
+        // Fjords are lines of the world itself, so a finer one has others.
+        let but_fjords = |a: &Alive| a.names.iter().filter(|n| n.kind != Kind::Fjord).cloned().collect::<Vec<_>>();
+        assert!(but_fjords(&a) == but_fjords(b) && a.tongues == b.tongues && a.relations == b.relations && a.arms == b.arms && a.armies == b.armies);
         assert!(a.realms.state == b.realms.state && a.realms.state_borders == b.realms.state_borders);
         // Towns may move, but only onto dry land close by.
         let (mut dry, mut river, mut on_river) = (0, 0, 0);
@@ -1075,15 +1080,16 @@ mod tests {
         }
         assert!(river > 0 && on_river * 100 >= river * 60, "{on_river} of {river} river towns on a river");
         // And the ground they stand on is in the file.
+        let names = b.names.clone();
         let file = crate::file::to_file(&fine);
         // Names made again there are the same, though the towns stand somewhere else now.
         let town = a.society.settlements[3].id.0;
         rename(&mut fine, Kind::Settlement, town, typed("Elsewhere").unwrap());
         unname(&mut fine, Kind::Settlement, town);
-        assert!(fine.alive.as_ref().unwrap().names == a.names);
+        assert!(fine.alive.as_ref().unwrap().names == names);
         assert!(settle_again(&fine, &fine.params.alive, &|_| true).unwrap() == *fine.alive.as_ref().unwrap());
         let back = crate::file::from_file(&file).unwrap();
-        assert!(populate(&back, &|_| true).unwrap().names == a.names);
+        assert!(populate(&back, &|_| true).unwrap().names == names);
     }
 
     /// One of everything that is stored as a word, so that renaming it in the code shows.
@@ -1144,7 +1150,7 @@ mod tests {
         };
         let lists = Lists {
             version: VERSION,
-            nature: [What::Ocean, What::Sea, What::Bay, What::Lake, What::River, What::Mountains].map(|what| Place { what, id: 2, culture: 0, at, room_km: 3.0, line: vec![at, at], area_km2: 4.0, summit_m: 5.0, into: Some(0) }).into(),
+            nature: [What::Ocean, What::Sea, What::Bay, What::Lake, What::River, What::Mountains, What::Fjord].map(|what| Place { what, id: 2, culture: 0, at, room_km: 3.0, line: vec![at, at], area_km2: 4.0, summit_m: 5.0, into: Some(0) }).into(),
             landmarks: LandmarkKind::ALL.map(|kind| Landmark { kind, cell: 3, at, culture: 0, after: Some(if kind == LandmarkKind::Ferry { NamedAfter::Town(1) } else { NamedAfter::River(2) }), why: "A reason.".into(), note: "A note.".into(), by_hand: true, gone: true }).into(),
             behind: true,
             total_population: 9.0,
@@ -1207,7 +1213,7 @@ mod tests {
     /// `BLESS=1` writes the sample again: only before real files of that version exist.
     #[test]
     fn the_words_in_the_file_stay() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/alive-9.json");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/alive-10.json");
         let now = serde_json::to_string_pretty(&one_of_each()).unwrap() + "\n";
         if std::env::var_os("BLESS").is_some() {
             std::fs::create_dir_all(std::path::Path::new(path).parent().unwrap()).unwrap();
@@ -1221,7 +1227,7 @@ mod tests {
         ways::from_chunks(kept["routes"].to_string().as_bytes(), &[0.6, 0.8, 0.0].repeat(8)).unwrap();
 
         // Older files. Version 1 has no rivers and seas: the app offers to make the people again.
-        for (version, text) in [(1, include_str!("../tests/data/alive-1.json")), (2, include_str!("../tests/data/alive-2.json")), (3, include_str!("../tests/data/alive-3.json")), (4, include_str!("../tests/data/alive-4.json")), (5, include_str!("../tests/data/alive-5.json")), (6, include_str!("../tests/data/alive-6.json")), (7, include_str!("../tests/data/alive-7.json")), (8, include_str!("../tests/data/alive-8.json"))] {
+        for (version, text) in [(1, include_str!("../tests/data/alive-1.json")), (2, include_str!("../tests/data/alive-2.json")), (3, include_str!("../tests/data/alive-3.json")), (4, include_str!("../tests/data/alive-4.json")), (5, include_str!("../tests/data/alive-5.json")), (6, include_str!("../tests/data/alive-6.json")), (7, include_str!("../tests/data/alive-7.json")), (8, include_str!("../tests/data/alive-8.json")), (9, include_str!("../tests/data/alive-9.json"))] {
             let old: serde_json::Value = serde_json::from_str(text).unwrap();
             check_version(&old["lists"]).unwrap();
             let lists: Lists = serde_json::from_value(old["lists"].clone()).unwrap();

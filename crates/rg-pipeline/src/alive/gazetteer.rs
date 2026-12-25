@@ -363,6 +363,7 @@ fn feature_kind(w: What) -> &'static str {
         What::Lake => "lake",
         What::River => "river",
         What::Mountains => "mountains",
+        What::Fjord => "fjord",
     }
 }
 
@@ -852,7 +853,7 @@ impl Writer<'_> {
 
     fn feature(&self, p: &super::Place) -> Feature {
         let km = p.line.windows(2).map(|q| q[0].angle_between(q[1])).sum::<f64>() * self.radius_km;
-        let line = matches!(p.what, What::River | What::Mountains);
+        let line = matches!(p.what, What::River | What::Mountains | What::Fjord);
         Feature {
             id: self.feature_id(p),
             name: self.title(p),

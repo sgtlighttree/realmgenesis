@@ -45,6 +45,8 @@ pub struct FjordInput<'a> {
     /// The node each node's river flows to (itself: sea, and where rivers end inland).
     pub receiver: &'a [u32],
     pub ocean: &'a [bool],
+    /// Lakes lie above the sea: no fjord goes through one.
+    pub lake: &'a [bool],
     /// Height of the cell, and of the river bed in it, m.
     pub height_m: &'a [f32],
     pub bed_m: &'a [f32],
@@ -125,7 +127,7 @@ pub fn find(i: &FjordInput) -> Vec<FjordReach> {
         let hills = |b: usize| (2.0 * i.height_m[b] - i.bed_m[b]) as f64;
         seen.iter().any(|&b| !i.ocean[b] && hills(b) >= i.bed_m[a] as f64 + WALLS_M)
     };
-    let is_fjord = |a: usize| !i.ocean[a] && i.height_m[a] < i.snow_line_now_m[a] && ice[a] >= LEAST_ICE_M2 && i.bed_m[a] < depth(a) && has_walls(a);
+    let is_fjord = |a: usize| !i.ocean[a] && !i.lake[a] && i.height_m[a] < i.snow_line_now_m[a] && ice[a] >= LEAST_ICE_M2 && i.bed_m[a] < depth(a) && has_walls(a);
 
     let mut out = Vec::new();
     for mouth in (0..n).filter(|&a| i.ocean[next(a)] && i.snow_line_m[a] < COLD_COAST_M && is_fjord(a)) {
@@ -168,7 +170,7 @@ mod tests {
             .collect();
         let bed: Vec<f32> = height.iter().map(|h| 0.5 * h).collect();
         let all = |v: f32| vec![v; grid.n];
-        let found = find(&FjordInput { grid: &grid, radius_m, receiver: &receiver, ocean: &ocean, height_m: &height, bed_m: &bed, snow_line_m: &all(snow_line), snow_line_now_m: &all(now), rain: &all(1.0) });
+        let found = find(&FjordInput { grid: &grid, radius_m, receiver: &receiver, ocean: &ocean, lake: &vec![false; grid.n], height_m: &height, bed_m: &bed, snow_line_m: &all(snow_line), snow_line_now_m: &all(now), rain: &all(1.0) });
         (grid, ocean, found)
     }
 

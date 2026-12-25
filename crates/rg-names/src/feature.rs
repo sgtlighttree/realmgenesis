@@ -25,10 +25,11 @@ pub enum Kind {
     /// A volcano, a pass, falls, a ruin: anything else that stands somewhere.
     Landmark,
     Religion,
+    Fjord,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 11] = [
+    pub const ALL: [Kind; 12] = [
         Kind::Settlement,
         Kind::River,
         Kind::Mountain,
@@ -40,13 +41,14 @@ impl Kind {
         Kind::Lake,
         Kind::Landmark,
         Kind::Religion,
+        Kind::Fjord,
     ];
 
     /// Shortest and longest display name, in letters (spaces and apostrophes included).
     pub fn length(self) -> (usize, usize) {
         match self {
             Kind::Settlement | Kind::River => (3, 12),
-            Kind::Mountain | Kind::Sea | Kind::Lake | Kind::Region | Kind::State | Kind::Landmark | Kind::Religion => (4, 14),
+            Kind::Mountain | Kind::Sea | Kind::Lake | Kind::Region | Kind::State | Kind::Landmark | Kind::Religion | Kind::Fjord => (4, 14),
             Kind::People => (4, 12),
             Kind::Person => (6, 20),
         }
@@ -315,6 +317,14 @@ pub fn propose(lang: &Language, rng: &mut Rng, kind: Kind, id: u64, attempt: u32
                 meaningful(lang, modifier(rng, setting, head), head, spaced)
             }
             Named => named_after(lang, rng, Lake, false, spaced),
+            _ => plain(opaque(lang, rng)),
+        },
+        Kind::Fjord => match rng.pick(&[(Meaningful, common(40)), (Named, 25), (Opaque, 35)]) {
+            Meaningful => {
+                let head = *rng.pick(&[(Water, 3), (Valley, 2), (Haven, 1)]);
+                meaningful(lang, modifier(rng, setting, head), head, spaced)
+            }
+            Named => named_after(lang, rng, Water, false, spaced),
             _ => plain(opaque(lang, rng)),
         },
         Kind::Region | Kind::State => {

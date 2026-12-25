@@ -480,6 +480,7 @@ A click selects; a drag still moves the view. egui tells them apart (`Response::
 **As built** (`rg-pipeline/src/alive/nature.rs`, 2026-12-24), found on Normal's ground at 39 km like the people, so the same at every preset. The limits are chosen by eye on seed 1, not sourced:
 
 - Rivers: basin over 50,000 km² and at least 400 km long. On finer worlds their course moves onto the finer rivers nearby.
+- Fjords and their arms: at least 40 km long. They're those of the world itself, so Ultra has others than Normal (s11).
 - Seas: from 150,000 km²; "ocean" from 15 M km², "bay" when under 700,000 km² and open to a larger sea. The strait rule is the one above. `Alive::water` says which sea or lake each cell belongs to.
 - Lakes: from 5,000 km² (a few cells of this grid; 2,000 can't be measured on it). Their id is the widest spot.
 - Ranges: higher than 900 m and 350 m above the mean of the land around, from 50,000 km²; longer than 2,200 km is cut in halves. High plains without relief are no ranges.

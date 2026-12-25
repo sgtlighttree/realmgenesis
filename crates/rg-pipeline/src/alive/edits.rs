@@ -243,7 +243,7 @@ impl AliveEdits {
             Kind::Sea => 400.0,
             Kind::Mountain => 300.0,
             Kind::River => 200.0,
-            Kind::Lake => 100.0,
+            Kind::Lake | Kind::Fjord => 100.0,
             _ => TOWN_REACH_KM,
         };
         let reach = reach_km * 1000.0 / radius_m;

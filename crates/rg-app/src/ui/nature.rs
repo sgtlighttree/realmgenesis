@@ -1,4 +1,4 @@
-//! Names of seas, lakes, mountain ranges and rivers on the planet (alive-world.md §7), and what
+//! Names of seas, lakes, mountain ranges, rivers and fjords on the planet (alive-world.md §7), and what
 //! their card says.
 
 use super::people::{Label, Names, Screen, Spot, point_of, pos_of, thousands};
@@ -82,7 +82,8 @@ pub fn draw_rest(names: &mut Names, screen: &Screen, marks: &[NatureMark], km_pe
                 names.put_turned(&label, a.distance(b), b - a, &[p, p + side, p - side, p + side * 2.0, p - side * 2.0]);
             }
             What::River if labels::river_shows(m.basin_km2, km_per_pt) => along_river(names, screen, m, &label(labels::RIVER_SIZE as f32, 0.4, WATER_INK)),
-            What::River => {}
+            What::Fjord if labels::fjord_shows(m.room_km, km_per_pt) => along_river(names, screen, m, &label(labels::RIVER_SIZE as f32, 0.4, WATER_INK)),
+            What::River | What::Fjord => {}
         }
     }
 }
@@ -101,9 +102,9 @@ fn along_river(names: &mut Names, screen: &Screen, m: &NatureMark, label: &Label
     }
 }
 
-/// The selected river, over its course.
+/// The selected river or fjord, over its course.
 pub fn draw_course(painter: &egui::Painter, screen: &Screen, m: &NatureMark, ink: Color32) {
-    if m.what != What::River {
+    if !matches!(m.what, What::River | What::Fjord) {
         return;
     }
     let half = screen.rect.width() * 0.5;
@@ -126,14 +127,20 @@ pub fn describe(a: &Alive, thing: Thing, radius_km: f64, card: &mut Card) -> Opt
     card.lines.push(match p.what {
         What::River => format!("{km} km long · drains {area}"),
         What::Mountains => format!("{km} km long · up to {} m", thousands(p.summit_m)),
+        What::Fjord => format!("{km} km long · {} m deep", thousands(-p.summit_m)),
         _ => area,
     });
     let link_to = |q: &Place| (plain_title(a, q), Thing { kind: q.what.kind(), id: q.id });
     if let Some(q) = p.into.and_then(|i| a.nature.get(i as usize)) {
-        card.links.push(("Flows into", vec![link_to(q)]));
+        card.links.push((if p.what == What::Fjord { "Arm of" } else { "Flows into" }, vec![link_to(q)]));
     }
     let rivers = a.nature.iter().filter(|q| q.into == Some(at as u16)).map(link_to).collect();
-    card.links.push((if p.what == What::River { "Joined by" } else { "Rivers" }, rivers));
+    let word = match p.what {
+        What::River => "Joined by",
+        What::Fjord => "Arms",
+        _ => "Rivers",
+    };
+    card.links.push((word, rivers));
     card.links.push(("Named by the", vec![link(a, Kind::People, p.culture)]));
     Some(())
 }
@@ -147,6 +154,7 @@ pub fn word(a: Option<&Alive>, thing: Thing) -> &'static str {
         Some(What::Lake) => "Lake",
         Some(What::River) => "River",
         Some(What::Mountains) => "Mountains",
+        Some(What::Fjord) => "Fjord",
         None => "",
     }
 }

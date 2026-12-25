@@ -232,7 +232,11 @@ Steps 1-3 and 5 of the plan, with these differences:
 
 **Drawing:** the ribbons of the river lines with a real width in metres and the colour of the sea off their mouth, on every layer that shows water. **Exports:** layer "Fjords" in the SVGs and `<name>_fjords.geojson`, one area per fjord and per arm, with length, width and depth.
 
-**Open:** names and cards ("Something Fjord"); the raster exports (masks) don't show them; harbours don't use them; regional bakes don't carve them; Ultra and Normal have different ones, as they have different small rivers.
+**Names:** fjords and arms of 40 km or more (`alive/nature.rs::add_fjords`, `What::Fjord`), after everything else, so no other name depends on them. They're the only names that differ between Normal and Ultra. A click on the name opens a card (length, depth, arms).
+
+**Reviewed** (fresh reader, ten findings, all fixed): old fjords stayed on a new world without rivers; banks crossing themselves in tight bends left holes in the SVG; too narrow on the map near the poles; fjords through lakes; made-up strict coasts counted as drawn.
+
+**Open:** the raster exports (masks) don't show them; harbours don't use them; regional bakes don't carve them; Ultra and Normal have different ones, as they have different small rivers.
 
 ## 7. Trough lakes on the planet
 

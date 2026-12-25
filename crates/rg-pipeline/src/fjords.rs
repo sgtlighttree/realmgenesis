@@ -13,6 +13,7 @@ use rg_geo::{CubeField, DetMath};
 use rg_tectonics::grid::Grid;
 use rg_tectonics::util::par_map;
 use rg_terrain::TerrainSampler;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How fast it gets colder upwards in free air, °C/km. (Between ground stations it's 4.9.)
 const LAPSE: f64 = 6.5;
@@ -31,7 +32,7 @@ pub fn snow_line(heights: &LatLonGrid<f32>, climate: &ClimateFields, colder_c: f
 /// `bed_m`: height of the river bed per node of the height field's grid.
 pub fn of_world(params: &crate::WorldParams, height_m: &CubeField<f32>, bed_m: Option<&[f32]>, hydrology: &Hydrology, climate_heights: &LatLonGrid<f32>, climate: &ClimateFields) -> Vec<FjordReach> {
     let p = &params.erosion.fjords;
-    let drawn = params.tectonics.conditioning.strict;
+    let drawn = params.tectonics.conditioning.is_drawn();
     let Some(bed_m) = bed_m.filter(|_| p.enabled && (p.on_drawn_coasts || !drawn) && height_m.res == hydrology.flow_dir.res) else { return Vec::new() };
     let grid = Grid::new(height_m.res);
     let n = grid.n;
@@ -59,12 +60,46 @@ pub fn of_world(params: &crate::WorldParams, height_m: &CubeField<f32>, bed_m: O
         radius_m: params.tectonics.radius_m,
         receiver: &receiver,
         ocean: &height.iter().map(|&h| h <= 0.0).collect::<Vec<_>>(),
+        lake: &par_map(n, |i| hydrology.lake_depth_m.sample(grid.dir[i]) > 2.0),
         height_m: &height,
         bed_m,
         snow_line_m: &par_map(n, |i| at(&line, grid.dir[i])),
         snow_line_now_m: &par_map(n, |i| at(&line, grid.dir[i]) + (p.colder_c / LAPSE * 1000.0) as f32),
         rain: &rain.iter().map(|r| r / mean).collect::<Vec<_>>(),
     })
+}
+
+/// Single precision, as in the file: where two reaches meet they have exactly the same point.
+fn key(d: DVec3) -> [u32; 3] {
+    d.as_vec3().to_array().map(f32::to_bits)
+}
+
+/// One fjord, or one arm of it.
+pub struct Fjord {
+    /// Its reaches (indices into `Hydrology::fjords`), from the sea inland.
+    pub reaches: Vec<usize>,
+    /// For an arm: the fjord it opens into (index in the same list, before this one).
+    pub into: Option<usize>,
+}
+
+/// The reaches as whole fjords. Where two meet, the wider one goes on inland and the other is an arm.
+pub fn whole(reaches: &[FjordReach]) -> Vec<Fjord> {
+    let mut into: BTreeMap<[u32; 3], Vec<usize>> = BTreeMap::new();
+    for (i, r) in reaches.iter().enumerate() {
+        into.entry(key(r.to)).or_default().push(i);
+    }
+    let starts: BTreeSet<[u32; 3]> = reaches.iter().map(|r| key(r.from)).collect();
+    let mut out: Vec<Fjord> = (0..reaches.len()).filter(|&i| !starts.contains(&key(reaches[i].to))).map(|i| Fjord { reaches: vec![i], into: None }).collect();
+    let mut k = 0;
+    while k < out.len() {
+        while let Some(above) = into.remove(&key(reaches[out[k].reaches[out[k].reaches.len() - 1]].from)) {
+            let main = above.iter().copied().reduce(|a, b| if reaches[b].width_m[0] > reaches[a].width_m[0] { b } else { a }).expect("not empty");
+            out.extend(above.iter().filter(|&&i| i != main).map(|&i| Fjord { reaches: vec![i], into: Some(k) }));
+            out[k].reaches.push(main);
+        }
+        k += 1;
+    }
+    out
 }
 
 /// One point of a fjord as a line on the terrain.
@@ -101,6 +136,8 @@ pub fn fjord_lines(hydrology: &Hydrology, surface: &TerrainSampler, tile_level: 
     let courses = Courses::new(&rivers);
     let is_land = |d: DVec3| surface.macro_height(d) > 0.0;
     let mut sea = DVec3::Z;
+    // Two reaches that meet share the same point.
+    let goes_on: BTreeSet<[u32; 3]> = hydrology.fjords.iter().map(|g| key(g.to)).collect();
     let mut out = Vec::new();
     for (f, &i) in hydrology.fjords.iter().zip(&at) {
         let reach = courses.reach(i);
@@ -108,10 +145,12 @@ pub fn fjord_lines(hydrology: &Hydrology, surface: &TerrainSampler, tile_level: 
         if mouth {
             sea = f.to;
         }
-        let head = !hydrology.fjords.iter().any(|g| same(g.to, f.from));
+        let head = !goes_on.contains(&key(f.from));
         let step = 1.0 / STEPS as f64;
-        // The part in the sea isn't drawn, but the line runs a little way into it.
-        let last = if mouth { (1..=STEPS).find(|&k| !is_land(reach.at(k as f64 * step))).unwrap_or(STEPS) } else { STEPS };
+        // Most of the part in the sea isn't drawn.
+        // On the layers the coast is soft, so it takes a third of a cell to be surely in the water.
+        let shore = (1..=STEPS).find(|&k| !is_land(reach.at(k as f64 * step))).unwrap_or(STEPS);
+        let last = if mouth { (shore + STEPS / 3).min(STEPS) } else { STEPS };
         let point = |dir: DVec3, t: f64| {
             let width = f.width_m[0] as f64 + (f.width_m[1] - f.width_m[0]) as f64 * t;
             // Narrow at the inner end, open towards the sea.
@@ -131,4 +170,24 @@ pub fn fjord_lines(hydrology: &Hydrology, surface: &TerrainSampler, tile_level: 
 /// The water's colour in each line of [`fjord_lines`]; None on layers without water.
 pub fn colours(world: &World, layer: Layer, lines: &[(DVec3, Vec<FjordPoint>)]) -> Option<Vec<[u8; 3]>> {
     lines.iter().map(|(sea, _)| sea_color(world, layer, *sea)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arms_open_into_their_fjord() {
+        let at = |x: f64, y: f64| DVec3::new(1.0, x * 1e-3, y * 1e-3).normalize();
+        let reach = |a: (f64, f64), b: (f64, f64), w: f32| FjordReach { from: at(a.0, a.1), to: at(b.0, b.1), width_m: [w, w], depth_m: [300.0; 2] };
+        let reaches = [
+            reach((9.0, 9.0), (8.0, 8.0), 700.0), // another fjord
+            reach((2.0, 1.0), (1.0, 0.0), 900.0), // an arm
+            reach((3.0, 2.0), (2.0, 1.0), 800.0), // and further into it
+            reach((1.0, 0.0), (0.0, 0.0), 3000.0),
+            reach((2.0, 0.0), (1.0, 0.0), 2000.0),
+        ];
+        let found: Vec<(Vec<usize>, Option<usize>)> = whole(&reaches).into_iter().map(|f| (f.reaches, f.into)).collect();
+        assert_eq!(found, [(vec![0], None), (vec![3, 4], None), (vec![1, 2], Some(1))]);
+    }
 }

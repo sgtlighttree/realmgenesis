@@ -1,9 +1,11 @@
 //! Fjords as areas of water: the lines of `fjords::fjord_lines` with their width.
 
 use super::{Feature, MapLayer, Region, Shape, Style};
-use crate::fjords::{fjord_lines, FjordPoint};
+use crate::fjords::{fjord_lines, whole, FjordPoint};
 use crate::World;
 use glam::DVec3;
+use i_overlay::core::{fill_rule::FillRule, overlay::{IntOverlayOptions, Overlay}, overlay_rule::OverlayRule};
+use i_overlay::i_float::int::point::IntPoint;
 use serde_json::json;
 
 /// The layer "Fjords": every fjord and every side arm is an area of its own, so they can be
@@ -14,36 +16,18 @@ pub fn fjord_layer(world: &World, sea: [u8; 3]) -> MapLayer {
     let reaches = &hydrology.fjords;
     let radius_m = world.params.tectonics.radius_m;
     let lines = fjord_lines(hydrology, &crate::terrain_sampler(world), 3);
-    let same = |a: DVec3, b: DVec3| (a - b).length_squared() < 1.0e-12;
-    // The widest reach that flows into each one is the same fjord, the others are arms.
-    let main = |i: usize| {
-        let donors = (0..reaches.len()).filter(|&d| same(reaches[d].to, reaches[i].from));
-        donors.reduce(|a, b| if reaches[b].width_m[0] > reaches[a].width_m[0] { b } else { a })
-    };
-    let goes_on: Vec<Option<usize>> = (0..reaches.len()).map(main).collect();
-    let mut is_start = vec![true; reaches.len()];
-    goes_on.iter().flatten().for_each(|&d| is_start[d] = false);
-    for start in (0..reaches.len()).filter(|&i| is_start[i]) {
-        // From the sea inland.
-        let mut stem = vec![start];
-        while let Some(up) = goes_on[stem[stem.len() - 1]] {
-            stem.push(up);
-        }
+    let names = crate::alive::atlas::fjord_names(world);
+    for fjord in whole(reaches) {
+        let stem = &fjord.reaches;
         let mut points: Vec<FjordPoint> = Vec::new();
         for &i in stem.iter().rev() {
             let line = &lines[i].1;
             points.extend(&line[if points.is_empty() { 1 } else { 2 }..line.len() - 1]);
         }
-        let bank = |k: usize, side: f64| {
-            let along = points[(k + 1).min(points.len() - 1)].dir - points[k.saturating_sub(1)].dir;
-            let right = along.cross(points[k].dir).normalize_or_zero();
-            (points[k].dir + right * (side * points[k].half_m / radius_m)).normalize()
-        };
-        // Down the right bank and back up the left one: the water is on the left.
-        let ring: Vec<DVec3> = (0..points.len()).map(|k| bank(k, 1.0)).chain((0..points.len()).rev().map(|k| bank(k, -1.0))).collect();
         let length_km = points.windows(2).map(|p| (p[0].dir - p[1].dir).length()).sum::<f64>() * radius_m / 1000.0;
         let most = |f: &dyn Fn(usize) -> f32| stem.iter().map(|&i| f(i)).fold(0.0, f32::max);
-        let mut f = Feature::new(format!("Fjord {}", layer.features.len() + 1), Shape::Area(Region { rings: vec![ring] }));
+        let name = names.iter().find(|n| (n.0 - reaches[stem[0]].to).length() < 1.0e-6).map(|n| n.1.clone());
+        let mut f = Feature::new(name.unwrap_or_else(|| format!("Fjord {}", layer.features.len() + 1)), Shape::Area(untangled(&banks(&points, radius_m), radius_m)));
         f.props = vec![
             ("length_km".into(), json!(length_km.round())),
             ("width_m".into(), json!(most(&|i| reaches[i].width_m[1]).round())),
@@ -54,11 +38,38 @@ pub fn fjord_layer(world: &World, sea: [u8; 3]) -> MapLayer {
     layer
 }
 
+/// Down the right bank and back up the left one: the water is on the left.
+fn banks(points: &[FjordPoint], radius_m: f64) -> Vec<DVec3> {
+    let bank = |k: usize, side: f64| {
+        let along = points[(k + 1).min(points.len() - 1)].dir - points[k.saturating_sub(1)].dir;
+        let right = along.cross(points[k].dir).normalize_or_zero();
+        (points[k].dir + right * (side * points[k].half_m / radius_m)).normalize()
+    };
+    (0..points.len()).map(|k| bank(k, 1.0)).chain((0..points.len()).rev().map(|k| bank(k, -1.0))).collect()
+}
+
+/// In a bend tighter than the fjord is wide, its inner bank crosses itself. The water is all that
+/// the banks go around.
+fn untangled(ring: &[DVec3], radius_m: f64) -> Region {
+    let middle = ring.iter().sum::<DVec3>().normalize();
+    let (x, y) = middle.any_orthonormal_pair();
+    // On the plane that touches the planet there, in metres.
+    let flat = |d: &DVec3| {
+        let p = *d * (radius_m / d.dot(middle));
+        IntPoint::new(p.dot(x).round() as i32, p.dot(y).round() as i32)
+    };
+    let round = |p: IntPoint<i32>| (middle * radius_m + x * p.x as f64 + y * p.y as f64).normalize();
+    let contour: Vec<IntPoint<i32>> = ring.iter().map(flat).collect();
+    let shapes = Overlay::from_subj_and_clip_custom(&[contour], &[] as &[Vec<IntPoint<i32>>], IntOverlayOptions::ogc(), Default::default()).overlay(OverlayRule::Subject, FillRule::NonZero);
+    Region { rings: shapes.into_iter().flatten().map(|r| r.into_iter().map(round).collect()).collect() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::eroded_world;
     use super::*;
     use rg_erosion::fjords::FjordReach;
+    use rg_geo::DetMath;
 
     /// A fjord in the lowest two reaches of a river, with an arm.
     fn with_a_fjord() -> World {
@@ -88,6 +99,20 @@ mod tests {
             assert!(turn.dot(middle) > 0.0);
         }
         assert_eq!(layer.features[0].props[1].1, 3500.0);
+    }
+
+    #[test]
+    fn a_tight_bend_leaves_no_hole() {
+        // 30 km that turn by 90 degrees in a bend of 1 km, 6 km wide.
+        let r = 6.371e6;
+        let at = |x: f64, y: f64| FjordPoint { dir: DVec3::new(x * 1e3 / r, y * 1e3 / r, 1.0).normalize(), height_m: 0.0, half_m: 3000.0 };
+        let mut points: Vec<FjordPoint> = (0..15).map(|k| at(k as f64, 0.0)).collect();
+        points.extend((0..=6).map(|k| (k as f64 * 15.0).to_radians()).map(|a| at(15.0 + a.sin_det(), 1.0 - a.cos_det())));
+        points.extend((2..16).map(|k| at(16.0, k as f64)));
+        let region = untangled(&banks(&points, r), r);
+        assert_eq!(region.rings.len(), 1, "no hole and no second piece");
+        assert!(points[1..points.len() - 1].iter().all(|p| region.contains(p.dir)));
+        assert!(region.contains(at(14.0, 2.0).dir) && !region.contains(at(10.0, 5.0).dir));
     }
 
     #[test]

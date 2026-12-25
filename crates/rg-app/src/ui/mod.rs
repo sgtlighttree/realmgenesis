@@ -194,7 +194,7 @@ fn controls(app: &mut RealmApp, ui: &mut egui::Ui) {
                 .on_hover_text("Tablelands (southern Africa) and high plateaus without a river to the sea (Tibet, Altiplano). 0: none.");
             ui.add(egui::Slider::new(&mut e.river_min_area_km2, 2_000.0..=200_000.0).logarithmic(true).text("river km²"))
                 .on_hover_text("Smallest drainage area drawn as a river.");
-            let drawn = app.params.tectonics.conditioning.strict;
+            let drawn = app.params.tectonics.conditioning.is_drawn();
             let f = &mut e.fjords;
             ui.checkbox(&mut f.enabled, "Fjords")
                 .on_hover_text("Glaciers of the ice ages dug the valleys of cold, steep coasts below the sea, as in Norway, Greenland and Chile.");

@@ -132,6 +132,11 @@ pub fn river_shows(basin_km2: f64, km_per_pt: f64) -> bool {
     km_per_pt < basin_km2.sqrt() / 150.0
 }
 
+/// A fjord's name appears when the fjord is about as long as its name.
+pub fn fjord_shows(half_length_km: f64, km_per_pt: f64) -> bool {
+    half_length_km / km_per_pt > 35.0
+}
+
 /// How many lines a name in the middle of something may move up or down when it is in the way,
 /// nearest first.
 pub fn lines(room: f64, size: f64) -> impl Iterator<Item = f64> {

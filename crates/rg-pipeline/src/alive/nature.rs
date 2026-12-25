@@ -1,12 +1,15 @@
-//! Seas, lakes, rivers and mountain ranges worth a name (alive-world.md §6.4). Like the people,
-//! they are found on Normal's ground, so they are the same at every preset.
+//! Seas, lakes, rivers, fjords and mountain ranges worth a name (alive-world.md §6.4). Like the
+//! people, they are found on Normal's ground, so they are the same at every preset. Only the fjords
+//! are those of the world itself: Ultra has others than Normal.
 
 use rg_geo::DetMath;
 use std::collections::BTreeMap;
 use super::{REACH_RAD, culture_of, rg_realms::{NOBODY, Realms}, rg_settle::SettlementId};
+use crate::fjords::whole;
 use crate::river_lines::Courses;
 use crate::{Hydrology, vector::trace_rivers};
 use glam::DVec3;
+use rg_erosion::fjords::FjordReach;
 use rg_geo::CubeField;
 use rg_names::Kind;
 use rg_tectonics::grid::Grid;
@@ -20,6 +23,7 @@ const LAKE: f64 = 5.0e3;
 const RANGE: f64 = 50.0e3;
 const RIVER_BASIN: f64 = 50.0e3;
 const RIVER_KM: f64 = 400.0;
+const FJORD_KM: f64 = 40.0;
 /// Two basins of a sea are one when the strait between them is wider than this share of the
 /// smaller one.
 const STRAIT: f64 = 0.6;
@@ -35,6 +39,7 @@ pub enum What {
     Lake,
     River,
     Mountains,
+    Fjord,
 }
 
 impl What {
@@ -44,6 +49,7 @@ impl What {
             What::Lake => Kind::Lake,
             What::River => Kind::River,
             What::Mountains => Kind::Mountain,
+            What::Fjord => Kind::Fjord,
         }
     }
 
@@ -54,6 +60,7 @@ impl What {
             What::Ocean | What::Sea | What::Bay => &["ocean", "sea", "bay", "gulf", "strait", "straits", "sound", "channel", "lagoon", "waters"],
             What::Lake => &["lake", "lakes", "sea", "loch", "lagoon", "waters"],
             What::Mountains => &["mountain", "mountains", "mount", "mounts", "range", "ranges", "alps", "hills", "highlands", "peaks"],
+            What::Fjord => &["fjord", "fiord", "sound", "inlet", "firth", "loch", "bay", "arm", "channel"],
             What::River => &[],
         };
         if name.split_whitespace().any(|w| said.contains(&w.to_lowercase().as_str())) {
@@ -66,6 +73,7 @@ impl What {
             What::Lake => format!("Lake {name}"),
             What::River => name.to_string(),
             What::Mountains => format!("{name} Mountains"),
+            What::Fjord => format!("{name} Fjord"),
         }
     }
 }
@@ -73,22 +81,22 @@ impl What {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Place {
     pub what: What,
-    /// A cell of the society grid: a sea's or lake's widest spot, a river's mouth, a range's
-    /// highest place. Unique among places of one `Kind`.
+    /// A cell of the society grid: a sea's or lake's widest spot, a river's or fjord's mouth, a
+    /// range's highest place. Unique among places of one `Kind`.
     pub id: u32,
     /// The `CultureId` that names it.
     pub culture: u32,
     /// Where its name goes.
     pub at: DVec3,
-    /// From there to its edge; for a range, half its length.
+    /// From there to its edge; for a range or a fjord, half its length.
     pub room_km: f64,
-    /// A river's course from source to mouth, or the two ends of a range.
+    /// A river's or fjord's course down to its mouth, or the two ends of a range.
     pub line: Vec<DVec3>,
     /// A river's basin, otherwise its own area.
     pub area_km2: f64,
-    /// The highest place of a range; 0 for water.
+    /// The highest place of a range, the bottom of a fjord (below 0); otherwise 0.
     pub summit_m: f64,
-    /// What a river flows into (index in the same list).
+    /// What a river flows into, or the fjord this one is an arm of (index in the same list).
     pub into: Option<u16>,
 }
 
@@ -353,6 +361,41 @@ impl Finder<'_> {
     }
 }
 
+/// The fjords worth a name, after everything else in `places`.
+pub(super) fn add_fjords(places: &mut Vec<Place>, reaches: &[FjordReach], realms: &Realms, radius_km: f64) {
+    let grid = super::society_grid();
+    let all = whole(reaches);
+    let mut named: Vec<Option<u16>> = vec![None; all.len()];
+    let mut taken = std::collections::BTreeSet::new();
+    for (k, fjord) in all.iter().enumerate() {
+        let of = |i: &usize| &reaches[*i];
+        let mut line: Vec<DVec3> = fjord.reaches.iter().rev().map(|i| of(i).from).collect();
+        let mouth = of(&fjord.reaches[0]).to;
+        line.push(mouth);
+        let km = |r: &FjordReach| r.from.angle_between(r.to) * radius_km;
+        let length_km: f64 = fjord.reaches.iter().map(|i| km(of(i))).sum();
+        let id = SettlementId::at(&grid, mouth).0;
+        let Some(culture) = culture_of(realms, id as usize, mouth).filter(|_| length_km >= FJORD_KM) else { continue };
+        if !taken.insert(id) {
+            continue;
+        }
+        let area_km2 = fjord.reaches.iter().map(|i| km(of(i)) * 0.5e-3 * (of(i).width_m[0] + of(i).width_m[1]) as f64).sum();
+        let deepest = fjord.reaches.iter().map(|i| of(i).depth_m[1]).fold(0.0, f32::max);
+        named[k] = Some(places.len() as u16);
+        places.push(Place {
+            what: What::Fjord,
+            id,
+            culture: culture.id.0,
+            at: line[line.len() / 2],
+            room_km: 0.5 * length_km,
+            line,
+            area_km2,
+            summit_m: -deepest as f64,
+            into: fjord.into.and_then(|j| named[j]),
+        });
+    }
+}
+
 /// The nearest point on a river that drains more than `least_km2`, or `d` when there is none close by.
 pub(super) fn onto_river(fine: &Hydrology, d: DVec3, least_km2: f64) -> DVec3 {
     let flow = &fine.drainage_km2;
@@ -456,6 +499,7 @@ mod tests {
             match p.what.kind() {
                 Kind::Sea => assert!(h <= 0.0 && p.room_km > 0.0 && a.water_at(p.at) == Some(p)),
                 Kind::Mountain => assert!(h > 500.0 && p.summit_m >= 900.0 && p.line.len() == 2),
+                Kind::Fjord => assert!(p.line.len() >= 2 && p.summit_m < 0.0),
                 Kind::River => {
                     assert!(p.line.len() >= 2);
                     assert!(p.into.is_none_or(|i| a.nature[i as usize].what != What::Mountains));
@@ -463,6 +507,24 @@ mod tests {
                 _ => assert!(h > 0.0 && a.water_at(p.at) == Some(p)),
             }
         }
+    }
+
+    #[test]
+    fn long_fjords_have_names() {
+        let w = peopled_world();
+        let a = w.alive.as_ref().unwrap();
+        // 60 km from the sea inland, with an arm of 50 km and one of 10.
+        let mouth = a.society.settlements.iter().find(|t| t.port.is_some()).unwrap().dir;
+        let (x, y) = mouth.any_orthonormal_pair();
+        let at = |e: f64, n: f64| (mouth + (x * e + y * n) / 6371.0).normalize();
+        let reach = |from, to, w| FjordReach { from, to, width_m: [w, w], depth_m: [500.0, 600.0] };
+        let reaches = [reach(at(30.0, 0.0), mouth, 3000.0), reach(at(60.0, 0.0), at(30.0, 0.0), 2000.0), reach(at(30.0, 50.0), at(30.0, 0.0), 1000.0), reach(at(30.0, -10.0), at(30.0, 0.0), 1000.0)];
+        let mut places = Vec::new();
+        add_fjords(&mut places, &reaches, &a.realms, 6371.0);
+        assert_eq!(places.len(), 2);
+        assert_eq!((places[0].into, places[1].into), (None, Some(0)));
+        assert!((places[0].room_km - 30.0).abs() < 0.1 && places[0].summit_m == -600.0 && places[0].line[2] == mouth);
+        assert_eq!(What::Fjord.title("Sogne"), "Sogne Fjord");
     }
 
     #[test]
