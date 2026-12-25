@@ -428,13 +428,14 @@ fn vs_map(@builtin(vertex_index) vi: u32) -> MapOut {
 // Hillshade from the height texture, lit from the north-west as on printed maps: what to
 // multiply the colour by, 1.0 on flat ground.
 fn map_hillshade(uv: vec2<f32>, lat: f32, p: Inside) -> f32 {
-    if (p.weight > 0.5) {
-        return close_map_shade(p);
+    var shade = 1.0;
+    if (p.weight < 1.0 && height_at(uv) > 0.0 && g.params.x > 0.0) {
+        shade = mix(1.0, hillshade(uv, lat, g.params.w), g.params.x);
     }
-    if (height_at(uv) <= 0.0 || g.params.x <= 0.0) {
-        return 1.0;
+    if (p.weight > 0.0) {
+        shade = mix(shade, close_map_shade(p), p.weight);
     }
-    return mix(1.0, hillshade(uv, lat, g.params.w), g.params.x);
+    return shade;
 }
 
 // The same for the sea floor, as on maps of the oceans. `colour` is the water's: ice hides it.
@@ -443,10 +444,14 @@ fn sea_floor_shade(colour: vec3<f32>, lon: f32, lat: f32, p: Inside) -> f32 {
     if (strength <= 0.0) {
         return 1.0;
     }
-    if (p.weight > 0.5) {
-        return close_floor_shade(p, strength);
+    var shade = 1.0;
+    if (p.weight < 1.0) {
+        shade = mix(1.0, hillshade(lonlat_to_uv(lon, lat), lat, 25.0), strength);
     }
-    return mix(1.0, hillshade(lonlat_to_uv(lon, lat), lat, 25.0), strength);
+    if (p.weight > 0.0) {
+        shade = mix(shade, close_floor_shade(p, strength), p.weight);
+    }
+    return shade;
 }
 
 fn hillshade(uv: vec2<f32>, lat: f32, ex: f32) -> f32 {

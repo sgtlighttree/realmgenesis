@@ -61,15 +61,15 @@ impl TileGenerator {
         cell_size_m(level, self.sampler.radius_m)
     }
 
-    /// The level that is fine enough for a patch: cells about as wide as its samples.
-    fn patch_level(&self, patch: &crate::Patch) -> u8 {
-        let wide = self.cell_size_m(0) / (1.25 * patch.window.cell_m());
+    /// The level that is fine enough for a patch with this window: cells about as wide as its samples.
+    pub fn patch_level(&self, window: &Window) -> u8 {
+        let wide = self.cell_size_m(0) / (1.25 * window.cell_m());
         (wide.log2_det().ceil().max(0.0) as u8).max(self.planet_level)
     }
 
     /// The finest level anywhere.
     pub fn max_level(&self) -> u8 {
-        self.sampler.patches.iter().map(|p| self.patch_level(p)).max().unwrap_or(self.planet_level)
+        self.sampler.patches.iter().map(|p| self.patch_level(&p.window)).max().unwrap_or(self.planet_level)
     }
 
     /// Whether a tile shows any of a window.
@@ -109,7 +109,7 @@ impl TileGenerator {
         let mut patched = false;
         for p in self.sampler.patches.iter().filter(|p| self.touches(id, &p.window)) {
             patched = true;
-            out.finest &= id.level >= self.patch_level(p);
+            out.finest &= id.level >= self.patch_level(&p.window);
         }
         out.finest &= id.level >= self.planet_level;
         for j in 0..N {

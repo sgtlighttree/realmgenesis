@@ -569,6 +569,11 @@ impl RealmApp {
             Command::UpdatePeople if self.generating() => {}
             Command::UpdatePeople => self.update_people(rs),
             Command::MakeCloseUp(window) => crate::close_ups::start(self, window),
+            Command::StopCloseUp => {
+                if let Some(job) = &self.close_ups.job {
+                    job.cancel();
+                }
+            }
             Command::RemoveCloseUp(id) => crate::close_ups::remove(self, rs, id),
             Command::ToggleConsole => self.console_open = !self.console_open,
             Command::CancelGeneration => {
@@ -594,7 +599,7 @@ impl RealmApp {
                     Err(e) => self.log(format!("⚠ {e}")),
                 }
             }
-            Command::SaveWorld | Command::LoadWorld | Command::ExportMaps | Command::ExportGazetteer(_) | Command::ExportArms(_) => {
+            Command::SaveWorld | Command::LoadWorld | Command::ExportMaps | Command::ExportCloseUp(_) | Command::ExportGazetteer(_) | Command::ExportArms(_) => {
                 crate::files::handle(self, c, rs);
             }
         }
@@ -780,11 +785,14 @@ impl RealmApp {
             }
             self.equirect = Some(eq);
             self.stats.bake_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            self.close_ups.new_world();
+            if self.close_ups.new_world() {
+                self.log("The close-up in the making belonged to the last world.");
+            }
             self.start_tiles(rs);
             self.show_close_ups(rs);
             self.build_river_lines(rs);
         }
+        self.close_ups.repaint();
         self.bake_layer(rs);
         crate::ui::people::rebuild(self);
         let w = self.world.as_ref().unwrap();
@@ -812,7 +820,8 @@ impl RealmApp {
     /// Hand the close-ups to the renderer, all but their colours (`bake_layer`).
     fn show_close_ups(&mut self, rs: &egui_wgpu::RenderState) {
         let (Some(world), Some(terrain), Some(r)) = (self.world.as_ref(), self.terrain.as_ref(), self.renderer.as_mut()) else { return };
-        let rivers = crate::close_ups::river_lines(world, RIVER_FIELD_SIZE.0);
+        let tiles = TileGenerator { sampler: terrain.clone(), planet_level: self.max_tile_level };
+        let rivers = crate::close_ups::river_lines(world, &tiles, RIVER_FIELD_SIZE.0);
         let planet_cell_m = rg_terrain::tile::cell_size_m(self.max_tile_level, terrain.radius_m) * 2.0;
         r.set_close_ups(&rs.device, &rs.queue, &crate::close_ups::images(world), &rivers, terrain.radius_m, planet_cell_m);
     }
@@ -869,7 +878,8 @@ impl RealmApp {
         if let Some(r) = self.renderer.as_mut() {
             self.feeder.set_world(TileGenerator { sampler: sampler.clone(), planet_level: self.max_tile_level }, &mut r.tiles, &rs.device, now_s());
         }
-        self.start_normals(rs, &sampler);
+        // The planet's own: a close-up brings its slopes along.
+        self.start_normals(rs, &sampler.bare());
         self.terrain = Some(sampler);
     }
 
@@ -925,7 +935,7 @@ impl RealmApp {
         let t0 = web_time::Instant::now();
         let rgba = eq.bake(world, self.layer);
         for (k, c) in world.close_ups.iter().enumerate() {
-            r.set_close_up_colours(&rs.queue, k, &c.paint(world, self.layer));
+            r.set_close_up_colours(&rs.queue, k, &self.close_ups.colours(world, c, self.layer));
         }
         r.set_layer(&rs.device, &rs.queue, &LayerImage { width: eq.width, height: eq.height, rgba });
         // Rivers: their own distance-field texture, finer than the layer (s08b).
@@ -991,7 +1001,11 @@ impl RealmApp {
             let focal_px = size_px[1].max(1) as f64 / (2.0 * (0.5 * self.camera.fov_y).tan());
             let target = rg_render::earth_camera::dir(self.camera.lat, self.camera.lon);
             let texel_m = self.world.as_ref().map_or(self.surface_texel_m, |w| crate::close_ups::texel_m(w, target, self.surface_texel_m));
-            self.zoom_floor_m = texel_m * focal_px / self.display.max_px_per_texel.max(1.0);
+            let floor_m = texel_m * focal_px / self.display.max_px_per_texel.max(1.0);
+            // It can jump up when a close-up is removed: then the view backs off over a few frames.
+            let rising = self.zoom_floor_m > 0.0 && floor_m > 1.2 * self.zoom_floor_m;
+            self.zoom_floor_m = if rising { 1.2 * self.zoom_floor_m } else { floor_m };
+            self.settling |= rising;
             if self.camera.distance_m < self.zoom_floor_m {
                 self.camera.distance_m = self.zoom_floor_m;
                 self.camera.tilt = self.camera.tilt.min(self.camera.max_tilt());

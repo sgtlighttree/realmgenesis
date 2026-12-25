@@ -2,6 +2,7 @@
 //! drawing meanwhile. Native only, like `worldgen.rs` (the module compiles everywhere).
 
 use rg_pipeline::World;
+use rg_pipeline::export_close_up::export_close_up;
 use rg_pipeline::export_raster::export_rasters;
 use rg_pipeline::vector::{VectorOptions, export_vectors};
 use std::path::PathBuf;
@@ -23,9 +24,29 @@ impl ExportJob {
     /// Write the maps of `world` (its own copy, so the app can go on to another world) into
     /// `folder` as `<name>_height.png` and so on.
     pub fn spawn(world: Arc<World>, width: u32, folder: PathBuf, name: String, vector: VectorOptions) -> Result<Self, String> {
+        let dir = folder.clone();
+        Self::run(folder, move |report| {
+            let images = export_rasters(&world, width, &dir, &name, &|share| report(share * 0.75))?;
+            let vectors = export_vectors(&world, &vector, &[], &dir, &name, &|share| report(0.75 + share * 0.25))?;
+            Ok(images.len() + vectors.len())
+        })
+    }
+
+    /// Write one close-up of `world` into `folder`.
+    pub fn close_up(world: Arc<World>, id: u32, folder: PathBuf, name: String) -> Result<Self, String> {
+        let dir = folder.clone();
+        Self::run(folder, move |_| {
+            let close_up = world.close_ups.iter().find(|c| c.id == id).ok_or("this close-up is gone")?;
+            Ok(export_close_up(&world, close_up, &dir, &name)?.len())
+        })
+    }
+
+    /// Run `work` on a thread. It reports the finished share, stops when told `false`, and gives back
+    /// how many files it wrote.
+    fn run(folder: PathBuf, work: impl FnOnce(&dyn Fn(f64) -> bool) -> Result<usize, String> + Send + 'static) -> Result<Self, String> {
         let (tx, rx) = channel();
         let (percent, stop) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)));
-        let (shown, stop_flag, dir) = (Arc::clone(&percent), Arc::clone(&stop), folder.clone());
+        let (shown, stop_flag) = (Arc::clone(&percent), Arc::clone(&stop));
         std::thread::Builder::new()
             .name("map-export".into())
             .spawn(move || {
@@ -34,10 +55,7 @@ impl ExportJob {
                     shown.store((share * 100.0) as u32, Ordering::Relaxed);
                     !stop_flag.load(Ordering::Relaxed)
                 };
-                let images = export_rasters(&world, width, &dir, &name, &|share| report(share * 0.75));
-                let vectors = || export_vectors(&world, &vector, &[], &dir, &name, &|share| report(0.75 + share * 0.25));
-                let files = images.and_then(|i| Ok(i.len() + vectors()?.len()));
-                let _ = tx.send(files);
+                let _ = tx.send(work(&report));
             })
             .map_err(|e| e.to_string())?;
         Ok(Self { rx, percent, stop, folder })

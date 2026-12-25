@@ -5,9 +5,12 @@ use crate::app::{now_s, RealmApp};
 use crate::worldgen::{Job, Poll};
 use glam::DVec3;
 use rg_pipeline::close_up::{self, CloseUp, Preparation};
-use rg_pipeline::{Stage, World};
+use rg_pipeline::{Layer, Stage, World};
 use rg_geo::Window;
+use rg_pipeline::river_lines::mesh_height;
+use rg_terrain::TileGenerator;
 use rg_render::{CloseRiver, CloseUpImage, RiverPoint};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// A finished close-up, and what the next one of the same world can start from.
@@ -40,13 +43,28 @@ pub struct CloseUps {
     prepared: Option<Arc<Preparation>>,
     /// `RG_CLOSE_UP`: made as soon as there is a world.
     pub at_start: Option<Window>,
+    /// Pictures of the close-ups (by id) on the layers that take long to paint: Satellite, 0.2 s each.
+    painted: BTreeMap<u32, Vec<u8>>,
 }
 
 impl CloseUps {
-    /// The ground is another one now.
-    pub fn new_world(&mut self) {
-        self.job = None;
+    /// The ground is another one now. Returns whether a close-up was in the making.
+    pub fn new_world(&mut self) -> bool {
         self.prepared = None;
+        self.job.take().is_some()
+    }
+
+    /// The climate or the ground has changed, and with it the colours.
+    pub fn repaint(&mut self) {
+        self.painted.clear();
+    }
+
+    /// Colours (RGBA) of a close-up of this world.
+    pub fn colours(&mut self, world: &World, c: &CloseUp, layer: Layer) -> Vec<u8> {
+        if layer != Layer::Satellite {
+            return c.paint(world, layer);
+        }
+        self.painted.entry(c.id).or_insert_with(|| c.paint(world, layer)).clone()
     }
 
     pub fn making(&self) -> Option<&Window> {
@@ -64,8 +82,14 @@ pub fn window(lat_deg: f64, lon_deg: f64, km: f64, radius_m: f64) -> Window {
 }
 
 /// Why there can't be one more, if there can't.
-pub fn why_not(world: &World) -> Option<&'static str> {
-    if !close_up::can_have(world) {
+pub fn why_not(app: &RealmApp, world: &World) -> Option<&'static str> {
+    if cfg!(target_arch = "wasm32") {
+        Some("Close-ups can only be made in the app for Mac, Windows and Linux.")
+    } else if app.generating() {
+        Some("The next world is on its way.")
+    } else if app.close_ups.job.is_some() {
+        Some("One close-up at a time.")
+    } else if !close_up::can_have(world) {
         Some("This world can't have close-ups: its land has no ages. Generate one with rivers and \"Ages\" land.")
     } else if world.close_ups.len() >= close_up::MOST {
         Some("This world has as many close-ups as it can hold. Remove one first.")
@@ -77,9 +101,7 @@ pub fn why_not(world: &World) -> Option<&'static str> {
 /// Start making one.
 pub fn start(app: &mut RealmApp, window: Window) {
     let Some(world) = &app.world else { return };
-    let refused = why_not(world)
-        .or(app.close_ups.job.is_some().then_some("One close-up at a time."))
-        .or(close_up::overlaps(world, &window).then_some("Close-ups can't overlap."));
+    let refused = why_not(app, world).or(close_up::overlaps(world, &window).then_some("Close-ups can't overlap."));
     if let Some(why) = refused {
         return app.log(why);
     }
@@ -92,6 +114,7 @@ pub fn start(app: &mut RealmApp, window: Window) {
 pub fn remove(app: &mut RealmApp, rs: &egui_wgpu::RenderState, id: u32) {
     let Some(world) = &mut app.world else { return };
     Arc::make_mut(world).close_ups.retain(|c| c.id != id);
+    app.close_ups.painted.remove(&id); // the next one can get the same id
     app.after_close_ups_changed(rs);
 }
 
@@ -129,15 +152,21 @@ pub fn images(world: &World) -> Vec<CloseUpImage> {
     world.close_ups.iter().map(|c| CloseUpImage { window: c.window, ground: c.relief() }).collect()
 }
 
-pub fn river_lines(world: &World, field_width: u32) -> Vec<Vec<RiverPoint>> {
-    let point = |p: close_up::RiverPoint| RiverPoint {
+/// Their rivers, on the terrain as `tiles` draws it. Like the planet's (`river_lines::mesh_height`)
+/// they'd sink under it in narrow valleys.
+pub fn river_lines(world: &World, tiles: &TileGenerator, field_width: u32) -> Vec<Vec<RiverPoint>> {
+    let point = |p: &close_up::RiverPoint, level: u8| RiverPoint {
         dir: p.dir,
-        height_m: p.height_m,
+        height_m: p.height_m.max(mesh_height(&tiles.sampler, level, p.dir) as f32),
         bonus: rg_pipeline::river_lines::bonus_of(p.area_km2 as f64, field_width) as f32,
         water: None,
         close: Some(CloseRiver { half_m: 0.5 * p.width_m, seen_m: p.seen_m }),
     };
-    world.close_ups.iter().flat_map(|c| c.rivers()).map(|line| line.into_iter().map(point).collect()).collect()
+    let of = |c: &CloseUp| {
+        let level = tiles.patch_level(&c.window);
+        c.rivers().iter().map(|line| line.iter().map(|p| point(p, level)).collect()).collect::<Vec<_>>()
+    };
+    world.close_ups.iter().flat_map(|c| of(c)).collect()
 }
 
 /// Metres between the finest samples at a place, for how near the camera may get. It rises evenly

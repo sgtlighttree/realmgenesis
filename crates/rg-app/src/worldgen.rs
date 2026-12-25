@@ -1,6 +1,6 @@
 //! Generating a world, and settling its people, on a background thread, so the UI keeps drawing
 //! and shows live progress (s02). Native only: the web build has no threads and keeps the synchronous path in
-//! `app.rs`. (This module compiles everywhere; only the native code calls `spawn`.)
+//! `app.rs`. (This module compiles everywhere; on the web nothing calls `spawn`.)
 
 use rg_pipeline::alive::{Alive, AliveParams, can_populate, populate, settle_again};
 use rg_pipeline::{Progress, World, WorldParams};

@@ -51,8 +51,12 @@ impl HeightCoding {
     /// The coding for heights between `min_m` and `max_m`, with some headroom: the displayed
     /// surface is a spline, which can overshoot the samples a little.
     pub fn for_range(min_m: f32, max_m: f32) -> Self {
+        Self::finest(0.5, min_m, max_m)
+    }
+
+    /// The same with another step (a power of two) to start from.
+    pub fn finest(mut step_m: f64, min_m: f32, max_m: f32) -> Self {
         let reach = 1.1 * (min_m.abs().max(max_m.abs()) as f64);
-        let mut step_m = 0.5;
         while reach > step_m * 32_767.0 {
             step_m *= 2.0;
         }

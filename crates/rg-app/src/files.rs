@@ -89,6 +89,17 @@ fn run(app: &mut RealmApp, c: &Command, rs: &egui_wgpu::RenderState) -> Result<S
             app.export_job = Some(crate::exporting::ExportJob::spawn(w.clone(), crate::exporting::WIDTH, folder, format!("world-{seed}"), rg_pipeline::vector::VectorOptions { north_deg: app.people.north_deg, ..Default::default() })?);
             Ok(msg)
         }
+        Command::ExportCloseUp(id) => {
+            if app.export_job.is_some() {
+                return Err("an export is still running".into());
+            }
+            let w = app.world.as_ref().ok_or("nothing to export yet")?;
+            let seed = w.params.tectonics.seed;
+            let folder = dir.join(format!("export-{seed}"));
+            let msg = format!("Saving the close-up to {}", folder.display());
+            app.export_job = Some(crate::exporting::ExportJob::close_up(w.clone(), *id, folder, format!("world-{seed}_close-up-{}", id + 1))?);
+            Ok(msg)
+        }
         Command::ExportGazetteer(scope) => {
             let w = app.world.as_ref().ok_or("nothing to export yet")?;
             let text = rg_pipeline::alive::gazetteer(w, *scope, app.people.north_deg)?;

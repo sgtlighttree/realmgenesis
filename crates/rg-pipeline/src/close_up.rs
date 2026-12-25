@@ -441,7 +441,7 @@ fn read(f: &WorldFile, e: Entry, radius_m: f64) -> Result<CloseUp, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::alive::tests::small_world;
 
@@ -508,7 +508,7 @@ mod tests {
     }
 
     /// Two rivers that meet and run south into the sea, on otherwise dry land.
-    fn with_rivers() -> CloseUp {
+    pub(crate) fn with_rivers() -> CloseUp {
         let mut c = made_up(0, 0.0);
         let n = SAMPLES;
         c.height_m.fill(100.0);

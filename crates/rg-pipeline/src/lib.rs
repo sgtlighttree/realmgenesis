@@ -6,6 +6,7 @@
 
 pub mod alive;
 pub mod close_up;
+pub mod export_close_up;
 pub mod export_raster;
 pub mod file;
 pub mod fjords;

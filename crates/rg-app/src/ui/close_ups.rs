@@ -60,12 +60,12 @@ pub fn controls(app: &mut RealmApp, ui: &mut egui::Ui) {
             ui.selectable_value(&mut app.close_up_tool.km, km, format!("{km:.0} km")).on_hover_text(hint);
         }
     });
-    let refused = close_ups::why_not(&world).or(app.generating().then_some("The next world is on its way."));
+    let refused = close_ups::why_not(app, &world);
     if let Some(job) = &app.close_ups.job {
         let (stage, share) = close_ups::progress(job);
         ui.horizontal(|ui| {
             if ui.button("Stop").clicked() {
-                app.push(Command::CancelGeneration);
+                app.push(Command::StopCloseUp);
             }
             ui.add(egui::ProgressBar::new(share).text(stage));
         });
@@ -83,6 +83,10 @@ pub fn controls(app: &mut RealmApp, ui: &mut egui::Ui) {
             ui.label(format!("{} · {:.0} km", place_name(c.window.centre), c.window.size_m / 1000.0));
             if ui.small_button("Go to").clicked() {
                 look_at(app, &c.window);
+            }
+            let export = ui.add_enabled(!app.exporting(), egui::Button::new("Export").small());
+            if export.on_hover_text("For Blender and After Effects: heights (16-bit PNG and EXR), colour, and masks for land, lakes, rivers and fjords. Goes to ~/RealmGenesis/export-<seed>/").clicked() {
+                app.push(Command::ExportCloseUp(c.id));
             }
             let sure = app.close_up_tool.removing == Some(c.id);
             let button = if sure { egui::Button::new(RichText::new("Really?").color(Color32::WHITE)).fill(theme::DANGER) } else { egui::Button::new("Remove") };

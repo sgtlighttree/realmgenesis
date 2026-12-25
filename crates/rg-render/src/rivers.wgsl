@@ -63,6 +63,11 @@ fn river_strength(seen_m: f32, m_per_px: f32) -> f32 {
     return select(g.river_lod.y, 1.0 - smoothstep(0.6, 1.0, m_per_px / max(seen_m, 1.0)), seen_m > 0.0);
 }
 
+// A river of a close-up that is too small to show at either end: it costs nothing then.
+fn too_small(seen_m: f32, m_per_px: vec2<f32>) -> bool {
+    return seen_m > 0.0 && min(m_per_px.x, m_per_px.y) >= seen_m;
+}
+
 // A river's own place is the planet or a close-up, never both.
 fn river_place(p: Inside, seen_m: f32, is_wide: bool) -> f32 {
     return select(select(1.0 - p.weight, p.weight, seen_m > 0.0), 1.0, is_wide);
@@ -142,6 +147,9 @@ fn vs_river(v: RiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
         river_on_globe(v.end, v.group),
         river_on_globe(v.after, v.group),
     );
+    if (too_small(v.seen_m, vec2<f32>(length(p[1]), length(p[2])) / g.lod.x)) {
+        return nowhere();
+    }
     // Scaling a position towards the eye changes its depth but not its place on the screen.
     // Wide water by half its width more: ground that rises beside it would cover its edges.
     let halves = array<f32, 4>(v.start_half_m, v.start_half_m, v.end_half_m, v.end_half_m);
@@ -248,6 +256,9 @@ fn river_lonlat(p: vec4<f32>, group: u32) -> vec2<f32> {
 @vertex
 fn vs_river_map(v: RiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
     if (v.start_bonus < 0.0 || v.end_bonus < 0.0) {
+        return nowhere();
+    }
+    if (too_small(v.seen_m, vec2<f32>(g.river_lod.w * g.river_lod.z))) {
         return nowhere();
     }
     var ll = array<vec2<f32>, 4>(
