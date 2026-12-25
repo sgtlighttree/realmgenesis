@@ -6,7 +6,7 @@
 
 use crate::bake::smooth;
 use crate::planet::{roughness, Planet};
-use crate::window::Window;
+use rg_geo::Window;
 use rg_erosion::transient::corners;
 use rg_geo::DetMath;
 use rg_noise::salt;

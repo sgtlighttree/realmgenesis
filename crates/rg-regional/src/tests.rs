@@ -130,7 +130,7 @@ fn places_and_directions_are_inverse() {
             let (a, b) = w.place(w.dir(x, y)).unwrap();
             assert!((a - x).abs() < 1e-6 && (b - y).abs() < 1e-6, "{a} {b}");
         }
-        let g = w.grid();
+        let g = crate::window::grid(&w);
         let area: f64 = g.weight.iter().map(|&w| w as f64).sum::<f64>() * 4.0 * std::f64::consts::PI * 6_371.0f64.powi_det(2);
         assert!((area / 303.0f64.powi_det(2) - 1.0).abs() < 2e-3, "{area}"); // samples cover n cells
         // North is up.
@@ -204,7 +204,7 @@ fn rivers_carry_their_water_across_the_edge() {
         assert!(b.drainage_km2[c.at] as f64 >= 0.999 * c.drainage_m2 * 1e-6, "a river lost its water at the edge");
     }
     // What comes in and what falls inside leaves again.
-    let own = w.grid().weight.iter().map(|&v| v as f64).sum::<f64>() * 4.0 * std::f64::consts::PI * (RADIUS_M * 1e-3).powi_det(2);
+    let own = crate::window::grid(&w).weight.iter().map(|&v| v as f64).sum::<f64>() * 4.0 * std::f64::consts::PI * (RADIUS_M * 1e-3).powi_det(2);
     let inflow = entering.iter().map(|c| c.drainage_m2 * 1e-6).sum::<f64>();
     let out: f64 = (0..w.n * w.n).filter(|&i| b.receiver[i] as usize == i).map(|i| b.drainage_km2[i] as f64).sum();
     assert!((out / (own + inflow) - 1.0).abs() < 1e-3, "{out} km² leave, {own} + {inflow} arrive");
@@ -292,7 +292,7 @@ fn glaciers_leave_lakes_and_fjords() {
 
     // The country keeps its height, walls hold, and a fjord is open to the sea.
     let shore = Window::new(0.0, 36.0, 120_000.0, 301, RADIUS_M);
-    let grid = shore.grid();
+    let grid = crate::window::grid(&shore);
     let was = surface(&planet(&world), &shore);
     let rivers = baked(&planet(&world), shore);
     for fjords in [true, false] {

@@ -24,4 +24,4 @@ mod tests;
 pub use bake::{bake, Bake, BakeParams};
 pub use ice::IceAge;
 pub use planet::{Planet, PlanetInput};
-pub use window::Window;
+pub use rg_geo::Window;

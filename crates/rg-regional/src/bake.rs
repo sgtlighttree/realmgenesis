@@ -5,7 +5,7 @@ use rg_geo::DetMath;
 use crate::coast;
 use crate::ice::{carve, hollows, Ground};
 use crate::planet::{roughness, Crossing, Planet};
-use crate::window::Window;
+use rg_geo::Window;
 use glam::DVec3;
 use rg_erosion::transient::{bends, crust_holds, landslides, plain_fall, uneven_ground, Walk, STEEPEST_M};
 use rg_erosion::Network;
@@ -65,7 +65,7 @@ impl Bake {
 /// Bake one window. The same planet, window and parameters always give the same bytes.
 /// `on_round(k, of)` returns false to stop (then the result is None).
 pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, u32) -> bool) -> Option<Bake> {
-    let grid = w.grid();
+    let grid = crate::window::grid(w);
     let n = grid.n;
     let ages = &planet.input.erosion.ages;
     let seed = planet.input.erosion.seed;

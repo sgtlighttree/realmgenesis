@@ -10,8 +10,10 @@ pub mod det;
 pub mod field;
 pub mod lattice;
 pub mod ellipsoid;
+pub mod window;
 
 pub use cube::{CubeFace, TileId};
 pub use det::DetMath;
 pub use field::CubeField;
 pub use ellipsoid::Ellipsoid;
+pub use window::Window;

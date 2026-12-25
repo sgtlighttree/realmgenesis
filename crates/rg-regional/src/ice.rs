@@ -5,7 +5,7 @@
 //! difference counts, so ground that no glacier ever changed stays exactly as rivers left it.
 
 use crate::planet::{Planet, FULL_ICE_M, MELT_RATIO};
-use crate::window::Window;
+use rg_geo::Window;
 use rg_erosion::glacial::{cut, ice_flux, ice_share, widen, CutLaw, IceShape, Snowfall, Valleys};
 use rg_erosion::Network;
 use rg_geo::{CubeField, DetMath};

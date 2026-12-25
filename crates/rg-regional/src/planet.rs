@@ -3,7 +3,7 @@
 
 use rg_geo::DetMath;
 use crate::ice::IceAge;
-use crate::window::Window;
+use rg_geo::Window;
 use glam::DVec3;
 use rg_erosion::glacial::{ice_flux, ice_share, IceShape, Snowfall};
 use rg_erosion::refine_aged::{AgedLand, BAND_K, BAND_M, BAND_UPLIFT, PATCH_K};
