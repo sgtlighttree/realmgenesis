@@ -680,6 +680,8 @@ impl RealmApp {
                     // Something was renamed while this world was being made.
                     rg_pipeline::alive::set_names(&mut world, &self.params.alive.edits);
                 }
+                // The new world shows the imported land itself now, unless it is being moved.
+                self.coasts.show_mask &= self.coasts.placing;
                 self.world = Some(Arc::new(world));
                 self.after_world_changed(rs, true);
                 self.log(format!(

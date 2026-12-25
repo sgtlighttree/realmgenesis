@@ -24,6 +24,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 glam.workspace = true
 png.workspace = true
+# Old maps are often JPEGs. Not a new crate in the tree: `image` uses it.
+zune-jpeg = "0.5"
 # ZIP blocks in the OpenEXR export. Not a new crate in the tree: `png` uses it.
 flate2 = "1.1"
 web-time = "1.1"

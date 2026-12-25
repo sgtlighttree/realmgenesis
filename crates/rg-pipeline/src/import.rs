@@ -324,15 +324,51 @@ pub fn raster_placement(m: &RasterMask, user: Placement) -> Placement {
     }
 }
 
-/// Load a mask file from disk; the format comes from the extension.
+/// Is this dark land drawn on light paper? The paper reaches the edge of the image nearly all the
+/// way round, and there is something on it. Taken as light = land it would be a slab of land with
+/// the drawing cut out of it.
+fn drawn_on_light_paper(m: &RasterMask) -> bool {
+    let (w, h) = (m.w as usize, m.h as usize);
+    if m.source_kind != "png" || m.channel_used != Channel::Brightness || w < 3 || h < 3 {
+        return false;
+    }
+    let light = |i: usize| m.data[i] > 0.5;
+    let edge = (0..w).flat_map(|x| [x, (h - 1) * w + x]).chain((1..h - 1).flat_map(|y| [y * w, y * w + w - 1]));
+    let light_edge = edge.filter(|&i| light(i)).count();
+    let dark = (0..w * h).filter(|&i| !light(i)).count();
+    light_edge * 10 >= 2 * (w + h - 2) * 9 && dark * 50 >= w * h
+}
+
+/// A JPEG as a grey PNG, which is then the layer's source: only its brightness is read anyway.
+fn png_from_jpeg(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+    let grey = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::Luma);
+    let mut jpeg = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), grey);
+    let pixels = jpeg.decode().map_err(|e| format!("JPEG: {e}"))?;
+    let (w, h) = jpeg.dimensions().ok_or("JPEG: no size")?;
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
+    enc.set_color(png::ColorType::Grayscale);
+    enc.set_depth(png::BitDepth::Eight);
+    let written = enc.write_header().and_then(|mut wr| wr.write_image_data(&pixels));
+    written.map_err(|e| format!("JPEG: {e}"))?;
+    Ok(out)
+}
+
+/// Load a mask file from disk; the format comes from the extension. Dark land on light paper is
+/// recognised ("invert" is set).
 pub fn load_mask(path: &std::path::Path, place: Placement) -> Result<RasterMask, String> {
     let kind = match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
         Some("png") => "png",
+        Some("jpg" | "jpeg") => "jpeg",
         Some("svg") => "svg",
-        _ => return Err("pick a .png or .svg file".into()),
+        _ => return Err("pick a .png, .jpg or .svg file".into()),
     };
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    mask_from_bytes(bytes, kind, place)
+    let (bytes, kind) = if kind == "jpeg" { (png_from_jpeg(bytes)?, "png") } else { (bytes, kind) };
+    let mut m = mask_from_bytes(bytes, kind, place)?;
+    m.adjust.invert = drawn_on_light_paper(&m);
+    Ok(m)
 }
 
 fn op_name(op: StrokeOp) -> &'static str {
@@ -590,6 +626,34 @@ mod tests {
             wr.write_image_data(&data).unwrap();
         }
         out
+    }
+
+    #[test]
+    fn a_jpeg_becomes_a_grey_png() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/island.jpg");
+        let m = load_mask(std::path::Path::new(path), Placement::WorldEquirect).unwrap();
+        assert_eq!((m.w, m.h, m.source_kind.as_str()), (64, 48, "png"));
+        assert!(m.adjust.invert, "a dark island on light paper");
+        let land = |x: usize, y: usize| m.adjust.apply(m.data[y * 64 + x]) > 0.5;
+        assert!(land(31, 23) && !land(4, 4) && !land(60, 23));
+    }
+
+    #[test]
+    fn dark_land_on_light_paper_is_recognised() {
+        let dir = std::env::temp_dir().join(format!("rg-paper-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let load = |name: &str, land: &dyn Fn(u32, u32) -> bool| {
+            let path = dir.join(name);
+            std::fs::write(&path, test_png(64, 48, land)).unwrap();
+            load_mask(&path, Placement::WorldEquirect).unwrap().adjust.invert
+        };
+        let island = |x: u32, y: u32| (20..40).contains(&x) && (15..30).contains(&y);
+        assert!(!load("light-island.png", &island));
+        assert!(load("dark-island.png", &|x, y| !island(x, y)));
+        // Land that runs out of the image on one side, and a plain white image, stay as they are.
+        assert!(!load("continent.png", &|x, _| x > 30));
+        assert!(!load("white.png", &|_, _| true));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

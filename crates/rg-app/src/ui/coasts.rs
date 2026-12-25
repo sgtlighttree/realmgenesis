@@ -214,9 +214,9 @@ pub fn coasts_section(app: &mut RealmApp, ui: &mut egui::Ui) {
         #[cfg(not(target_arch = "wasm32"))]
         if ui
             .button("Import coastline…")
-            .on_hover_text("Add a coastline layer: a .png (land brighter than sea, or opaque land on a transparent sea; greyscale is fine) or an .svg (every filled shape is land). You can also drop the file on the window.")
+            .on_hover_text("Add a coastline layer: a .png or .jpg (land lighter or darker than the sea, or opaque land on a transparent sea; greyscale is fine) or an .svg (every filled shape is land). You can also drop the file on the window.")
             .clicked()
-            && let Some(path) = rfd::FileDialog::new().add_filter("Coastline map", &["png", "svg"]).pick_file()
+            && let Some(path) = rfd::FileDialog::new().add_filter("Coastline map", &["png", "jpg", "jpeg", "svg"]).pick_file()
         {
             import_file(c, st, &path, centre);
         }
@@ -228,7 +228,7 @@ pub fn coasts_section(app: &mut RealmApp, ui: &mut egui::Ui) {
             }
         }
         if c.masks.is_empty() {
-            ui.label(egui::RichText::new("or drop a .png / .svg here").small().color(super::theme::MUTED));
+            ui.label(egui::RichText::new("or drop a .png / .jpg / .svg here").small().color(super::theme::MUTED));
         }
     });
     if !c.masks.is_empty() {
@@ -370,7 +370,7 @@ fn mask_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, radius_
         let Some(m) = sel_mask(c, st) else { return };
         adjust_panel(c, st, ui, &m);
     }
-    ui.checkbox(&mut st.show_mask, "show mask on the view").on_hover_text("Tint the imported land over the globe or map (before you Generate).");
+    ui.checkbox(&mut st.show_mask, "show mask on the view").on_hover_text("Tint the imported land over the globe or map. Off by itself once a world is made from it.");
     // Around the imports: the "base" above (procedural continents, kept 800 km away, or a
     // blank ocean).
     if !st.msg.is_empty() {
@@ -943,8 +943,11 @@ fn import_file(c: &mut Conditioning, st: &mut CoastUi, path: &std::path::Path, c
             (m.w.max(m.h) * m.step) as f64
         };
         st.km_per_px = ((3000.0 / side_units) * 1000.0).round() / 1000.0;
-        reload(c, st, DecodeOpts::default(), MaskAdjust::default());
+        reload(c, st, DecodeOpts::default(), m.adjust);
         st.msg = "Not 2:1, so placed as a regional patch at the view centre: drag it into place, then Generate".into();
+    }
+    if m.adjust.invert {
+        st.msg += ". Its edge is light all round, so dark is taken as land (\"invert\" swaps)";
     }
 }
 
@@ -958,7 +961,7 @@ pub fn handle_drops(app: &mut RealmApp, ui: &egui::Ui, rect: egui::Rect) {
         ui.painter().text(
             r.center(),
             egui::Align2::CENTER_CENTER,
-            "Drop a .png or .svg to import a coastline",
+            "Drop a .png, .jpg or .svg to import a coastline",
             egui::FontId::proportional(15.0),
             super::theme::TEXT,
         );
