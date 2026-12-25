@@ -585,6 +585,7 @@ impl<'a> Model<'a> {
         let mut now = c.down(&s.now);
         // What moves the heat, and what a month's rain does to it.
         let mut moved = by_month(|m| {
+            let mut by_sea = [vec![0.0f32; w * h], vec![0.0f32; w * h]];
             let mut b = Balance::new(w, h);
             let (u, v) = (c.down(&s.wind[m].heat_u), c.down(&s.wind[m].heat_v));
             // Under sea ice warm currents run deep and keep most of their heat.
@@ -592,8 +593,10 @@ impl<'a> Model<'a> {
             for i in 0..w * h {
                 let y = i / w;
                 let k = t.spread * self.radius * self.radius;
-                let u = t.air_heat * u[i] + t.sea_heat * open[i] * sea_u[i];
-                let v = t.air_heat * v[i] + t.sea_heat * open[i] * sea_v[i];
+                let (su, sv) = (t.sea_heat * open[i] * sea_u[i], t.sea_heat * open[i] * sea_v[i]);
+                by_sea[0][i] = su / dx(y);
+                by_sea[1][i] = sv / dy;
+                let (u, v) = (t.air_heat * u[i] + su, t.air_heat * v[i] + sv);
                 let ew = k / (dx(y) * dx(y));
                 let ns = |edge: usize| k * c.cos_edge(edge) / (c.cos(y) * dy * dy);
                 b.west[i] = ew + u.max(0.0) / dx(y);
@@ -607,8 +610,9 @@ impl<'a> Model<'a> {
             let shade: Field = s.rain[m].iter().map(|r| r.min(12.0)).collect();
             let wet: Field = (0..self.w * self.h).map(|i| if self.land[i] { s.wet[m][i] } else { 0.0 }).collect();
             let sinks: Field = (0..self.w * self.h).map(|i| if self.land[i] { s.wind[m].sinks[i] / 0.1 } else { 0.0 }).collect();
-            (b, c.down(&dry), c.down(&sweat), c.down(&shade), c.down(&wet), c.down(&sinks))
+            (b, c.down(&dry), c.down(&sweat), c.down(&shade), c.down(&wet), c.down(&sinks), by_sea)
         });
+        let frozen = |temp: f32| ((-temp - 3.0) / 12.0).clamp(0.0, 1.0);
         // Ice sheets grow and shrink from year to year, by how warm the last one got.
         let on_land: Field = c.down(&self.high);
         let ground = |i: usize, sea_level: f32| sea_level - on_land[i] / share[i].max(1e-3) * t.lapse;
@@ -620,11 +624,28 @@ impl<'a> Model<'a> {
             warmest.fill(f32::MIN);
             for (step, sun) in sun.iter().enumerate() {
                 let m = step / STEPS;
-                let (b, dry, sweat, shade, wet, sinks) = &mut moved[m];
+                let (b, dry, sweat, shade, wet, sinks, by_sea) = &mut moved[m];
+                // Currents only move heat. What warm water brings to cold seas, the deep water that
+                // rises for it takes from all the open sea.
+                let (mut brought, mut room) = (0.0f64, 0.0f64);
+                for i in 0..w * h {
+                    let (y, x) = (i / w, i % w);
+                    let here = now[i];
+                    let (su, sv) = (by_sea[0][i], by_sea[1][i]);
+                    let east_west = if b.west[i] > b.east[i] { now[y * w + (x + w - 1) % w] - here } else { here - now[y * w + (x + 1) % w] };
+                    let north_south = match b.south[i] > b.north[i] {
+                        true if y + 1 < h => now[i + w] - here,
+                        false if y > 0 => here - now[i - w],
+                        _ => 0.0,
+                    };
+                    brought += (c.cos(y) * (su * east_west + sv * north_south)) as f64;
+                    room += (c.cos(y) * (1.0 - share[i]) * (1.0 - frozen(here))) as f64;
+                }
+                let rising = if room > 0.0 { (brought / room) as f32 } else { 0.0 };
                 for i in 0..w * h {
                     let y = i / w;
                     let here = now[i];
-                    let ice = ((-here - 3.0) / 12.0).clamp(0.0, 1.0);
+                    let ice = frozen(here);
                     let sea = 1.0 - share[i];
                     let shine = t.shine + t.shine_pole * low_sun[y] + t.shine_ice * ice + t.shine_sheet * sheet[i] + t.shine_desert * dry[i] + t.shine_sea * sea * low_sun[y];
                     let damp = if here > 12.0 { t.damp * wet[i] } else { 0.0 };
@@ -636,6 +657,7 @@ impl<'a> Model<'a> {
                         + well[i] * (start[y] - 8.0)
                         + damp * 12.0
                         + t.sink_warm * sinks[i]
+                        - rising * sea * (1.0 - ice)
                         + t.sea_north * sea * (1.0 - ice) * (1.0 - sunless[y]) * (17.5 * sunless[y] * sunless[y] - 1.5);
                     b.diag[i] = b.west[i] + b.east[i] + b.north[i] + b.south[i] + t.glow_per_k + well[i] + damp + store;
                     b.rhs[i] = gain + store * here;
@@ -858,12 +880,16 @@ impl<'a> Model<'a> {
             }
             let [we, ea, no, so] = self.around(i);
             let [ew, n, s] = self.mixing(y);
+            // The tiny cells next to the poles would drown everything else in rounding errors.
+            let ew = ew.min(25.0 / (self.dy * self.dy));
             let open = |j: usize| if self.land[j] { 0.0 } else { 1.0 };
             b.west[i] = ew * open(we);
             b.east[i] = ew * open(ea);
             b.north[i] = if y > 0 { n * open(no) * self.barred[y].min(self.barred[y - 1]) } else { 0.0 };
             b.south[i] = if y + 1 < h { s * open(so) * self.barred[y].min(self.barred[y + 1]) } else { 0.0 };
-            b.diag[i] = b.west[i] + b.east[i] + b.north[i] + b.south[i] + lambda * (self.cold[y] + 0.01);
+            // For the same reason never less than f32 can tell from zero.
+            let links = b.west[i] + b.east[i] + b.north[i] + b.south[i];
+            b.diag[i] = links + (lambda * (self.cold[y] + 0.01)).max(4e-6 * links);
             b.rhs[i] = rise;
         }
         let mut thick = vec![0.0f32; n];
@@ -1099,7 +1125,26 @@ fn smooth(a: f32, b: f32, x: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::Coarse;
+    use super::*;
+
+    /// A sea from pole to pole and all around the globe, on tiny and huge planets, hot ones too:
+    /// nothing flows, and nothing is divided by zero. Then with a continent in the way.
+    #[test]
+    fn the_warm_layer_is_finite_on_any_planet() {
+        for bar in [false, true] {
+            for k in 0..60 {
+                let planet = PlanetParams { solar_constant_rel: 1.2, radius_m: 1.0e6 + 1.9e5 * k as f64, axial_tilt_deg: if k % 2 == 0 { 23.0 } else { 60.0 }, ..Default::default() };
+                let height = LatLonGrid::from_vec(256, 128, (0..256 * 128).map(|i| if bar && i % 256 < 20 { 100.0 } else { -4000.0 }).collect());
+                let t = Tune::default();
+                let m = Model::new(&planet, &ClimateInput { height_m: height, crest_m: None }, &t);
+                let (u, v) = m.conveyor();
+                let fastest = u.iter().chain(&v).fold(0.0f32, |a, b| if b.is_finite() { a.max(b.abs()) } else { f32::INFINITY });
+                assert!(fastest < 3.0, "{fastest} m/s at {} km", planet.radius_m / 1000.0);
+                // At about Earth's size.
+                assert!(!bar || k != 28 || fastest > 1e-4, "it flows: {fastest}");
+            }
+        }
+    }
 
     #[test]
     fn a_grid_of_one_row_is_fine() {
