@@ -97,14 +97,15 @@ impl Document {
     }
 }
 
-/// Is there work that no file has?
+/// Is there work that no file has? A close-up in the making is also work.
 fn unsaved(app: &RealmApp) -> bool {
-    Work::of(&app.params, app.world.as_deref()) != app.document.saved
+    app.close_ups.making().is_some() || Work::of(&app.params, app.world.as_deref()) != app.document.saved
 }
 
-/// Ask before another world takes the place of one with close-ups that no file has.
+/// Ask before another world takes the place of one with close-ups that no file has, or with one in
+/// the making.
 pub fn ask_before(app: &mut RealmApp, c: &Command) -> bool {
-    let lost = app.world.as_ref().is_some_and(|w| w.close_ups.iter().any(|c| !app.document.saved.close_ups.contains(&c.window)));
+    let lost = app.close_ups.making().is_some() || app.world.as_ref().is_some_and(|w| w.close_ups.iter().any(|c| !app.document.saved.close_ups.contains(&c.window)));
     if lost {
         app.document.asking = Some(Next::Make(c.clone()));
     }
@@ -260,6 +261,9 @@ pub fn ask(app: &mut RealmApp, ctx: &egui::Context, rs: &egui_wgpu::RenderState)
             Next::Make(_) => "This world has close-ups that aren't in a file yet, and a new one doesn't keep them.",
             _ => "This world has changes that aren't in a file yet.",
         });
+        if app.close_ups.making().is_some() {
+            ui.label("A close-up is still being made. It can only be saved once it's done: to keep it, stay until then.");
+        }
         if not_in_world {
             ui.label("Coasts changed since the last \"Generate world\" aren't part of the world, and can't be saved. To keep them, stay and generate first.");
         }
