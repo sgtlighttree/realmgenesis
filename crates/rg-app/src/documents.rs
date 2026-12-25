@@ -97,15 +97,20 @@ impl Document {
     }
 }
 
-/// Is there work that no file has? A close-up in the making is also work.
+/// Is there work that no file has?
 fn unsaved(app: &RealmApp) -> bool {
-    app.close_ups.making().is_some() || Work::of(&app.params, app.world.as_deref()) != app.document.saved
+    Work::of(&app.params, app.world.as_deref()) != app.document.saved
+}
+
+/// Are there close-ups that no file has?
+fn unsaved_close_ups(app: &RealmApp) -> bool {
+    app.world.as_ref().is_some_and(|w| w.close_ups.iter().any(|c| !app.document.saved.close_ups.contains(&c.window)))
 }
 
 /// Ask before another world takes the place of one with close-ups that no file has, or with one in
 /// the making.
 pub fn ask_before(app: &mut RealmApp, c: &Command) -> bool {
-    let lost = app.close_ups.making().is_some() || app.world.as_ref().is_some_and(|w| w.close_ups.iter().any(|c| !app.document.saved.close_ups.contains(&c.window)));
+    let lost = app.close_ups.making().is_some() || unsaved_close_ups(app);
     if lost {
         app.document.asking = Some(Next::Make(c.clone()));
     }
@@ -201,7 +206,7 @@ fn write(world: &World, path: &Path) -> Result<(), String> {
 
 /// Open a world, after a question if that would lose work.
 pub fn open(app: &mut RealmApp, which: Open, rs: &egui_wgpu::RenderState) -> Result<String, String> {
-    if unsaved(app) {
+    if app.close_ups.making().is_some() || unsaved(app) {
         app.document.asking = Some(Next::Open(which));
         return Ok(String::new());
     }
@@ -242,7 +247,7 @@ fn open_now(app: &mut RealmApp, which: Open, rs: &egui_wgpu::RenderState) -> Res
 
 /// The question before work is lost, on top of everything. Call once a frame.
 pub fn ask(app: &mut RealmApp, ctx: &egui::Context, rs: &egui_wgpu::RenderState) {
-    if ctx.input(|i| i.viewport().close_requested()) && !app.document.leave && unsaved(app) {
+    if ctx.input(|i| i.viewport().close_requested()) && !app.document.leave && (app.close_ups.making().is_some() || unsaved(app)) {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         app.document.asking = Some(Next::Quit);
     }
@@ -252,28 +257,39 @@ pub fn ask(app: &mut RealmApp, ctx: &egui::Context, rs: &egui_wgpu::RenderState)
         let (made, set) = (&w.params, &app.params);
         made.alive.settle != set.alive.settle || made.alive.realms != set.alive.realms || planet(made) != rg_pipeline::PlanetParams { radius_m: made.tectonics.radius_m, ..set.planet }
     });
+    let making = app.close_ups.making().is_some();
+    let can_save = match next {
+        Next::Make(_) => unsaved_close_ups(app),
+        _ => unsaved(app),
+    };
     let (mut save_first, mut go, mut stay) = (false, false, false);
     let answer = egui::Modal::new(egui::Id::unique("unsaved-work")).show(ctx, |ui| {
         ui.set_width(360.0);
-        ui.heading("Save your work first?");
+        ui.heading(if can_save { "Save your work first?" } else { "Stop the close-up?" });
         ui.add_space(4.0);
-        ui.label(match next {
-            Next::Make(_) => "This world has close-ups that aren't in a file yet, and a new one doesn't keep them.",
-            _ => "This world has changes that aren't in a file yet.",
-        });
-        if app.close_ups.making().is_some() {
+        if can_save {
+            ui.label(match next {
+                Next::Make(_) => "This world has close-ups that aren't in a file yet, and a new one doesn't keep them.",
+                _ => "This world has changes that aren't in a file yet.",
+            });
+        }
+        if making {
             ui.label("A close-up is still being made. It can only be saved once it's done: to keep it, stay until then.");
         }
-        if not_in_world {
+        if can_save && not_in_world {
             ui.label("Coasts changed since the last \"Generate world\" aren't part of the world, and can't be saved. To keep them, stay and generate first.");
         }
-        if not_followed {
+        if can_save && not_followed {
             ui.label("Its climate or people don't follow the sliders yet. It is saved as it is shown.");
         }
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            save_first = ui.add_enabled(app.world.is_some(), egui::Button::new("Save")).clicked();
-            go = ui.button("Don't save").clicked();
+            if can_save {
+                save_first = ui.add_enabled(app.world.is_some(), egui::Button::new("Save")).clicked();
+                go = ui.button("Don't save").clicked();
+            } else {
+                go = ui.button("Stop it").clicked();
+            }
             stay = ui.button("Stay").clicked();
         });
     });
