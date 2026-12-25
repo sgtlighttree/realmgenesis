@@ -268,8 +268,7 @@ fn believe_again(w: &World, a: &Alive, params: &AliveParams, before: Option<Befo
         habitability: &a.society.habitability,
         towns: &towns,
     };
-    let (religions, religion, mut religion_borders) = beliefs(seed, params, &ground, &a.society, &a.realms, &a.routes);
-    winding(w, &a.society).borders(&mut religion_borders);
+    let (religions, religion, religion_borders) = beliefs(seed, params, &ground, &a.society, &a.realms, &a.routes);
     let rows = nameless(&a.society, &a.realms, &a.nature, &a.landmarks, &religions);
     let names = give_names(seed, radius_m, &params.edits, &a.realms, &a.landmarks, &a.tongues, rows, before);
     let mut a = Alive { religions, religion, religion_borders, names, ..a.clone() };
@@ -283,12 +282,6 @@ fn beliefs(seed: u64, params: &AliveParams, ground: &RealmsInput, society: &Soci
     let (religions, field) = religion::religions(&religion::Input { seed, radius_km: ground.radius_m / 1000.0, society, towns: ground.towns, realms, routes, tech: params.settle.tech, edits: &edits });
     let (field, borders) = rg_realms::outline(ground, seed, &field);
     (religions, field, borders)
-}
-
-/// What bends the borders: this world's own rivers, whatever ground the people were made on.
-fn winding(w: &World, society: &Society) -> winding::Winding {
-    let rivers = w.hydrology.as_ref().map_or(&[][..], |h| &h.rivers);
-    winding::Winding::new(w.params.tectonics.seed, rivers, w.params.tectonics.radius_m, society.settlements.iter().map(|t| t.dir).collect())
 }
 
 /// The towns, on the ground given: the world's own or Normal's.
@@ -359,7 +352,7 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
     }
     let mut routes = ways::lay(w, &rivers, &society, &realms, params);
     let trade = trade::trade(&trade::Input { seed, radius_km: radius_m / 1000.0, height_m, lake_depth_m: hy.map(|h| &h.lake_depth_m), climate, society: &society, routes: &routes });
-    let (mut religions, religion, mut religion_borders) = beliefs(seed, params, &ground, &society, &realms, &routes);
+    let (mut religions, religion, religion_borders) = beliefs(seed, params, &ground, &society, &realms, &routes);
     let (plate_id, crust, boundary) = match w.normal.as_ref().and_then(|n| n.plates.as_ref()) {
         Some(p) => (&p.plate_id, &p.crust, &p.boundary),
         None => (&w.tectonics.plate_id, &w.tectonics.crust, &w.tectonics.boundary),
@@ -402,11 +395,6 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
         }
         landmarks::follow_finer(&mut landmarks, &were, &on_road(&routes), &w.tectonics.height_m, fine, radius_m / 1000.0);
     }
-    let winding = winding(w, &society);
-    for b in [&mut realms.culture_borders, &mut realms.state_borders, &mut realms.province_borders, &mut religion_borders] {
-        winding.borders(b);
-    }
-    winding::roads(seed, &mut routes);
     let mut a = Alive { society, realms, tongues, nature, water, routes, trade, religions, religion, religion_borders, landmarks, relations: Vec::new(), arms, armies: Vec::new(), names, behind: false };
     last_step(&mut a, seed, radius_m, params);
     Some(a)

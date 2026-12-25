@@ -256,7 +256,7 @@ pub fn overlay(app: &RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, hover: Op
                 }
             }
             for k in leaving(app) {
-                canvas.line(&a.routes.roads[k].line, false, 3.0, LEAVING);
+                canvas.line(&app.people.road(k), false, 3.0, LEAVING);
             }
         }
     }
@@ -315,10 +315,10 @@ pub fn overlay(app: &RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, hover: Op
             }
         }
         Tool::NoRoad { .. } => {
-            let a = app.world.as_ref().and_then(|w| w.alive.as_ref());
-            if let (Some(a), Some(k)) = (a, hover.and_then(|d| road_at(app, d))) {
-                canvas.line(&a.routes.roads[k].line, false, 5.0, Color32::from_black_alpha(160));
-                canvas.line(&a.routes.roads[k].line, false, 3.0, LEAVING);
+            if let Some(k) = hover.and_then(|d| road_at(app, d)) {
+                let line = app.people.road(k);
+                canvas.line(&line, false, 5.0, Color32::from_black_alpha(160));
+                canvas.line(&line, false, 3.0, LEAVING);
             }
         }
     }

@@ -3,7 +3,8 @@
 //!
 //! A border that goes along a river lies on the river as it is drawn. Everything else is bent by
 //! one field of small shifts. It depends on nothing but the place, so lines that share a stretch
-//! still share it, and lines that didn't cross still don't.
+//! still share it, and lines that didn't cross still don't. All this is only for drawing
+//! ([`as_drawn`]), as with the rivers' lines.
 
 use super::Alive;
 use crate::close_up::CloseUp;
@@ -12,11 +13,10 @@ use crate::World;
 use glam::DVec3;
 use rg_erosion::RiverSegment;
 use rg_geo::DetMath;
-use rg_realms::{BorderKind, Borders};
+use rg_realms::{Border, BorderKind};
 use rg_routes::Routes;
-use rg_tectonics::util::{par_map, warp3};
-use std::borrow::Cow;
-use std::collections::BTreeMap;
+use rg_tectonics::util::{par_map_heavy, warp3};
+use std::collections::HashMap;
 
 /// Lengths are in radians, as the cells are: a kilometre on a planet as big as Earth.
 const KM: f64 = 1.0 / 6371.0;
@@ -38,35 +38,44 @@ const SHORTEST: f64 = 32.0 * KM;
 /// Upstream land of the smallest river that takes a border along, km² on a planet as big as Earth.
 const LEAST_KM2: f64 = 2.0e4;
 
-/// Points by the cube of space they are in, to find those within one cube's size.
+/// Points by the cube of space they are in, to find those less than half a cube away.
 #[derive(Clone, Default)]
 struct Near {
+    /// How far to look: half a cube.
     size: f64,
-    cubes: BTreeMap<[i32; 3], Vec<u32>>,
+    /// Only asked for one cube at a time, so their order doesn't matter.
+    cubes: HashMap<[i32; 3], Vec<u32>>,
     points: Vec<DVec3>,
 }
 
 impl Near {
     fn new(points: Vec<DVec3>, size: f64) -> Near {
-        let mut cubes: BTreeMap<[i32; 3], Vec<u32>> = BTreeMap::new();
+        let mut cubes: HashMap<[i32; 3], Vec<u32>> = HashMap::new();
         for (k, &p) in points.iter().enumerate() {
-            cubes.entry(cube(p, size)).or_default().push(k as u32);
+            cubes.entry((p / (2.0 * size)).to_array().map(|v| v.floor() as i32)).or_default().push(k as u32);
         }
         Near { size, cubes, points }
     }
 
     /// The nearest point and how far it is, if that is less than the size.
     fn nearest(&self, d: DVec3) -> Option<(usize, f64)> {
-        let c = cube(d, self.size);
-        let around = (0..27).map(|k| [c[0] + k % 3 - 1, c[1] + k / 3 % 3 - 1, c[2] + k / 9 - 1]);
-        let far = |k: &u32| self.points[*k as usize].distance(d);
-        let best = around.filter_map(|c| self.cubes.get(&c)).flatten().min_by(|p, q| far(p).total_cmp(&far(q)).then(p.cmp(q)))?;
-        Some((*best as usize, far(best))).filter(|n| n.1 < self.size)
+        // In each direction its own cube and the one it is closer to.
+        let near = (d / (2.0 * self.size)).to_array().map(|v| {
+            let own = v.floor();
+            [own as i32, if v - own < 0.5 { own as i32 - 1 } else { own as i32 + 1 }]
+        });
+        let mut best = (self.size, None);
+        for k in 0..8 {
+            let cube = [near[0][k & 1], near[1][k >> 1 & 1], near[2][k >> 2]];
+            for &p in self.cubes.get(&cube).into_iter().flatten() {
+                let far = self.points[p as usize].distance(d);
+                if far < best.0 || far == best.0 && best.1.is_some_and(|b| p < b) {
+                    best = (far, Some(p));
+                }
+            }
+        }
+        best.1.map(|p| (p as usize, best.0))
     }
-}
-
-fn cube(d: DVec3, size: f64) -> [i32; 3] {
-    (d / size).to_array().map(|v| v.floor() as i32)
 }
 
 /// The small shift at each place.
@@ -235,32 +244,6 @@ fn along_rivers(line: &[DVec3], rivers: &Rivers) -> Vec<(usize, usize, Vec<DVec3
     out
 }
 
-/// What bends the borders of one world.
-pub(super) struct Winding {
-    bends: Bends,
-    rivers: Rivers,
-}
-
-impl Winding {
-    pub(super) fn new(seed: u64, rivers: &[RiverSegment], radius_m: f64, towns: Vec<DVec3>) -> Winding {
-        Winding { bends: Bends::new(seed, towns), rivers: Rivers::new(rivers, radius_m) }
-    }
-
-    pub(super) fn borders(&self, borders: &mut Borders) {
-        for b in &mut borders.lines {
-            b.line = if b.kind == BorderKind::Water {
-                b.line.iter().map(|&p| self.bends.at(p)).collect() // nobody sees these
-            } else {
-                self.line(&b.line)
-            };
-        }
-    }
-
-    fn line(&self, line: &[DVec3]) -> Vec<DVec3> {
-        onto_rivers(curved(line).into_iter().map(|p| self.bends.at(p)).collect(), &self.rivers)
-    }
-}
-
 /// The line with the stretches that go along a river laid on it. Its ends stay.
 fn onto_rivers(mut line: Vec<DVec3>, rivers: &Rivers) -> Vec<DVec3> {
     let runs = along_rivers(&line, rivers);
@@ -305,50 +288,55 @@ fn come_over(line: &mut [DVec3], at: impl Iterator<Item = usize>, start: usize, 
     }
 }
 
-/// The people as they are drawn: in a close-up the borders go along its own rivers. `None` if nobody
-/// lives there.
-pub fn as_drawn(w: &World) -> Option<Cow<'_, Alive>> {
-    let a = w.alive.as_ref()?;
-    if w.close_ups.is_empty() {
-        return Some(Cow::Borrowed(a));
-    }
-    let mut a = a.clone();
-    let rivers: Vec<Rivers> = par_map(w.close_ups.len(), |k| Rivers::in_close_up(&w.close_ups[k])).into_iter().filter(|r| !r.next.is_empty()).collect();
-    for b in [&mut a.realms.culture_borders, &mut a.realms.state_borders, &mut a.realms.province_borders, &mut a.religion_borders] {
-        for l in b.lines.iter_mut().filter(|l| l.kind != BorderKind::Water) {
-            for r in &rivers {
-                if l.line.iter().any(|p| p.distance(r.near.points[0]) < r.across) {
-                    l.line = onto_rivers(std::mem::take(&mut l.line), r);
-                }
+/// The people as they are drawn, with bends in their borders and roads. `None` if nobody lives there.
+/// What the world keeps are the plain lines: they are the same at every detail.
+pub fn as_drawn(w: &World) -> Option<Alive> {
+    let mut a = w.alive.clone()?;
+    let seed = w.params.tectonics.seed;
+    let bends = Bends::new(seed, a.society.settlements.iter().map(|t| t.dir).collect());
+    let rivers = Rivers::new(w.hydrology.as_ref().map_or(&[], |h| &h.rivers), w.params.tectonics.radius_m);
+    // In a close-up the borders go along its own rivers.
+    let finer = par_map_heavy(w.close_ups.len(), |k| Rivers::in_close_up(&w.close_ups[k]));
+    let mut lines: Vec<&mut Border> = [&mut a.realms.culture_borders, &mut a.realms.state_borders, &mut a.realms.province_borders, &mut a.religion_borders].into_iter().flat_map(|b| &mut b.lines).collect();
+    let drawn = par_map_heavy(lines.len(), |k| {
+        let b: &Border = lines[k];
+        if b.kind == BorderKind::Water {
+            return b.line.iter().map(|&p| bends.at(p)).collect(); // nobody sees these
+        }
+        let mut line = onto_rivers(curved(&b.line).into_iter().map(|p| bends.at(p)).collect(), &rivers);
+        for r in finer.iter().filter(|r| !r.next.is_empty()) {
+            if line.iter().any(|p| p.distance(r.near.points[0]) < r.across) {
+                line = onto_rivers(line, r);
             }
         }
-    }
-    Some(Cow::Owned(a))
+        line
+    });
+    lines.iter_mut().zip(drawn).for_each(|(b, line)| b.line = line);
+    roads(seed, &mut a.routes);
+    Some(a)
 }
 
 /// Bend the roads. Towns, bridges and passes stay where they are.
-pub(super) fn roads(seed: u64, routes: &mut Routes) {
+fn roads(seed: u64, routes: &mut Routes) {
     let towns = routes.knots.iter().filter(|k| k.town.is_some()).map(|k| k.at);
     let still = towns.chain(routes.crossings.iter().map(|c| c.at)).chain(routes.passes.iter().map(|p| p.at)).collect();
     let bends = Bends::new(seed, still);
-    for k in routes.knots.iter_mut().filter(|k| k.town.is_none()) {
-        k.at = bends.at(k.at);
-    }
-    for r in &mut routes.roads {
+    let of_forks: Vec<bool> = routes.knots.iter().map(|k| k.town.is_none()).collect();
+    let bent = par_map_heavy(routes.roads.len(), |k| {
+        let r = &routes.roads[k];
         let last = r.line.len() - 1;
-        for (i, p) in r.line.iter_mut().enumerate() {
-            // The ends are knots; a town's own place has all its digits.
-            if i > 0 && i < last || routes.knots[r.ends[usize::from(i > 0)] as usize].town.is_none() {
-                *p = bends.at(*p);
-            }
-        }
-    }
+        let ends = r.ends.map(|e| of_forks[e as usize]);
+        let point = |(i, &p): (usize, &DVec3)| if i == 0 && !ends[0] || i == last && !ends[1] { p } else { bends.at(p) };
+        r.line.iter().enumerate().map(point).collect::<Vec<_>>()
+    });
+    routes.roads.iter_mut().zip(bent).for_each(|(r, line)| r.line = line);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::alive::tests::peopled_world;
+    use std::collections::BTreeMap;
 
     /// A point so many kilometres east and north of 0° N, 0° E.
     fn at(east: f64, north: f64) -> DVec3 {
@@ -396,13 +384,12 @@ mod tests {
     /// Where lines meet they still do, so every territory is closed.
     #[test]
     fn borders_still_meet() {
-        let w = peopled_world();
-        let a = w.alive.as_ref().unwrap();
+        let a = as_drawn(&peopled_world()).unwrap();
         let bits = |p: DVec3| p.to_array().map(f64::to_bits);
         for (borders, owners) in [(&a.realms.state_borders, a.realms.states.len()), (&a.realms.province_borders, a.realms.provinces.len()), (&a.religion_borders, a.religions.len())] {
             let mut ends: BTreeMap<[u64; 3], usize> = BTreeMap::new();
             for b in &borders.lines {
-                [b.line[0], b.line[b.line.len() - 1]].map(|p| *ends.entry(bits(p)).or_default() += 1);
+                [b.line[0], b.line[b.line.len() - 1]].into_iter().for_each(|p| *ends.entry(bits(p)).or_default() += 1);
             }
             assert!(!ends.is_empty() && ends.values().all(|&n| n >= 2), "a line ends alone");
             let points: usize = borders.lines.iter().filter(|b| b.left != rg_realms::NOBODY).chain(borders.lines.iter().filter(|b| b.right != rg_realms::NOBODY)).map(|b| b.line.len() - 1).sum();

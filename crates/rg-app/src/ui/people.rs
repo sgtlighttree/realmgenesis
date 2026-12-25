@@ -165,6 +165,13 @@ fn landmark_marks(a: &Alive, terrain: &TerrainSampler) -> Vec<LandmarkMark> {
     out
 }
 
+impl PeopleView {
+    /// Road `k` of `Routes` as it is drawn.
+    pub fn road(&self, k: usize) -> Vec<DVec3> {
+        self.marks.ways.road(k)
+    }
+}
+
 /// What the borders and names are of, on this map.
 fn kind_on(layer: Layer) -> Kind {
     match layer {

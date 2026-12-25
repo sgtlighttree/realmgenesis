@@ -93,31 +93,41 @@ where
     T: Send + Default + Clone,
     F: Fn(usize) -> T + Sync,
 {
+    // Work is handed out in small blocks (land and sea nodes cost different amounts, so a
+    // fixed split per thread would leave some threads idle).
     let mut out = vec![T::default(); n];
-    par_fill(&mut out, &f);
+    par_fill(&mut out, &f, 2048);
+    out
+}
+
+/// [`par_map`] for a few items that each take long, such as whole lines.
+pub fn par_map_heavy<T, F>(n: usize, f: F) -> Vec<T>
+where
+    T: Send + Default + Clone,
+    F: Fn(usize) -> T + Sync,
+{
+    let mut out = vec![T::default(); n];
+    par_fill(&mut out, &f, 1);
     out
 }
 
 #[cfg(target_arch = "wasm32")]
-fn par_fill<T, F: Fn(usize) -> T>(out: &mut [T], f: &F) {
+fn par_fill<T, F: Fn(usize) -> T>(out: &mut [T], f: &F, _block: usize) {
     for (i, o) in out.iter_mut().enumerate() {
         *o = f(i);
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn par_fill<T: Send, F: Fn(usize) -> T + Sync>(out: &mut [T], f: &F) {
-    // Work is handed out in small blocks (land and sea nodes cost different amounts, so a
-    // fixed split per thread would leave some threads idle).
-    const BLOCK: usize = 2048;
+fn par_fill<T: Send, F: Fn(usize) -> T + Sync>(out: &mut [T], f: &F, block: usize) {
     let threads = std::thread::available_parallelism().map_or(1, |t| t.get()).min(16);
-    if threads == 1 || out.len() < 4 * BLOCK {
+    if threads == 1 || out.len() < 4 * block {
         for (i, o) in out.iter_mut().enumerate() {
             *o = f(i);
         }
         return;
     }
-    let blocks = std::sync::Mutex::new(out.chunks_mut(BLOCK).enumerate());
+    let blocks = std::sync::Mutex::new(out.chunks_mut(block).enumerate());
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
@@ -125,7 +135,7 @@ fn par_fill<T: Send, F: Fn(usize) -> T + Sync>(out: &mut [T], f: &F) {
                     let next = blocks.lock().unwrap().next();
                     let Some((b, chunk)) = next else { break };
                     for (k, o) in chunk.iter_mut().enumerate() {
-                        *o = f(b * BLOCK + k);
+                        *o = f(b * block + k);
                     }
                 }
             });

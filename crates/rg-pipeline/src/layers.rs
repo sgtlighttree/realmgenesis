@@ -258,7 +258,7 @@ fn ground_colour(world: &World, layer: Layer, (lat, lon): (f64, f64), h: f32, no
 }
 
 /// The people, if this layer shows whose land it is.
-fn people_on(world: &World, layer: Layer) -> Option<std::borrow::Cow<'_, crate::alive::Alive>> {
+fn people_on(world: &World, layer: Layer) -> Option<crate::alive::Alive> {
     matches!(layer, Layer::States | Layer::Cultures | Layer::Religions).then(|| crate::alive::as_drawn(world))?
 }
 

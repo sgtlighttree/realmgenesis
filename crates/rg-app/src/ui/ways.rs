@@ -144,6 +144,11 @@ impl Ways {
         shown.map(|(k, w)| (far(w), k)).filter(|w| w.0 <= reach).min_by(|p, q| p.0.total_cmp(&q.0)).map(|w| w.1)
     }
 
+    /// Road `k` as it is drawn.
+    pub fn road(&self, k: usize) -> Vec<DVec3> {
+        self.ways[..self.roads].get(k).map_or(Vec::new(), |w| w.course.line.iter().map(|s| s.dir).collect())
+    }
+
     /// The ways of a journey, on top of everything else.
     pub fn draw_journey(&self, painter: &Painter, screen: &Screen, legs: &[Leg], half_world: f32, ink: Color32) {
         for leg in legs {
