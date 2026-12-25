@@ -3,8 +3,8 @@
 //! Two kinds, which work at different moments:
 //! - **Paint** ("5 °C warmer here, a third less rain") is laid over the finished climate. It gives
 //!   exactly what was asked for, there and nowhere else.
-//! - **Causes** (a wall for moist air, a warm or cold current) go into the physics. The wind then
-//!   decides where the dry side is and how far the warmth reaches.
+//! - **Causes** (a warm or cold current) go into the physics. The wind then decides how far the
+//!   warmth reaches, and what it does to the rain.
 //!
 //! An edit is stored as what the author drew, never as the climate it led to, so it survives a
 //! new "Generate" and can be taken back.
@@ -47,9 +47,6 @@ pub struct ClimateEdit {
 pub enum Change {
     /// So many °C warmer (below 0: colder), and `rain` times as much rain and snow.
     Paint { warmer_c: f32, rain: f32, season: Season },
-    /// A wall that no one sees: it holds back this share (0 to 1) of the moisture the wind brings
-    /// to it. Rain on the near side, a dry shadow behind.
-    RainShadow { strength: f32 },
     /// A current in the sea from the first to the last point of the line, about so much warmer
     /// than the water there was (below 0: colder).
     Current { warmer_c: f32 },
@@ -99,7 +96,6 @@ impl ClimateEdits {
         let near = |v: f32, [a, b]: [f32; 2]| if v.is_finite() { Ok(v.clamp(a, b)) } else { Err("not a number".to_string()) };
         let change = match change {
             Change::Paint { warmer_c, rain, season } => Change::Paint { warmer_c: near(warmer_c, WARMER_C)?, rain: near(rain, RAIN_TIMES)?, season },
-            Change::RainShadow { strength } => Change::RainShadow { strength: near(strength, [0.0, 1.0])? },
             Change::Current { warmer_c } => Change::Current { warmer_c: near(warmer_c, WARMER_C)? },
         };
         if line.len() < 2 && !matches!(change, Change::Paint { .. }) {
@@ -245,15 +241,9 @@ pub fn push(edits: &ClimateEdits, planet_radius_m: f64, height_m: &LatLonGrid<f3
         return None;
     }
     let (w, h) = (height_m.width as usize, height_m.height as usize);
-    let mut push = Push { wall: vec![0.0; w * h], heat: vec![0.0; w * h] };
+    let mut push = Push { heat: vec![0.0; w * h] };
     for e in causes {
         match e.change {
-            Change::RainShadow { strength } => {
-                // As thickness: what gets through shrinks evenly with every km. 0.75 of the
-                // stroke's width is what the full weight of a brush would be spread over.
-                let thick = -(1.0 - strength.min(0.98)).ln_det() / (1.5 * e.radius_km as f32 * 1000.0);
-                cover(e, planet_radius_m, w, h).into_iter().for_each(|(i, c, _)| push.wall[i] += c * thick);
-            }
             Change::Current { warmer_c } => cover(e, planet_radius_m, w, h).into_iter().for_each(|(i, c, _)| push.heat[i] += c * warmer_c * HEAT_PER_C),
             Change::Paint { .. } => {}
         }
@@ -381,17 +371,6 @@ mod tests {
             if (30.0..65.0).contains(&lat) && (0.0..60.0).contains(&lon) { 200.0 } else { -3000.0 }
         });
         ClimateInput { height_m, crest_m: None }
-    }
-
-    #[test]
-    fn a_wall_casts_a_rain_shadow() {
-        let (planet, input) = (PlanetParams::default(), plain_land());
-        let plain = climate_by_hand(&planet, &input, &Default::default());
-        let walled = climate_by_hand(&planet, &input, &stroke(&[[35.0, 12.0], [62.0, 12.0]], 250.0, Change::RainShadow { strength: 0.8 }));
-        let rain = |f: &ClimateFields, lon: [f64; 2]| mean(&f.precip_mm, 180, [40.0, 60.0], lon);
-        let (before, behind) = (rain(&walled, [2.0, 10.0]) / rain(&plain, [2.0, 10.0]), rain(&walled, [16.0, 30.0]) / rain(&plain, [16.0, 30.0]));
-        println!("rain before the wall x {before:.2}, behind it x {behind:.2}");
-        assert!(before > 1.0 && behind < 0.75, "{before} {behind}");
     }
 
     #[test]

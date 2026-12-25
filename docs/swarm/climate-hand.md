@@ -20,12 +20,16 @@ The climate model works out winds, ocean currents and every month, and the app n
 **Only the model's side is there. Nothing in the pipeline, the renderer or the app calls it, so nothing shows yet.**
 
 In `rg-climate`:
-- `by_hand.rs`: `ClimateEdits` (serde; a list of strokes in degrees with radius and `Change`): `Paint` (°C, rain times, all year / summer / winter), `RainShadow` (a wall for moist air), `Current` (warm or cold). `climate_by_hand(planet, input, edits)` runs the model with them. `repaint(fields, edits, radius)` lays only the paint on again, without the model; `ClimateFields::before_paint` keeps the climate from before. `for_land()` is meant for "erosion too, if asked" (`shapes_land`).
+- `by_hand.rs`: `ClimateEdits` (serde; a list of strokes in degrees with radius and `Change`): `Paint` (°C, rain times, all year / summer / winter), `Current` (warm or cold). `climate_by_hand(planet, input, edits)` runs the model with them. `repaint(fields, edits, radius)` lays only the paint on again, without the model; `ClimateFields::before_paint` keeps the climate from before. `for_land()` is meant for "erosion too, if asked" (`shapes_land`).
 - `derived.rs`: snow on the ground, months of snow and of sea ice, aridity (P/PET), growing days. Sources are in the comments.
 - `ClimateFields::current_u/v`: the currents, mean of the year (the model has no months for them). **In memory only:** `file.rs` doesn't save them, so they are empty after loading.
 - Measured on a made-up continent (`by_hand` tests): asked for -8 °C, a cold current made the sea 6.9 °C and the coast 5.3 °C colder, with 0.68 times the rain there.
 
+**Taken out again: a rain shadow** (an unseen wall that holds moist air back). A wall that should stop 80% made the land behind it only 12% drier (and 11% wetter before it): the ground's own moisture and storms fill it up. The code is on the local branch `swarm/climate-hand-wip` (not pushed; worktree `.claude/worktrees/agent-a67ceb71be0925406`, commit 8eaa2a9). Try next: drier ground behind it, or simply paint "drier" on the lee side of the line, as the wind blows.
+
 Smallest stroke that makes sense: one climate cell (about 110 km). A narrower valley gets less than was asked for.
+
+**Not checked:** `world_hash -- --same` after the change (output from before, 199 lines: scratchpad `climate-hand/hash0.txt`, gone with the container). By reading, worlds without edits are the same; the one line of sums that moved is in `water.rs`.
 
 **Next steps, in order:**
 1. `WorldParams::climate_by_hand: ClimateEdits`. `run_climate` (`rg-pipeline/src/lib.rs`) takes the edits and calls `climate_by_hand`: the final climate, `normal` and `rerun_climate` get all of them, `erode_canonical` gets `for_land()`. Close-ups run erosion again (`regional.rs`, `crust_history` and `ice_line`), so the world must also keep the edits it was eroded with, as `eroded_under` does for the planet.

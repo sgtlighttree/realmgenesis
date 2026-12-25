@@ -285,8 +285,6 @@ pub fn climate_with(planet: &PlanetParams, input: &ClimateInput, tune: &Tune) ->
 
 /// What an author adds to the physics (`by_hand`), for every cell.
 pub struct Push {
-    /// How much of the moisture is held back on the way, per m: it goes down as `exp(-wall * m)`.
-    pub wall: Vec<f32>,
     /// Heat brought to the sea, W/m². It does nothing on land.
     pub heat: Vec<f32>,
 }
@@ -988,9 +986,7 @@ impl<'a> Model<'a> {
             // Only the air above the higher of the two, and above the crests, gets across.
             let over = |from: usize, to: usize| {
                 let climb = (self.high[to] - self.high[from]).max(0.0) + 0.5 * t.crests * (self.crest[from] + self.crest[to]);
-                let Some(push) = self.push else { return (-climb / t.barrier).exp_det() };
-                let way = if from / w == to / w { self.dx[y] } else { self.dy };
-                (-climb / t.barrier - 0.5 * (push.wall[from] + push.wall[to]) * way).exp_det()
+                (-climb / t.barrier).exp_det()
             };
             let k = mix(ea) / (self.dx[y] * self.dx[y]);
             let u = 0.5 * (wind.carry_u[i] + wind.carry_u[ea]) / self.dx[y];
