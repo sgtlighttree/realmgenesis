@@ -127,7 +127,7 @@ Normal preset, same climate for judging every version, |latitude| < 60° [M]:
 | Mean land height, before, m | | 676 | 653 | 667 | 702 | 773 | 717 |
 | after | | 656 | 632 | 638 | 688 | 704 | 699 |
 
-- Land more than 1 km above the line is gone (0.00%). Ultra, seed 50: 0.59 -> 0.09% (before the review fixes).
+- Land more than 1 km above the line is gone (0.00%). Ultra, seed 50: 0.59 -> 0.05%.
 - **The place that did not react** (58° S 95° E) was a leftover of a closed province. When the ice opened most of a plateau, small rests counted as "no river has reached this yet" and kept their full height. Now all ground of a province above the line is open, closed or not. These rests were also the smooth lumps in the old pictures.
 - Half strength (0.5) lies between: seed 1 keeps 1.7% above 4 km, seed 50 has 0.16% above the line.
 - An icy range inside a dry plateau drains onto the plateau, so no cut from the sea starts at it (found in review).
