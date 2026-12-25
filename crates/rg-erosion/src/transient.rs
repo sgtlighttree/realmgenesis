@@ -620,6 +620,9 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
     let mut mean_h = h.clone();
     // How unevenly valleys eat into high ground, about -0.5 to 0.5, over some 200 km.
     let front: Vec<f32> = par_map(n, |i| fbm(grid.dir[i], salt(ep.seed, 72), 30.0, 3, 0.5) as f32);
+    // How unevenly rivers eat back into high ground elsewhere, down to the size of a cell.
+    let cell_m = std::f64::consts::FRAC_PI_2 * radius_m / grid.res as f64;
+    let rock: Vec<f32> = par_map(n, |i| crate::jitter::roughness_at(grid.dir[i], radius_m, ROCK_M, cell_m, salt(ep.seed, 80)) as f32);
     let provinces = (net_evap.is_some() && p.closed_above_m > 0.0 && p.plateaus > 0.0).then(|| Provinced::new(grid, ocean, hist, &dt, p, radius_m, &front));
     let mut wet_out = vec![false; n]; // left a province because it was too wet to stay closed
     let mut iced = vec![false; n]; // left a province because ice flows out of it
@@ -636,7 +639,6 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
     let mut sea_bed = vec![f64::NAN; n]; // the ground below that water
     let mut sag = vec![0.0; n];
     let mut late_yr = vec![0.0; n];
-    let cell_m = std::f64::consts::FRAC_PI_2 * radius_m / grid.res as f64;
     let uneven: Vec<f64> = par_map(n, |i| uneven_ground(grid.dir[i], radius_m, cell_m, ep.seed));
     for round in 0..p.iterations {
         if !on_round(round + 1, p.iterations) {
@@ -671,7 +673,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         // Rivers have only just reached these edges of provinces, so they may stand as cliffs.
         let fresh: Vec<bool> = (0..n).map(|i| newly_cut[i] > 0.0 || provinces.as_ref().is_some_and(|pv| pv.inside[i])).collect();
         // Years a stream with only the cell's own rain takes over one cell.
-        let own_yr = |i: usize| cell_m / (k[i] * wet[i].powf_det(m[i]));
+        let own_yr = |i: usize| cell_m / (k[i] * wet[i].powf_det(m[i])) * (UNEVEN_ROCK * rock[i] as f64).exp_det();
         // What a stream there stands above one whose slopes answer after `t` years, m.
         let most_rise = |i: usize, t: f64, yr: f64| {
             let raised: f64 = (0..epochs).map(|e| total[e][i].max(0.0) as f64 * ((t + yr).min(hist.edges_yr[e + 1]) - t.max(hist.edges_yr[e])).max(0.0)).sum();
@@ -683,10 +685,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         let patch = loop {
             let before = closed.clone();
             let patch = patches(grid, &mut closed, SMALLEST_PATCH);
-            // Too small to count as closed, but no river has cut it yet either.
-            for i in (0..n).filter(|&i| before[i] && !closed[i]) {
-                newly_cut[i] = 1.0;
-            }
+            cut_like_around(grid, &(0..n).map(|i| before[i] && !closed[i]).collect::<Vec<_>>(), &mut newly_cut);
             let ends = |i: usize| closed[i] || inland_sea[i].is_finite();
             let base: Vec<bool> = (0..n).map(|i| ocean[i] || ends(i)).collect();
             let base_h: Vec<f64> = (0..n).map(|i| if ends(i) { h[i] } else { 0.0 }).collect();
@@ -1021,6 +1020,12 @@ const FRAYED_M: f64 = 1500.0;
 /// round and left a mesa; from 7 on they leave crumbs of it standing.
 const UNEVEN_CUT: f64 = 4.5;
 
+/// The same for the divides between ordinary rivers. With even rock they moved at one speed in all
+/// directions of the grid, and dry high ground ended up as plates with ruler-straight edges. At 3
+/// some of these are left. Longer waves than `ROCK_M` only move the edges.
+const UNEVEN_ROCK: f64 = 5.0;
+const ROCK_M: f64 = 110_000.0;
+
 /// Older uplift than this (years) can't hold a closed province up.
 const YOUNG_YR: f64 = 80.0e6;
 
@@ -1237,6 +1242,24 @@ pub fn landslides(grid: &Grid, h: &mut [f64], keep: &[bool], radius_m: f64, most
                 heap.push(Reverse(((most * 1.0e3) as u64, j as u32)));
             }
         }
+    }
+}
+
+/// Remains of a province too small to stay closed: rivers reached them as late as the latest cut
+/// ground beside them. Alone in old land they are ordinary ground too. (Left at their full height
+/// they stood in the lowland as blocks of a few cells, up to 3 km high.)
+fn cut_like_around(grid: &Grid, small: &[bool], newly_cut: &mut [f64]) {
+    let mut small = small.to_vec();
+    let groups = patches(grid, &mut small, 1);
+    let mut latest = vec![0.0f64; groups.iter().max().map_or(0, |&m| m as usize) + 1];
+    for i in (0..grid.n).filter(|&i| small[i]) {
+        for &j in grid.neighbors(i).iter().filter(|&&j| !small[j as usize]) {
+            let l = &mut latest[groups[i] as usize];
+            *l = l.max(newly_cut[j as usize]);
+        }
+    }
+    for i in (0..grid.n).filter(|&i| small[i]) {
+        newly_cut[i] = latest[groups[i] as usize];
     }
 }
 
@@ -1853,6 +1876,19 @@ mod tests {
         let mut h = start.clone();
         capture(&g, &mut h, &vec![0.0; g.n], &|_| true, &|_| 1.0e6, &|_, _, _| 300.0);
         assert_eq!(h, start);
+    }
+
+    /// A rest inside ground that rivers cut late is as late; one alone in old land is ordinary ground.
+    #[test]
+    fn rests_of_a_province_are_cut_like_the_ground_around() {
+        let g = Grid::new(16);
+        let (one, other) = (0, (0..g.n).max_by(|&a, &b| g.dir[a].distance(g.dir[0]).total_cmp(&g.dir[b].distance(g.dir[0]))).unwrap());
+        let small: Vec<bool> = (0..g.n).map(|i| i == one || i == other || g.neighbors(other).contains(&(i as u32))).collect();
+        let mut late: Vec<f64> = (0..g.n).map(|i| if small[i] { 0.9 } else { 0.0 }).collect();
+        late[g.neighbors(one)[0] as usize] = 0.4;
+        cut_like_around(&g, &small, &mut late);
+        assert_eq!((late[one], late[other], late[g.neighbors(other)[0] as usize]), (0.4, 0.0, 0.0));
+        assert_eq!(late[g.neighbors(one)[0] as usize], 0.4);
     }
 
     #[test]
