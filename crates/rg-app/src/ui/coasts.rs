@@ -818,6 +818,8 @@ pub fn handle_keys(app: &mut RealmApp, ctx: &egui::Context) {
         app.coasts.drawing.clear();
     } else if app.people.tool.is_some() {
         super::people_tools::keys(app, esc, enter);
+    } else if esc && app.close_up_tool.placing {
+        super::close_ups::take(app, false);
     }
 }
 

@@ -219,6 +219,7 @@ pub struct RealmApp {
     /// World generation running on a background thread (native only; see `worldgen.rs`).
     gen_job: Option<GenJob>,
     pub close_ups: crate::close_ups::CloseUps,
+    pub close_up_tool: crate::ui::close_ups::CloseUpTool,
     /// The people being settled again after a change of their settings.
     pub people_job: Option<PeopleJob>,
     /// The settings that job works with.
@@ -278,6 +279,7 @@ impl RealmApp {
             ui_shot_done: Default::default(),
             gen_job: None,
             close_ups: Default::default(),
+            close_up_tool: Default::default(),
             people_job: None,
             people_params: Default::default(),
             people_history: Default::default(),
@@ -513,12 +515,9 @@ impl RealmApp {
             return Some(format!("{frame} Settling the people · {what} · {:.1} s", now_s - job.started_s));
         }
         if let Some(job) = &self.close_ups.job {
-            let what = match job.latest {
-                Some(p) if p.steps > 0 => format!("{} {}/{}", p.stage.label(), p.step, p.steps),
-                Some(p) => p.stage.label().to_string(),
-                None => "starting".to_string(),
-            };
-            return Some(format!("{frame} Making a close-up · {what} · {:.0} s · Esc to cancel", now_s - job.started_s));
+            let (what, share) = crate::close_ups::progress(job);
+            let share = if share > 0.0 { format!(" {:.0}%", share * 100.0) } else { String::new() };
+            return Some(format!("{frame} Making a close-up · {what}{share} · {:.0} s · Esc to cancel", now_s - job.started_s));
         }
         if let Some(job) = &self.export_job {
             return Some(format!("{frame} Exporting maps · {}%", job.percent()));

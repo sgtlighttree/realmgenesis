@@ -5,7 +5,7 @@ use crate::app::{now_s, RealmApp};
 use crate::worldgen::{Job, Poll};
 use glam::DVec3;
 use rg_pipeline::close_up::{self, CloseUp, Preparation};
-use rg_pipeline::World;
+use rg_pipeline::{Stage, World};
 use rg_geo::Window;
 use rg_render::{CloseRiver, CloseUpImage, RiverPoint};
 use std::sync::Arc;
@@ -34,6 +34,8 @@ impl CloseUpJob {
 #[derive(Default)]
 pub struct CloseUps {
     pub job: Option<CloseUpJob>,
+    /// Where that one goes.
+    place: Option<Window>,
     /// Kept for the next one (about 70 MB). It fits only the world it was made from.
     prepared: Option<Arc<Preparation>>,
     /// `RG_CLOSE_UP`: made as soon as there is a world.
@@ -45,6 +47,10 @@ impl CloseUps {
     pub fn new_world(&mut self) {
         self.job = None;
         self.prepared = None;
+    }
+
+    pub fn making(&self) -> Option<&Window> {
+        self.place.as_ref().filter(|_| self.job.is_some())
     }
 
     pub fn busy(&self) -> bool {
@@ -78,7 +84,7 @@ pub fn start(app: &mut RealmApp, window: Window) {
         return app.log(why);
     }
     match CloseUpJob::make(Arc::clone(world), app.close_ups.prepared.clone(), window) {
-        Ok(job) => app.close_ups.job = Some(job),
+        Ok(job) => (app.close_ups.job, app.close_ups.place) = (Some(job), Some(window)),
         Err(e) => app.log(format!("⚠ Couldn't start the close-up: {e}")),
     }
 }
@@ -87,6 +93,16 @@ pub fn remove(app: &mut RealmApp, rs: &egui_wgpu::RenderState, id: u32) {
     let Some(world) = &mut app.world else { return };
     Arc::make_mut(world).close_ups.retain(|c| c.id != id);
     app.after_close_ups_changed(rs);
+}
+
+/// What it is doing, and how much of that is done. The first close-up of a world needs the history of
+/// its land first, which the pipeline reports in the words of making a world.
+pub fn progress(job: &CloseUpJob) -> (&'static str, f32) {
+    match job.latest {
+        _ if job.cancelling() => ("stopping", 0.0),
+        Some(p) if p.stage == Stage::CloseUp => ("carving the land", p.step as f32 / p.steps.max(1) as f32),
+        _ => ("reading the land's history", 0.0),
+    }
 }
 
 /// Take a finished one over.

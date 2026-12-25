@@ -4,6 +4,7 @@
 pub mod armies;
 pub mod arms;
 pub mod brush;
+pub mod close_ups;
 pub mod coasts;
 pub mod nature;
 pub mod ways;
@@ -48,7 +49,7 @@ fn shortcuts(app: &mut RealmApp, ui: &mut egui::Ui) {
     if ui.ctx().egui_wants_keyboard_input() {
         return;
     }
-    let (view, selected, tool) = (app.view, app.people.selected.is_some(), app.people.tool.is_some());
+    let (view, selected, tool) = (app.view, app.people.selected.is_some(), app.people.tool.is_some() || app.close_up_tool.placing);
     let keys = ui.input(|i| {
         let mut v = Vec::new();
         if i.key_pressed(egui::Key::G) {
@@ -241,6 +242,9 @@ fn controls(app: &mut RealmApp, ui: &mut egui::Ui) {
     // ---------------------------------------------------------------- peoples
     people_card::section(app, ui);
 
+    // ---------------------------------------------------------------- close-ups
+    close_ups::controls(app, ui);
+
     // ---------------------------------------------------------------- view
     section(ui, "View");
     ui.horizontal(|ui| {
@@ -295,7 +299,7 @@ fn controls(app: &mut RealmApp, ui: &mut egui::Ui) {
             }
         });
         let export = if app.exporting() { "Stop export" } else { "Export maps" };
-        let hint = "For Blender and After Effects, 8192×4096: heights (16-bit PNG and EXR), colour, land, lake and river masks, states and cultures. For Illustrator: SVG maps with borders, towns and names. Goes to ~/RealmGenesis/export-<seed>/";
+        let hint = "For Blender and After Effects, 8192×4096: heights (16-bit PNG and EXR), colour, land, lake and river masks, states and cultures. For Illustrator: SVG maps with borders, towns and names. Close-ups aren't in them. Goes to ~/RealmGenesis/export-<seed>/";
         if ui.button(export).on_hover_text(hint).clicked() {
             app.push(Command::ExportMaps);
         }
@@ -497,6 +501,7 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
     );
     if app.coasts.brush.is_some() || app.coasts.placing {
         app.people.tool = None; // one tool at a time
+        app.close_up_tool.placing = false;
     }
     let painting = placing
         || coasts::paint(app, primary, response.drag_stopped(), brush_at)
@@ -577,7 +582,9 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
         && !app.coasts.placing
         && let Some((lat, lon)) = brush_at
     {
-        if app.people.tool.is_some() {
+        if app.close_up_tool.placing {
+            close_ups::click(app, lat, lon);
+        } else if app.people.tool.is_some() {
             people_tools::click(app, lat, lon, response.double_clicked());
         } else {
             people::click(app, response.interact_pointer_pos(), lat, lon);
@@ -597,10 +604,13 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
     }
     // R3.3: strokes, the stroke in progress and the circle cursor while a brush is active.
     let hover_ll = response.hover_pos().or(response.interact_pointer_pos()).and_then(|p| lat_lon_at(app, p));
-    if hover_ll.is_some() && (app.coasts.brush.is_some() || app.people.tool.is_some()) {
+    if hover_ll.is_some() && (app.coasts.brush.is_some() || app.people.tool.is_some() || app.close_up_tool.placing) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
     }
     people_tools::overlay(app, ui, rect, aspect, hover_ll);
+    if !app.bare_view {
+        close_ups::overlay(app, ui, rect, aspect, hover_ll);
+    }
     if app.coasts.brush.is_some() {
         coasts::overlay(app, ui, rect, aspect, hover_ll);
     }
@@ -612,6 +622,7 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
     }
     people_card::show(app, ui, rect);
     people_tools::bar(app, ui, rect);
+    close_ups::bar(app, ui, rect);
     app.legend_rect = app.display.legend.then(|| legend_panel(app.layer, ui, rect));
     // Sidebar toggle, top-left of the viewport. Added after the viewport's drag area so
     // it wins the click.

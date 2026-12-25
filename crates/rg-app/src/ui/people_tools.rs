@@ -69,6 +69,7 @@ pub fn take(app: &mut RealmApp, tool: Option<Tool>) {
         // One tool at a time; and what it changes should be visible.
         app.coasts.brush = None;
         app.coasts.placing = false;
+        app.close_up_tool.placing = false;
         app.people.shown = true;
         match tool {
             Some(Tool::Town { .. }) => app.people.towns = true,
