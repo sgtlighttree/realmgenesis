@@ -585,8 +585,9 @@ mod tests {
                     assert_eq!(crate::vector::project::tests::crossings(&open.iter().collect::<Vec<_>>()), 0, "{}", f["properties"]["name"]);
                     for r in &open {
                         assert!((0..r.len()).all(|k| r[k] != r[(k + 2) % r.len()]), "there and back again");
-                        // A real corner can be close to the edge; rounding leaves one within a few steps.
-                        assert!(r.iter().all(|p| p.x.abs() <= 179.9998 || p.x.abs() == 180.0), "beside the edge of the map");
+                        // A real corner can be close to the edge; rounding leaves one within a few steps
+                        // of 0.00001 degrees.
+                        assert!(r.iter().all(|p| p.x.abs() <= 179.99995 || p.x.abs() == 180.0), "beside the edge of the map");
                     }
                 }
             }

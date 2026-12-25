@@ -346,10 +346,16 @@ fn split(input: &Input, list: &mut Vec<Religion>, first: usize, follows: &mut [O
     let mut people: BTreeMap<u16, f64> = BTreeMap::new();
     let mut by_culture: BTreeMap<(u16, u16), f64> = BTreeMap::new();
     let culture: Vec<u16> = towns.iter().map(|t| r.culture.nearest(t.dir)).collect();
-    for (t, f) in follows.iter().enumerate() {
-        let Some(f) = f else { continue };
-        *people.entry(*f).or_default() += towns[t].population as f64;
-        *by_culture.entry((*f, culture[t])).or_default() += towns[t].population as f64;
+    let near = |d: DVec3| (0..towns.len()).min_by(|&a, &b| towns[a].dir.distance_squared(d).total_cmp(&towns[b].dir.distance_squared(d)));
+    // Counted by the towns as the generator had them, one that was taken away with its neighbour:
+    // or an edit to one town could make another religion the largest, and that one would split.
+    for made in input.towns {
+        let Some(size) = made.generated else { continue };
+        let now = stands_now(input, made).and_then(|id| towns.iter().position(|t| t.id.0 == id));
+        let Some(t) = now.or_else(|| near(place(made.id))) else { continue };
+        let Some(f) = follows[t] else { continue };
+        *people.entry(f).or_default() += size as f64;
+        *by_culture.entry((f, now.map_or_else(|| r.culture.nearest(place(made.id)), |t| culture[t]))).or_default() += size as f64;
     }
     let Some((&who, &all)) = people.iter().max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0))) else { return };
     let home = list[who as usize].culture;
@@ -362,7 +368,6 @@ fn split(input: &Input, list: &mut Vec<Religion>, first: usize, follows: &mut [O
     let size = |t: usize| origin(input, towns[t].id.0).map_or(0, |o| o.1);
     let Some(city) = city.max_by_key(|&t| (size(t), Reverse(towns[t].id))) else { return };
     // If the user has ended it or taken its city away, no other town may begin the same one again.
-    let near = |d: DVec3| (0..towns.len()).min_by(|&a, &b| towns[a].dir.distance_squared(d).total_cmp(&towns[b].dir.distance_squared(d)));
     let was_here = |d: DVec3| r.culture.nearest(d) == c && near(d).is_some_and(|t| follows[t] == Some(who));
     let was_larger = |t: &&Town| t.generated.is_some_and(|n| n > size(city)) && stands_now(input, t).is_none() && was_here(place(t.id));
     if much < SPLIT * all || input.edits.ended.contains(&towns[city].id.0) || input.towns.iter().any(|t| was_larger(&t)) {
