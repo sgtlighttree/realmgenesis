@@ -116,6 +116,22 @@ Normal preset, same climate for judging every version, |latitude| < 60° [M]:
 - Rivers elsewhere change course: about 120 m typical height change even on land far below the line. A world with ice ages is a *different* world, not the same one with lower peaks.
 - No measurable extra time.
 
+### As built (2026-12-25)
+
+`AgeParams::glacier_cut` (1 = Earth, 0 = off; **off by default until Matt has compared**), `transient::glacier_speed`: G = 1 + 3 · smoothstep(-200, +800 m above the average ice-age line). The average ice age is 0.54 × the coldest (`fjords.colder_c`). Rivers and hilltops both get it, and `AgedLand::ice_speed` hands it to the finer presets and the regional bakes. Example: `glaciers`.
+
+| Normal, below 60° latitude | Earth | 1 | 2 | 3 | 29 | 30 | 50 |
+|---|---|---|---|---|---|---|---|
+| Above today's line, before, % | **0.02** | 0.32 | 0.30 | 0.45 | 0.51 | 0.79 | 0.54 |
+| after | | 0.03 | 0.02 | 0.03 | 0.10 | 0.01 | 0.01 |
+| Mean land height, before, m | | 676 | 653 | 667 | 702 | 773 | 717 |
+| after | | 665 | 632 | 638 | 687 | 699 | 699 |
+
+- Land more than 1 km above the line is gone (0.00%). Ultra, seed 50: 0.59 -> 0.09%.
+- **The place that did not react** (58° S 95° E) was a leftover of a closed province. When the ice opened most of a plateau, small rests counted as "no river has reached this yet" and kept their full height. Now all ground of a province above the line is open, closed or not. These rests were also the smooth lumps in the old pictures.
+- Tried: stronger (6) or without an upper end (G grows with height squared): no better. Starting at -600 or -400 m: no better, but lowers more land. Opening provinces only 250-600 m above the line: no better.
+- **Price:** land above 4 km falls to about a half (seed 1: 2.0 -> 1.2%, seed 50: 0.6 -> 0.2%; Earth 1.7). Earth's is mostly Tibet: high, dry and at a warm latitude.
+
 ### Summit heights
 
 One committed number per canonical cell, `summit_m`: how far its highest summit stands above the cell mean.
