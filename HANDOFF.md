@@ -14,13 +14,13 @@ Also done: boats on the bends of their rivers (close-ups too), the planet's fjor
 
 Imported maps tried by hand (2026-12-25): dark land on white paper was read inside out, a tint covered the finished world, JPEGs weren't taken; all fixed.
 
-**Worlds are files now (2026-12-25):** Open…, Save as…, ⌘S, ⌘O, `realmgenesis <file>`, a file dropped on the window; a new world never takes another one's file (it was `world-<seed>`, overwritten silently); a question before unsaved work by hand is lost. `rg-app/src/documents.rs`. **To check on Matt's Mac:** the file dialogs, and whether ⌘Q asks too (closing the window does).
+**Worlds are files now (2026-12-25):** Open…, Save as…, ⌘S, ⌘O, `realmgenesis <file>`, a file dropped on the window; a new world never takes another one's file (it was `world-<seed>`, overwritten silently); a question before unsaved work by hand is lost. `rg-app/src/documents.rs`. **To check on Matt's Mac:** the file dialogs, and whether ⌘Q asks too (`mac.rs`; it type-checks here, nobody has pressed it yet; the Dock's Quit ends the app without a question).
 
 Tried by hand: saved and reopened with close-ups, a new climate with one shown.
 
-1. Walk through by hand, still open: a new climate during a job.
-2. Small sea specks beside the coasts of close-ups.
-3. Long straight stretches on flat coasts; steep one-cell islands.
+Also done: a new climate during a bake; sea specks at the edge of close-ups; close-ups in regional maps; rivers that cut a corner outside a close-up keep their water (they ended at its edge; close-ups made before 2026-12-25 15:30 should be made again).
+
+1. Long straight stretches on flat coasts; steep one-cell islands.
 
 **New on the roadmap (Matt, 2026-12-25):** an MCP server / API for agents that blend an existing world in (ROADMAP.md, "Agents as co-authors"). Design: `docs/design/agent-api.md`. **Stage 1 is built:** crate `rg-mcp`, `realmgenesis mcp <world file>`, read-only, reviewed. Stage 2 waits for Matt's answers (§8 there).
 

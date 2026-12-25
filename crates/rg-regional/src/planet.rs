@@ -294,8 +294,30 @@ impl<'a> Planet<'a> {
         found
     }
 
-    /// Every committed river link that enters or leaves the window, in node order.
+    /// Where rivers enter and leave the window. One that only cuts a corner outside, and comes back
+    /// within a cell or so, stays inside with its water: a mouth there would swallow the river it
+    /// comes back with, which can be a hundred times bigger.
     pub fn crossings(&self, w: &Window, near: &[usize]) -> Vec<Crossing> {
+        let mut all = self.links_over_the_edge(w, near);
+        let place = |c: &Crossing| w.dir((c.at % w.n) as f64, (c.at / w.n) as f64);
+        for k in (0..all.len()).rev() {
+            let (out, mut next) = (all[k], all[k].to);
+            for _ in 0..2 {
+                let Some(b) = next else { break };
+                let back = all.iter().position(|c| c.to.is_none() && c.from == b && (place(c) - place(&out)).length() * w.radius_m < 1.5 * self.cell_m());
+                if let Some(e) = back {
+                    all[e].drainage_m2 = (all[e].drainage_m2 - out.drainage_m2).max(0.0);
+                    all.remove(k);
+                    break;
+                }
+                next = self.receiver(b);
+            }
+        }
+        all
+    }
+
+    /// Every committed river link that enters or leaves the window, in node order.
+    pub(crate) fn links_over_the_edge(&self, w: &Window, near: &[usize]) -> Vec<Crossing> {
         let mut out = Vec::new();
         for &a in near {
             let Some(b) = self.receiver(a) else { continue };

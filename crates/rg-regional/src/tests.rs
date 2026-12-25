@@ -209,6 +209,33 @@ fn rivers_carry_their_water_across_the_edge() {
     assert!((0.7..1.4).contains(&ratio), "the main river leaves with {ratio:.2} of the planet's drainage");
 }
 
+/// A river that came in, went out over a corner and came in again ended at the edge with all its water.
+#[test]
+fn rivers_that_cut_a_corner_outside_go_on() {
+    let world = world();
+    let p = planet(&world);
+    let mut baked_some = 0;
+    for k in 0..60 {
+        let w = Window::new(-12.0 + 0.4 * k as f64, 20.0, 120_000.0, 161, RADIUS_M);
+        let near = p.nodes_near(&w, 2.0 * p.cell_m());
+        let (all, kept) = (p.links_over_the_edge(&w, &near), p.crossings(&w, &near));
+        // Where a river comes in with the water of one that had just gone out.
+        let Some(c) = kept.iter().find(|c| c.to.is_none() && all.iter().any(|a| a.at == c.at && a.from == c.from && a.drainage_m2 > c.drainage_m2)) else { continue };
+        let b = baked(&p, w);
+        let (mut at, mut furthest) = (c.at, 0);
+        while b.receiver[at] as usize != at {
+            at = b.receiver[at] as usize;
+            furthest = furthest.max(w.from_edge(at));
+        }
+        assert!(furthest as f64 * w.cell_m() > p.cell_m(), "window {k}: the river ends {furthest} samples from the edge");
+        baked_some += 1;
+        if baked_some == 3 {
+            break;
+        }
+    }
+    assert!(baked_some > 0, "no such river found");
+}
+
 #[test]
 fn rivers_run_downhill() {
     let world = world();
