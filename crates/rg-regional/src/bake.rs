@@ -2,7 +2,6 @@
 //! its river, repeat until the rivers settle (`refine_aged` one level further down).
 
 use rg_geo::DetMath;
-use crate::coast;
 use crate::ice::{carve, hollows, Ground};
 use crate::planet::{roughness, Crossing, Planet};
 use rg_geo::Window;
@@ -79,8 +78,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
     // --- The planet under the window ---
     let band_m = (p.band_cells * planet.cell_m()).min(w.size_m / 8.0);
     let near = planet.nodes_near(w, 2.0 * planet.cell_m());
-    let mut surface: Vec<f64> = par_map(n, |i| planet.surface.macro_height(grid.dir[i]));
-    coast::redraw(planet, w, &grid, &near, band_m, &mut surface);
+    let surface: Vec<f64> = par_map(n, |i| planet.surface.macro_height(grid.dir[i]));
     let sea: Vec<bool> = surface.iter().map(|&h| h <= 0.0).collect();
     let Lakes { level, closed } = lakes(planet, w, &near, &surface);
     let crossings = planet.crossings(w, &near);

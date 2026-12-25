@@ -13,6 +13,7 @@ use crate::World;
 use glam::DVec3;
 use rg_climate::Koppen;
 use rg_noise::{salt, Fbm};
+use rg_terrain::lake_share;
 use std::f64::consts::PI;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -99,11 +100,12 @@ impl Equirect {
     pub fn new(world: &World, width: u32, height: u32) -> Self {
         let n = (width * height) as usize;
         let seed = world.params.tectonics.seed;
+        let surface = crate::terrain_sampler(world);
         let mut heights = vec![0f32; n];
         par_rows(&mut heights, width as usize, |y, row| {
             let lat = lat_of_row(y as u32, height);
             for (x, v) in row.iter_mut().enumerate() {
-                *v = world.tectonics.height_m.sample_drained(dir(lat, lon_of_col(x as u32, width))) as f32;
+                *v = surface.macro_height(dir(lat, lon_of_col(x as u32, width))) as f32;
             }
         });
         let mut noise = vec![0f32; n];
@@ -116,7 +118,8 @@ impl Equirect {
         Self { width, height, heights, ragged: noise }
     }
 
-    /// Bake one layer to RGBA8 sRGB bytes.
+    /// Bake one layer to RGBA8 sRGB bytes. Alpha is 255 on land, 128 in lakes (on layers
+    /// that show them) and 0 at sea.
     pub fn bake(&self, world: &World, layer: Layer) -> Vec<u8> {
         let (w, h) = (self.width, self.height);
         let lakes = shown_lakes(world);
@@ -128,18 +131,45 @@ impl Equirect {
                 let lon = lon_of_col(x as u32, w);
                 let i = y * w as usize + x;
                 let hf = self.heights[i];
+                let lake = || lakes.as_ref().is_some_and(|l| lake_share(l, dir(lat, lon)) > 0.0);
+                let shown = shows_lakes(layer) && hf > 0.0 && lake();
                 let rgb = if layer == Layer::HeightBands {
                     height_bands(&self.heights, w as usize, x, y)
                 } else {
                     let owner = || areas.as_ref().and_then(|a| a.colour(x, y));
-                    let lake = || lakes.as_ref().is_some_and(|l| l.sample(dir(lat, lon)) > 2.0);
-                    ground_colour(world, layer, (lat, lon), hf, || self.ragged[i], owner, lake)
+                    ground_colour(world, layer, (lat, lon), hf, || self.ragged[i], owner, || shown)
                 };
-                px.copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+                px.copy_from_slice(&[rgb[0], rgb[1], rgb[2], if shown { 128 } else if hf > 0.0 { 255 } else { 0 }]);
             }
         });
         out
     }
+}
+
+/// The coast and the shores of lakes for the renderer, two bytes per pixel: land against sea, lake
+/// against land. 128 on the line, more on land or in a lake, full range at `COAST_SPAN` of
+/// [`rg_terrain::TerrainSampler::land_share`]. Read smoothly between the pixels, they give sharp
+/// lines at any zoom.
+pub fn bake_coast(world: &World, width: u32, height: u32) -> Vec<u8> {
+    let surface = crate::terrain_sampler(world);
+    let lakes = shown_lakes(world);
+    let byte = |share: f64| (128.0 + 127.0 * share / COAST_SPAN).round().clamp(0.0, 255.0) as u8;
+    let mut out = vec![0u8; 2 * (width * height) as usize];
+    par_rows(&mut out, 2 * width as usize, |y, row| {
+        let lat = lat_of_row(y as u32, height);
+        for (x, v) in row.chunks_exact_mut(2).enumerate() {
+            let d = dir(lat, lon_of_col(x as u32, width));
+            v[0] = byte(surface.land_share(d));
+            v[1] = lakes.as_ref().map_or(0, |l| byte(lake_share(l, d)));
+        }
+    });
+    out
+}
+
+const COAST_SPAN: f64 = 0.25;
+
+fn shows_lakes(layer: Layer) -> bool {
+    layer.is_people() || matches!(layer, Layer::Satellite | Layer::Elevation | Layer::PrecipAnnual)
 }
 
 /// The colour of one place on a layer: the globe's picture and the close-ups share it. The rest is
@@ -147,8 +177,7 @@ impl Equirect {
 /// in a lake (standing water in a closed basin). Not for `Layer::HeightBands`.
 fn ground_colour(world: &World, layer: Layer, (lat, lon): (f64, f64), h: f32, noise: impl Fn() -> f32, owner: impl Fn() -> Option<Rgb>, lake: impl Fn() -> bool) -> Rgb {
     let climate = || ClimateSample::at_with_noise(world, lat, lon, h, noise());
-    let shows_lakes = layer.is_people() || matches!(layer, Layer::Satellite | Layer::Elevation | Layer::PrecipAnnual);
-    if shows_lakes && h > 0.0 && lake() {
+    if shows_lakes(layer) && h > 0.0 && lake() {
         return if layer == Layer::Satellite { satellite_lake(&climate()) } else { lake_color(layer) };
     }
     match layer {
@@ -204,7 +233,8 @@ fn min_lake_nodes(res: u32, radius_m: f64) -> usize {
     (MIN_LAKE_KM2 / (cell_km * cell_km)).ceil().max(1.0) as usize
 }
 
-/// The lakes to draw: no speckle, but the lakes an imported map has itself are kept at any size
+/// The lakes to draw, above 0 in the cells that count as lake (more than 2 m of standing water);
+/// [`lake_share`] has their shores. No speckle, but the lakes an imported map has itself are kept at any size
 /// (Laguna de Bay has 900 km²).
 pub(crate) fn shown_lakes(world: &World) -> Option<rg_geo::CubeField<f32>> {
     let depth = &world.hydrology.as_ref()?.lake_depth_m;
@@ -219,6 +249,7 @@ pub(crate) fn shown_lakes(world: &World) -> Option<rg_geo::CubeField<f32>> {
             }
         }
     }
+    out.data.iter_mut().for_each(|d| *d -= 2.0);
     Some(out)
 }
 

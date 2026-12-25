@@ -20,6 +20,6 @@ pub use camera::OrbitCamera;
 pub use earth_camera::EarthCamera;
 pub use mesh::{PlanetMesh, Vertex};
 pub use terrain::{SelectView, Selection, TileCache, TileInstance, TileUpload, TileVertex};
-pub use planet::{GradientImage, HeightImage, LayerImage, MapView, PlanetRenderer, RenderStyle, RiverImage, ViewMode};
+pub use planet::{CoastImage, GradientImage, HeightImage, LayerImage, MapView, PlanetRenderer, RenderStyle, RiverImage, ViewMode};
 pub use close_ups::{CloseUpImage, MOST_CLOSE_UPS};
 pub use rivers::{CloseRiver, RiverPoint};

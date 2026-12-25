@@ -167,37 +167,24 @@ fn the_edge_and_the_large_scale_are_the_planets() {
 }
 
 #[test]
-fn coasts_run_between_the_planets_cells() {
+fn coasts_are_the_planets() {
     let world = world();
     let p = planet(&world);
-    for w in [coast(), Window::new(0.0, 36.0, 120_000.0, 301, RADIUS_M)] {
-        let (b, s) = (baked(&p, w), surface(&p, &w));
-        let sea = s.iter().filter(|&&h| h <= 0.0).count();
-        assert!(sea > 1000, "the window should hold a coast: {sea}");
-        let is_sea = |i: usize| b.height_m[i] <= 0.0 && !b.lake_level_m[i].is_finite();
-        let moved: Vec<usize> = (0..s.len()).filter(|&i| is_sea(i) != (s[i] <= 0.0)).collect();
-        assert!(moved.len() > 100, "the coast is still the planet's");
-        assert!(moved.iter().all(|&i| b.from_band(i)), "the coast changed near the edge");
-        // A cell's centre stays what it is, and the line stays within a cell of the planet's.
-        for a in p.nodes_near(&w, 0.0) {
-            let Some((x, y)) = w.place(p.rivers.dir[a]).filter(|&at| w.contains(at)) else { continue };
-            assert_eq!(is_sea(y.round() as usize * w.n + x.round() as usize), p.is_sea(a), "node {a}");
-        }
-        let reach = (p.cell_m() / w.cell_m()).ceil() as usize;
-        for &i in &moved {
-            let (x, y) = (i % w.n, i / w.n);
-            let other = |j: usize| (s[j] <= 0.0) != (s[i] <= 0.0);
-            assert!((y - reach..=y + reach).any(|v| (x - reach..=x + reach).any(|u| other(v * w.n + u))), "sample {x}, {y} is far from the coast");
-        }
-        // The planet's old coast doesn't stay behind as a ridge under water.
-        let sea: Vec<bool> = (0..s.len()).map(is_sea).collect();
-        let shore = crate::coast::from_shore(w.n, &sea);
-        let cell = p.cell_m() / w.cell_m();
-        let off: Vec<f32> = (0..s.len()).filter(|&i| sea[i] && shore[i] > 0.6 * cell && w.from_edge(i) as f64 > 2.0 * cell).map(|i| b.height_m[i]).collect();
-        let ridge = off.iter().fold(f32::MIN, |a, &h| a.max(h)) as f64;
-        let shallowest = p.nodes_near(&w, p.cell_m()).into_iter().filter(|&a| p.is_sea(a)).map(|a| p.surface.macro_height(p.rivers.dir[a])).fold(f64::MIN, f64::max);
-        assert!(ridge < 0.5 * shallowest, "{ridge} m away from the coast, but the shallowest cell has {shallowest} m");
-    }
+    let w = coast();
+    let (b, s) = (baked(&p, w), surface(&p, &w));
+    assert!(s.iter().filter(|&&h| h <= 0.0).count() > 1000, "the window should hold a coast");
+    let is_sea = |i: usize| b.height_m[i] <= 0.0 && !b.lake_level_m[i].is_finite();
+    assert!((0..s.len()).all(|i| is_sea(i) == (s[i] <= 0.0)));
+    // Away from the coast the sea is deep: no ridges where a cell ends.
+    let cell = (0.6 * p.cell_m() / w.cell_m()).ceil() as usize;
+    let alone = |i: &usize| {
+        let (x, y) = (i % w.n, i / w.n);
+        let inside = |c: usize| c >= cell && c + cell < w.n;
+        inside(x) && inside(y) && (y - cell..=y + cell).all(|v| (x - cell..=x + cell).all(|u| is_sea(v * w.n + u)))
+    };
+    let ridge = (0..s.len()).filter(alone).map(|i| b.height_m[i]).fold(f32::MIN, f32::max) as f64;
+    let shallowest = p.nodes_near(&w, p.cell_m()).into_iter().filter(|&a| p.is_sea(a)).map(|a| p.surface.macro_height(p.rivers.dir[a])).fold(f64::MIN, f64::max);
+    assert!(ridge < 0.5 * shallowest, "{ridge} m away from the coast, but the shallowest cell has {shallowest} m");
 }
 
 #[test]

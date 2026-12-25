@@ -27,6 +27,8 @@ fn layer_size(res: u32) -> (u32, u32) {
 const RIVER_FIELD_SIZE: (u32, u32) = (8192, 4096);
 #[cfg(target_arch = "wasm32")]
 const RIVER_FIELD_SIZE: (u32, u32) = (4096, 2048);
+/// The coast's field needs a few texels per cell of the planet.
+const COAST_SIZE: (u32, u32) = RIVER_FIELD_SIZE;
 
 /// Display-only settings (no regeneration needed).
 #[derive(Clone, Debug)]
@@ -783,6 +785,11 @@ impl RealmApp {
                     &HeightImage { width: eq.width, height: eq.height, metres: eq.heights.clone() },
                 );
             }
+            if let Some(r) = self.renderer.as_mut() {
+                let (width, height) = COAST_SIZE;
+                let field = rg_pipeline::layers::bake_coast(world, width, height);
+                r.set_coast(&rs.device, &rs.queue, &rg_render::CoastImage { width, height, field });
+            }
             self.equirect = Some(eq);
             self.stats.bake_ms = t0.elapsed().as_secs_f64() * 1000.0;
             if self.close_ups.new_world() {
@@ -1099,9 +1106,7 @@ impl RealmApp {
     pub fn describe(&self, lat: f64, lon: f64) -> Option<String> {
         let w = self.world.as_ref()?;
         let d = rg_pipeline::layers::dir(lat, lon);
-        // In a close-up what it shows, elsewhere the planet's own sample.
-        let close = self.terrain.as_ref().filter(|t| t.patches.iter().any(|p| rg_terrain::is_near(&p.window, d, 0.0)));
-        let h = close.map_or_else(|| w.tectonics.height_m.sample_drained(d), |t| t.macro_height(d)) as f32;
+        let h = self.terrain.as_ref()?.macro_height(d) as f32;
         let s = rg_pipeline::layers::ClimateSample::at(w, lat, lon, h);
         let ns = if lat >= 0.0 { 'N' } else { 'S' };
         let ew = if lon >= 0.0 { 'E' } else { 'W' };

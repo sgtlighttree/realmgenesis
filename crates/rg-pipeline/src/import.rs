@@ -1113,7 +1113,7 @@ mod tests {
                 if flat_lakes {
                     let depth = world.hydrology.as_ref().unwrap().lake_depth_m.sample(centre);
                     assert!(depth > 2.0, "res {res}/{canon}: {depth} m of water");
-                    assert!(crate::layers::shown_lakes(&world).unwrap().sample(centre) > 2.0, "res {res}/{canon}: the lake is hidden");
+                    assert!(crate::layers::shown_lakes(&world).unwrap().sample(centre) > 0.0, "res {res}/{canon}: the lake is hidden");
                 } else {
                     assert!(world.tectonics.map_lake.is_none());
                 }

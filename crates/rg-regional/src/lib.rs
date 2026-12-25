@@ -9,11 +9,9 @@
 //! - [`window`]: the window's projection and its grid.
 //! - [`planet`]: the committed planet as the window sees it: heights, river tree, rock, uplift.
 //! - [`bake`]: the solve.
-//! - [`coast`]: the coast between the planet's cells.
 //! - [`ice`]: what the glaciers of the ice ages did to it.
 
 pub mod bake;
-pub mod coast;
 pub mod ice;
 pub mod planet;
 pub mod window;

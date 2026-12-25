@@ -40,6 +40,9 @@ struct CloseUps {
 @group(0) @binding(8) var close_ground: texture_2d_array<f32>;
 @group(0) @binding(9) var close_colour: texture_2d_array<f32>;
 @group(0) @binding(10) var close_smp: sampler;
+// The planet's coast (x) and the shores of its lakes (y): 128/255 on the line, more on land and in
+// lakes (rg_pipeline::layers::bake_coast).
+@group(0) @binding(11) var coast_tex: texture_2d<f32>;
 
 const PI: f32 = 3.14159265358979;
 
@@ -160,12 +163,12 @@ struct GroundAt {
     water: bool,
 };
 
-fn ground_at(up: vec3<f32>, st: vec2<f32>, face: u32, height_m: f32, p: Inside) -> GroundAt {
+fn ground_at(up: vec3<f32>, st: vec2<f32>, face: u32, land: f32, p: Inside) -> GroundAt {
     let exag = g.params.w;
     var o: GroundAt;
     o.normal = surface_normal(up, st, face, exag);
     o.steep = 1.0 - dot(o.normal, up);
-    o.water = height_m < 0.0;
+    o.water = land < 0.5;
     if (p.weight > 0.0) {
         // From afar heights are exaggerated a lot, which suits the planet's gentle slopes. Real ones
         // are read more coarsely then, at most as coarsely as the planet's.
@@ -192,14 +195,86 @@ fn pixel_m(up: vec3<f32>) -> f32 {
     return max(sqrt(a * b), 0.35 * max(a, b)) * g.params.z;
 }
 
-// Layer colour with rivers tinted in. In a close-up its own colours; its rivers are lines. Rivers come from their own, finer texture as a
-// distance field (s08b, `rg_pipeline::layers::bake_rivers`): `r · 8 − 2` = texels from the
-// nearest river's centre line, less its size bonus; 1.0 = no river near. A river is drawn
-// about 1.2 px wide on screen at any zoom (plus the bonus), not as a baked band that the
-// view magnifies.
-fn albedo(lon: f32, lat: f32, p: Inside) -> vec3<f32> {
+// How much of the pixel is land (x), and how much of that a lake (y). Call it where derivatives
+// are allowed.
+fn land_cover(uv: vec2<f32>) -> vec2<f32> {
+    let c = textureSampleLevel(coast_tex, albedo_smp, uv, 0.0).rg - 128.0 / 255.0;
+    let dx = dpdx(c);
+    let dy = dpdy(c);
+    return clamp(c / max(sqrt(dx * dx + dy * dy), vec2<f32>(1e-5)) + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+}
+
+// The layer's colour if the place is land, sea or a lake.
+struct Sides {
+    land: vec3<f32>,
+    sea: vec3<f32>,
+    lake: vec3<f32>,
+    has_lake: bool, // not every layer shows them
+};
+
+// The layer's texels are far bigger than a pixel when zoomed in. Each side only takes the texels
+// of its own kind (their alpha), so all keep their colours right up to the shore.
+fn layer_sides(uv: vec2<f32>) -> Sides {
+    let size = vec2<i32>(textureDimensions(albedo_tex));
+    let at = uv * vec2<f32>(size) - 0.5;
+    let first = vec2<i32>(floor(at));
+    let f = at - floor(at);
+    // Sea, lake, land; w: how much of it there is.
+    var near = array<vec4<f32>, 3>();
+    for (var k = 0; k < 4; k++) {
+        let off = vec2<i32>(k & 1, k >> 1u);
+        let w = mix(1.0 - f, f, vec2<f32>(off));
+        let t = texel(first + off, size);
+        near[t.kind] += vec4<f32>(t.rgb, 1.0) * w.x * w.y;
+    }
+    if (near[0].w < 1e-4 || near[1].w < 1e-4 || near[2].w < 1e-4) {
+        // The others from a little further away, if there are any.
+        var far = array<vec4<f32>, 3>();
+        for (var k = 0; k < 16; k++) {
+            let off = vec2<i32>(k & 3, k >> 2u) - 1;
+            let d = vec2<f32>(off) - f;
+            let t = texel(first + off, size);
+            far[t.kind] += vec4<f32>(t.rgb, 1.0) / (0.01 + dot(d, d) * dot(d, d));
+        }
+        for (var k = 0; k < 3; k++) {
+            if (near[k].w < 1e-4) {
+                near[k] = far[k];
+            }
+        }
+    }
+    let all = near[0] + near[1] + near[2];
+    var o: Sides;
+    o.has_lake = near[1].w > 0.0;
+    for (var k = 0; k < 3; k++) {
+        if (near[k].w == 0.0) {
+            near[k] = all;
+        }
+        near[k] /= near[k].w;
+    }
+    o.sea = near[0].rgb;
+    o.lake = near[1].rgb;
+    o.land = near[2].rgb;
+    return o;
+}
+
+struct Texel {
+    rgb: vec3<f32>,
+    kind: i32, // 0: sea, 1: lake, 2: land
+};
+
+fn texel(at: vec2<i32>, size: vec2<i32>) -> Texel {
+    let t = textureLoad(albedo_tex, vec2<i32>((at.x + size.x) % size.x, clamp(at.y, 0, size.y - 1)), 0);
+    return Texel(t.rgb, i32(t.a * 2.0 + 0.5));
+}
+
+// The layer's colours with rivers tinted into the land. In a close-up its own colours; its rivers
+// are lines. The planet's rivers come from their own, finer texture as a distance field (s08b,
+// `rg_pipeline::layers::bake_rivers`): `r · 8 − 2` = texels from the nearest river's centre line,
+// less its size bonus; 1.0 = no river near. A river is drawn about 1.2 px wide on screen at any
+// zoom (plus the bonus), not as a baked band that the view magnifies.
+fn albedo(lon: f32, lat: f32, p: Inside) -> Sides {
     let uv = lonlat_to_uv(lon, lat);
-    let t = textureSampleLevel(albedo_tex, albedo_smp, uv, 0.0);
+    var o = layer_sides(uv);
     let r = textureSampleLevel(river_tex, albedo_smp, uv, 0.0).r;
     // River texels per screen pixel, from how fast lat and lon change across the screen
     // (the lon term is capped: it jumps at the ±180° seam and near the poles).
@@ -215,11 +290,14 @@ fn albedo(lon: f32, lat: f32, p: Inside) -> vec3<f32> {
     let fade = clamp(1.5 / tpp, 0.35, 1.0);
     // (No early return: the derivatives above need uniform control flow.)
     let cover = clamp(half_px + 0.5 - d_px, 0.0, 1.0) * fade * step(r, 0.985) * g.river_lod.x;
-    let planet = mix(t.rgb, g.river.xyz, cover);
-    if (p.weight <= 0.0) {
-        return planet;
+    o.land = mix(o.land, g.river.xyz, cover);
+    if (p.weight > 0.0) {
+        let own = textureSampleLevel(close_colour, close_smp, p.uv, p.k, p.lod).rgb;
+        o.land = mix(o.land, own, p.weight);
+        o.sea = mix(o.sea, own, p.weight);
+        o.lake = mix(o.lake, own, p.weight);
     }
-    return mix(planet, textureSampleLevel(close_colour, close_smp, p.uv, p.k, p.lod).rgb, p.weight);
+    return o;
 }
 
 // The local (east, north) frame, exactly as `rg_terrain::gradient::east_north` bakes it.
@@ -362,11 +440,35 @@ fn fs_tile(i: TileOut) -> @location(0) vec4<f32> {
     let lat = asin(clamp(up.z, -1.0, 1.0));
     let grid = graticule(lon, lat);
     let p = close_up_globe(up, pixel_m(up));
-    let ground = ground_at(up, i.st, i.face, i.height_m, p);
+    let cover = land_cover(lonlat_to_uv(lon, lat));
     let colour = albedo(lon, lat, p);
-    // The water is lit as a flat surface; the floor below it only tints its colour.
-    let floor = select(1.0, sea_floor_shade(colour, lon, lat, p), ground.water);
-    return vec4<f32>(shade_ground(colour * floor, up, ground, i.rel, grid), 1.0);
+    var ground = ground_at(up, i.st, i.face, cover.x, p);
+    let part = parts(cover, colour.has_lake, ground.water, p);
+    // A pixel on a shore is some of both.
+    var lit = vec3<f32>(0.0);
+    if (part.x > 0.0) {
+        ground.water = false;
+        lit += part.x * shade_ground(colour.land, up, ground, i.rel, grid);
+    }
+    // Water is lit as a flat surface; the floor below the sea only tints its colour.
+    ground.water = true;
+    if (part.y > 0.0) {
+        let floor = sea_floor_shade(colour.sea, lon, lat, p);
+        lit += part.y * shade_ground(colour.sea * floor, up, ground, i.rel, grid);
+    }
+    if (part.z > 0.0) {
+        lit += part.z * shade_ground(colour.lake, up, ground, i.rel, grid);
+    }
+    return vec4<f32>(lit, 1.0);
+}
+
+// How much of the pixel is land, sea and lake. In a close-up it is `water` there or not.
+fn parts(cover: vec2<f32>, has_lake: bool, water: bool, p: Inside) -> vec3<f32> {
+    if (p.weight > 0.5) {
+        return select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), water);
+    }
+    let lake = select(0.0, cover.y, has_lake);
+    return vec3<f32>(cover.x * (1.0 - lake), 1.0 - cover.x, cover.x * lake);
 }
 
 // Light the ground: `colour` is its own colour, `rel` its position relative to the eye, `grid`
@@ -429,7 +531,7 @@ fn vs_map(@builtin(vertex_index) vi: u32) -> MapOut {
 // multiply the colour by, 1.0 on flat ground.
 fn map_hillshade(uv: vec2<f32>, lat: f32, p: Inside) -> f32 {
     var shade = 1.0;
-    if (p.weight < 1.0 && height_at(uv) > 0.0 && g.params.x > 0.0) {
+    if (p.weight < 1.0 && g.params.x > 0.0) {
         shade = mix(1.0, hillshade(uv, lat, g.params.w), g.params.x);
     }
     if (p.weight > 0.0) {
@@ -477,20 +579,24 @@ fn fs_map(i: MapOut) -> @location(0) vec4<f32> {
     let lon = g.map.x + i.ndc.x * 0.5 * width;
     let lat = g.map.y + i.ndc.y * 0.5 * height;
     let grid = graticule(lon, lat);
+    let uv = lonlat_to_uv(lon, lat);
+    let cover = land_cover(uv);
     if (abs(lat) > PI * 0.5) {
         return vec4<f32>(0.0045, 0.0056, 0.007, 1.0);
     }
-    let uv = lonlat_to_uv(lon, lat);
     let p = close_up_map(lon, lat, map_pixel_m());
-    var c = albedo(lon, lat, p);
-    var water = height_at(uv) < 0.0;
+    let colour = albedo(lon, lat, p);
+    var water = false;
     if (p.weight > 0.5) {
         water = close_ground_at(p, 0.0).w > 0.5;
     }
-    if (water) {
-        c *= sea_floor_shade(c, lon, lat, p);
-    } else {
-        c *= map_hillshade(uv, lat, p);
+    let part = parts(cover, colour.has_lake, water, p);
+    var c = part.z * colour.lake;
+    if (part.x > 0.0) {
+        c += part.x * colour.land * map_hillshade(uv, lat, p);
+    }
+    if (part.y > 0.0) {
+        c += part.y * colour.sea * sea_floor_shade(colour.sea, lon, lat, p);
     }
     return vec4<f32>(mix(c, vec3<f32>(1.0), grid), 1.0);
 }

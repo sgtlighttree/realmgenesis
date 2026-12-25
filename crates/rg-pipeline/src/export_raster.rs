@@ -21,7 +21,7 @@ use crate::World;
 use exr::ExrWriter;
 use glam::DVec3;
 use rg_geo::CubeField;
-use rg_terrain::TerrainSampler;
+use rg_terrain::{lake_share, TerrainSampler};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -159,13 +159,13 @@ impl<'a> Ground<'a> {
 
     /// The app's rule (`Equirect::bake`): more than 2 m of standing water, on land.
     pub(crate) fn is_lake(&self, d: DVec3, height_m: f32) -> bool {
-        height_m > 0.0 && self.lakes.as_ref().is_some_and(|l| l.sample(d) > 2.0)
+        height_m > 0.0 && self.lakes.as_ref().is_some_and(|l| lake_share(l, d) > 0.0)
     }
 
-    /// How far `d` is inside a lake, m: positive exactly where [`Self::is_lake`] says so. For
+    /// How far `d` is inside a lake: positive exactly where [`Self::is_lake`] says so. For
     /// tracing outlines, which need a value on both sides.
     pub(crate) fn lake_margin(&self, d: DVec3) -> f64 {
-        self.lakes.as_ref().map_or(-1.0, |l| (l.sample(d) - 2.0).min(self.height_m(d)) as f64)
+        self.lakes.as_ref().map_or(-0.5, |l| lake_share(l, d).min(self.height_m(d) as f64))
     }
 
     /// The satellite layer's colour. It has no hillshade; the renderer lights it separately.

@@ -232,7 +232,7 @@ fn fs_river(i: RiverOut) -> @location(0) vec4<f32> {
     // Wide water is lit as the sea is: flat.
     let is_wide = i.colour.x >= 0.0;
     let p = close_up_globe(up, pixel_m(up));
-    var ground = ground_at(up, on_face.xy, u32(on_face.z + 0.5), i.height_m, p);
+    var ground = ground_at(up, on_face.xy, u32(on_face.z + 0.5), 1.0, p);
     ground.water = is_wide;
     // Among the real slopes of a close-up a river is flat, or it would flicker from bank to bank.
     ground.normal = select(ground.normal, up, i.seen_m > 0.0);
