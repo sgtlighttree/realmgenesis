@@ -279,6 +279,23 @@ pub(crate) fn paint_window(world: &World, layer: Layer, w: &Window, heights: &[f
     out
 }
 
+/// One layer at any places, RGB8. `seen`: the height of each and whether a lake is there. For
+/// layers of the ground.
+pub(crate) fn paint_places(world: &World, layer: Layer, places: &[DVec3], seen: &[(f32, bool)]) -> Vec<u8> {
+    let seed = world.params.tectonics.seed;
+    let mut out = vec![0u8; 3 * places.len()];
+    const RUN: usize = 256;
+    par_rows(&mut out, 3 * RUN, |run, row| {
+        for (k, px) in row.chunks_exact_mut(3).enumerate() {
+            let i = run * RUN + k;
+            let d = places[i];
+            let place = (d.z.clamp(-1.0, 1.0).asin_det(), d.y.atan2_det(d.x));
+            px.copy_from_slice(&ground_colour(world, layer, place, seen[i].0, || ragged(seed, d), || None, || seen[i].1));
+        }
+    });
+    out
+}
+
 /// Lakes smaller than this many macro nodes aren't drawn: single- and few-node pits left by
 /// the erosion solve read as speckle ("dotted lakes", Matt, s02). Display only: the
 /// committed `lake_depth_m` is unchanged.

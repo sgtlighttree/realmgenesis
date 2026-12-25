@@ -14,7 +14,7 @@ pub(crate) use rivers::trace as trace_rivers;
 pub mod svg_out;
 
 use crate::export_raster::{Files, Ground};
-use crate::alive::{atlas, notes};
+use crate::alive::{atlas, labels, notes};
 use crate::alive::symbols::Part;
 use crate::World;
 use extract::{contours, finer, regions, sample_lattice, Region, Ring};
@@ -187,30 +187,61 @@ pub fn ground_layers(world: &World, options: &VectorOptions) -> Vec<MapLayer> {
 pub fn world_layers(world: &World, options: &VectorOptions) -> Vec<MapLayer> {
     let mut layers = ground_layers(world, options);
     // Under the lakes, so that a river stops at the shore of a lake it runs through.
-    layers.insert(2, rivers::river_layer(world));
-    let fjords = fjords::fjord_layer(world, OCEAN);
-    if !fjords.features.is_empty() {
-        layers.insert(3, fjords);
-    }
+    layers.splice(2..2, water_lines(world));
     layers
+}
+
+/// Rivers, and fjords if there are any.
+pub(crate) fn water_lines(world: &World) -> Vec<MapLayer> {
+    let fjords = fjords::fjord_layer(world, OCEAN);
+    let mut out = vec![rivers::river_layer(world)];
+    out.extend((!fjords.features.is_empty()).then_some(fjords));
+    out
+}
+
+/// How much of the people's towns and ways a map has.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Detail {
+    /// For files, which are opened in other programs, printed large, and thinned out by hand.
+    All,
+    /// What the app shows at this scale, for pictures.
+    Shown,
 }
 
 /// The layers of the world's ground with its people on them, for one sheet: states and towns, or
 /// cultures (`Kind::People`) or religions. `unit` is the length of a point of text in units of the SVG.
-fn with_people(world: &World, ground: &[MapLayer], kind: Kind, sheet: &Sheet, unit: f64) -> Vec<MapLayer> {
+pub(crate) fn with_people(world: &World, ground: &[MapLayer], kind: Kind, sheet: &Sheet, unit: f64, detail: Detail) -> Vec<MapLayer> {
     let mut layers = ground.to_vec();
     let Some(a) = &world.alive else { return layers };
     // The coast again on top of the colours, which cover half of its line.
     let coast = MapLayer { name: "Coastline".into(), style: Style { fill: None, ..ground[0].style.clone() }, ..ground[0].clone() };
     layers.splice(1..1, [atlas::areas(a, &notes(world), kind, land_of(ground)), coast]);
-    layers.extend(atlas::ways(world, a));
-    if kind == Kind::State {
+    layers.extend(people_on_top(world, kind, sheet, unit, detail));
+    layers
+}
+
+/// The part of [`with_people`] that covers nothing: roads, borders, towns and names.
+pub(crate) fn people_on_top(world: &World, kind: Kind, sheet: &Sheet, unit: f64, detail: Detail) -> Vec<MapLayer> {
+    let Some(a) = &world.alive else { return Vec::new() };
+    // The kilometres of a point decide what is worth showing.
+    let km_per_pt = if detail == Detail::All { 0.0 } else { sheet.km_per_unit(world.params.tectonics.radius_m / 1000.0) * unit };
+    let mut layers: Vec<MapLayer> = atlas::ways(world, a).into();
+    for l in &mut layers {
+        let far = |group: &str| match (l.name.as_str(), group) {
+            ("Sea routes", _) => f64::INFINITY,
+            (_, "Main roads") => labels::MAIN_ROAD_KM,
+            ("Trails", _) => labels::TRAIL_KM,
+            _ => labels::SIDE_ROAD_KM,
+        };
+        l.features.retain(|f| km_per_pt <= far(&f.group));
+    }
+    if kind == Kind::State && km_per_pt <= labels::PROVINCE_KM {
         layers.push(atlas::province_borders(a));
     }
     layers.extend(atlas::borders(a, kind));
     if kind == Kind::State {
         layers.push(atlas::landmarks(a, unit, sheet.km_per_unit(world.params.tectonics.radius_m / 1000.0) * unit));
-        layers.push(atlas::towns(a, &notes(world), unit));
+        layers.push(atlas::towns(a, &notes(world), unit, km_per_pt));
     }
     layers.push(atlas::names(world, a, kind, sheet, unit));
     layers
@@ -230,14 +261,20 @@ const WORLD_POINT: f64 = 0.41;
 const REGION_POINT: f64 = 1.4;
 const OCEAN: [u8; 3] = [214, 228, 234];
 
-fn region_sheet(world: &World, r: RegionalMap) -> Result<Sheet, String> {
+pub(crate) fn region_sheet(world: &World, r: RegionalMap) -> Result<Sheet, String> {
     let projection = Projection::Regional { centre_deg: r.centre_deg, size_km: r.size_km, radius_km: world.params.tectonics.radius_m / 1000.0 };
     projection.check()?;
-    Ok(Sheet { projection, long_side: SHEET / 2.0, line: 2.2, ocean: Some(OCEAN) })
+    Ok(Sheet { projection, long_side: SHEET / 2.0, line: 2.2, ocean: Some(OCEAN), halo: None })
+}
+
+/// Of the whole world.
+pub(crate) fn world_sheet() -> Sheet {
+    Sheet { projection: Projection::Equirect, long_side: SHEET, ocean: Some(OCEAN), line: 1.0, halo: None }
 }
 
 /// The regional map, with outlines as fine as it can show.
-fn region_svg(world: &World, layers: &[MapLayer], sheet: &Sheet, title: &str) -> String {
+/// `kind` and `unit` as in [`with_people`].
+pub(crate) fn region_svg(world: &World, layers: &[MapLayer], kind: Kind, sheet: &Sheet, unit: f64, detail: Detail, title: &str) -> String {
     let ground = Ground::new(world);
     let height = |d: DVec3| ground.height_m(d) as f64;
     let margin = |d: DVec3| ground.lake_margin(d);
@@ -267,7 +304,7 @@ fn region_svg(world: &World, layers: &[MapLayer], sheet: &Sheet, title: &str) ->
             }
         }
     }
-    svg(&with_people(world, &layers, Kind::State, sheet, REGION_POINT), sheet, title)
+    svg(&with_people(world, &layers, kind, sheet, unit, detail), sheet, title)
 }
 
 /// Write only a regional map, `<name>.svg` in the folder `dir`. `on_progress` as in
@@ -278,7 +315,7 @@ pub fn export_region(world: &World, region: RegionalMap, dir: &Path, name: &str,
     go_on(0.0)?;
     let layers = world_layers(world, &VectorOptions::default());
     go_on(0.6)?;
-    let text = region_svg(world, &layers, &sheet, name);
+    let text = region_svg(world, &layers, Kind::State, &sheet, REGION_POINT, Detail::All, name);
     go_on(0.95)?;
     std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
     let path = dir.join(format!("{name}.svg"));
@@ -300,7 +337,7 @@ pub fn export_region(world: &World, region: RegionalMap, dir: &Path, name: &str,
 /// `on_progress` gets the finished share (0..1); returning false stops the export. As with the
 /// images, files appear only when all of them are done.
 pub fn export_vectors(world: &World, options: &VectorOptions, extra: &[MapLayer], dir: &Path, name: &str, on_progress: &dyn Fn(f64) -> bool) -> Result<Vec<PathBuf>, String> {
-    let sheet = Sheet { projection: Projection::Equirect, long_side: SHEET, ocean: Some(OCEAN), line: 1.0 };
+    let sheet = world_sheet();
     let region = options.region.map(|r| region_sheet(world, r)).transpose()?;
     std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
     let go_on = |share: f64| if on_progress(share) { Ok(()) } else { Err("export stopped".to_string()) };
@@ -314,13 +351,13 @@ pub fn export_vectors(world: &World, options: &VectorOptions, extra: &[MapLayer]
             let mut out = files.create(dir, &file)?;
             out.write_all(text.as_bytes()).and_then(|()| out.flush()).map_err(|e| format!("can't write {file}: {e}"))
         };
-        let states = with_people(world, &ground, Kind::State, &sheet, WORLD_POINT);
+        let states = with_people(world, &ground, Kind::State, &sheet, WORLD_POINT, Detail::All);
         put(format!("{name}_map.svg"), svg(&states, &sheet, name))?;
         go_on(0.6)?;
         let mut layers = states;
         if let Some(a) = &world.alive {
             for (kind, file) in [(Kind::People, "cultures"), (Kind::Religion, "religions")] {
-                put(format!("{name}_{file}.svg"), svg(&with_people(world, &ground, kind, &sheet, WORLD_POINT), &sheet, name))?;
+                put(format!("{name}_{file}.svg"), svg(&with_people(world, &ground, kind, &sheet, WORLD_POINT, Detail::All), &sheet, name))?;
             }
             layers.pop(); // the names: they belong to the sheet
             layers.push(atlas::areas(a, &notes(world), Kind::People, land_of(&ground)));
@@ -337,7 +374,7 @@ pub fn export_vectors(world: &World, options: &VectorOptions, extra: &[MapLayer]
         }
         put(format!("{name}_coast.svg"), svg(&ground[..1], &Sheet { ocean: None, ..sheet }, name))?;
         if let Some(r) = &region {
-            put(format!("{name}_region.svg"), region_svg(world, &ground, r, name))?;
+            put(format!("{name}_region.svg"), region_svg(world, &ground, Kind::State, r, REGION_POINT, Detail::All, name))?;
         }
         go_on(0.8)?;
         for l in layers.iter().filter(|l| l.name != "Coastline") {

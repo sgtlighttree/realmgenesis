@@ -20,6 +20,19 @@ mod ui;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    // `realmgenesis mcp <world file>`: no window, an agent asks (docs/design/agent-api.md).
+    let mut words = std::env::args_os().skip(1);
+    if words.next().is_some_and(|w| w == "mcp") {
+        let done = match words.next() {
+            Some(file) => rg_mcp::serve(std::path::Path::new(&file)),
+            None => Err("which world? realmgenesis mcp <world file>".into()),
+        };
+        if let Err(why) = done {
+            eprintln!("{why}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

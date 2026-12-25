@@ -24,6 +24,8 @@ pub struct Sheet {
     pub ocean: Option<[u8; 3]>,
     /// Lines are this many times as wide as their style says: that is made for the world map.
     pub line: f64,
+    /// Names get an edge in this colour, for sheets on top of a picture.
+    pub halo: Option<[u8; 3]>,
 }
 
 impl Sheet {
@@ -87,6 +89,9 @@ pub fn svg(layers: &[MapLayer], sheet: &Sheet, title: &str) -> String {
         }
         if layer.features.iter().any(|f| matches!(f.shape, Shape::Text { .. })) {
             put(format_args!(" font-family=\"Helvetica, Arial, sans-serif\" text-anchor=\"middle\""));
+            if let Some(c) = sheet.halo {
+                put(format_args!(" stroke=\"{}\" stroke-opacity=\"0.75\" stroke-width=\"3\" stroke-linejoin=\"round\" paint-order=\"stroke\"", color(c)));
+            }
         }
         put(format_args!(">\n"));
         let within = Within::new(layer, sheet.projection);
@@ -280,7 +285,7 @@ mod tests {
     use crate::mask::Placement;
     use crate::svg::coverage_from_svg;
 
-    const WORLD: Sheet = Sheet { projection: Projection::Equirect, long_side: 4096.0, ocean: None, line: 1.0 };
+    const WORLD: Sheet = Sheet { projection: Projection::Equirect, long_side: 4096.0, ocean: None, line: 1.0, halo: None };
 
     /// The exported coast goes back in through the coast import and gives the same land.
     #[test]

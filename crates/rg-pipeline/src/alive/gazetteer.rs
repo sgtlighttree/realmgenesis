@@ -281,6 +281,10 @@ struct Feature {
     id: String,
     name: String,
     kind: &'static str,
+    /// Where its name goes: the middle of a sea, the highest place of a range, half way
+    /// down a river.
+    lat: f64,
+    lon: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     km: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -331,7 +335,7 @@ struct Sight {
     note: Option<String>,
 }
 
-fn round(v: f64, digits: i32) -> f64 {
+pub fn round(v: f64, digits: i32) -> f64 {
     let f = 10f64.powi_det(digits);
     (v * f).round() / f + 0.0
 }
@@ -853,11 +857,14 @@ impl Writer<'_> {
 
     fn feature(&self, p: &super::Place) -> Feature {
         let km = p.line.windows(2).map(|q| q[0].angle_between(q[1])).sum::<f64>() * self.radius_km;
+        let (lat, lon) = degrees(p.at);
         let line = matches!(p.what, What::River | What::Mountains | What::Fjord);
         Feature {
             id: self.feature_id(p),
             name: self.title(p),
             kind: feature_kind(p.what),
+            lat: round(lat, 2),
+            lon: round(lon, 2),
             km: line.then(|| round(km, 0)),
             area_km2: (p.what != What::Mountains).then(|| round(p.area_km2, -1)),
             summit_m: (p.what == What::Mountains).then(|| round(p.summit_m, -1)),
@@ -877,12 +884,13 @@ fn thousands(n: u32) -> String {
     }
 }
 
-fn degrees(d: DVec3) -> (f64, f64) {
+/// Latitude and longitude.
+pub fn degrees(d: DVec3) -> (f64, f64) {
     (d.z.clamp(-1.0, 1.0).asin_det().to_degrees(), d.y.atan2_det(d.x).to_degrees())
 }
 
 /// Direction of the straight way from `p` to `q` at `p`, clockwise from true north.
-fn bearing_deg(p: DVec3, q: DVec3) -> f64 {
+pub fn bearing_deg(p: DVec3, q: DVec3) -> f64 {
     let east = DVec3::Z.cross(p).normalize_or(DVec3::X);
     let north = p.cross(east);
     q.dot(east).atan2_det(q.dot(north)).to_degrees().rem_euclid(360.0)

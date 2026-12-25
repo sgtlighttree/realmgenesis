@@ -5,7 +5,7 @@ use super::people_card::link;
 use crate::people_edits::Thing;
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke};
 use glam::DVec3;
-use rg_pipeline::alive::{Alive, Trade};
+use rg_pipeline::alive::{labels, Alive, Trade};
 use rg_pipeline::alive::rg_names::Kind;
 use rg_pipeline::alive::rg_routes::travel::{By, HORSE_KM, Journey, Leg, Travel};
 use rg_pipeline::alive::rg_routes::{RoadClass, Routes};
@@ -26,9 +26,9 @@ impl What {
     /// From how far away it is shown, km per point.
     fn far(self) -> f64 {
         match self {
-            What::Road(RoadClass::Main) | What::Ship => 16.0,
-            What::Road(RoadClass::Side) | What::Boat => 6.0,
-            What::Road(RoadClass::Trail) | What::Ferry => 4.0,
+            What::Road(RoadClass::Main) | What::Ship => labels::MAIN_ROAD_KM,
+            What::Road(RoadClass::Side) | What::Boat => labels::SIDE_ROAD_KM,
+            What::Road(RoadClass::Trail) | What::Ferry => labels::TRAIL_KM,
         }
     }
 }

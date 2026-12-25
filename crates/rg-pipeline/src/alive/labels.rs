@@ -154,6 +154,11 @@ pub fn area_size(room: f64, largest: [f64; 2]) -> Option<f64> {
 /// Provinces and their names appear from this many km per point.
 pub const PROVINCE_KM: f64 = 6.0;
 
+/// From how far away roads and routes are shown, km per point.
+pub const MAIN_ROAD_KM: f64 = 16.0;
+pub const SIDE_ROAD_KM: f64 = 6.0;
+pub const TRAIL_KM: f64 = 4.0;
+
 pub fn province_size(room: f64) -> Option<f64> {
     (room >= 10.0).then(|| (room * 0.18).clamp(10.0, 14.0))
 }

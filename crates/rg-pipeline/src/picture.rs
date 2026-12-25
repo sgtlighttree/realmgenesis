@@ -1,0 +1,214 @@
+//! Pictures of a part of the world without the app and without a GPU: for agents
+//! (`docs/design/agent-api.md`) and tests. The ground is painted here, pixel by pixel; lines and
+//! names come as an SVG to be drawn on top.
+
+use crate::close_up::CloseUp;
+use crate::export_raster::Ground;
+use crate::layers::{self, Layer};
+use crate::vector::{self, MapLayer, RegionalMap};
+use crate::World;
+use glam::DVec2;
+use rg_names::Kind;
+use rg_tectonics::util::par_map;
+use vector::svg_out::Sheet;
+use vector::Detail;
+
+/// What a picture shows. North is up.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    /// A flat map around a place, true to area; None: the whole world, equirectangular.
+    pub map: Option<RegionalMap>,
+    /// Pixels along the longer side.
+    pub long_side: u32,
+}
+
+/// One pixel as good as covered by a letter is too small to read: a point of text in pixels.
+const POINT: f64 = 1.2;
+
+impl View {
+    fn sheet(&self, world: &World) -> Result<Sheet, String> {
+        let sheet = match self.map {
+            Some(map) => vector::region_sheet(world, map)?,
+            None => vector::world_sheet(),
+        };
+        Ok(Sheet { long_side: self.long_side as f64, line: if self.map.is_some() { 1.2 } else { 0.5 }, ..sheet })
+    }
+
+    /// Width and height in pixels.
+    pub fn size(&self) -> [u32; 2] {
+        let [w, h] = self.map.map_or([2.0, 1.0], |m| m.size_km);
+        let long = w.max(h);
+        [w, h].map(|v| ((v / long * self.long_side as f64).round() as u32).max(1))
+    }
+
+    /// For the whole world: at the equator.
+    pub fn km_per_px(&self, world: &World) -> f64 {
+        let around = std::f64::consts::TAU * world.params.tectonics.radius_m / 1000.0;
+        self.map.map_or(around, |m| m.size_km[0].max(m.size_km[1])) / self.long_side as f64
+    }
+
+    /// The place (unit direction) at a pixel, counted from the top left corner.
+    pub fn dir(&self, world: &World, x: f64, y: f64) -> Result<glam::DVec3, String> {
+        Ok(self.sheet(world)?.unplace(DVec2::new(x, y)))
+    }
+
+    /// The pixel of a place, if it is in the picture.
+    pub fn pixel(&self, world: &World, dir: glam::DVec3) -> Option<[f64; 2]> {
+        let sheet = self.sheet(world).ok()?;
+        let p = sheet.place(dir)?;
+        (p.cmpge(DVec2::ZERO).all() && p.cmple(sheet.size()).all()).then(|| p.to_array())
+    }
+}
+
+/// The ground at a place, in the finest version there is: a close-up's, or the planet's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroundAt {
+    /// Of a lake: its level. The sea is at 0 or below: its bed.
+    pub height_m: f32,
+    pub lake: bool,
+}
+
+pub fn ground_at(world: &World, dir: glam::DVec3) -> GroundAt {
+    seen_at(world, &Ground::new(world), dir)
+}
+
+fn seen_at(world: &World, planet: &Ground, dir: glam::DVec3) -> GroundAt {
+    if let Some((c, k)) = world.close_ups.iter().find_map(|c| Some((c, sample(c, dir)?))) {
+        // What is land is above 0 for every layer, however low it lies.
+        return GroundAt { height_m: if c.is_sea(k) { c.height_m[k].min(-0.01) } else { c.top_m(k).max(0.01) }, lake: c.is_lake(k) };
+    }
+    let height_m = planet.height_m(dir);
+    GroundAt { height_m, lake: planet.is_lake(dir, height_m) }
+}
+
+/// The ground of one layer with light from the north-west, RGB8, row by row. Not for layers of
+/// people: [`map`] shows these.
+pub fn ground(world: &World, view: &View, layer: Layer) -> Result<Vec<u8>, String> {
+    if layer.is_people() || layer == Layer::HeightBands {
+        return Err(format!("{} can't be painted here", layer.label()));
+    }
+    let sheet = view.sheet(world)?;
+    let [w, h] = view.size().map(|v| v as usize);
+    let planet = Ground::new(world);
+    let places: Vec<glam::DVec3> = par_map(w * h, |i| sheet.unplace(DVec2::new((i % w) as f64 + 0.5, (i / w) as f64 + 0.5)));
+    let seen: Vec<(f32, bool)> = par_map(w * h, |i| {
+        let g = seen_at(world, &planet, places[i]);
+        (g.height_m, g.lake)
+    });
+    let mut out = layers::paint_places(world, layer, &places, &seen);
+    // Slopes look flat on a map of a continent: steeper there.
+    let metres = view.km_per_px(world) * 1000.0;
+    let steeper = 1.5 * (metres / 300.0).max(0.5).sqrt();
+    let height = |x: usize, y: usize| seen[y * w + x].0.max(0.0) as f64;
+    let light: Vec<f32> = par_map(w * h, |i| {
+        let (x, y) = (i % w, i / w);
+        if seen[i].0 <= 0.0 || seen[i].1 {
+            return 1.0;
+        }
+        let (x0, x1, y0, y1) = (x.saturating_sub(1), (x + 1).min(w - 1), y.saturating_sub(1), (y + 1).min(h - 1));
+        let east = (height(x1, y) - height(x0, y)) / ((x1 - x0).max(1) as f64 * metres) * steeper;
+        let south = (height(x, y1) - height(x, y0)) / ((y1 - y0).max(1) as f64 * metres) * steeper;
+        // The light comes from half way up in the north-west; level ground keeps its colour.
+        let lit = (0.5 * east + 0.5 * south + 1.0 / 2f64.sqrt()) / (1.0 + east * east + south * south).sqrt() * 2f64.sqrt();
+        lit.clamp(0.35, 1.5) as f32
+    });
+    for (px, l) in out.chunks_exact_mut(3).zip(light) {
+        px.iter_mut().for_each(|v| *v = (*v as f32 * l).min(255.0) as u8);
+    }
+    Ok(out)
+}
+
+/// The sample of a close-up at a place.
+fn sample(c: &CloseUp, dir: glam::DVec3) -> Option<usize> {
+    let (x, y) = c.window.place(dir).filter(|&p| c.window.contains(p))?;
+    Some(y.round() as usize * c.window.n + x.round() as usize)
+}
+
+/// Rivers and, if anybody lives there and `people` says so, roads, borders, towns and names, for on
+/// top of [`ground`]: an SVG as large as the picture.
+pub fn lines(world: &World, view: &View, people: bool) -> Result<String, String> {
+    let sheet = Sheet { ocean: None, halo: Some([255, 255, 255]), ..view.sheet(world)? };
+    let mut layers = vector::water_lines(world);
+    layers.extend(close_rivers(world, view));
+    if people {
+        layers.extend(vector::people_on_top(world, Kind::State, &sheet, POINT, Detail::Shown));
+    }
+    Ok(vector::svg_out::svg(&layers, &sheet, ""))
+}
+
+/// The rivers of close-ups, as many as the scale allows.
+fn close_rivers(world: &World, view: &View) -> Option<MapLayer> {
+    let mut rivers = Vec::new();
+    for c in &world.close_ups {
+        for line in c.rivers() {
+            // The first and last point are guides.
+            let shown = line[1..line.len() - 1].iter().skip_while(|p| p.seen_m < 1000.0 * view.km_per_px(world) as f32);
+            rivers.push((String::new(), shown.map(|p| p.dir).collect::<Vec<_>>()));
+        }
+    }
+    rivers.retain(|r| r.1.len() > 1);
+    let style = vector::Style { fill: None, stroke: Some([70, 118, 160]), stroke_width: 0.6, dash: None };
+    (!rivers.is_empty()).then(|| MapLayer::lines("Rivers up close", style, rivers))
+}
+
+/// A drawn map with states, cultures (`Kind::People`) or religions in colours: an SVG as large as
+/// the picture. `layers`: from [`vector::world_layers`], which takes a while; keep them.
+pub fn map(world: &World, layers: &[MapLayer], view: &View, kind: Kind) -> Result<String, String> {
+    let sheet = view.sheet(world)?;
+    Ok(match view.map {
+        Some(_) => vector::region_svg(world, layers, kind, &sheet, POINT, Detail::Shown, ""),
+        None => vector::svg_out::svg(&vector::with_people(world, layers, kind, &sheet, POINT, Detail::Shown), &sheet, ""),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::alive::tests::peopled_world;
+
+    fn view(centre_deg: [f64; 2]) -> View {
+        View { map: Some(RegionalMap { centre_deg, size_km: [1200.0, 800.0] }), long_side: 300 }
+    }
+
+    #[test]
+    fn a_pixel_is_a_place_and_back() {
+        let w = peopled_world();
+        let v = view([48.0, 170.0]);
+        assert_eq!((v.size(), v.km_per_px(&w)), ([300, 200], 4.0));
+        for p in [[0.5, 0.5], [150.0, 100.0], [299.0, 13.0]] {
+            let back = v.pixel(&w, v.dir(&w, p[0], p[1]).unwrap()).unwrap();
+            assert!((back[0] - p[0]).abs() < 1e-6 && (back[1] - p[1]).abs() < 1e-6, "{back:?}");
+        }
+        let middle = v.dir(&w, 150.0, 100.0).unwrap();
+        assert!(middle.angle_between(layers::dir(48f64.to_radians(), 170f64.to_radians())) < 1e-9);
+        assert_eq!(v.pixel(&w, -middle), None);
+        let world = View { map: None, long_side: 300 };
+        assert_eq!(world.size(), [300, 150]);
+        let p = world.pixel(&w, layers::dir(0.0, 0.0)).unwrap();
+        assert!((p[0] - 150.0).abs() < 1e-6 && (p[1] - 75.0).abs() < 1e-6, "{p:?}");
+    }
+
+    #[test]
+    fn the_ground_shows_land_and_sea_where_they_are() {
+        let w = peopled_world();
+        let a = w.alive.as_ref().unwrap();
+        let port = a.society.settlements.iter().find(|t| t.port.is_some_and(|p| p.kind == rg_settle::PortKind::Sea)).unwrap().dir;
+        let v = view(crate::alive::gazetteer::degrees(port).into());
+        let rgb = ground(&w, &v, Layer::Elevation).unwrap();
+        assert_eq!(rgb.len(), 300 * 200 * 3);
+        let surface = crate::terrain_sampler(&w);
+        let (mut land, mut sea, mut wrong) = (0, 0, 0);
+        for (i, px) in rgb.chunks_exact(3).enumerate() {
+            let h = surface.macro_height(v.dir(&w, (i % 300) as f64 + 0.5, (i / 300) as f64 + 0.5).unwrap());
+            // The sea's colours are blue.
+            let blue = px[2] > px[0].saturating_add(20) && px[2] > px[1];
+            if h > 0.0 { land += 1 } else { sea += 1 }
+            wrong += (blue != (h <= 0.0)) as u32;
+        }
+        println!("{land} land, {sea} sea, {wrong} wrong");
+        assert!(land > 1000 && sea > 1000 && wrong < (land + sea) / 50);
+        assert!(ground(&w, &v, Layer::States).is_err());
+        let svg = lines(&w, &v, true).unwrap();
+        assert!(svg.contains("id=\"Towns\"") && svg.contains("paint-order") && !svg.contains("id=\"Land\""));
+    }
+}

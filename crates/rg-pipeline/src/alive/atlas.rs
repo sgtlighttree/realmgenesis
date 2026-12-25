@@ -199,8 +199,8 @@ pub fn ways(world: &World, a: &Alive) -> [MapLayer; 4] {
 }
 
 /// Every town, as a symbol. `unit` is the length of a point in units of the SVG.
-pub fn towns(a: &Alive, notes: &Notes, unit: f64) -> MapLayer {
-    let mut features: Vec<Feature> = labels::towns(a).into_iter().map(|(t, look)| {
+pub fn towns(a: &Alive, notes: &Notes, unit: f64, km_per_pt: f64) -> MapLayer {
+    let mut features: Vec<Feature> = labels::towns(a).into_iter().filter(|t| km_per_pt <= t.1.symbol_km).map(|(t, look)| {
         let state = a.state_at(t.id.cell_centre()).map(|s| text(a, Kind::State, s.id.0));
         let province = a.province_at(t.id.cell_centre()).map(|p| text(a, Kind::Region, p.id.0));
         let shape = Shape::Point { at: t.dir, size: look.size * unit, square: look.square };

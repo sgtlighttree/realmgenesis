@@ -7,7 +7,7 @@ pub mod armies;
 pub mod arms;
 mod edits;
 pub mod atlas;
-mod gazetteer;
+pub mod gazetteer;
 pub mod labels;
 pub mod landmarks;
 pub mod symbols;

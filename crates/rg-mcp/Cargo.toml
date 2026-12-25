@@ -1,0 +1,29 @@
+[package]
+name = "rg-mcp"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rg-pipeline = { path = "../rg-pipeline" }
+rg-world = { path = "../rg-world" }
+rg-geo.workspace = true
+glam.workspace = true
+png.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The official SDK (checked 2026-12-25). Without `chrono`, which it has by default for things not used here.
+rmcp = { version = "3.17", default-features = false, features = ["base64", "macros", "server", "transport-io"] }
+schemars = "1"
+tokio = { version = "1", features = ["rt", "macros"] }
+base64 = "0.22"
+# Draws the lines and names of a map, which come as SVG. Its own fonts only, so that a map looks the
+# same on every computer.
+resvg = { version = "0.50", default-features = false, features = ["text"] }
+# Only the font files, as in the app.
+epaint_default_fonts = "0.37"
+
+[dev-dependencies]
+rmcp = { version = "3.17", default-features = false, features = ["client"] }
+tokio = { version = "1", features = ["io-util", "rt", "macros"] }

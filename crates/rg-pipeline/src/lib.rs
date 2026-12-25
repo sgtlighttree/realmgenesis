@@ -13,6 +13,7 @@ pub mod fjords;
 pub mod import;
 pub mod layers;
 pub mod legend;
+pub mod picture;
 pub mod regional;
 pub mod river_lines;
 mod palette;
