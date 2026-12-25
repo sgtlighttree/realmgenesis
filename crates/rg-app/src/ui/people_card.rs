@@ -733,6 +733,14 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
         slider(ui, egui::Slider::new(&mut p.realms.reach, 0.2..=3.0).logarithmic(true).text("reach ×"), "How far states hold land. Less leaves more land to nobody.");
     });
     let (has_world, has_people) = (app.world.is_some(), app.world.as_ref().is_some_and(|w| w.alive.is_some()));
+    if app.world.as_ref().is_some_and(|w| w.alive.is_none() && rg_pipeline::alive::can_populate(w)) {
+        // Saved before its people were ready, or stopped.
+        ui.label(egui::RichText::new(if working { "People are settling…" } else { "Nobody lives here yet." }).small().color(theme::MUTED));
+        if !working && !app.generating() && ui.small_button("Settle people").clicked() {
+            app.push(Command::UpdatePeople);
+        }
+        return;
+    }
     if has_world && !has_people {
         let text = "Nobody lives here yet. Choose Normal or higher, with river erosion on, and generate: people settle along rivers, and Draft has none.";
         ui.label(egui::RichText::new(text).small().color(theme::MUTED));

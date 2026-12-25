@@ -103,14 +103,16 @@ impl Language {
             let mut next = new.clone();
             shift.widen(&mut next.grammar.limits);
             next.changes.push(shift);
-            let limits = next.grammar.limits;
+            let (limits, spelling) = (next.grammar.limits, next.grammar.spelling.clone());
             for word in next.lexicon.values_mut().chain(next.affixes.values_mut().flatten()).chain([&mut next.autonym]) {
                 let mut changed = word.clone();
                 shift.apply(&mut changed, &limits);
                 next.grammar.repair(&mut changed);
                 // A word may not wear away to nothing or turn into a tongue-twister.
                 let sayable = is_pronounceable(&changed, &limits) && (!stutters(&changed) || stutters(word));
-                if changed.len() >= word.len().min(2) && sayable {
+                // Nor into a word that the filter would then refuse in every name made with it: a
+                // language without a word for the sea could never name one.
+                if changed.len() >= word.len().min(2) && sayable && is_acceptable(&spelling.write(&changed).1) {
                     *word = changed;
                 }
             }
@@ -125,7 +127,12 @@ impl Language {
             let mut rng = Rng::from_key(&[seed, STREAM_LEXICON, meaning as u64]);
             if rng.chance(replaced) {
                 let count = *rng.pick(&new.grammar.short_syllables);
-                let word = new.root(&mut rng, count);
+                let word = loop {
+                    let w = new.root(&mut rng, count);
+                    if is_acceptable(&new.spell(&w).1) {
+                        break w;
+                    }
+                };
                 new.lexicon.insert(meaning, word);
             }
         }

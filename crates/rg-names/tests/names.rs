@@ -323,3 +323,24 @@ fn a_long_line_of_descent_still_has_words() {
         assert!(book.name_all(&requests).iter().all(|n| n.text.chars().count() >= 3), "{}", preset.name());
     }
 }
+
+#[test]
+fn every_language_can_name_every_kind() {
+    // Languages whose word for the sea used to be one that no name may contain, or that makes names
+    // too long: 400 proposals failed, and with them the whole world's people.
+    for (seed, preset, distance) in [
+        (160, 3, Distance::Sister),
+        (184, 3, Distance::Sister),
+        (229, 3, Distance::Sister),
+        (295, 3, Distance::Sister),
+        (296, 1, Distance::Cousin),
+    ] {
+        let mut book = NameBook::new(seed);
+        book.add_culture(0, Preset::ALL[preset]);
+        book.add_related_culture(1, 0, distance);
+        let requests: Vec<Request> =
+            Kind::ALL.iter().flat_map(|&kind| (0..5).map(move |id| Request { key: Key { culture: 1, kind, id }, setting: Setting::default() })).collect();
+        let names = book.name_all(&requests);
+        assert!(names.iter().all(|n| is_acceptable(&n.ascii)), "{seed}");
+    }
+}

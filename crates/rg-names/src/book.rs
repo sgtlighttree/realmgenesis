@@ -116,8 +116,13 @@ impl NameBook {
                 fallback.get_or_insert(name);
             }
         }
+        // This language can't make a name of this kind: an old root without a meaning then.
+        let root = || {
+            let r = Request { key: Key { kind: Kind::Religion, ..r.key }, ..*r };
+            (0..).find_map(|attempt| self.choice(&r, attempt)).expect("every language has roots")
+        };
         // Only a world with an absurd number of names gets here: count up "Taren II", "Taren III".
-        let base = fallback.expect("some proposal obeys the rules");
+        let base = fallback.unwrap_or_else(root);
         (2..)
             .map(|n| {
                 let numeral = roman(n);
