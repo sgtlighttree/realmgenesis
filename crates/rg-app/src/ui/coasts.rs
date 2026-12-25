@@ -793,6 +793,10 @@ pub fn place_drag(
 /// cancels (back to the state before this import, or before "Move patch" was switched on)
 /// and Enter accepts. Esc also drops an active brush.
 pub fn handle_keys(app: &mut RealmApp, ctx: &egui::Context) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.document.asks() {
+        return;
+    }
     if ctx.egui_wants_keyboard_input() {
         return; // typing in a field (it has its own undo)
     }

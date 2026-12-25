@@ -34,6 +34,9 @@ rfd = "0.17"
 # Tile workers lower their own scheduling class (QoS) on macOS; see tiles.rs.
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
+# ⌘Q asks about unsaved work (mac.rs). Both are in the tree already, through rfd.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSMenu", "NSMenuItem"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"

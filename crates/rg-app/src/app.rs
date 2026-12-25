@@ -581,6 +581,8 @@ impl RealmApp {
             {
                 self.log("Busy generating a world; that will have to wait until it's done.");
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::Regenerate | Command::RandomizeSeed if crate::documents::ask_before(self, &c) => {}
             Command::Regenerate | Command::RandomizeSeed => self.start_generation(c),
             // Slow commands: show the busy message this frame, run next frame.
             Command::RerunClimate if self.busy.is_none() => {
@@ -646,7 +648,7 @@ impl RealmApp {
     /// Start generating a world from the current parameters. Native: on a background thread,
     /// with progress in the status bar (`poll_generation` picks the result up). Web: no
     /// threads, so the old path (busy message this frame, generate next frame).
-    fn start_generation(&mut self, c: Command) {
+    pub fn start_generation(&mut self, c: Command) {
         if matches!(c, Command::RandomizeSeed) {
             self.params.tectonics.seed = random_seed();
         }
@@ -702,7 +704,7 @@ impl RealmApp {
                 // The new world shows the imported land itself now, unless it is being moved.
                 self.coasts.show_mask &= self.coasts.placing;
                 #[cfg(not(target_arch = "wasm32"))]
-                self.document.new_world(self.world.as_ref().map(|w| w.params.tectonics.seed), world.params.tectonics.seed);
+                self.document.new_world(self.world.as_ref().map(|w| &w.params), &world.params);
                 self.world = Some(Arc::new(world));
                 self.after_world_changed(rs, true);
                 self.log(format!(

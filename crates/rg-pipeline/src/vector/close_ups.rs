@@ -69,7 +69,7 @@ pub(super) fn put_in(world: &World, layers: &mut [MapLayer], within: &dyn Fn(DVe
         match l.name.as_str() {
             "Rivers" => {
                 cut_out(world, l);
-                join(l, &shown);
+                join(world, l, &shown);
                 l.features.splice(0..0, shown.iter().flat_map(|c| river_lines(c, unit_m)));
             }
             "Lakes" => l.features.extend(shown.iter().flat_map(|c| lakes(c, &ground))),
@@ -86,19 +86,29 @@ pub(super) fn put_in(world: &World, layers: &mut [MapLayer], within: &dyn Fn(DVe
     }
 }
 
-/// Let the planet's rivers that were cut at a close-up go on to the big river it has there, which is up to
-/// a cell of the planet away.
-fn join(planet: &mut MapLayer, shown: &[&CloseUp]) {
+/// Let the planet's rivers that were cut at a close-up go on to the same river there, which is up to a
+/// cell of the planet away.
+fn join(world: &World, planet: &mut MapLayer, shown: &[&CloseUp]) {
+    let Some(hydrology) = &world.hydrology else { return };
+    // The basin of the planet's river at a place on it.
+    let basin = |at: DVec3| {
+        let far = |s: &rg_erosion::RiverSegment| {
+            let along = s.to - s.from;
+            let t = ((at - s.from).dot(along) / along.length_squared().max(1e-30)).clamp(0.0, 1.0);
+            (s.from + along * t).distance_squared(at)
+        };
+        hydrology.rivers.iter().min_by(|a, b| far(a).total_cmp(&far(b))).map_or(0.0, |s| s.area_km2)
+    };
     for c in shown {
         let w = &c.window;
         let reach = REACH_KM * 1000.0 / w.radius_m;
-        // Where the big rivers come in or go out.
+        // Where rivers come in or go out.
         let to_edge = |d: DVec3| w.place(d).map_or(f64::MAX, |(x, y)| [x, y].iter().map(|&v| v.min((w.n - 1) as f64 - v)).fold(f64::MAX, f64::min));
-        let doors: Vec<(DVec3, f32)> = c
+        let mut doors: Vec<(DVec3, f32)> = c
             .rivers()
             .iter()
             .flat_map(|l| [l[1], l[l.len() - 2]])
-            .filter(|p| p.area_km2 > 5000.0 && to_edge(p.dir) < 6.0)
+            .filter(|p| to_edge(p.dir) < 6.0)
             .map(|p| (p.dir, p.area_km2))
             .collect();
         for f in &mut planet.features {
@@ -108,21 +118,20 @@ fn join(planet: &mut MapLayer, shown: &[&CloseUp]) {
                 if to_edge(end).abs() > 0.5 {
                     continue; // not cut here
                 }
-                let near = || doors.iter().filter(|d| d.0.distance(end) < reach);
-                // The river itself, not a smaller one that is nearer.
-                let biggest = near().map(|d| d.1).fold(0.0, f32::max);
-                let river = near().filter(|d| d.1 > 0.5 * biggest).min_by(|a, b| a.0.distance(end).total_cmp(&b.0.distance(end)));
-                if let Some(&(door, _)) = river {
-                    // It turns there from a little way off.
-                    let from = 2.0 * door.distance(end);
-                    if at_end {
-                        let keep = points.iter().rposition(|p| p.distance(end) >= from).unwrap_or(0);
-                        points.truncate(keep + 1);
-                        points.push(door);
-                    } else {
-                        let keep = points.iter().position(|p| p.distance(end) >= from).unwrap_or(points.len() - 1);
-                        points.splice(..keep, [door]);
-                    }
+                // The one of its size; not a neighbour that is nearer or bigger.
+                let km2 = basin(end).max(1.0);
+                let unlike = |k: usize| (doors[k].1.max(1.0) / km2).ln_det().abs();
+                let same = (0..doors.len()).filter(|&k| doors[k].0.distance(end) < reach && unlike(k) < 0.7).min_by(|&a, &b| unlike(a).total_cmp(&unlike(b)));
+                let Some(door) = same.map(|k| doors.swap_remove(k).0) else { continue };
+                // It turns there from a little way off.
+                let from = 2.0 * door.distance(end);
+                if at_end {
+                    let keep = points.iter().rposition(|p| p.distance(end) >= from).unwrap_or(0);
+                    points.truncate(keep + 1);
+                    points.push(door);
+                } else {
+                    let keep = points.iter().position(|p| p.distance(end) >= from).unwrap_or(points.len() - 1);
+                    points.splice(..keep, [door]);
                 }
             }
         }

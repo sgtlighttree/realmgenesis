@@ -46,6 +46,10 @@ pub fn draw(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
 }
 
 fn shortcuts(app: &mut RealmApp, ui: &mut egui::Ui) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.document.asks() {
+        return;
+    }
     // These always work, also while a slider or a text field has the keyboard.
     let file = ui.input_mut(|i| {
         use egui::{Key, Modifiers};

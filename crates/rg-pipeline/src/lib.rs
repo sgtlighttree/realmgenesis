@@ -24,11 +24,13 @@ use rg_geo::DetMath;
 pub use rg_tectonics::mask;
 
 pub use rg_climate::PlanetParams;
+pub use rg_erosion::ErosionParams;
+pub use rg_tectonics::TectonicsParams;
 use rg_climate::{ClimateFields, ClimateInput, LatLonGrid};
-use rg_erosion::{ErosionParams, ErosionStats, RiverSegment};
+use rg_erosion::{ErosionStats, RiverSegment};
 use rg_geo::CubeField;
 use rg_tectonics::plates::PlateModel;
-use rg_tectonics::{TectonicSnapshot, TectonicsParams};
+use rg_tectonics::TectonicSnapshot;
 
 pub use layers::{Equirect, Layer};
 pub use legend::Legend;

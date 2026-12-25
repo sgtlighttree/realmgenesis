@@ -13,6 +13,8 @@ mod documents;
 mod exporting;
 mod files;
 mod history;
+#[cfg(target_os = "macos")]
+mod mac;
 mod normals;
 mod worldgen;
 mod people_edits;
@@ -45,7 +47,11 @@ fn main() -> eframe::Result {
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
-    eframe::run_native("RealmGenesis", options, Box::new(|cc| Ok(Box::new(app::RealmApp::new(cc)))))
+    eframe::run_native("RealmGenesis", options, Box::new(|cc| {
+        #[cfg(target_os = "macos")]
+        mac::quit_closes_the_window();
+        Ok(Box::new(app::RealmApp::new(cc)))
+    }))
 }
 
 #[cfg(target_arch = "wasm32")]

@@ -2,7 +2,8 @@
 //! would be lost. Native only: the web preview can't write files.
 
 use crate::app::RealmApp;
-use crate::commands::Open;
+use crate::commands::{Command, Open};
+use crate::history::same_edits;
 use rg_pipeline::World;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,23 +12,41 @@ use std::sync::Arc;
 pub const EXTENSION: &str = "rgworld";
 
 /// What someone makes by hand or sets, as opposed to what the seed gives.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone)]
 struct Work {
     coasts: rg_pipeline::mask::Conditioning,
     planet: rg_pipeline::PlanetParams,
     people: rg_pipeline::alive::AliveParams,
-    close_ups: Vec<u32>,
+    /// What the shown world was made with, without its seed, size and coasts. (Sliders that no
+    /// world was made with yet aren't work.)
+    land: (rg_pipeline::TectonicsParams, rg_pipeline::ErosionParams),
+    close_ups: Vec<rg_geo::Window>,
+}
+
+impl PartialEq for Work {
+    fn eq(&self, o: &Work) -> bool {
+        same_edits(&self.coasts, &o.coasts) && self.planet == o.planet && self.people == o.people && self.land == o.land && self.close_ups == o.close_ups
+    }
 }
 
 impl Work {
     fn of(params: &rg_pipeline::WorldParams, world: Option<&World>) -> Self {
+        let made = world.map_or(rg_pipeline::WorldParams::default(), |w| w.params.clone());
+        let (mut ground, mut erosion) = (made.tectonics, made.erosion);
+        (ground.seed, ground.res, ground.conditioning, erosion.seed) = (0, 0, Default::default(), 0);
         Work {
             coasts: params.tectonics.conditioning.clone(),
-            planet: params.planet,
+            planet: planet(params),
             people: params.alive.clone(),
-            close_ups: world.map_or(Vec::new(), |w| w.close_ups.iter().map(|c| c.id).collect()),
+            land: (ground, erosion),
+            close_ups: world.map_or(Vec::new(), |w| w.close_ups.iter().map(|c| c.window).collect()),
         }
     }
+}
+
+/// Its radius follows `tectonics.radius_m` only when a world is made.
+fn planet(params: &rg_pipeline::WorldParams) -> rg_pipeline::PlanetParams {
+    rg_pipeline::PlanetParams { radius_m: params.tectonics.radius_m, ..params.planet }
 }
 
 /// What to do once the question is answered.
@@ -35,9 +54,10 @@ impl Work {
 enum Next {
     Quit,
     Open(Open),
+    /// Make another world, which would drop this one's close-ups.
+    Make(Command),
 }
 
-#[derive(Default)]
 pub struct Document {
     /// Where the shown world was opened from or saved to. `None`: not yet in a file.
     pub path: Option<PathBuf>,
@@ -48,19 +68,47 @@ pub struct Document {
     leave: bool,
 }
 
+impl Default for Document {
+    fn default() -> Self {
+        Document { path: None, saved: Work::of(&Default::default(), None), asking: None, leave: false }
+    }
+}
+
 impl Document {
-    /// A new world was made. With another seed it is another world, and doesn't go into the
-    /// old one's file.
-    pub fn new_world(&mut self, seed_before: Option<u64>, seed: u64) {
-        if seed_before != Some(seed) {
+    /// The question is open: keys are for it alone.
+    pub fn asks(&self) -> bool {
+        self.asking.is_some()
+    }
+
+    /// A new world was made. With another seed or other imported maps it is another world, and
+    /// doesn't go into the old one's file. Nor does the same one if that would cost close-ups,
+    /// which take minutes to make.
+    pub fn new_world(&mut self, before: Option<&rg_pipeline::WorldParams>, now: &rg_pipeline::WorldParams) {
+        let maps = |p: &rg_pipeline::WorldParams| p.tectonics.conditioning.masks.iter().map(|m| Arc::clone(&m.data)).collect::<Vec<_>>();
+        let same = before.is_some_and(|b| {
+            let (old, new) = (maps(b), maps(now));
+            let kept = old.iter().any(|o| new.iter().any(|n| Arc::ptr_eq(o, n)));
+            b.tectonics.seed == now.tectonics.seed && (kept || (old.is_empty() && new.is_empty()))
+        });
+        if !same || !self.saved.close_ups.is_empty() {
             self.path = None;
         }
+        self.saved.close_ups.clear();
     }
 }
 
 /// Is there work that no file has?
 fn unsaved(app: &RealmApp) -> bool {
     Work::of(&app.params, app.world.as_deref()) != app.document.saved
+}
+
+/// Ask before another world takes the place of one with close-ups that no file has.
+pub fn ask_before(app: &mut RealmApp, c: &Command) -> bool {
+    let lost = app.world.as_ref().is_some_and(|w| w.close_ups.iter().any(|c| !app.document.saved.close_ups.contains(&c.window)));
+    if lost {
+        app.document.asking = Some(Next::Make(c.clone()));
+    }
+    lost
 }
 
 /// The folder for worlds, made if it isn't there.
@@ -98,8 +146,19 @@ pub fn save_as(app: &mut RealmApp) -> Result<String, String> {
     let name = now.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let picked = dialog().set_directory(now.parent().unwrap_or(Path::new("."))).set_file_name(name).save_file();
     let Some(path) = picked else { return Ok("Not saved".into()) };
-    // The dialog asked about overwriting this name, so the extension is only added to one without.
-    save_to(app, if path.extension().is_none() { path.with_extension(EXTENSION) } else { path })
+    save_to(app, named(path)?)
+}
+
+/// The name with our extension. The dialogs of some Linux desktops don't add it; they haven't asked
+/// about overwriting that file either.
+fn named(path: PathBuf) -> Result<PathBuf, String> {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION)) {
+        return Ok(path);
+    }
+    let mut name = path.into_os_string();
+    name.push(format!(".{EXTENSION}"));
+    let path = PathBuf::from(name);
+    if path.exists() { Err(format!("{} is there already. Choose it in the list to replace it", path.display())) } else { Ok(path) }
 }
 
 fn dialog() -> rfd::FileDialog {
@@ -109,7 +168,7 @@ fn dialog() -> rfd::FileDialog {
 fn save_to(app: &mut RealmApp, path: PathBuf) -> Result<String, String> {
     let world = app.world.as_ref().ok_or("nothing to save yet")?;
     // Edits that the people haven't followed yet go into the file too. Loading works them out.
-    let waiting = world.alive.is_some() && world.params.tectonics.seed == app.params.tectonics.seed && !world.params.alive.edits.same_places(&app.params.alive.edits);
+    let waiting = world.alive.is_some() && !world.params.alive.edits.same_places(&app.params.alive.edits);
     let with_edits = waiting.then(|| {
         let mut w = World::clone(world);
         w.params.alive = app.params.alive.clone();
@@ -187,15 +246,25 @@ pub fn ask(app: &mut RealmApp, ctx: &egui::Context, rs: &egui_wgpu::RenderState)
         app.document.asking = Some(Next::Quit);
     }
     let Some(next) = app.document.asking.clone() else { return };
-    let not_in_world = app.world.as_ref().is_none_or(|w| w.params.tectonics.conditioning != app.params.tectonics.conditioning);
+    let not_in_world = app.world.as_ref().is_none_or(|w| !same_edits(&w.params.tectonics.conditioning, &app.params.tectonics.conditioning));
+    let not_followed = app.world.as_ref().is_some_and(|w| {
+        let (made, set) = (&w.params, &app.params);
+        made.alive.settle != set.alive.settle || made.alive.realms != set.alive.realms || planet(made) != rg_pipeline::PlanetParams { radius_m: made.tectonics.radius_m, ..set.planet }
+    });
     let (mut save_first, mut go, mut stay) = (false, false, false);
     let answer = egui::Modal::new(egui::Id::unique("unsaved-work")).show(ctx, |ui| {
         ui.set_width(360.0);
         ui.heading("Save your work first?");
         ui.add_space(4.0);
-        ui.label("This world has changes that aren't in a file yet.");
+        ui.label(match next {
+            Next::Make(_) => "This world has close-ups that aren't in a file yet, and a new one doesn't keep them.",
+            _ => "This world has changes that aren't in a file yet.",
+        });
         if not_in_world {
             ui.label("Coasts changed since the last \"Generate world\" aren't part of the world, and can't be saved. To keep them, stay and generate first.");
+        }
+        if not_followed {
+            ui.label("Its climate or people don't follow the sliders yet. It is saved as it is shown.");
         }
         ui.add_space(10.0);
         ui.horizontal(|ui| {
@@ -221,6 +290,8 @@ pub fn ask(app: &mut RealmApp, ctx: &egui::Context, rs: &egui_wgpu::RenderState)
                 app.document.leave = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
+            Next::Open(_) | Next::Make(_) if app.generating() => app.log("Busy generating a world; that will have to wait until it's done."),
+            Next::Make(c) => app.start_generation(c),
             Next::Open(which) => {
                 let opened = open_now(app, which, rs);
                 app.tell(opened);
@@ -243,10 +314,75 @@ mod tests {
         assert_eq!(free_path(&dir, 12), dir.join("world-12-3.rgworld"));
         fs::remove_dir_all(&dir).unwrap();
 
-        let mut d = Document { path: Some("klerga.rgworld".into()), ..Default::default() };
-        d.new_world(Some(12), 12);
-        assert!(d.path.is_some());
-        d.new_world(Some(12), 13);
-        assert!(d.path.is_none());
+        let at = |seed: u64, maps: &[&Arc<Vec<f32>>]| {
+            let mut p = rg_pipeline::WorldParams::default();
+            p.tectonics.seed = seed;
+            p.tectonics.conditioning.masks = maps.iter().map(|m| Arc::new(import(Arc::clone(m)))).collect();
+            p
+        };
+        let (a, b) = (Arc::new(vec![1.0]), Arc::new(vec![1.0]));
+        let keeps = |before: &rg_pipeline::WorldParams, now: &rg_pipeline::WorldParams, close_ups: Vec<rg_geo::Window>| {
+            let mut d = Document { path: Some("klerga.rgworld".into()), ..Default::default() };
+            d.saved.close_ups = close_ups;
+            d.new_world(Some(before), now);
+            assert!(d.saved.close_ups.is_empty());
+            d.path.is_some()
+        };
+        assert!(keeps(&at(12, &[]), &at(12, &[]), vec![]));
+        assert!(!keeps(&at(12, &[]), &at(13, &[]), vec![]));
+        // One more map on the same world, and another map instead.
+        assert!(keeps(&at(12, &[&a]), &at(12, &[&a, &b]), vec![]));
+        assert!(!keeps(&at(12, &[&a]), &at(12, &[&b]), vec![]));
+        assert!(!keeps(&at(12, &[&a]), &at(12, &[]), vec![]));
+        assert!(!keeps(&at(12, &[]), &at(12, &[&a]), vec![]));
+        // The file has a close-up, which the new world hasn't.
+        assert!(!keeps(&at(12, &[]), &at(12, &[]), vec![crate::close_ups::window(0.0, 0.0, 300.0, 6.371e6)]));
+    }
+
+    fn import(data: Arc<Vec<f32>>) -> rg_pipeline::mask::RasterMask {
+        use rg_pipeline::mask::*;
+        RasterMask {
+            data,
+            w: 1,
+            h: 1,
+            place: Placement::WorldEquirect,
+            adjust: MaskAdjust::default(),
+            decode: DecodeOpts::default(),
+            channel_used: Channel::Brightness,
+            enabled: true,
+            name: String::new(),
+            source: Arc::new(vec![]),
+            source_kind: String::new(),
+            step: 1,
+            elevation: None,
+            heights: None,
+            lakes: None,
+        }
+    }
+
+    #[test]
+    fn names_get_the_extension_but_never_another_file() {
+        let dir = std::env::temp_dir().join(format!("rg-names-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("klerga.rgworld"), "").unwrap();
+        assert_eq!(named(dir.join("klerga.rgworld")), Ok(dir.join("klerga.rgworld")));
+        assert_eq!(named(dir.join("Dr. Klerga")), Ok(dir.join("Dr. Klerga.rgworld")));
+        assert!(named(dir.join("klerga")).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_work_counts_as_work() {
+        // A planet of another size, whose radius the generator copies into the climate's settings.
+        let mut p = rg_pipeline::WorldParams::default();
+        let start = Work::of(&p, None);
+        (p.tectonics.seed, p.tectonics.res) = (99, 1024);
+        assert!(Work::of(&p, None) == start);
+        p.tectonics.radius_m = 3.0e6;
+        let asked = Work::of(&p, None);
+        p.planet.radius_m = 3.0e6;
+        assert!(Work::of(&p, None) == asked);
+        p.planet.global_temp_offset_c = 3.0;
+        assert!(Work::of(&p, None) != asked);
     }
 }
