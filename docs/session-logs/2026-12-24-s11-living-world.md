@@ -315,3 +315,4 @@ Suite on `13e6403` (stage 8): **green, 349 passed**, clippy clean, gates unchang
 - By hand: R while a close-up is baked asks "Stop the close-up?"; the question used to claim that finished ones were unsaved too.
 - With the layer States on and eight close-ups, every edit bent all borders ten times (0.3-0.6 s each). Now `ui::people::rebuild` does it once and `bake_layer` uses that (`PeopleView::drawn`); the picture is the same to the pixel.
 - CI: `build` on `3b2d550` was red for a real reason (stored bends, see above). `c238c73` and `8208bfa` are red only because the Mac job waited 15 minutes in the queue and was cancelled.
+- **Checks at the end:** local suite green on `ed7c88c` (407 passed), CI's tests green on `3ca1f61`; 30 small worlds with extreme settings, every third with a close-up: none went wrong. Not tried anywhere yet: the app by hand on a Mac.
