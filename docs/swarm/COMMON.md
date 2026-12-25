@@ -1,27 +1,31 @@
-# Swarm brief (read fully before starting)
+# Swarm brief, second round (2026-12-25: on a par with other map creators)
 
-Project: RealmGenesis v2, a Rust + wgpu fantasy planet generator. You are one of ~15 agents working in parallel in one 4-core container. The user (Matt) wants roadmap items built or specced in parallel; usage quota may cut everyone off at any moment, so **land small useful pieces early and often**.
+Project: RealmGenesis v2, a Rust + wgpu fantasy planet generator. You are one of five agents in one 4-core container. The user (Matt) wants the seven steps in `ROADMAP.md` ("Next") built in parallel. Usage may be cut off at any moment, so **land small useful pieces early and often**, and keep notes in your design document as you go: a fresh agent must be able to continue from it.
 
-## Setup (do this first)
-- You are in your own git worktree. It may have been created from the wrong history: `main` is the retired V1 (TypeScript). V2 is an orphan history. Run `git fetch origin claude/determined-bell-57z80n && git checkout -B swarm/<your-task-name> origin/claude/determined-bell-57z80n` and confirm `crates/` and `ROADMAP.md` exist.
-- Read `CLAUDE.md` (code rules), the ROADMAP.md rows for your item, `docs/ARCHITECTURE.md`, and the design/research docs your task names. HANDOFF.md is long: grep it for your topic. "Settled decisions" there are not up for debate.
+The lead is rebuilding the app's UI at the same time (`crates/rg-app/src/ui`). **Write nothing in `crates/rg-app` until the lead tells you the new shell is in.** Build the core so that the app only has to call it, with a small example in `crates/rg-pipeline/examples` that writes pictures. Afterwards you will build your own panel, in your own file.
+
+## Setup (first)
+- You are in your own git worktree. `main` is the retired V1, an unrelated history. Run `git fetch origin claude/determined-bell-57z80n && git checkout -B swarm/<task> origin/claude/determined-bell-57z80n`, then check that `crates/` and `ROADMAP.md` are there.
+- Read `CLAUDE.md` (code rules), `ROADMAP.md` "Next", `docs/ARCHITECTURE.md`, `docs/research/2026-12-25-other-map-creators.md`, and what your task names. HANDOFF.md is long: grep it.
 
 ## Rules
-- **Own only the files your task names.** Others are editing neighbouring files. Small additive hooks elsewhere (a `mod` line, one param field) are fine; keep them minimal. Never edit HANDOFF.md, ROADMAP.md, CLAUDE.md or docs/session-logs/ (the lead does): put what they need to know in your final report.
-- **Existing worlds must not change.** Anything that alters generation goes behind a parameter whose default reproduces today's bytes (`world_hash 1` at Normal: height 7e2a9be6efc7aa86, drainage 28fb28e57b8fa3b4, lakes d06a03862908ebe7, 11955 rivers), and old world files must still load.
-- Core crates never depend on egui/eframe. Deterministic: no HashMap iteration order, no clock, position-keyed or seed-keyed randomness; results must agree between resolutions where that makes sense. Matt is new to Rust: plain, idiomatic code, comments that say why.
-- Your crate knowledge may be stale: check versions with `cargo search` / docs.rs before adding a dependency, prefer no new dependency, and check its licence (no GPL, no unlicensed code or assets).
-- Scientific claims need a source you actually checked (say which are unverified). Do not invent numbers or citations.
-- **CPU is shared.** Run every cargo build/test/clippy/run and any probe through `/tmp/claude-0/s/054784669855/scratchpad/slot.sh <command...>` (it waits for one of 2 slots, 2 cores each, and sets the target dir; built binaries are in $CARGO_TARGET_DIR there, so prefer `slot.sh cargo run ...`). Use --release always. Pass a Bash timeout of 600000 or run it in the background, because waiting for a slot counts. Build only what you need (`-p your-crate`). Never build the whole workspace, never bypass the slots, and do not hold a slot for more than ~3 minutes at a time.
-- Do not spawn further agents. Do not open pull requests, comment on GitHub, or push to any branch other than through land.sh. Do not touch other worktrees or kill processes you did not start.
-- Never use the user's name, email or project details in outside requests.
+- **Own the files your task names.** Small additive hooks elsewhere (a `mod` line, one field with a default) are fine. Never edit HANDOFF.md, ROADMAP.md, CLAUDE.md or `docs/session-logs/`: put what they need into your report.
+- **A world without hand-made changes must stay the same, bit for bit.** Before you start: `slot.sh cargo run --release -p rg-pipeline --example world_hash -- --same` (keep the output); the same after changes to a sim crate. Saved worlds may break if there is a good reason (Matt allows it; bump the version), but say so.
+- Maths in the sim crates, `rg-pipeline` and `rg-mcp` goes through `rg_geo::DetMath` (`x.sin_det()`), so that every computer makes the same world; clippy refuses the others. No HashMap iteration, no clock, randomness only from the seed and the place. Core crates never depend on egui.
+- What the author made by hand is **stored**, never worked out again (ARCHITECTURE §5), can be undone, and survives "Generate".
+- Matt is new to Rust: plain, idiomatic code, comments that say why. Words on screen are plain too: no jargon, short, American spelling.
+- Check versions with `cargo search` / docs.rs before adding a dependency; prefer none; check the licence (no GPL, nothing without a licence, also for fonts and symbols). Ideas from GPL programs are fine, code isn't.
+- Claims about nature need a source you opened. Don't invent numbers or citations.
+- **Look at your pictures** (Read tool on the PNG) and judge them like a demanding map-maker: ugly is a bug. No pictures of real people.
+- **CPU is shared.** Every cargo command, example and test goes through `/tmp/claude-0/s/054784669855/scratchpad/slot.sh <command...>` (2 slots of 2 cores). Always `--release`, only the crates you need (`-p`), Bash timeout 600000. Don't hold a slot for more than ~5 minutes at a time. **Disk is tight (about 20 GB for everybody):** keep your target folder under 3.5 GB (`cargo clean --release -p …` or delete `examples` in it) and your scratch files under 300 MB.
+- No further agents, no pull requests, no comments on GitHub, no pushes except through `land.sh`. Don't touch other worktrees and don't stop processes you didn't start. Never put the user's name, email or project details into requests to outside services.
 
 ## Landing
-- Commit in small topical chunks. End every commit message with:
+- Small topical commits, each message ending with
   Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
   Claude-Session: https://claude.ai/code/session_01HZM28B65nJnZTsZDRc8oEN
-- Then run `/tmp/claude-0/s/054784669855/scratchpad/land.sh` in your worktree: it rebases onto the shared branch and pushes there. Docs can land any time. Code must compile, pass your crate's tests and pass `cargo clippy -p <crate> --all-targets --release -- -D warnings` before it lands.
-- Scratch files go in /tmp/claude-0/s/054784669855/scratchpad/<your-task-name>/, not the repo.
+- Then `/tmp/claude-0/s/054784669855/scratchpad/land.sh` in your worktree: it rebases onto the shared branch and pushes. Documents any time; code only when it compiles, its crate's tests pass, and `slot.sh cargo clippy -p <crate> --all-targets --release -- -D warnings` is clean.
+- Scratch files: `/tmp/claude-0/s/054784669855/scratchpad/<task>/`.
 
-## Final report (your last message, ≤ 300 words)
-What landed (commit ids, files), what is verified and how (real numbers), what is NOT verified, deviations from the brief, and the open questions only Matt can answer.
+## Report (last message, ≤ 350 words)
+What landed (commits, files), what the app has to call and with what, paths of the 2-4 best pictures, what you checked and how, what you did not check, and questions only Matt can answer.
