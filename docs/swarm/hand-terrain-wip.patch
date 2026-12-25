@@ -1,0 +1,1993 @@
+From 4c2403e6330c832197f6a496f9bf4201c5cc3e21 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 22:53:20 +0000
+Subject: [PATCH 1/2] WIP mountains by hand: ranges, plateaus and basins as
+ uplift (last changes not compiled)
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01HZM28B65nJnZTsZDRc8oEN
+---
+ Cargo.lock                                |   1 +
+ crates/rg-erosion/src/by_hand.rs          | 260 ++++++++++++++++++++++
+ crates/rg-erosion/src/lib.rs              |   1 +
+ crates/rg-erosion/src/solver.rs           |   5 +-
+ crates/rg-erosion/src/transient.rs        |  46 +++-
+ crates/rg-pipeline/examples/by_hand.rs    | 178 +++++++++++++++
+ crates/rg-pipeline/src/by_hand/mod.rs     |  61 +++++
+ crates/rg-pipeline/src/file.rs            |   9 +
+ crates/rg-pipeline/src/lib.rs             |   8 +-
+ crates/rg-tectonics/Cargo.toml            |   1 +
+ crates/rg-tectonics/src/by_hand/line.rs   | 130 +++++++++++
+ crates/rg-tectonics/src/by_hand/mod.rs    | 146 ++++++++++++
+ crates/rg-tectonics/src/by_hand/relief.rs |  95 ++++++++
+ crates/rg-tectonics/src/by_hand/rough.rs  |  71 ++++++
+ crates/rg-tectonics/src/lib.rs            |  16 +-
+ 15 files changed, 1015 insertions(+), 13 deletions(-)
+ create mode 100644 crates/rg-erosion/src/by_hand.rs
+ create mode 100644 crates/rg-pipeline/examples/by_hand.rs
+ create mode 100644 crates/rg-pipeline/src/by_hand/mod.rs
+ create mode 100644 crates/rg-tectonics/src/by_hand/line.rs
+ create mode 100644 crates/rg-tectonics/src/by_hand/mod.rs
+ create mode 100644 crates/rg-tectonics/src/by_hand/relief.rs
+ create mode 100644 crates/rg-tectonics/src/by_hand/rough.rs
+
+diff --git a/Cargo.lock b/Cargo.lock
+index c680877..c0aae00 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3196,6 +3196,7 @@ dependencies = [
+  "png",
+  "rg-geo",
+  "rg-noise",
++ "serde",
+ ]
+ 
+ [[package]]
+diff --git a/crates/rg-erosion/src/by_hand.rs b/crates/rg-erosion/src/by_hand.rs
+new file mode 100644
+index 0000000..b1b846f
+--- /dev/null
++++ b/crates/rg-erosion/src/by_hand.rs
+@@ -0,0 +1,260 @@
++//! What the author drew, as physics (`docs/design/terrain-by-hand.md`): strokes become uplift with
++//! an age, which rivers and glaciers then cut like any other.
++
++use crate::transient::History;
++use rg_geo::DetMath;
++use rg_tectonics::by_hand::relief::{Shaped, Work};
++use rg_tectonics::by_hand::{Age, ByHand, ReliefKind};
++use rg_tectonics::grid::Grid;
++use rg_tectonics::util::{lerp, par_map, smoothstep};
++use std::collections::BTreeMap;
++
++/// Uplift of drawn mountains, plateaus and basins on one grid.
++///
++/// Nobody knows beforehand how much uplift ends up as how much height: valleys, rebound and old age
++/// take their share. So each stroke has an amount per stretch of its length, corrected after each
++/// round of the solver by what is missing ([`Raised::steer`]). Only that one number moves, so the
++/// valleys are the solver's own.
++pub struct Raised {
++    strokes: Vec<Stroke>,
++}
++
++struct Stroke {
++    id: u32,
++    kind: ReliefKind,
++    want_m: f64,
++    at: Vec<Cell>,
++    /// Uplift in all, m, at the middle of each stretch.
++    amount_m: Vec<f64>,
++    /// Share of it per year in each epoch.
++    per_yr: Vec<f64>,
++}
++
++struct Cell {
++    node: u32,
++    pattern: f32,
++    /// How much of the ground here is the stroke's (a later one takes it over).
++    share: f32,
++    /// Its height counts as the stroke's own.
++    counts: bool,
++    /// Place along the stroke, in stretches: 2.5 lies in the middle of the third.
++    stretch: f32,
++    /// Which cross-section it belongs to.
++    slice: u32,
++}
++
++/// Length of a stretch, m.
++const STRETCH_M: f64 = 90_000.0;
++/// The most uplift or sinking, m. Up: 3 mm a year over 20 million years. Needed on narrow islands,
++/// where the sea's rivers are short and quick.
++const MOST_UP_M: f64 = 60_000.0;
++const MOST_DOWN_M: f64 = -3_000.0;
++/// Share of what is missing that each round adds to plateaus and basins.
++const GAIN: f64 = 0.6;
++/// Rivers hold a range at a height that goes with its uplift, so its amount is multiplied by what is
++/// missing, by at most this much a round.
++const MOST_AT_ONCE: f64 = 1.5;
++
++/// When a stroke's ground moved, years ago: from, to.
++fn when(age: Age) -> (f64, f64) {
++    match age {
++        Age::Young => (20.0e6, 0.0),
++        Age::Old => (90.0e6, 40.0e6),
++    }
++}
++
++/// Everything a stroke covers, in the order of the edits.
++fn strokes(grid: &Grid, by_hand: &ByHand, seed: u64, radius_m: f64, ocean: &[bool], import: Option<&[f64]>, on: &mut dyn FnMut(&Shaped, usize, &Work, f64)) -> Vec<Stroke> {
++    let shaped: Vec<(u32, Shaped)> = by_hand.reliefs(seed).map(|(id, r)| (id, Shaped::new(r, id, seed, radius_m))).collect();
++    let work: Vec<Vec<Option<Work>>> = shaped.iter().map(|(_, s)| par_map(grid.n, |a| if ocean[a] { None } else { s.at(grid.dir[a]) })).collect();
++    let slice_m = std::f64::consts::FRAC_PI_2 * radius_m / grid.res as f64;
++    let mut out = Vec::new();
++    for (k, (id, s)) in shaped.iter().enumerate() {
++        let kind = s.relief.kind;
++        let length = s.line.length_m();
++        let stretches = (length / STRETCH_M).round().max(1.0);
++        let mut at = Vec::new();
++        for a in 0..grid.n {
++            let Some(w) = work[k][a] else { continue };
++            // A later stroke decides where it lies, and an imported heightmap always.
++            let later: f64 = work[k + 1..].iter().filter_map(|l| l[a]).map(|l| 1.0 - l.profile).product();
++            let free = later * (1.0 - import.map_or(0.0, |i| i[a]));
++            let own = match kind {
++                ReliefKind::Range => w.distance_m < 0.5 * s.half_m() && s.full_height(w.along_m),
++                _ => w.profile > 0.9,
++            };
++            on(s, a, &w, free);
++            at.push(Cell {
++                node: a as u32,
++                pattern: (w.pattern * free) as f32,
++                share: (w.profile * free) as f32,
++                counts: own && free > 0.8,
++                stretch: (w.along_m / length.max(1.0) * stretches) as f32,
++                slice: (w.along_m / slice_m) as u32,
++            });
++        }
++        out.push(Stroke { id: *id, kind, want_m: s.relief.height_m, at, amount_m: vec![0.0; stretches as usize], per_yr: Vec::new() });
++    }
++    out
++}
++
++impl Raised {
++    /// Marks the strokes' rock in `hist` too, and takes away the uplift nature had there: the stroke
++    /// decides this ground. None without strokes on this world. `import`: see `Given::weight`.
++    #[allow(clippy::too_many_arguments)]
++    pub fn new(grid: &Grid, by_hand: &ByHand, seed: u64, radius_m: f64, ocean: &[bool], import: Option<&[f64]>, quiet_rock: f64, hist: &mut History) -> Option<Self> {
++        let History { edges_yr, uplift, start_m, softness, grain } = hist;
++        let mut strokes = strokes(grid, by_hand, seed, radius_m, ocean, import, &mut |s, a, w, free| {
++            let share = w.profile * free;
++            uplift.iter_mut().for_each(|u| u[a] *= 1.0 - share as f32);
++            let mut rock = |share: f64, to: f64| softness[a] = (softness[a].ln_det() * (1.0 - share) + to.ln_det() * share).exp_det();
++            let g = &mut grain[a];
++            match (s.relief.kind, s.relief.age) {
++                // The rock of a belt: rivers cut it faster, and finer presets fold it along the line.
++                // What still stands of an old range is its hard core.
++                (ReliefKind::Range, age) => {
++                    let belt = smoothstep(0.05, 0.4, share);
++                    rock(belt, if age == Age::Old { 0.12 } else { 1.0 });
++                    let across = w.side_m as f32;
++                    // `grain` holds one place across a belt, so the stronger belt decides it.
++                    let at = if age == Age::Old { 2 } else { 0 };
++                    let strong = belt as f32;
++                    g[2 - at] *= 1.0 - strong;
++                    if strong >= g[at] * (1.0 - strong) {
++                        g[at + 1] = across;
++                    }
++                    g[at] = strong.max(g[at] * (1.0 - strong));
++                }
++                (ReliefKind::Plateau, _) => {
++                    rock(share, quiet_rock);
++                    (g[0], g[2]) = (g[0] * (1.0 - share as f32), g[2] * (1.0 - share as f32));
++                }
++                (ReliefKind::Basin, _) => (g[0], g[2]) = (g[0] * (1.0 - share as f32), g[2] * (1.0 - share as f32)),
++            }
++        });
++        if strokes.is_empty() {
++            return None;
++        }
++        for (s, (_, r)) in strokes.iter_mut().zip(by_hand.reliefs(seed)) {
++            let (from, to) = when(r.age);
++            s.per_yr = edges_yr.windows(2).map(|e| (e[1].min(from) - e[0].max(to)).max(0.0) / (from - to) / (e[1] - e[0])).collect();
++            // First guess: a plateau keeps nearly all its uplift, a young range about half.
++            let there = s.average(&|i| start_m[i]);
++            for (amount, h) in s.amount_m.iter_mut().zip(there) {
++                *amount = match (s.kind, r.age) {
++                    (ReliefKind::Range, Age::Young) => 1.6 * s.want_m,
++                    (ReliefKind::Range, Age::Old) => 3.0 * s.want_m,
++                    _ => s.want_m - h.unwrap_or(0.0),
++                }
++                .clamp(MOST_DOWN_M, MOST_UP_M);
++            }
++        }
++        Some(Self { strokes })
++    }
++
++    /// Adds the strokes' uplift (m/yr, times `share`) to `uplift[epoch][node]`.
++    pub fn add_to(&self, uplift: &mut [Vec<f32>], share: f64) {
++        self.add(uplift, share, &|_| true);
++    }
++
++    /// The plateaus' uplift alone. Only they can lose their way out to the sea; a range or a basin
++    /// always has valleys that lead out ([`Raised::drains`]).
++    pub fn add_plateaus_to(&self, uplift: &mut [Vec<f32>]) {
++        self.add(uplift, 1.0, &|kind| kind == ReliefKind::Plateau);
++    }
++
++    fn add(&self, uplift: &mut [Vec<f32>], share: f64, which: &dyn Fn(ReliefKind) -> bool) {
++        for s in self.strokes.iter().filter(|s| which(s.kind)) {
++            for (u, &rate) in uplift.iter_mut().zip(&s.per_yr).filter(|(_, r)| **r > 0.0) {
++                for c in &s.at {
++                    u[c.node as usize] += (s.amount_at(c) * c.pattern as f64 * rate * share) as f32;
++                }
++            }
++        }
++    }
++
++    /// Nodes of ranges and basins.
++    pub fn drains(&self) -> impl Iterator<Item = usize> + '_ {
++        self.strokes.iter().filter(|s| s.kind != ReliefKind::Plateau).flat_map(|s| s.at.iter().filter(|c| c.share > 0.25).map(|c| c.node as usize))
++    }
++
++    /// Corrects the amounts by what is missing in the heights `h`. `filled`: ground that sediment
++    /// holds at its river's level, so sinking doesn't lower it. `basins`: whether they still move.
++    /// (Which of them hold an inland sea is decided halfway, and must not chase a moving ground.)
++    pub fn steer(&mut self, h: &[f64], filled: &[bool], basins: bool) {
++        for s in self.strokes.iter_mut().filter(|s| basins || s.kind != ReliefKind::Basin) {
++            let now = s.heights(h);
++            let filled = s.average(&|i| filled[i] as u8 as f64);
++            for ((amount, now), filled) in s.amount_m.iter_mut().zip(now).zip(filled) {
++                let missing = now.map_or(0.0, |now| s.want_m - now);
++                if missing < 0.0 && filled.is_some_and(|f| f > 0.5) {
++                    continue;
++                }
++                *amount = match (s.kind, now) {
++                    (ReliefKind::Range, Some(now)) => *amount * (s.want_m / now.max(1.0)).clamp(1.0 / MOST_AT_ONCE, MOST_AT_ONCE),
++                    _ => *amount + GAIN * missing,
++                }
++                .clamp(MOST_DOWN_M, MOST_UP_M);
++            }
++            // No stretch stands alone.
++            let old = s.amount_m.clone();
++            for k in 0..old.len() {
++                let (a, b) = (old[k.saturating_sub(1)], old[(k + 1).min(old.len() - 1)]);
++                s.amount_m[k] = 0.8 * old[k] + 0.1 * (a + b);
++            }
++        }
++    }
++}
++
++/// How high the drawn relief stands in the heights `h` of `grid`: each stroke's number and the
++/// average over its length, m, measured as [`rg_tectonics::by_hand::Relief::height_m`] says. None
++/// where nothing of it can be measured (all at sea, or under later strokes).
++pub fn reached(grid: &Grid, by_hand: &ByHand, seed: u64, radius_m: f64, ocean: &[bool], import: Option<&[f64]>, h: &[f64]) -> Vec<(u32, Option<f64>)> {
++    strokes(grid, by_hand, seed, radius_m, ocean, import, &mut |_, _, _, _| ())
++        .iter()
++        .map(|s| {
++            let v: Vec<f64> = s.heights(h).into_iter().flatten().collect();
++            (s.id, (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64))
++        })
++        .collect()
++}
++
++impl Stroke {
++    /// The amount at a cell, between the middles of the stretches.
++    fn amount_at(&self, c: &Cell) -> f64 {
++        let last = self.amount_m.len() - 1;
++        let x = (c.stretch as f64 - 0.5).clamp(0.0, last as f64);
++        let k = (x as usize).min(last);
++        lerp(self.amount_m[k], self.amount_m[(k + 1).min(last)], x - k as f64)
++    }
++
++    fn stretch(&self, c: &Cell) -> usize {
++        (c.stretch as usize).min(self.amount_m.len() - 1)
++    }
++
++    /// What its height is measured by, for each stretch.
++    fn heights(&self, h: &[f64]) -> Vec<Option<f64>> {
++        if self.kind != ReliefKind::Range {
++            return self.average(&|i| h[i]);
++        }
++        // The highest cell of each cross-section.
++        let mut top: BTreeMap<u32, (f64, usize)> = BTreeMap::new();
++        for c in self.at.iter().filter(|c| c.counts) {
++            let t = top.entry(c.slice).or_insert((f64::NEG_INFINITY, self.stretch(c)));
++            t.0 = t.0.max(h[c.node as usize]);
++        }
++        self.mean_per_stretch(top.into_values())
++    }
++
++    fn average(&self, value: &dyn Fn(usize) -> f64) -> Vec<Option<f64>> {
++        self.mean_per_stretch(self.at.iter().filter(|c| c.counts).map(|c| (value(c.node as usize), self.stretch(c))))
++    }
++
++    fn mean_per_stretch(&self, values: impl Iterator<Item = (f64, usize)>) -> Vec<Option<f64>> {
++        let mut sum = vec![(0.0, 0.0); self.amount_m.len()];
++        for (v, k) in values {
++            sum[k] = (sum[k].0 + v, sum[k].1 + 1.0);
++        }
++        sum.into_iter().map(|(v, n)| (n > 0.0).then(|| v / n)).collect()
++    }
++}
+diff --git a/crates/rg-erosion/src/lib.rs b/crates/rg-erosion/src/lib.rs
+index 2e6a95f..68e3ff2 100644
+--- a/crates/rg-erosion/src/lib.rs
++++ b/crates/rg-erosion/src/lib.rs
+@@ -51,6 +51,7 @@
+ //! comes from the physics; overall amplitude from the curve. The [`ErosionStats`] check the
+ //! shape against Earth's laws before the remap.
+ 
++pub mod by_hand;
+ pub mod condition;
+ pub mod fjords;
+ pub mod glacial;
+diff --git a/crates/rg-erosion/src/solver.rs b/crates/rg-erosion/src/solver.rs
+index 4c50fc5..f5d8b8b 100644
+--- a/crates/rg-erosion/src/solver.rs
++++ b/crates/rg-erosion/src/solver.rs
+@@ -835,7 +835,8 @@ pub fn erode_climate_with_progress(
+     // Land with ages, where it can be used (see `LandModel::Ages`).
+     let mut aged: Option<(crate::transient::Transient, crate::transient::History)> = None;
+     if let Some((tp, plates)) = plates.filter(|_| ages && (pin.is_none() || imported.is_some())) {
+-        let (hist, _) = crate::transient::history(tp, &grid, tectonic, plates, &ocean, &p.ages);
++        let (mut hist, _) = crate::transient::history(tp, &grid, tectonic, plates, &ocean, &p.ages);
++        let raised = crate::by_hand::Raised::new(&grid, &tp.by_hand, tp.seed, radius_m, &ocean, pin.as_deref(), p.ages.craton_k, &mut hist);
+         // Evaporation in the unit of `runoff`: 1 = the land's mean runoff.
+         let sum = |f: &CubeField<f32>| f.data.iter().map(|&v| v as f64).sum::<f64>();
+         let net_evap: Option<Vec<f64>> = match (lakes, runoff) {
+@@ -848,7 +849,7 @@ pub fn erode_climate_with_progress(
+         let given = imported.as_ref().zip(pin.as_ref()).map(|((height_m, _), weight)| crate::transient::Given { height_m, weight });
+         let rounds = |k, of| if imported.is_some() { on_step(of + k, 2 * of) } else { on_step(k, of) };
+         let ice_line: Option<Vec<f64>> = ice_line_m.map(|f| par_map(n, |i| f.sample(grid.dir[i]) as f64));
+-        let t = crate::transient::solve_history(&grid, radius_m, &h0, &ocean, &hist, runoff_w.as_deref(), net_evap.as_deref(), ice_line.as_deref(), p, &p.ages, given, &rounds)?;
++        let t = crate::transient::solve_history(&grid, radius_m, &h0, &ocean, &hist, runoff_w.as_deref(), net_evap.as_deref(), ice_line.as_deref(), p, &p.ages, given, raised, &rounds)?;
+         for i in (0..n).filter(|&i| !ocean[i]) {
+             h[i] = t.height_m[i];
+             uplift[i] = t.uplift[0][i] as f64;
+diff --git a/crates/rg-erosion/src/transient.rs b/crates/rg-erosion/src/transient.rs
+index 4ebaf2a..6d13c2b 100644
+--- a/crates/rg-erosion/src/transient.rs
++++ b/crates/rg-erosion/src/transient.rs
+@@ -35,6 +35,7 @@
+ //! of the river network over time (today's network is used for the whole history).
+ 
+ use rg_geo::DetMath;
++use crate::by_hand::Raised;
+ use crate::solver::{lithology, priority_flood_fill_to, ErosionParams, Network};
+ use crate::uplift::smooth_on_sphere;
+ use glam::DVec3;
+@@ -162,6 +163,7 @@ impl Default for AgeParams {
+ }
+ 
+ /// Uplift through time, per node.
++#[derive(Clone)]
+ pub struct History {
+     /// Epoch edges, years ago, ascending from 0.
+     pub edges_yr: Vec<f64>,
+@@ -209,6 +211,11 @@ pub struct Provinces {
+ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &PlateModel, ocean: &[bool], p: &AgeParams) -> (History, Provinces) {
+     let n = grid.n;
+     let r = tp.radius_m;
++    // The author's mountains (`by_hand`) come on top later. Nature's crust doesn't know them: their
++    // heights must not count as its uplift, nor new land turn an island into a continent.
++    let untouched: Option<Vec<bool>> = snap.untouched_m.as_ref().map(|f| grid.node_sample.iter().map(|&s| f.data[s as usize] <= 0.0).collect());
++    let ocean = untouched.as_deref().unwrap_or(ocean);
++    let height_m = snap.untouched_m.as_ref().unwrap_or(&snap.height_m);
+     let (mscale, rough) = (tp.mountain_scale as f64, tp.roughness as f64);
+     let cont: Vec<bool> = par_map(n, |a| snap.crust.data[grid.node_sample[a] as usize] == 1);
+ 
+@@ -317,7 +324,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
+         };
+         if !cont[a] {
+             // Island arcs and hot-spot volcanoes: their tectonic height is their total.
+-            o.island = (snap.height_m.data[grid.node_sample[a] as usize] as f64).max(1.0);
++            o.island = (height_m.data[grid.node_sample[a] as usize] as f64).max(1.0);
+             return o;
+         }
+         let e = inland(a);
+@@ -581,9 +588,10 @@ impl Given<'_> {
+ /// `net_evap` is open-water evaporation minus rain in the same unit; without it no basin can
+ /// close. `ep` gives the rock-strength pattern and the Rho8 seed, so both match today's solver.
+ /// `ice_line_m`: the snow line of an average ice age (see [`glacier_speed`]); None = no glaciers.
++/// `raised`: the author's own mountains; `hist` is the crust without them.
+ /// `on_round(k, of)` is called as each round starts; `false` cancels (`None`).
+ #[allow(clippy::too_many_arguments)]
+-pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bool], hist: &History, runoff: Option<&[f64]>, net_evap: Option<&[f64]>, ice_line_m: Option<&[f64]>, ep: &ErosionParams, p: &AgeParams, given: Option<Given>, on_round: &dyn Fn(u32, u32) -> bool) -> Option<Transient> {
++pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bool], hist: &History, runoff: Option<&[f64]>, net_evap: Option<&[f64]>, ice_line_m: Option<&[f64]>, ep: &ErosionParams, p: &AgeParams, given: Option<Given>, mut raised: Option<Raised>, on_round: &dyn Fn(u32, u32) -> bool) -> Option<Transient> {
+     let n = grid.n;
+     let held: Vec<bool> = (0..n).map(|i| !ocean[i] && given.is_some_and(|g| g.holds(i))).collect();
+     let (rock_k, m): (Vec<f64>, Vec<f64>) = lithology(grid, radius_m, &ErosionParams { k: p.k, ..ep.clone() }).iter().zip(&hist.softness).map(|(k, &s)| river_law(k * s, s, p)).unzip();
+@@ -591,10 +599,18 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
+     let wet: Vec<f64> = (0..n).map(|i| area[i] * runoff.map_or(1.0, |r| r[i])).collect();
+     let epochs = hist.uplift.len();
+     let dt: Vec<f64> = hist.edges_yr.windows(2).map(|w| w[1] - w[0]).collect();
++    // The crust with the author's mountains in it. `hist` stays the one without: what is drawn rises
++    // as it was asked to, and doesn't spread into the land around.
++    let with_drawn: Option<History> = raised.as_ref().map(|r| {
++        let mut h = hist.clone();
++        r.add_to(&mut h.uplift, 1.0);
++        h
++    });
++    let crust = with_drawn.as_ref().unwrap_or(hist);
+ 
+     // First guess: everything the history ever raised, with no erosion.
+     let mut h: Vec<f64> = (0..n)
+-        .map(|i| if ocean[i] { tectonic_h[i].min(-1.0) } else { (hist.start_m[i] + (0..epochs).map(|e| hist.uplift[e][i] as f64 * dt[e]).sum::<f64>()).max(1.0) })
++        .map(|i| if ocean[i] { tectonic_h[i].min(-1.0) } else { (hist.start_m[i] + (0..epochs).map(|e| crust.uplift[e][i] as f64 * dt[e]).sum::<f64>()).max(1.0) })
+         .collect();
+     if let Some(g) = &given {
+         for i in (0..n).filter(|&i| held[i]) {
+@@ -604,7 +620,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
+     let mut net = Network::new(n);
+     net.rho8_seed = ep.rho8.then_some(ep.seed);
+     net.steer = Some(bends(grid, ocean, radius_m, std::f64::consts::FRAC_PI_2 * radius_m / grid.res as f64, ep.seed));
+-    let mut total = hist.uplift.clone(); // tectonic uplift + rebound
++    let mut total = crust.uplift.clone(); // tectonic uplift + rebound
+     let mut rebound = vec![vec![0.0f32; n]; epochs];
+     let bend = (p.rebound > 0.0).then(|| Bend::new(grid, p.flexure_km * 1.0e3, radius_m));
+     let spread = (p.crust_limit_m > 0.0).then(|| Bend::new(grid, p.spread_km * 1.0e3, radius_m));
+@@ -627,7 +643,14 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
+         let cell = 2.0 * crate::jitter::unit_hash(salt(ep.seed, 87) as u64, i as u64) - 1.0;
+         (UNEVEN_ROCK * patches + UNEVEN_CELLS * cell) as f32
+     });
+-    let provinces = (net_evap.is_some() && p.closed_above_m > 0.0 && p.plateaus > 0.0).then(|| Provinced::new(grid, ocean, hist, &dt, p, radius_m, &front));
++    let provinces = (net_evap.is_some() && p.closed_above_m > 0.0 && p.plateaus > 0.0).then(|| {
++        let Some(r) = &raised else { return Provinced::new(grid, ocean, hist, &dt, p, radius_m, &front) };
++        let mut h = hist.clone();
++        r.add_plateaus_to(&mut h.uplift);
++        let mut provinces = Provinced::new(grid, ocean, &h, &dt, p, radius_m, &front);
++        r.drains().for_each(|i| provinces.inside[i] = false);
++        provinces
++    });
+     let mut wet_out = vec![false; n]; // left a province because it was too wet to stay closed
+     let mut iced = vec![false; n]; // left a province because ice flows out of it
+     let mut to_sea = vec![false; n]; // its river ended in the sea in the last round
+@@ -799,7 +822,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
+             if let Some(past) = &mut past {
+                 for (e, dt) in dt.iter().enumerate() {
+                     past.height[e][i] = floors[i][0] as f32;
+-                    past.eroded[e][i] = (hist.uplift[e][i] as f64 * dt).max(0.0) as f32;
++                    past.eroded[e][i] = (crust.uplift[e][i] as f64 * dt).max(0.0) as f32;
+                 }
+             }
+         }
+@@ -900,7 +923,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
+             for i in (0..n).filter(|&i| lakes.end[i] != u32::MAX) {
+                 catchment[lakes.end[i] as usize] += 1;
+             }
+-            let recent_rise = |i: usize| (0..epochs).filter(|&e| hist.edges_yr[e] < 40.0e6).map(|e| hist.uplift[e][i] as f64 * dt[e]).sum::<f64>();
++            let recent_rise = |i: usize| (0..epochs).filter(|&e| hist.edges_yr[e] < 40.0e6).map(|e| crust.uplift[e][i] as f64 * dt[e]).sum::<f64>();
+             // A lake that covers much of its basin fills with sediment and spills over, and then its
+             // outlet cuts down.
+             let mut water = vec![0u32; n];
+@@ -935,6 +958,9 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
+                 sea_bed[i] = inland_sea[i] - BASIN_LAKE_DEPTH * (lakes.level[i] - even[i]).max(0.0);
+             }
+         }
++        if let Some(r) = &mut raised {
++            r.steer(&mean_h, &plain, round + 1 < p.iterations / 2);
++        }
+         let Some(past) = past else { continue };
+         // Per epoch, for each land node: the new rebound, then the new total uplift.
+         let updates = run_blocks(epochs, &|e| {
+@@ -969,6 +995,10 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
+                 total[e][i as usize] = sum[k];
+             }
+         }
++        if let Some(r) = &raised {
++            // Half of what it was last round is in there already.
++            r.add_to(&mut total, if given_to.is_some() { 0.5 } else { 1.0 });
++        }
+     }
+     landslides(grid, &mut mean_h, &held, radius_m, STEEPEST_M);
+     if let Some(g) = &given {
+@@ -1721,7 +1751,7 @@ mod tests {
+         let ep = ErosionParams::default();
+         let solve = |cut: f64, line: Option<f64>| {
+             let line = line.map(|m| vec![m; g.n]);
+-            solve_history(&g, radius, &start, &ocean, &hist, None, None, line.as_deref(), &ep, &AgeParams { glacier_cut: cut, ..ep.ages.clone() }, None, &|_, _| true).unwrap().height_m
++            solve_history(&g, radius, &start, &ocean, &hist, None, None, line.as_deref(), &ep, &AgeParams { glacier_cut: cut, ..ep.ages.clone() }, None, None, &|_, _| true).unwrap().height_m
+         };
+         let highest = |h: &[f64]| h.iter().copied().fold(0.0, f64::max);
+         let rivers = solve(1.0, None);
+diff --git a/crates/rg-pipeline/examples/by_hand.rs b/crates/rg-pipeline/examples/by_hand.rs
+new file mode 100644
+index 0000000..0a29f30
+--- /dev/null
++++ b/crates/rg-pipeline/examples/by_hand.rs
+@@ -0,0 +1,178 @@
++//! Mountains by hand: draws a world without the edits, with them the simple way (heights added at
++//! the end) and with them built in, side by side, and measures how well they came out.
++//!
++//! `cargo run -p rg-pipeline --release --example by_hand -- <seed> <edits.json> <lat> <lon> <width_km> <out.png>`
++//! `RG_RES` = detail (320 is Normal). `<edits.json>`: a list of shapes with places as [lat, lon]:
++//! `[{"kind":"range","path":[[10,20],[12,28]],"width_km":300,"height_m":4000,"age":"young"}]`.
++#[path = "common/mod.rs"]
++mod common;
++
++use glam::DVec3;
++use rg_pipeline::layers::Layer;
++use rg_pipeline::picture::{ground, View};
++use rg_pipeline::vector::RegionalMap;
++use rg_pipeline::{by_hand, World};
++use rg_tectonics::by_hand::{ByHand, Relief, Shape};
++use rg_tectonics::mask::dir_of;
++use rg_tectonics::util::par_map;
++
++const SIDE: usize = 700;
++
++fn main() {
++    let a: Vec<String> = std::env::args().skip(1).collect();
++    let num = |k: usize| a[k].parse::<f64>().expect("a number");
++    let seed = num(0) as u64;
++    let mut edits = ByHand::default();
++    let mut list: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&a[1]).unwrap()).unwrap();
++    for shape in list.as_array_mut().unwrap() {
++        for p in shape["path"].as_array_mut().unwrap() {
++            *p = serde_json::to_value(dir_of(p[0].as_f64().unwrap(), p[1].as_f64().unwrap())).unwrap();
++        }
++        let relief: Relief = serde_json::from_value(shape.clone()).unwrap();
++        edits.add(Shape::Relief(relief), seed).unwrap();
++    }
++    let view = View { map: Some(RegionalMap { centre_deg: [num(2), num(3)], size_km: [num(4), num(4)] }), long_side: SIDE as u32 };
++    let plain = common::world(seed);
++
++    let t = std::time::Instant::now();
++    let changed = by_hand::preview(&plain, &edits);
++    println!("preview: {} samples in {:.1} ms", changed.len(), t.elapsed().as_secs_f64() * 1000.0);
++    let mut params = plain.params.clone();
++    params.tectonics.by_hand = edits.clone();
++    let t = std::time::Instant::now();
++    let built = rg_pipeline::generate(&params);
++    println!("generate: {:.1} s", t.elapsed().as_secs_f64());
++
++    for ((id, h), e) in by_hand::reached(&built).iter().zip(&edits.edits) {
++        let Shape::Relief(r) = &e.shape;
++        println!("stroke {id} {:?} {:?}: asked {:.0} m, reached {}", r.kind, r.age, r.height_m, h.map_or("-".into(), |h| format!("{h:.0} m ({:+.0}%)", 100.0 * (h / r.height_m - 1.0))));
++    }
++    far_away(&plain, &built, &edits);
++    println!("pits: {}", pits(&built));
++
++    let before = picture(&plain, &view);
++    let mut simple = plain;
++    for (k, h) in changed {
++        simple.tectonics.height_m.data[k as usize] = h;
++    }
++    let panels = [before, picture(&simple, &view), picture(&built, &view)];
++    let gap = 8;
++    let width = 3 * SIDE + 2 * gap;
++    let mut out = vec![255u8; width * SIDE * 3];
++    for (k, p) in panels.iter().enumerate() {
++        for y in 0..SIDE {
++            let at = (y * width + k * (SIDE + gap)) * 3;
++            out[at..at + SIDE * 3].copy_from_slice(&p[y * SIDE * 3..(y + 1) * SIDE * 3]);
++        }
++    }
++    let mut png = png::Encoder::new(std::fs::File::create(&a[5]).unwrap(), width as u32, SIDE as u32);
++    png.set_color(png::ColorType::Rgb);
++    png.write_header().unwrap().write_image_data(&out).unwrap();
++}
++
++/// The ground with the larger rivers.
++fn picture(world: &World, view: &View) -> Vec<u8> {
++    let mut img = ground(world, view, Layer::Elevation).unwrap();
++    let Some(hy) = &world.hydrology else { return img };
++    let mut dot = |x: f64, y: f64| {
++        if (0.0..SIDE as f64).contains(&x) && (0.0..SIDE as f64).contains(&y) {
++            let k = (y as usize * SIDE + x as usize) * 3;
++            img[k..k + 3].copy_from_slice(&[40, 80, 170]);
++        }
++    };
++    for r in hy.rivers.iter().filter(|r| r.area_km2 >= 20_000.0) {
++        let (Some(p), Some(q)) = (view.pixel(world, r.from), view.pixel(world, r.to)) else { continue };
++        let steps = ((q[0] - p[0]).abs().max((q[1] - p[1]).abs()).ceil()).clamp(1.0, 200.0);
++        for s in 0..=steps as usize {
++            let t = s as f64 / steps;
++            let (x, y) = (p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t);
++            dot(x, y);
++            if r.area_km2 > 200_000.0 {
++                dot(x + 1.0, y);
++                dot(x, y + 1.0);
++            }
++        }
++    }
++    img
++}
++
++/// How much the land changed, by distance from the strokes' lines.
++fn far_away(before: &World, after: &World, edits: &ByHand) {
++    let t = &before.params.tectonics;
++    let lines: Vec<_> = edits.reliefs(t.seed).map(|(_, r)| (rg_tectonics::by_hand::Line::new(&r.path, t.radius_m, 10_000.0), 500.0 * r.width_km)).collect();
++    let (h0, h1) = (&before.tectonics.height_m, &after.tectonics.height_m);
++    let dirs: Vec<DVec3> = h0.iter_samples().map(|s| s.4).collect();
++    let far = par_map(dirs.len(), |k| lines.iter().filter_map(|(l, half)| l.spot(dirs[k], 2.1e7).map(|s| s.distance_m - half)).fold(f64::INFINITY, f64::min) / 1000.0);
++    for (from, to) in [(0.0, 250.0), (250.0, 500.0), (500.0, 1000.0), (1000.0, 2000.0), (2000.0, 4000.0), (4000.0, 21_000.0)] {
++        let mut off: Vec<f32> = (0..dirs.len()).filter(|&k| far[k] >= from && far[k] < to && (h0.data[k] > 0.0 || h1.data[k] > 0.0)).map(|k| (h1.data[k] - h0.data[k]).abs()).collect();
++        if off.is_empty() {
++            continue;
++        }
++        off.sort_by(f32::total_cmp);
++        let n = off.len();
++        let share = |m: f32| 100.0 * off.iter().filter(|&&d| d > m).count() as f64 / n as f64;
++        println!("{from:>6}-{to:<6} km: median {:.1} m, 99th percentile {:.0} m, most {:.0} m; over 1 m {:.1}%, over 50 m {:.2}%", off[n / 2], off[n * 99 / 100], off[n - 1], share(1.0), share(50.0));
++    }
++    outside_basins(before, after, &far);
++}
++
++/// Land without a lower neighbour that isn't a lake or its bed.
++fn pits(w: &World) -> usize {
++    let grid = rg_tectonics::grid::Grid::new(w.tectonics.height_m.res);
++    let h = |a: usize| w.tectonics.height_m.data[grid.node_sample[a] as usize];
++    let hy = w.hydrology.as_ref().unwrap();
++    (0..grid.n).filter(|&a| h(a) > 0.0 && hy.lake_depth_m.sample(grid.dir[a]) <= 0.0 && grid.neighbors(a).iter().all(|&b| h(b as usize) >= h(a))).count()
++}
++
++/// Land whose river ends in the same place in both worlds, and never passes within 300 km of a
++/// stroke in either: nothing the author did can reach it. How much of it changed?
++fn outside_basins(before: &World, after: &World, far_km: &[f64]) {
++    let grid = rg_tectonics::grid::Grid::new(before.hydrology.as_ref().unwrap().flow_dir.res);
++    // For each node, whether anything upstream or downstream of it is near: walk down, mark the
++    // end of every river that starts near, then ask each node for its river's end.
++    let ends = |w: &World| -> Vec<u32> {
++        let f = &w.hydrology.as_ref().unwrap().flow_dir;
++        let next = |a: usize| {
++            let v = f.data[grid.node_sample[a] as usize];
++            let v = DVec3::new(v[0] as f64, v[1] as f64, v[2] as f64);
++            if v.length() < 0.5 {
++                return a;
++            }
++            let at = grid.dir[a];
++            *grid.neighbors(a).iter().max_by(|&&p, &&q| (grid.dir[p as usize] - at).normalize().dot(v).total_cmp(&(grid.dir[q as usize] - at).normalize().dot(v))).unwrap() as usize
++        };
++        par_map(grid.n, |a| {
++            let mut at = a;
++            for _ in 0..4000 {
++                let n = next(at);
++                if n == at {
++                    break;
++                }
++                at = n;
++            }
++            at as u32
++        })
++    };
++    let mut touched = vec![false; grid.n];
++    let both = [ends(before), ends(after)];
++    for e in &both {
++        for a in (0..grid.n).filter(|&a| far_km[grid.node_sample[a] as usize] < 300.0) {
++            touched[e[a] as usize] = true;
++        }
++    }
++    let (mut n, mut over) = (0, [0; 3]);
++    let mut most = 0.0f32;
++    for a in 0..grid.n {
++        let k = grid.node_sample[a] as usize;
++        if before.tectonics.height_m.data[k] <= 0.0 || both.iter().any(|e| touched[e[a] as usize]) {
++            continue;
++        }
++        let d = (before.tectonics.height_m.data[k] - after.tectonics.height_m.data[k]).abs();
++        n += 1;
++        most = most.max(d);
++        for (o, m) in over.iter_mut().zip([1.0, 10.0, 50.0]) {
++            *o += (d > m) as usize;
++        }
++    }
++    println!("outside the touched river basins ({n} cells of land): {} over 1 m, {} over 10 m, {} over 50 m, most {most:.0} m", over[0], over[1], over[2]);
++}
+diff --git a/crates/rg-pipeline/src/by_hand/mod.rs b/crates/rg-pipeline/src/by_hand/mod.rs
+new file mode 100644
+index 0000000..e1dacc1
+--- /dev/null
++++ b/crates/rg-pipeline/src/by_hand/mod.rs
+@@ -0,0 +1,61 @@
++//! Mountains, plateaus and basins by hand (`docs/design/terrain-by-hand.md`): what an app or an
++//! agent calls. The edits live in `WorldParams::tectonics.by_hand`; generating builds them in.
++
++use crate::World;
++use rg_geo::{CubeFace, CubeField};
++use rg_tectonics::by_hand::rough::Rough;
++use rg_tectonics::by_hand::ByHand;
++use rg_tectonics::grid::Grid;
++use rg_tectonics::util::par_map;
++
++/// How a world would roughly look with `wanted` instead of its own edits: the samples of
++/// `world.tectonics.height_m` that change, and their new heights, m. Without erosion, so without
++/// valleys; quick enough to call while a stroke is being drawn. Shows only strokes that the world
++/// doesn't have yet: ground without one it already has is known only after generating.
++pub fn preview(world: &World, wanted: &ByHand) -> Vec<(u32, f32)> {
++    let t = &world.params.tectonics;
++    let new = ByHand { edits: wanted.edits.iter().filter(|e| !t.by_hand.edits.contains(e)).cloned().collect() };
++    if !new.any_on(t.seed) {
++        return Vec::new();
++    }
++    let rough = Rough::new(&new, t.seed, t.radius_m, t.conditioning.strict);
++    let height = &world.tectonics.height_m;
++    let per_edge = height.res as usize + 1;
++    let rows = par_map(6 * per_edge, |row| {
++        let (face, j) = (CubeFace::ALL[row / per_edge], (row % per_edge) as u32);
++        (0..per_edge as u32)
++            .filter_map(|i| {
++                let d = height.sample_dir(face, i, j);
++                if !rough.may_reach(d) {
++                    return None;
++                }
++                let k = height.index(face, i, j);
++                let was = height.data[k];
++                let now = rough.at(d, was as f64) as f32;
++                (now != was).then_some((k as u32, now))
++            })
++            .collect::<Vec<_>>()
++    });
++    rows.concat()
++}
++
++/// How high each stroke of this world came out: its number, and metres measured as
++/// `Relief::height_m` says (on Normal's cells at every preset). None: nothing of it can be measured,
++/// for example because it lies at sea or under later strokes. Tell the author if it is far from
++/// what they asked for.
++pub fn reached(world: &World) -> Vec<(u32, Option<f64>)> {
++    let t = &world.params.tectonics;
++    let height = &world.tectonics.height_m;
++    let canon = world.params.erosion.canonical_res;
++    let grid = Grid::new(if canon > 0 { canon.min(height.res) } else { height.res });
++    // The average of a cell; of the land in it, at a coast.
++    let (mut sum, mut count) = (vec![0.0f64; grid.n], vec![0.0f64; grid.n]);
++    for (k, _, _, _, d) in height.iter_samples().filter(|s| height.data[s.0] > 0.0) {
++        let a = grid.nearest_node(d);
++        sum[a] += height.data[k] as f64;
++        count[a] += 1.0;
++    }
++    let ocean: Vec<bool> = grid.dir.iter().map(|&d| height.sample(d) <= 0.0).collect();
++    let h: Vec<f64> = (0..grid.n).map(|a| if count[a] > 0.0 { sum[a] / count[a] } else { 0.0 }).collect();
++    rg_erosion::by_hand::reached(&grid, &t.by_hand, t.seed, t.radius_m, &ocean, None, &h)
++}
+diff --git a/crates/rg-pipeline/src/file.rs b/crates/rg-pipeline/src/file.rs
+index 729d240..c5a708b 100644
+--- a/crates/rg-pipeline/src/file.rs
++++ b/crates/rg-pipeline/src/file.rs
+@@ -64,6 +64,10 @@ pub fn to_file(w: &World) -> WorldFile {
+     });
+     // R3: how the coasts were made (R3.2 adds imports; absent in older files = procedural).
+     header["conditioning"] = crate::import::conditioning_header(&t.conditioning);
++    // Only written if there is something, so other worlds' files stay as they are.
++    if !t.by_hand.is_empty() {
++        header["by_hand"] = serde_json::to_value(&t.by_hand).expect("plain numbers");
++    }
+     header["alive"] = serde_json::to_value(&w.params.alive).expect("plain numbers");
+     // A file without people has settings and edits too, so they carry the version themselves.
+     header["alive"]["version"] = crate::alive::VERSION.into();
+@@ -174,6 +178,10 @@ pub fn from_file(f: &WorldFile) -> Result<World, String> {
+         active_share: th["active_share"].as_f64().unwrap_or(0.25) as f32,
+         inland_seas: th["inland_seas"].as_f64().unwrap_or(0.15) as f32,
+         conditioning: crate::import::conditioning_from_file(&h["conditioning"], f)?,
++        by_hand: match h.get("by_hand") {
++            Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("mountains by hand: {e}"))?,
++            None => Default::default(),
++        },
+     };
+     let planet = read_planet(&h["planet"], tectonics.radius_m)?;
+     // Not written before schema 8: then the climate wasn't changed later, most likely.
+@@ -230,6 +238,7 @@ pub fn from_file(f: &WorldFile) -> Result<World, String> {
+         valley_m: None,
+         map_lake: None,
+         map_downstream: None,
++        untouched_m: None,
+     };
+     let ch = &h["climate"];
+     let (cw, chh) = (num(ch, "width")? as u32, num(ch, "height")? as u32);
+diff --git a/crates/rg-pipeline/src/lib.rs b/crates/rg-pipeline/src/lib.rs
+index 1e7fe67..84cae79 100644
+--- a/crates/rg-pipeline/src/lib.rs
++++ b/crates/rg-pipeline/src/lib.rs
+@@ -5,6 +5,7 @@
+ //! run between frames.
+ 
+ pub mod alive;
++pub mod by_hand;
+ pub mod close_up;
+ pub mod export_close_up;
+ pub mod export_raster;
+@@ -294,8 +295,11 @@ fn erode_canonical(params: &WorldParams, tectonics: &TectonicSnapshot, plates: &
+     if !stage(Stage::ClimatePre) {
+         return None;
+     }
+-    let (heights0, climate0, _) = run_climate(&params.planet, &tectonics.height_m);
+-    let wb = water_balance(&params.planet, &climate0, &tectonics.height_m);
++    // Mountains by hand: rivers get the rain of the planet without them. One range changes rain and
++    // the planet's average, and with them rivers on every continent.
++    let ground = tectonics.untouched_m.as_ref().unwrap_or(&tectonics.height_m);
++    let (heights0, climate0, _) = run_climate(&params.planet, ground);
++    let wb = water_balance(&params.planet, &climate0, ground);
+     let mean = wb.mean_land_runoff_mm.max(1.0) as f32;
+     let runoff = CubeField { res: wb.runoff_mm.res, data: wb.runoff_mm.data.iter().map(|v| v / mean).collect() };
+     // Lakes and closed basins from the water balance: open-water net evaporation ≈ PET − P.
+diff --git a/crates/rg-tectonics/Cargo.toml b/crates/rg-tectonics/Cargo.toml
+index a88a4f4..5904857 100644
+--- a/crates/rg-tectonics/Cargo.toml
++++ b/crates/rg-tectonics/Cargo.toml
+@@ -9,6 +9,7 @@ publish.workspace = true
+ rg-geo.workspace = true
+ rg-noise.workspace = true
+ glam.workspace = true
++serde = { version = "1", features = ["derive"] }
+ 
+ [dev-dependencies]
+ png.workspace = true
+diff --git a/crates/rg-tectonics/src/by_hand/line.rs b/crates/rg-tectonics/src/by_hand/line.rs
+new file mode 100644
+index 0000000..6b249f7
+--- /dev/null
++++ b/crates/rg-tectonics/src/by_hand/line.rs
+@@ -0,0 +1,130 @@
++//! A drawn line on the globe: how far a place is from it, on which side, and how far along.
++
++use glam::DVec3;
++
++pub struct Line {
++    points: Vec<DVec3>,
++    /// How far along the line each point lies, m.
++    at_m: Vec<f64>,
++    radius_m: f64,
++    /// A cap that holds the line: its middle, and its radius as a chord on the unit sphere.
++    middle: DVec3,
++    reach: f64,
++}
++
++/// Where a place lies relative to a line.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Spot {
++    pub distance_m: f64,
++    /// How far to the left of the line, m; negative on its right. Beyond an end, measured from the
++    /// line carried on straight, so nothing jumps there.
++    pub side_m: f64,
++    /// How far along the nearest point of the line is, m.
++    pub along_m: f64,
++}
++
++/// Longer pieces are split, so that a straight chord stays close to the ground.
++const LONGEST_M: f64 = 60_000.0;
++
++impl Line {
++    /// Points closer together than `finest_m` are thinned out.
++    pub fn new(path: &[DVec3], radius_m: f64, finest_m: f64) -> Self {
++        let mut points: Vec<DVec3> = Vec::new();
++        for (k, &p) in path.iter().enumerate() {
++            let p = p.normalize();
++            let Some(&last) = points.last() else {
++                points.push(p);
++                continue;
++            };
++            let far = (p - last).length() * radius_m;
++            // The end always counts.
++            if far < 1.0 || (far < finest_m && k + 1 < path.len()) {
++                continue;
++            }
++            let parts = (far / LONGEST_M).ceil() as usize;
++            points.extend((1..parts).map(|i| last.lerp(p, i as f64 / parts as f64).normalize_or(last)));
++            points.push(p);
++        }
++        let mut at_m = vec![0.0];
++        for w in points.windows(2) {
++            at_m.push(at_m[at_m.len() - 1] + (w[1] - w[0]).length() * radius_m);
++        }
++        let middle = points.iter().sum::<DVec3>().normalize_or(points[0]);
++        let reach = points.iter().map(|p| (*p - middle).length()).fold(0.0, f64::max);
++        Self { points, at_m, radius_m, middle, reach }
++    }
++
++    pub fn length_m(&self) -> f64 {
++        self.at_m[self.at_m.len() - 1]
++    }
++
++    pub fn points(&self) -> &[DVec3] {
++        &self.points
++    }
++
++    /// Could `d` be within `far_m` of the line? Quick, and never wrong with a no.
++    pub fn may_reach(&self, d: DVec3, far_m: f64) -> bool {
++        (d - self.middle).length() <= self.reach + far_m / self.radius_m
++    }
++
++    /// The nearest place on the line, if it is within `far_m`.
++    pub fn spot(&self, d: DVec3, far_m: f64) -> Option<Spot> {
++        if !self.may_reach(d, far_m) {
++            return None;
++        }
++        let far = far_m / self.radius_m;
++        let mut best = (far * far, None);
++        for k in 0..self.points.len().max(2) - 1 {
++            let a = self.points[k];
++            let b = *self.points.get(k + 1).unwrap_or(&a);
++            let ab = b - a;
++            let long = ab.length_squared();
++            let t = if long > 0.0 { ((d - a).dot(ab) / long).clamp(0.0, 1.0) } else { 0.0 };
++            let off = (d - (a + ab * t)).length_squared();
++            if off <= best.0 {
++                best = (off, Some((k, t)));
++            }
++        }
++        let (k, t) = best.1?;
++        let distance_m = best.0.sqrt() * self.radius_m;
++        let (Some(&next), Some(&b)) = (self.at_m.get(k + 1), self.points.get(k + 1)) else {
++            return Some(Spot { distance_m, side_m: distance_m, along_m: 0.0 }); // a single place
++        };
++        let left = self.points[k].cross(b).normalize_or_zero();
++        Some(Spot { distance_m, side_m: d.dot(left) * self.radius_m, along_m: self.at_m[k] + (next - self.at_m[k]) * t })
++    }
++
++    /// The place `along_m` metres from its beginning.
++    pub fn at(&self, along_m: f64) -> DVec3 {
++        let k = self.at_m.partition_point(|&m| m <= along_m).clamp(1, self.at_m.len().max(2) - 1);
++        let (Some(&b), a) = (self.points.get(k), self.points[k - 1]) else { return self.points[0] };
++        let t = ((along_m - self.at_m[k - 1]) / (self.at_m[k] - self.at_m[k - 1])).clamp(0.0, 1.0);
++        a.lerp(b, t).normalize_or(a)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::mask::dir_of;
++
++    #[test]
++    fn places_lie_where_they_should() {
++        let r = 6.371e6;
++        let line = Line::new(&[dir_of(0.0, 0.0), dir_of(0.0, 10.0)], r, 1000.0);
++        let degree = r * std::f64::consts::PI / 180.0;
++        assert!((line.length_m() / (10.0 * degree) - 1.0).abs() < 1e-3);
++        let s = line.spot(dir_of(1.0, 4.0), 500e3).unwrap();
++        assert!((s.side_m / degree - 1.0).abs() < 1e-2 && (s.along_m / (4.0 * degree) - 1.0).abs() < 1e-2, "{s:?}");
++        assert!(line.spot(dir_of(-1.0, 4.0), 500e3).unwrap().side_m < 0.0, "south of a line to the east is its right");
++        assert!(line.spot(dir_of(9.0, 4.0), 500e3).is_none());
++        assert!((line.at(3.0 * degree) - dir_of(0.0, 3.0)).length() * r < 200.0);
++        // Beyond the end, both sides meet without a jump.
++        let (a, b) = (line.spot(dir_of(0.01, 12.0), 500e3).unwrap(), line.spot(dir_of(-0.01, 12.0), 500e3).unwrap());
++        assert!((a.side_m - b.side_m).abs() < 3000.0 && a.distance_m > 1.9 * degree, "{a:?} {b:?}");
++        // A single place.
++        let dot = Line::new(&[dir_of(0.0, 0.0)], r, 1000.0);
++        assert!((dot.spot(dir_of(1.0, 0.0), 200e3).unwrap().distance_m / degree - 1.0).abs() < 1e-3);
++        assert_eq!(dot.at(5.0), dir_of(0.0, 0.0));
++    }
++}
+diff --git a/crates/rg-tectonics/src/by_hand/mod.rs b/crates/rg-tectonics/src/by_hand/mod.rs
+new file mode 100644
+index 0000000..9acf878
+--- /dev/null
++++ b/crates/rg-tectonics/src/by_hand/mod.rs
+@@ -0,0 +1,146 @@
++//! Mountains, plateaus and basins by hand (`docs/design/terrain-by-hand.md`).
++//!
++//! What the author wants, as lines on the globe. No cells and no pixels in here, so every detail
++//! preset reads the same line. `rg-erosion` turns it into uplift (`rg_erosion::by_hand`); this
++//! crate only knows the shapes and a rough version of the result, for the first climate, for Draft
++//! and for the preview while drawing.
++
++pub mod line;
++pub mod relief;
++pub mod rough;
++
++use glam::DVec3;
++pub use line::Line;
++use serde::{Deserialize, Serialize};
++
++/// All edits of a world, in the order they were made. Where two overlap, the later one decides.
++#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
++pub struct ByHand {
++    pub edits: Vec<Edit>,
++}
++
++#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
++pub struct Edit {
++    /// Its number in this world; never used twice.
++    pub id: u32,
++    /// The seed it was made on: it applies only there, as coast strokes do. None = on every seed.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub seed: Option<u64>,
++    /// Switched off in the list: kept but not applied.
++    #[serde(default = "yes")]
++    pub enabled: bool,
++    pub shape: Shape,
++}
++
++fn yes() -> bool {
++    true
++}
++
++#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum Shape {
++    Relief(Relief),
++}
++
++/// Ground raised or lowered along a line.
++#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
++pub struct Relief {
++    pub kind: ReliefKind,
++    /// Places on the globe (unit vectors); one alone makes a round patch.
++    pub path: Vec<DVec3>,
++    /// From one side to the other, km.
++    pub width_km: f64,
++    /// Metres above the sea: of a range's tops along its crest, or of the middle of a plateau or
++    /// basin. As an average over ~30 km; single peaks stand higher.
++    pub height_m: f64,
++    #[serde(default)]
++    pub age: Age,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum ReliefKind {
++    Range,
++    Plateau,
++    /// Low land. It never becomes sea.
++    Basin,
++}
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++pub enum Age {
++    /// Still rising: sharp, with deep valleys (the Alps, the Himalaya).
++    #[default]
++    Young,
++    /// Long at rest: worn and rounded (the Urals, the Appalachians).
++    Old,
++}
++
++/// The highest a range or plateau can be asked to stand, m. As an average over a whole cell the
++/// crust model holds no more (`rg_erosion::transient::crust_holds`).
++pub const HIGHEST_M: f64 = 6000.0;
++/// The narrowest a stroke can be, km: the crust is worked out on cells of 31 km at every preset.
++pub const NARROWEST_KM: f64 = 60.0;
++pub const WIDEST_KM: f64 = 3000.0;
++
++impl Edit {
++    /// Does it apply to a world with this seed?
++    pub fn applies(&self, seed: u64) -> bool {
++        self.enabled && self.seed.is_none_or(|s| s == seed)
++    }
++
++    /// What is wrong with it, in words for the author. Damaged files and agents can bring anything.
++    pub fn check(&self) -> Result<(), String> {
++        let Shape::Relief(r) = &self.shape;
++        if r.path.is_empty() || r.path.len() > 20_000 {
++            return Err("The stroke needs between 1 and 20,000 points.".into());
++        }
++        if r.path.iter().any(|p| !p.is_finite() || (p.length() - 1.0).abs() > 1e-3) {
++            return Err("The stroke has a point that isn't on the globe.".into());
++        }
++        if !(NARROWEST_KM..=WIDEST_KM).contains(&r.width_km) {
++            return Err(format!("The width has to be between {NARROWEST_KM} and {WIDEST_KM} km."));
++        }
++        if !(0.0..=HIGHEST_M).contains(&r.height_m) {
++            return Err(format!("The height has to be between 0 and {HIGHEST_M} m."));
++        }
++        Ok(())
++    }
++}
++
++impl ByHand {
++    pub fn is_empty(&self) -> bool {
++        self.edits.is_empty()
++    }
++
++    /// The edits that count on this world. Broken ones are left out.
++    pub fn on(&self, seed: u64) -> impl Iterator<Item = &Edit> {
++        self.edits.iter().filter(move |e| e.applies(seed) && e.check().is_ok())
++    }
++
++    /// Whether anything is different on this world because of them.
++    pub fn any_on(&self, seed: u64) -> bool {
++        self.on(seed).next().is_some()
++    }
++
++    /// Adds a shape for this seed and returns its number.
++    pub fn add(&mut self, shape: Shape, seed: u64) -> Result<u32, String> {
++        let edit = Edit { id: self.edits.iter().map(|e| e.id).max().unwrap_or(0) + 1, seed: Some(seed), enabled: true, shape };
++        edit.check()?;
++        let id = edit.id;
++        self.edits.push(edit);
++        Ok(id)
++    }
++
++    pub fn remove(&mut self, id: u32) {
++        self.edits.retain(|e| e.id != id);
++    }
++
++    /// Relief on this world, each with its number (for the noise in it).
++    pub fn reliefs(&self, seed: u64) -> impl Iterator<Item = (u32, &Relief)> {
++        self.on(seed).map(|e| {
++            let Shape::Relief(r) = &e.shape;
++            (e.id, r)
++        })
++    }
++}
+diff --git a/crates/rg-tectonics/src/by_hand/relief.rs b/crates/rg-tectonics/src/by_hand/relief.rs
+new file mode 100644
+index 0000000..b55616e
+--- /dev/null
++++ b/crates/rg-tectonics/src/by_hand/relief.rs
+@@ -0,0 +1,95 @@
++//! The shape of drawn ground: how strongly a stroke works at each place, and its folds.
++
++use super::{Line, Relief, ReliefKind};
++use crate::util::{fbm, ridged, smoothstep, warp3};
++use glam::DVec3;
++use rg_geo::DetMath;
++use rg_noise::salt;
++
++/// A stroke, ready to be asked about places.
++pub struct Shaped<'a> {
++    pub relief: &'a Relief,
++    pub line: Line,
++    half_m: f64,
++    radius_m: f64,
++    salt: u32,
++}
++
++/// What a stroke does at one place.
++#[derive(Clone, Copy, Debug, Default, PartialEq)]
++pub struct Work {
++    /// How much this place belongs to the stroke: 1 on a crest or inside a plateau, 0 outside.
++    pub profile: f64,
++    /// The same with folds, valleys and passes: about 1 on average where `profile` is 1.
++    pub pattern: f64,
++    /// Distance from the line, and how far to its left, m.
++    pub distance_m: f64,
++    pub side_m: f64,
++    pub along_m: f64,
++}
++
++/// Folds of a range lie about this far apart, and are about this long, m.
++const FOLDS_APART_M: f64 = 75_000.0;
++const FOLDS_LONG_M: f64 = 240_000.0;
++
++impl<'a> Shaped<'a> {
++    pub fn new(relief: &'a Relief, id: u32, seed: u64, radius_m: f64) -> Self {
++        let half_m = 500.0 * relief.width_km;
++        Self { relief, line: Line::new(&relief.path, radius_m, (0.1 * half_m).max(1000.0)), half_m, radius_m, salt: salt(seed, 90).wrapping_add(id.wrapping_mul(0x9E37_79B9)) }
++    }
++
++    pub fn half_m(&self) -> f64 {
++        self.half_m
++    }
++
++    /// Nothing changes further from the line than this, m.
++    pub fn reach_m(&self) -> f64 {
++        1.6 * self.half_m
++    }
++
++    /// None outside the stroke.
++    pub fn at(&self, d: DVec3) -> Option<Work> {
++        if !self.line.may_reach(d, self.reach_m()) {
++            return None;
++        }
++        // The line wanders and its outline has bays, so nothing looks like a tube or a button.
++        let half = self.half_m;
++        let wander = match self.relief.kind {
++            ReliefKind::Range => 0.35,
++            _ => 0.75,
++        };
++        let shifted = (d + warp3(d, self.salt.wrapping_add(40), self.radius_m / (1.8 * half), 4) * (wander * half / self.radius_m)).normalize();
++        let spot = self.line.spot(shifted, half)?;
++        let noise = |k: u32, wave_m: f64, octaves: u32| fbm(d, self.salt.wrapping_add(k), self.radius_m / wave_m, octaves, 0.55);
++        let (across, x) = (spot.side_m, spot.distance_m / half);
++        let from_end = spot.along_m.min(self.line.length_m() - spot.along_m);
++        let (profile, pattern) = match self.relief.kind {
++            ReliefKind::Range => {
++                let p = if x < 1.0 { 0.5 + 0.5 * (std::f64::consts::PI * x).cos_det() } else { 0.0 };
++                // A long range sinks towards its ends.
++                let sink = if self.line.length_m() > 2.0 * half { 0.45 + 0.55 * smoothstep(0.0, 1.2 * half, from_end) } else { 1.0 };
++                let q = DVec3::new(spot.along_m / FOLDS_LONG_M, across / FOLDS_APART_M, 0.37) + DVec3::splat(0.35 * noise(7, 300_000.0, 2));
++                let folds = 0.68 + 0.72 * ridged(q, self.salt.wrapping_add(20), 1.0, 3, 0.55);
++                // Passes and high groups along it.
++                let uneven = 1.0 + 0.35 * noise(9, 420_000.0, 2);
++                (p * sink, p * sink * folds * uneven)
++            }
++            ReliefKind::Plateau => {
++                let edge = (0.35 * half).clamp(25_000.0, 120_000.0).min(half);
++                let p = 1.0 - smoothstep(half - edge, half, spot.distance_m);
++                (p, p * (1.0 + 0.12 * noise(9, 350_000.0, 3)))
++            }
++            ReliefKind::Basin => {
++                let p = 1.0 - smoothstep(0.35 * half, half, spot.distance_m);
++                (p, p)
++            }
++        };
++        (profile > 1e-3).then_some(Work { profile, pattern, distance_m: spot.distance_m, side_m: across, along_m: spot.along_m })
++    }
++
++    /// Whether this stretch of the line stands at its full height (its ends don't).
++    pub fn full_height(&self, along_m: f64) -> bool {
++        let from_end = along_m.min(self.line.length_m() - along_m);
++        self.relief.kind != ReliefKind::Range || self.line.length_m() <= 2.4 * self.half_m || from_end >= self.half_m
++    }
++}
+diff --git a/crates/rg-tectonics/src/by_hand/rough.rs b/crates/rg-tectonics/src/by_hand/rough.rs
+new file mode 100644
+index 0000000..b59fcea
+--- /dev/null
++++ b/crates/rg-tectonics/src/by_hand/rough.rs
+@@ -0,0 +1,71 @@
++//! The simple way: heights changed directly, without erosion. For the first climate, for Draft
++//! (where nothing erodes) and for the preview while drawing.
++
++use super::relief::Shaped;
++use super::{ByHand, ReliefKind};
++use crate::util::{lerp, par_map, smoothstep};
++use glam::DVec3;
++
++/// The edits of one world, ready to be asked for heights.
++pub struct Rough<'a> {
++    reliefs: Vec<Shaped<'a>>,
++    /// Drawn coasts: they decide what is land, so no stroke adds any.
++    keep_coast: bool,
++}
++
++impl<'a> Rough<'a> {
++    pub fn new(by_hand: &'a ByHand, seed: u64, radius_m: f64, keep_coast: bool) -> Self {
++        Self { reliefs: by_hand.reliefs(seed).map(|(id, r)| Shaped::new(r, id, seed, radius_m)).collect(), keep_coast }
++    }
++
++    /// The height of `d` with the edits on it. `h` is the height without them, m (below 0 is sea).
++    pub fn at(&self, d: DVec3, h: f64) -> f64 {
++        let mut h = h;
++        for s in &self.reliefs {
++            if h <= 0.0 && (self.keep_coast || s.relief.kind == ReliefKind::Basin) {
++                continue;
++            }
++            let Some(w) = s.at(d) else { continue };
++            let want = s.relief.height_m;
++            let (top, share) = match s.relief.kind {
++                ReliefKind::Range => (0.9 * want * w.pattern / w.profile, w.profile),
++                ReliefKind::Plateau => (want, w.profile),
++                // Low land stays land.
++                ReliefKind::Basin => (want.max(5.0), w.profile),
++            };
++            h = if h > 0.0 {
++                lerp(h, top, share)
++            } else {
++                // From deep sea a plain blend would leave only the crest above water.
++                lerp(h, top * share, smoothstep(0.0, 0.5, share))
++            };
++        }
++        h
++    }
++
++    /// Whether `d` can be touched at all. Quick.
++    pub fn may_reach(&self, d: DVec3) -> bool {
++        self.reliefs.iter().any(|s| s.line.may_reach(d, s.reach_m()))
++    }
++}
++
++/// The heights of `dirs` with the edits, m. For the tectonic surface. `import`: how much an
++/// imported heightmap decides each place; there the import wins.
++pub fn add_relief(by_hand: &ByHand, seed: u64, radius_m: f64, keep_coast: bool, dirs: &[DVec3], h: &[f32], import: Option<&[f32]>) -> Vec<f32> {
++    let rough = Rough::new(by_hand, seed, radius_m, keep_coast);
++    par_map(dirs.len(), |a| {
++        let (d, was) = (dirs[a], h[a]);
++        let free = 1.0 - import.map_or(0.0, |w| w[a]).clamp(0.0, 1.0);
++        if free == 0.0 || !rough.may_reach(d) {
++            return was;
++        }
++        let now = was + (rough.at(d, was as f64) as f32 - was) * free;
++        if now == was {
++            was
++        } else if now > 0.0 {
++            now.max(1.0) // above 0 is what makes land, so never close to it
++        } else {
++            now.min(-1.0)
++        }
++    })
++}
+diff --git a/crates/rg-tectonics/src/lib.rs b/crates/rg-tectonics/src/lib.rs
+index 319f4e9..bc9a12e 100644
+--- a/crates/rg-tectonics/src/lib.rs
++++ b/crates/rg-tectonics/src/lib.rs
+@@ -19,6 +19,7 @@
+ //! where they change the speed but never the result, so it runs the same on wasm.
+ 
+ pub mod arcs;
++pub mod by_hand;
+ pub mod coast;
+ mod crust;
+ pub mod fit;
+@@ -63,6 +64,8 @@ pub struct TectonicsParams {
+     /// Where the coasts come from (R3): procedural and emergent (default), procedural strict,
+     /// or an imported mask; plus brush strokes.
+     pub conditioning: mask::Conditioning,
++    /// Mountains, plateaus and basins drawn by the author.
++    pub by_hand: by_hand::ByHand,
+ }
+ 
+ impl Default for TectonicsParams {
+@@ -79,6 +82,7 @@ impl Default for TectonicsParams {
+             active_share: 0.25,
+             inland_seas: 0.15,
+             conditioning: mask::Conditioning::default(),
++            by_hand: Default::default(),
+         }
+     }
+ }
+@@ -147,6 +151,9 @@ pub struct TectonicSnapshot {
+     pub map_lake: Option<CubeField<u8>>,
+     /// The next grid node down the import's own rivers (`map_rivers`). Same lifetime.
+     pub map_downstream: Option<CubeField<u32>>,
++    /// The heights without the author's mountains and basins (`by_hand`), if there are any. Same
++    /// lifetime.
++    pub untouched_m: Option<CubeField<f32>>,
+ }
+ 
+ /// Area-weighted fraction of a height field above 0 (cube-sphere cells near face corners are
+@@ -185,7 +192,7 @@ pub struct Normal<'a> {
+ 
+ impl<'a> Normal<'a> {
+     pub fn of(snap: &'a TectonicSnapshot, plates: &'a plates::PlateModel) -> Self {
+-        Self { height_m: &snap.height_m, filled_seas: &plates.filled_seas, ridges: &plates.ridges, hotspots: &plates.hotspots }
++        Self { height_m: snap.untouched_m.as_ref().unwrap_or(&snap.height_m), filled_seas: &plates.filled_seas, ridges: &plates.ridges, hotspots: &plates.hotspots }
+     }
+ }
+ 
+@@ -252,6 +259,12 @@ fn build(p: &TectonicsParams, normal: Option<Normal>) -> (TectonicSnapshot, plat
+     // Heightmap layers (s07): imported heights and their pin weights.
+     let imported = if strict { mask::imported_heights(&grid, p) } else { None };
+     let height_node = relief::finish(&grid, p, &crust, &composed, offset, strict, imported.as_ref());
++    // Mountains by hand come after the sea level, so that it doesn't move because of them.
++    let untouched = p.by_hand.any_on(p.seed).then(|| height_node.clone());
++    let height_node = match &untouched {
++        Some(h) => by_hand::rough::add_relief(&p.by_hand, p.seed, p.radius_m, strict, &grid.dir, h, imported.as_ref().map(|im| &im.pin[..])),
++        None => height_node,
++    };
+     let achieved = grid.fraction(|a| height_node[a] > 0.0) as f32;
+ 
+     // Copy node values out to every cube sample (twins on face edges get identical values).
+@@ -274,6 +287,7 @@ fn build(p: &TectonicsParams, normal: Option<Normal>) -> (TectonicSnapshot, plat
+         valley_m: imported.as_ref().map(|_| CubeField::new(p.res)),
+         map_lake: imported.as_ref().filter(|im| im.lake.contains(&true)).map(|_| CubeField::new(p.res)),
+         map_downstream: imported.as_ref().and_then(|im| im.downstream.as_ref()).map(|_| CubeField::new(p.res)),
++        untouched_m: untouched.as_ref().map(|h| CubeField { res: p.res, data: grid.sample_node.iter().map(|&a| h[a as usize]).collect() }),
+     };
+     for (s, &node) in grid.sample_node.iter().enumerate() {
+         let a = node as usize;
+-- 
+2.43.0
+
+
+From 3954371090bb43923f4cd844055875dd00721711 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 22:53:20 +0000
+Subject: [PATCH 2/2] WIP drafts for rivers and lakes by hand (never compiled)
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01HZM28B65nJnZTsZDRc8oEN
+---
+ crates/rg-erosion/src/by_hand_rivers_draft.rs | 381 ++++++++++++++++++
+ crates/rg-tectonics/src/by_hand/water.rs      | 229 +++++++++++
+ 2 files changed, 610 insertions(+)
+ create mode 100644 crates/rg-erosion/src/by_hand_rivers_draft.rs
+ create mode 100644 crates/rg-tectonics/src/by_hand/water.rs
+
+diff --git a/crates/rg-erosion/src/by_hand_rivers_draft.rs b/crates/rg-erosion/src/by_hand_rivers_draft.rs
+new file mode 100644
+index 0000000..6d144aa
+--- /dev/null
++++ b/crates/rg-erosion/src/by_hand_rivers_draft.rs
+@@ -0,0 +1,381 @@
++//! What the author drew, as physics (`docs/design/terrain-by-hand.md`): strokes become uplift with
++//! an age ([`Raised`]), and drawn rivers and lakes decide where the water goes ([`Drawn`]).
++
++use crate::solver::Network;
++use crate::transient::History;
++use rg_geo::DetMath;
++use rg_tectonics::by_hand::relief::{Shaped, Work};
++use rg_tectonics::by_hand::water::Water;
++use rg_tectonics::by_hand::{Age, ByHand, ReliefKind};
++use rg_tectonics::grid::Grid;
++use rg_tectonics::util::{lerp, par_map, smoothstep};
++use std::collections::BTreeMap;
++
++/// Uplift of drawn mountains, plateaus, basins and hills on one grid.
++///
++/// Nobody knows beforehand how much uplift ends up as how much height: valleys, rebound and old age
++/// take their share. So each stroke has an amount per stretch of its length, corrected after each
++/// round of the solver by what is missing ([`Raised::steer`]). Only that one number moves, so the
++/// valleys are the solver's own.
++pub struct Raised {
++    strokes: Vec<Stroke>,
++}
++
++struct Stroke {
++    kind: ReliefKind,
++    want_m: f64,
++    at: Vec<Cell>,
++    /// Uplift in all, m, at the middle of each stretch.
++    amount_m: Vec<f64>,
++    /// Share of it per year in each epoch.
++    per_yr: Vec<f64>,
++}
++
++struct Cell {
++    node: u32,
++    pattern: f32,
++    /// How much its height counts as the stroke's own; 0 = not at all.
++    counts: f32,
++    /// Place along the stroke, in stretches: 2.5 lies in the middle of the third.
++    stretch: f32,
++    /// Which cross-section it belongs to.
++    slice: u32,
++}
++
++/// Length of a stretch, m.
++const STRETCH_M: f64 = 90_000.0;
++/// More uplift or sinking than this makes no sense, m.
++const MOST_UP_M: f64 = 30_000.0;
++const MOST_DOWN_M: f64 = -8_000.0;
++
++/// When a stroke's ground moved, million years ago: from, to.
++fn when(kind: ReliefKind, age: Age) -> (f64, f64) {
++    match (kind, age) {
++        (ReliefKind::Hills, _) => (40.0, 0.0),
++        (_, Age::Young) => (20.0, 0.0),
++        (_, Age::Old) => (100.0, 50.0),
++    }
++}
++
++impl Raised {
++    /// Marks the strokes' rock in `hist` too. None without strokes on this world.
++    pub fn new(grid: &Grid, by_hand: &ByHand, seed: u64, radius_m: f64, ocean: &[bool], hist: &mut History) -> Option<Self> {
++        let shaped: Vec<Shaped> = by_hand.reliefs(seed).map(|(id, r)| Shaped::new(r, id, seed, radius_m)).collect();
++        if shaped.is_empty() {
++            return None;
++        }
++        let work: Vec<Vec<Option<Work>>> = shaped.iter().map(|s| par_map(grid.n, |a| if ocean[a] { None } else { s.at(grid.dir[a]) })).collect();
++        let slice_m = grid.spacing_rad() * radius_m;
++        let mut strokes = Vec::new();
++        for (k, s) in shaped.iter().enumerate() {
++            let kind = s.relief.kind;
++            let length = s.line.length_m();
++            let stretches = (length / STRETCH_M).round().max(1.0);
++            let mut at = Vec::new();
++            for a in 0..grid.n {
++                let Some(w) = work[k][a] else { continue };
++                // A later stroke decides where it lies.
++                let free: f64 = work[k + 1..].iter().flatten_one(a).map(|l| 1.0 - l.profile).product();
++                let own = match kind {
++                    ReliefKind::Range => w.across_m.abs() < 0.5 * s.half_m() && s.full_height(w.along_m),
++                    ReliefKind::Hills => false,
++                    _ => w.profile > 0.9,
++                };
++                at.push(Cell {
++                    node: a as u32,
++                    pattern: (w.pattern * free) as f32,
++                    counts: if own && free > 0.8 { 1.0 } else { 0.0 },
++                    stretch: (w.along_m / length.max(1.0) * stretches) as f32,
++                    slice: (w.along_m / slice_m) as u32,
++                });
++                let node = a;
++                // Rock of a belt: rivers cut it faster, and finer presets fold it along the line.
++                let soft = |share: f64, to: f64| (hist.softness[node].ln_det() * (1.0 - share) + to.ln_det() * share).exp_det();
++                match kind {
++                    ReliefKind::Range => {
++                        let share = smoothstep(0.05, 0.4, w.profile);
++                        hist.softness[a] = soft(share, if s.relief.age == Age::Old { 0.45 } else { 1.0 });
++                        let g = &mut hist.grain[a];
++                        let strong = w.profile.sqrt() as f32;
++                        if s.relief.age == Age::Young && strong > g[0] {
++                            (g[0], g[1]) = (strong, w.across_m as f32);
++                            g[2] *= 1.0 - strong;
++                        } else if s.relief.age == Age::Old && strong > g[2] {
++                            (g[2], g[3]) = (strong * (1.0 - g[0]), w.across_m as f32);
++                        }
++                    }
++                    ReliefKind::Hills => hist.softness[a] = soft(0.7 * w.profile, 0.7),
++                    _ => {}
++                }
++            }
++            let (from, to) = when(kind, s.relief.age);
++            let per_yr = hist.edges_yr.windows(2).map(|e| (e[1].min(from * 1e6) - e[0].max(to * 1e6)).max(0.0) / ((from - to) * 1e6) / (e[1] - e[0])).collect();
++            strokes.push(Stroke { kind, want_m: s.relief.height_m, at, amount_m: vec![0.0; stretches as usize], per_yr });
++        }
++        let mut out = Self { strokes };
++        out.first_guess(hist);
++        Some(out)
++    }
++
++    fn first_guess(&mut self, hist: &History) {
++        let natural = |i: usize| hist.start_m[i] + hist.uplift.iter().zip(hist.edges_yr.windows(2)).filter(|(_, e)| e[1] <= 80.0e6).map(|(u, e)| u[i] as f64 * (e[1] - e[0])).sum::<f64>();
++        for s in &mut self.strokes {
++            let there = s.average(&|i| natural(i));
++            for (amount, h) in s.amount_m.iter_mut().zip(there) {
++                *amount = match s.kind {
++                    ReliefKind::Range => 1.6 * s.want_m - 0.5 * h.unwrap_or(0.0),
++                    ReliefKind::Hills => 1.3 * s.want_m,
++                    _ => s.want_m - h.unwrap_or(s.want_m),
++                }
++                .clamp(MOST_DOWN_M, MOST_UP_M);
++            }
++        }
++    }
++
++    /// Adds the strokes' uplift (m/yr, times `share`) to `uplift[epoch][node]`.
++    pub fn add_to(&self, uplift: &mut [Vec<f32>], share: f64) {
++        for s in &self.strokes {
++            for (u, &rate) in uplift.iter_mut().zip(&s.per_yr).filter(|(_, r)| **r > 0.0) {
++                for c in &s.at {
++                    u[c.node as usize] += (s.amount_at(c) * c.pattern as f64 * rate * share) as f32;
++                }
++            }
++        }
++    }
++
++    /// Corrects the amounts by what is missing in the heights `h`.
++    pub fn steer(&mut self, h: &[f64]) {
++        for s in self.strokes.iter_mut().filter(|s| s.kind != ReliefKind::Hills) {
++            let now = match s.kind {
++                ReliefKind::Range => s.tops(h),
++                _ => s.average(&|i| h[i]),
++            };
++            for (amount, now) in s.amount_m.iter_mut().zip(now) {
++                if let Some(now) = now {
++                    *amount = (*amount + 0.9 * (s.want_m - now)).clamp(MOST_DOWN_M, MOST_UP_M);
++                }
++            }
++            // Stretches where nothing could be measured take what their neighbours have, and no
++            // stretch stands alone.
++            let old = s.amount_m.clone();
++            for k in 0..old.len() {
++                let (a, b) = (old[k.saturating_sub(1)], old[(k + 1).min(old.len() - 1)]);
++                s.amount_m[k] = 0.5 * old[k] + 0.25 * (a + b);
++            }
++        }
++    }
++
++    /// Heights reached, m, for tests: per stroke, the mean over its stretches.
++    pub fn reached(&self, h: &[f64]) -> Vec<Option<f64>> {
++        let mean = |v: Vec<Option<f64>>| {
++            let v: Vec<f64> = v.into_iter().flatten().collect();
++            (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
++        };
++        self.strokes.iter().map(|s| mean(if s.kind == ReliefKind::Range { s.tops(h) } else { s.average(&|i| h[i]) })).collect()
++    }
++}
++
++/// The works of the later strokes at one node.
++trait AtNode<'a> {
++    fn flatten_one(self, a: usize) -> impl Iterator<Item = &'a Work>;
++}
++impl<'a> AtNode<'a> for std::slice::Iter<'a, Vec<Option<Work>>> {
++    fn flatten_one(self, a: usize) -> impl Iterator<Item = &'a Work> {
++        self.filter_map(move |w| w[a].as_ref())
++    }
++}
++
++impl Stroke {
++    /// The amount at a cell, between the middles of the stretches.
++    fn amount_at(&self, c: &Cell) -> f64 {
++        let last = self.amount_m.len() - 1;
++        let x = (c.stretch as f64 - 0.5).clamp(0.0, last as f64);
++        let k = (x as usize).min(last);
++        lerp(self.amount_m[k], self.amount_m[(k + 1).min(last)], x - k as f64)
++    }
++
++    fn stretch(&self, c: &Cell) -> usize {
++        (c.stretch as usize).min(self.amount_m.len() - 1)
++    }
++
++    /// Average of `value` over each stretch.
++    fn average(&self, value: &dyn Fn(usize) -> f64) -> Vec<Option<f64>> {
++        let mut sum = vec![(0.0, 0.0); self.amount_m.len()];
++        for c in self.at.iter().filter(|c| c.counts > 0.0) {
++            let s = &mut sum[self.stretch(c)];
++            *s = (s.0 + value(c.node as usize), s.1 + 1.0);
++        }
++        sum.into_iter().map(|(v, n)| (n > 0.0).then(|| v / n)).collect()
++    }
++
++    /// The highest cell of each cross-section, averaged over each stretch.
++    fn tops(&self, h: &[f64]) -> Vec<Option<f64>> {
++        let mut top: BTreeMap<u32, (f64, usize)> = BTreeMap::new();
++        for c in self.at.iter().filter(|c| c.counts > 0.0) {
++            let t = top.entry(c.slice).or_insert((f64::NEG_INFINITY, self.stretch(c)));
++            t.0 = t.0.max(h[c.node as usize]);
++        }
++        let mut sum = vec![(0.0, 0.0); self.amount_m.len()];
++        for (v, k) in top.into_values() {
++            sum[k] = (sum[k].0 + v, sum[k].1 + 1.0);
++        }
++        sum.into_iter().map(|(v, n)| (n > 0.0).then(|| v / n)).collect()
++    }
++}
++
++/// Drawn rivers and lakes on one grid, for the routing.
++pub struct Drawn {
++    water: Water,
++    /// 1 on a river's course (without its last cell, which may be sea), 2 in a lake, else 0.
++    mark: Vec<u8>,
++    /// Water of the rivers' own, per node, m².
++    springs: Vec<(u32, f64)>,
++    /// Lake cells and where each hands its water on, set by [`Drawn::lower`].
++    through_lakes: Vec<(u32, u32)>,
++}
++
++/// A drawn river falls at least this much from cell to cell, m.
++const LEAST_FALL_M: f64 = 1.0e-3;
++
++impl Drawn {
++    pub fn new(grid: &Grid, by_hand: &ByHand, seed: u64, radius_m: f64, ocean: &[bool]) -> Option<Self> {
++        let water = Water::new(grid, by_hand, seed, radius_m, &|a| ocean[a]);
++        if water.is_empty() {
++            return None;
++        }
++        let mut mark = vec![0u8; grid.n];
++        for c in &water.courses {
++            c.cells.iter().filter(|&&a| !ocean[a as usize]).for_each(|&a| mark[a as usize] = 1);
++        }
++        for l in &water.lakes {
++            l.cells.iter().for_each(|&a| mark[a as usize] = 2);
++        }
++        let springs = water.courses.iter().map(|c| (c.cells[0], c.water_km2 * 1.0e6)).collect();
++        Some(Self { water, mark, springs, through_lakes: Vec::new() })
++    }
++
++    pub fn on(&self, i: usize) -> bool {
++        self.mark[i] > 0
++    }
++
++    pub fn in_lake(&self, i: usize) -> bool {
++        self.mark[i] == 2
++    }
++
++    /// `wet` with the rivers' own water.
++    pub fn with_springs(&self, wet: &[f64]) -> Vec<f64> {
++        let mut out = wet.to_vec();
++        for &(a, m2) in &self.springs {
++            out[a as usize] += m2;
++        }
++        out
++    }
++
++    /// Lowers the filled `ground` along the rivers and levels the lakes, so that the water can go
++    /// where it was drawn. Every cell must have a lower neighbour before; it still has one after
++    /// (rivers and lakes: the cell they run to). `ends` tells where rivers end.
++    pub fn lower(&mut self, grid: &Grid, ground: &mut [f64], ends: &dyn Fn(usize) -> bool) {
++        self.through_lakes.clear();
++        // What lies below a lowered cell may have to go down as well; its old height shows the way.
++        let mut old: BTreeMap<u32, f64> = BTreeMap::new();
++        let mut set = |ground: &mut [f64], i: u32, h: f64| {
++            old.entry(i).or_insert(ground[i as usize]);
++            ground[i as usize] = h;
++        };
++        let Water { courses, lakes } = &self.water;
++        for l in lakes {
++            // Out through the drawn river, or else over the lowest place on the shore.
++            let inside = |c: u32| l.cells.binary_search(&c).is_ok();
++            let by_river = courses.iter().find_map(|c| {
++                let k = c.cells.iter().rposition(|&a| inside(a))?;
++                c.cells.get(k + 1).map(|&next| (c.cells[k], next))
++            });
++            let lowest = l.cells.iter().flat_map(|&a| grid.neighbors(a as usize).iter().map(move |&b| (a, b))).filter(|&(_, b)| !inside(b)).min_by(|x, y| ground[x.1 as usize].total_cmp(&ground[y.1 as usize]).then(x.cmp(y)));
++            let Some(shore) = lowest else { continue };
++            let level = ground[shore.1 as usize];
++            let (out, next) = by_river.unwrap_or(shore);
++            // Each cell hands on to the one it was reached from.
++            let mut order = vec![(out, next, 1u32)];
++            let mut seen = BTreeMap::from([(out, ())]);
++            let mut at = 0;
++            while at < order.len() {
++                let (c, _, far) = order[at];
++                for &b in grid.neighbors(c as usize) {
++                    if inside(b) && seen.insert(b, ()).is_none() {
++                        order.push((b, c, far + 1));
++                    }
++                }
++                at += 1;
++            }
++            for &(c, to, far) in &order {
++                set(ground, c, level + LEAST_FALL_M * 1.0e-2 * far as f64);
++                self.through_lakes.push((c, to));
++            }
++        }
++        // Rivers that join another one come later in the list, so the list runs backwards.
++        for _ in 0..2 {
++            for c in courses.iter().rev() {
++                for w in c.cells.windows(2) {
++                    let most = ground[w[0] as usize] - LEAST_FALL_M;
++                    if ground[w[1] as usize] > most {
++                        set(ground, w[1], most);
++                        if self.mark[w[1] as usize] == 2 {
++                            // The whole lake goes down with its inflow.
++                            for l in lakes.iter().filter(|l| l.cells.binary_search(&w[1]).is_ok()) {
++                                l.cells.iter().for_each(|&a| set(ground, a, ground[a as usize].min(most)));
++                            }
++                        }
++                    }
++                }
++            }
++        }
++        // From where nothing is drawn any more, down the old slope until it is lower anyway.
++        let mut from: Vec<u32> = courses.iter().map(|c| c.cells[c.cells.len() - 1]).collect();
++        from.extend(self.through_lakes.iter().filter(|(_, to)| self.mark[*to as usize] == 0).map(|&(_, to)| to));
++        for mut c in from {
++            while !ends(c as usize) {
++                let was = |b: u32| *old.get(&b).unwrap_or(&ground[b as usize]);
++                let next = *grid.neighbors(c as usize).iter().min_by(|a, b| was(**a).total_cmp(&was(**b)).then(a.cmp(b))).expect("every cell has neighbours");
++                let most = ground[c as usize] - LEAST_FALL_M;
++                if was(next) >= was(c) || ground[next as usize] <= most {
++                    break;
++                }
++                old.entry(next).or_insert(ground[next as usize]);
++                ground[next as usize] = most;
++                c = next;
++            }
++        }
++    }
++
++    /// Hands the water on as drawn. After [`Drawn::lower`] and `Network::route`.
++    pub fn send(&self, net: &mut Network, ends: &dyn Fn(usize) -> bool) {
++        for c in &self.water.courses {
++            for w in c.cells.windows(2).filter(|w| !ends(w[0] as usize)) {
++                net.receiver[w[0] as usize] = w[1];
++            }
++        }
++        for &(c, to) in self.through_lakes.iter().filter(|(c, _)| !ends(*c as usize)) {
++            net.receiver[c as usize] = to;
++        }
++    }
++
++    /// The finished ground: every lake as high as its outlet.
++    pub fn level_lakes(&self, h: &mut [f64]) {
++        for l in &self.water.lakes {
++            let level = l.cells.iter().map(|&a| h[a as usize]).fold(f64::INFINITY, f64::min).max(2.0);
++            l.cells.iter().for_each(|&a| h[a as usize] = level);
++        }
++    }
++
++    /// Digs the lakes' beds below their level and fills them.
++    pub fn fill_lakes(&self, h: &mut [f64], depth: &mut [f64]) {
++        for l in &self.water.lakes {
++            for (&a, &d) in l.cells.iter().zip(&l.depth_m) {
++                let (a, level) = (a as usize, h[a as usize]);
++                // A height above 0 is what makes it land, so the bed never lies below the sea.
++                h[a] = (level - d).max(1.0);
++                depth[a] = level - h[a];
++            }
++        }
++    }
++}
+diff --git a/crates/rg-tectonics/src/by_hand/water.rs b/crates/rg-tectonics/src/by_hand/water.rs
+new file mode 100644
+index 0000000..a355b2a
+--- /dev/null
++++ b/crates/rg-tectonics/src/by_hand/water.rs
+@@ -0,0 +1,229 @@
++//! Drawn rivers and lakes on a grid: chains of cells, each a neighbour of the last.
++
++use super::{ByHand, Lake, Line};
++use crate::grid::Grid;
++use glam::DVec3;
++use std::cmp::Reverse;
++use std::collections::{BTreeMap, BinaryHeap};
++
++#[derive(Clone, Debug, Default, PartialEq)]
++pub struct Water {
++    pub courses: Vec<Course>,
++    pub lakes: Vec<LakeCells>,
++}
++
++#[derive(Clone, Debug, PartialEq)]
++pub struct Course {
++    /// From the source down. The last one is a cell of the sea, a cell of an earlier course that
++    /// this one joins, or land from where the river finds its own way.
++    pub cells: Vec<u32>,
++    /// Its own water at the source, km² of average land.
++    pub water_km2: f64,
++}
++
++#[derive(Clone, Debug, PartialEq)]
++pub struct LakeCells {
++    /// Connected, in ascending order.
++    pub cells: Vec<u32>,
++    pub depth_m: Vec<f64>,
++}
++
++/// How far a course may leave the drawn line where the sea is in its way, cells.
++const STRAY: f64 = 4.0;
++
++impl Water {
++    /// The rivers and lakes of this world on `grid`; `sea` tells its ocean cells.
++    pub fn new(grid: &Grid, by_hand: &ByHand, seed: u64, radius_m: f64, sea: &dyn Fn(usize) -> bool) -> Self {
++        let mut courses: Vec<Course> = Vec::new();
++        let mut taken: BTreeMap<u32, ()> = BTreeMap::new();
++        for r in by_hand.rivers(seed) {
++            let Some(mut cells) = course(grid, &r.path, radius_m, sea) else { continue };
++            // It ends where it meets a river that was drawn before.
++            if let Some(k) = cells.iter().position(|c| taken.contains_key(c)) {
++                cells.truncate(k + 1);
++            }
++            if cells.len() < 2 {
++                continue;
++            }
++            taken.extend(cells.iter().filter(|&&c| !sea(c as usize)).map(|&c| (c, ())));
++            courses.push(Course { cells, water_km2: r.size.water_km2() });
++        }
++        let mut lakes: Vec<LakeCells> = Vec::new();
++        for l in by_hand.lakes(seed) {
++            for new in lake(grid, l, radius_m, sea) {
++                // Where two lakes touch, the later one keeps its distance, so that each has a shore.
++                let touches = |c: u32| lakes.iter().any(|o| o.cells.binary_search(&c).is_ok() || grid.neighbors(c as usize).iter().any(|n| o.cells.binary_search(n).is_ok()));
++                let (cells, depth_m) = new.cells.iter().zip(&new.depth_m).filter(|(c, _)| !touches(**c)).map(|(&c, &d)| (c, d)).unzip();
++                lakes.extend(connected(grid, LakeCells { cells, depth_m }));
++            }
++        }
++        Self { courses, lakes }
++    }
++
++    pub fn is_empty(&self) -> bool {
++        self.courses.is_empty() && self.lakes.is_empty()
++    }
++}
++
++/// The cheapest way from the source to the mouth along the line: neighbouring cells, over land.
++fn course(grid: &Grid, path: &[DVec3], radius_m: f64, sea: &dyn Fn(usize) -> bool) -> Option<Vec<u32>> {
++    let cell = grid.spacing_rad();
++    let mut line = Line::new(path, radius_m, 0.1 * cell * radius_m);
++    let at_sea = |d: DVec3| sea(grid.nearest_node(d));
++    let (first, last) = (line.points()[0], line.points()[line.points().len() - 1]);
++    // Drawn from the mouth to the source.
++    if at_sea(first) && !at_sea(last) {
++        line = line.turned_round();
++    }
++    let steps = (line.length_m() / (0.25 * cell * radius_m)).ceil().max(1.0) as usize;
++    let along: Vec<usize> = (0..=steps).map(|k| grid.nearest_node(line.at(line.length_m() * k as f64 / steps as f64))).collect();
++    // The last stretch of land is the one that counts, and the first cell of the sea after it.
++    let last_land = along.iter().rposition(|&c| !sea(c))?;
++    let mouth = *along.get(last_land + 1).unwrap_or(&along[last_land]);
++
++    // From the mouth upstream to whatever can be reached. Cells off the line cost more.
++    let far_m = STRAY * cell * radius_m;
++    let mut best: BTreeMap<u32, (u64, u32, f64)> = BTreeMap::new(); // cost, next cell down, metres along the line
++    let mut heap = BinaryHeap::from([Reverse((0u64, mouth as u32))]);
++    best.insert(mouth as u32, (0, mouth as u32, line.length_m()));
++    while let Some(Reverse((cost, c))) = heap.pop() {
++        if cost > best[&c].0 {
++            continue;
++        }
++        for &j in grid.neighbors(c as usize) {
++            if sea(j as usize) {
++                continue;
++            }
++            let Some(spot) = line.spot(grid.dir[j as usize], far_m) else { continue };
++            let off = spot.across_m / (cell * radius_m);
++            let step = (grid.dir[j as usize] - grid.dir[c as usize]).length() / cell;
++            // Whole numbers, so that ties are ties on every computer.
++            let now = cost + (1000.0 * step * (1.0 + 6.0 * off * off)) as u64;
++            if best.get(&j).is_none_or(|b| now < b.0) {
++                best.insert(j, (now, c, spot.along_m));
++                heap.push(Reverse((now, j)));
++            }
++        }
++    }
++    // The reached cell nearest to the source; of several, the one closest to the line.
++    let start = line.at(0.0);
++    let from = best.iter().min_by(|a, b| {
++        let far = |c: u32| (grid.dir[c as usize] - start).length();
++        far(*a.0).total_cmp(&far(*b.0)).then(a.0.cmp(b.0))
++    });
++    let mut at = *from?.0;
++    let mut cells = vec![at];
++    while best[&at].1 != at {
++        at = best[&at].1;
++        cells.push(at);
++    }
++    Some(cells)
++}
++
++/// The land cells under a lake, each connected part by itself.
++fn lake(grid: &Grid, l: &Lake, radius_m: f64, sea: &dyn Fn(usize) -> bool) -> Vec<LakeCells> {
++    let half = 500.0 * l.width_km;
++    let line = Line::new(&l.path, radius_m, 0.2 * half);
++    let mut cells = Vec::new();
++    let mut depth_m = Vec::new();
++    for a in 0..grid.n {
++        if let Some(s) = line.spot(grid.dir[a], half)
++            && !sea(a)
++            // Not at the coast: it would be a bay.
++            && !grid.neighbors(a).iter().any(|&b| sea(b as usize))
++        {
++            cells.push(a as u32);
++            depth_m.push((l.depth_m * (1.0 - (s.across_m / half).powi(2)).max(0.15).sqrt()).max(4.0));
++        }
++    }
++    if cells.is_empty() {
++        // Smaller than a cell: one cell shows it.
++        let a = grid.nearest_node(line.at(0.5 * line.length_m()));
++        if !sea(a) && !grid.neighbors(a).iter().any(|&b| sea(b as usize)) {
++            return vec![LakeCells { cells: vec![a as u32], depth_m: vec![l.depth_m.max(4.0)] }];
++        }
++    }
++    connected(grid, LakeCells { cells, depth_m })
++}
++
++fn connected(grid: &Grid, l: LakeCells) -> Vec<LakeCells> {
++    let mut left: BTreeMap<u32, f64> = l.cells.into_iter().zip(l.depth_m).collect();
++    let mut out = Vec::new();
++    while let Some((c, d)) = left.pop_first() {
++        let mut part = vec![(c, d)];
++        let mut at = 0;
++        while at < part.len() {
++            for j in grid.neighbors(part[at].0 as usize) {
++                if let Some(d) = left.remove(j) {
++                    part.push((*j, d));
++                }
++            }
++            at += 1;
++        }
++        part.sort_unstable_by_key(|p| p.0);
++        let (cells, depth_m) = part.into_iter().unzip();
++        out.push(LakeCells { cells, depth_m });
++    }
++    out
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::by_hand::{Shape, River};
++    use crate::mask::dir_of;
++
++    const R: f64 = 6.371e6;
++
++    fn river(points: &[(f64, f64)]) -> Shape {
++        Shape::River(River { path: points.iter().map(|&(a, o)| dir_of(a, o)).collect(), size: Default::default() })
++    }
++
++    /// Land between 0 and 40° E.
++    fn sea(grid: &Grid) -> Vec<bool> {
++        grid.dir.iter().map(|d| !(0.0..40f64.to_radians()).contains(&d.y.atan2(d.x))).collect()
++    }
++
++    #[test]
++    fn a_course_is_a_chain_from_source_to_sea() {
++        let grid = Grid::new(128);
++        let sea = sea(&grid);
++        let mut hand = ByHand::default();
++        hand.add(river(&[(20.0, 30.0), (10.0, 20.0), (15.0, 8.0), (12.0, -4.0)]), 1).unwrap();
++        // The same one drawn from the sea, and one that runs into the first.
++        hand.add(river(&[(-32.0, -4.0), (-35.0, 8.0), (-30.0, 20.0), (-20.0, 30.0)]), 1).unwrap();
++        hand.add(river(&[(-5.0, 25.0), (13.0, 14.0)]), 1).unwrap();
++        let w = Water::new(&grid, &hand, 1, R, &|a| sea[a]);
++        assert_eq!(w.courses.len(), 3);
++        for c in &w.courses {
++            assert!(c.cells.windows(2).all(|p| grid.neighbors(p[0] as usize).contains(&p[1])));
++            assert!(c.cells[..c.cells.len() - 1].iter().all(|&a| !sea[a as usize]));
++        }
++        let end = |k: usize| *w.courses[k].cells.last().unwrap();
++        assert!(sea[end(0) as usize] && sea[end(1) as usize]);
++        assert!((grid.dir[w.courses[1].cells[0] as usize] - dir_of(-20.0, 30.0)).length() < 1.5 * grid.spacing_rad());
++        assert!(w.courses[0].cells.contains(&end(2)), "the third joins the first");
++        // On another seed there is nothing.
++        assert!(Water::new(&grid, &hand, 2, R, &|a| sea[a]).is_empty());
++    }
++
++    #[test]
++    fn lakes_are_whole_and_apart() {
++        let grid = Grid::new(192);
++        let sea = sea(&grid);
++        let mut hand = ByHand::default();
++        let lake = |lat: f64, lon: f64, width_km: f64| Shape::Lake(Lake { path: vec![dir_of(lat, lon)], width_km, depth_m: 100.0 });
++        hand.add(lake(0.0, 20.0, 400.0), 1).unwrap();
++        hand.add(lake(0.0, 23.0, 400.0), 1).unwrap();
++        hand.add(lake(20.0, 20.0, 5.0), 1).unwrap();
++        hand.add(lake(20.0, -20.0, 300.0), 1).unwrap();
++        let w = Water::new(&grid, &hand, 1, R, &|a| sea[a]);
++        assert_eq!(w.lakes.iter().filter(|l| l.cells.len() == 1).count(), 1, "a tiny one still shows");
++        assert!(w.lakes.iter().flat_map(|l| &l.cells).all(|&c| !sea[c as usize]));
++        for (k, a) in w.lakes.iter().enumerate() {
++            for b in &w.lakes[k + 1..] {
++                assert!(!a.cells.iter().any(|&c| b.cells.contains(&c) || grid.neighbors(c as usize).iter().any(|n| b.cells.contains(n))));
++            }
++        }
++    }
++}
+-- 
+2.43.0
+
