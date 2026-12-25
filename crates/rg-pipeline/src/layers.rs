@@ -6,7 +6,7 @@
 //! the height the climate model saw, and Köppen is re-classified per pixel. That's what
 //! gives sharp climate edges along coasts and mountain ranges.
 
-use rg_geo::DetMath;
+use rg_geo::{DetMath, Window};
 use crate::alive::Areas;
 use crate::palette::{self, Rgb};
 use crate::World;
@@ -166,6 +166,28 @@ fn ground_colour(world: &World, layer: Layer, (lat, lon): (f64, f64), h: f32, no
         Layer::PrecipAnnual => palette::precipitation(climate().p.iter().sum()),
         Layer::HeightBands => BANDS_FLAT,
     }
+}
+
+/// One layer over a window's samples, RGBA8 sRGB, with the window's own heights and lakes.
+pub(crate) fn paint_window(world: &World, layer: Layer, w: &Window, heights: &[f32], lakes: &[bool]) -> Vec<u8> {
+    let seed = world.params.tectonics.seed;
+    let areas = world.alive.as_ref().and_then(|a| Areas::in_window(a, layer, w));
+    let mut out = vec![0u8; 4 * w.n * w.n];
+    par_rows(&mut out, w.n * 4, |y, row| {
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let i = y * w.n + x;
+            let rgb = if layer == Layer::HeightBands {
+                height_bands(heights, w.n, x, y)
+            } else {
+                let d = w.dir(x as f64, y as f64);
+                let place = (d.z.clamp(-1.0, 1.0).asin_det(), d.y.atan2_det(d.x));
+                let owner = || areas.as_ref().and_then(|a| a.colour(x, y));
+                ground_colour(world, layer, place, heights[i], || ragged(seed, d), owner, || lakes[i])
+            };
+            px.copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+        }
+    });
+    out
 }
 
 /// Lakes smaller than this many macro nodes aren't drawn: single- and few-node pits left by

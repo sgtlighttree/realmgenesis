@@ -23,11 +23,11 @@ use serde_json::json;
 /// 6 (s10): `erosion.params` holds every erosion setting, `land` and `ages` included.
 /// 7: `alive.*` chunks (towns, cultures, states, names; alive-world.md §2.5), and `normal.*`
 /// (`World::normal`). Both optional.
-pub const WORLD_SCHEMA: u32 = 7;
+/// 8: `eroded_under` and `close_ups` in the header, `close_up.*` chunks. Both optional.
+pub const WORLD_SCHEMA: u32 = 8;
 
 pub fn to_file(w: &World) -> WorldFile {
     let t = &w.params.tectonics;
-    let p = &w.params.planet;
     let plates: Vec<_> = w
         .tectonics
         .plates
@@ -45,11 +45,8 @@ pub fn to_file(w: &World) -> WorldFile {
             "active_share": t.active_share,
             "inland_seas": t.inland_seas,
         },
-        "planet": {
-            "axial_tilt_deg": p.axial_tilt_deg, "rotation_hours": p.rotation_hours,
-            "solar_constant_rel": p.solar_constant_rel, "global_temp_offset_c": p.global_temp_offset_c,
-            "global_precip_mult": p.global_precip_mult,
-        },
+        "planet": planet_header(&w.params.planet),
+        "eroded_under": planet_header(&w.eroded_under),
         "snapshot": {
             "sea_level_offset_m": w.tectonics.sea_level_offset_m,
             // The committed macro height can be finer than the other tectonic fields.
@@ -73,6 +70,7 @@ pub fn to_file(w: &World) -> WorldFile {
     if let Some(n) = &w.normal {
         header["normal"] = json!({"height_res": n.height_m.res, "plates_res": n.plates.as_ref().map(|p| p.crust.res), "hydrology_res": n.hydrology.drainage_km2.res});
     }
+    header["close_ups"] = crate::close_up::header(w);
     WorldFile {
         header,
         chunks: vec![
@@ -99,8 +97,29 @@ pub fn to_file(w: &World) -> WorldFile {
             chunks
         }))
         .chain(crate::alive::to_chunks(w))
+        .chain(crate::close_up::to_chunks(w))
         .collect(),
     }
+}
+
+fn planet_header(p: &PlanetParams) -> serde_json::Value {
+    json!({
+        "axial_tilt_deg": p.axial_tilt_deg, "rotation_hours": p.rotation_hours,
+        "solar_constant_rel": p.solar_constant_rel, "global_temp_offset_c": p.global_temp_offset_c,
+        "global_precip_mult": p.global_precip_mult,
+    })
+}
+
+fn read_planet(h: &serde_json::Value, radius_m: f64) -> Result<PlanetParams, String> {
+    let num = |k: &str| h[k].as_f64().ok_or(format!("missing {k}"));
+    Ok(PlanetParams {
+        radius_m,
+        axial_tilt_deg: num("axial_tilt_deg")?,
+        rotation_hours: num("rotation_hours")?,
+        solar_constant_rel: num("solar_constant_rel")?,
+        global_temp_offset_c: num("global_temp_offset_c")?,
+        global_precip_mult: num("global_precip_mult")?,
+    })
 }
 
 /// `prefix` tells the climate and rivers of `World::normal` from the world's own.
@@ -156,15 +175,9 @@ pub fn from_file(f: &WorldFile) -> Result<World, String> {
         inland_seas: th["inland_seas"].as_f64().unwrap_or(0.15) as f32,
         conditioning: crate::import::conditioning_from_file(&h["conditioning"], f)?,
     };
-    let ph = &h["planet"];
-    let planet = PlanetParams {
-        radius_m: tectonics.radius_m,
-        axial_tilt_deg: num(ph, "axial_tilt_deg")?,
-        rotation_hours: num(ph, "rotation_hours")?,
-        solar_constant_rel: num(ph, "solar_constant_rel")?,
-        global_temp_offset_c: num(ph, "global_temp_offset_c")?,
-        global_precip_mult: num(ph, "global_precip_mult")?,
-    };
+    let planet = read_planet(&h["planet"], tectonics.radius_m)?;
+    // Not written before schema 8: then the climate wasn't changed later, most likely.
+    let eroded_under = h.get("eroded_under").map_or(Ok(planet), |v| read_planet(v, tectonics.radius_m))?;
     let get = |name: &str| f.chunk(name).ok_or(format!("missing chunk {name}"));
     let res = tectonics.res;
     let cube_u8 = |name: &str| -> Result<CubeField<u8>, String> {
@@ -267,6 +280,8 @@ pub fn from_file(f: &WorldFile) -> Result<World, String> {
         hydrology,
         normal,
         alive: crate::alive::from_chunks(f)?,
+        eroded_under,
+        close_ups: crate::close_up::from_file(f, tectonics.radius_m)?,
         params: WorldParams { tectonics, erosion, planet, alive: alive_params },
         tectonics: snapshot,
         climate_heights,

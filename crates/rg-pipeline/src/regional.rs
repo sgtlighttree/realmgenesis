@@ -5,7 +5,7 @@
 //! changed since the world was saved, the window's texture differs from what it would have
 //! been; its large shapes don't, because the committed heights rule there.
 
-use crate::{erode_canonical, ice_age_line, Hydrology, Progress, World, WorldParams};
+use crate::{erode_canonical, ice_age_line, run_climate, Hydrology, Progress, World, WorldParams};
 use rg_erosion::refine_aged::AgedLand;
 use rg_geo::CubeField;
 use rg_regional::{IceAge, PlanetInput};
@@ -19,8 +19,8 @@ pub struct CrustHistory {
 
 /// Run the Normal stage of a world again. None if stopped, or if the world isn't made of land
 /// with ages (`LandModel::Ages`).
-pub fn crust_history(params: &WorldParams, on: &dyn Fn(Progress) -> bool) -> Option<CrustHistory> {
-    let mut p = params.clone();
+pub fn crust_history(world: &World, on: &dyn Fn(Progress) -> bool) -> Option<CrustHistory> {
+    let mut p = WorldParams { planet: world.eroded_under, ..world.params.clone() };
     p.planet.radius_m = p.tectonics.radius_m;
     p.erosion.seed = p.tectonics.seed;
     let canon = p.erosion.canonical_res;
@@ -47,10 +47,15 @@ pub fn planet_input<'a>(world: &'a World, hydrology: &'a Hydrology, history: &'a
     }
 }
 
-/// The snow line of an average ice age on this world's own climate, m, for glaciers in a bake. None
-/// if the world was made without glacier wear.
+/// The snow line of an average ice age, m, for glaciers in a bake: on the climate the land was
+/// eroded in. None if the world was made without glacier wear.
 pub fn ice_line(world: &World) -> Option<CubeField<f32>> {
-    ice_age_line(&world.params, &world.climate_heights, &world.climate, world.params.erosion.canonical_res.max(64))
+    let line = |heights, climate| ice_age_line(&world.params, heights, climate, world.params.erosion.canonical_res.max(64));
+    if world.eroded_under == world.params.planet {
+        return line(&world.climate_heights, &world.climate);
+    }
+    let (heights, climate, _) = run_climate(&world.eroded_under, &world.tectonics.height_m);
+    line(&heights, &climate)
 }
 
 /// The world's erosion settings as generation used them: its random streams follow the world.

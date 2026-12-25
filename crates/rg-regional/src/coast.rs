@@ -38,13 +38,15 @@ pub fn redraw(planet: &Planet, w: &Window, grid: &Grid, near: &[usize], band_m: 
     let wide = 0.45 * reach;
     let blur = |v: &dyn Fn(usize) -> f64| smooth(w.n, &(0..n).map(v).collect::<Vec<_>>(), wide);
     // Land and sea by the nearest centre. (The planet's shown coast bulges half a cell out to sea.)
-    let nearest: Vec<bool> = par_map(n, |i| {
+    // `depth`: at that centre, m; 0 on land.
+    let depth: Vec<f64> = par_map(n, |i| {
         let (at, [x, y]) = corners(&planet.rivers, grid.dir[i]);
-        !planet.is_sea(at[(x >= 0.5) as usize + 2 * (y >= 0.5) as usize] as usize)
+        let a = at[(x >= 0.5) as usize + 2 * (y >= 0.5) as usize] as usize;
+        if planet.is_sea(a) { (-planet.surface.macro_height(planet.rivers.dir[a])).max(1.0) } else { 0.0 }
     });
-    let land = blur(&|i| nearest[i] as u8 as f64);
+    let land = blur(&|i| (depth[i] <= 0.0) as u8 as f64);
     let all = blur(&|_| 1.0);
-    let (ground, floor) = (blur(&|i| surface[i].max(0.0)), blur(&|i| surface[i].min(0.0)));
+    let (ground, deep) = (blur(&|i| surface[i].max(0.0)), blur(&|i| depth[i]));
 
     let seed = planet.input.erosion.seed;
     // Pull towards what the nearest centre is: 1 land, -1 sea.
@@ -91,11 +93,51 @@ pub fn redraw(planet: &Planet, w: &Window, grid: &Grid, near: &[usize], band_m: 
             piece.iter().for_each(|&i| sea[i] = true);
         }
     }
-    for i in (0..n).filter(|&i| sea[i] != was[i]) {
-        // The ground beside it goes on, shallow: the change happens near the line.
+    for i in (0..n).filter(|&i| was[i] && !sea[i]) {
+        // The ground beside it goes on, low.
         let wet = (1.0 - land[i] / all[i]).clamp(0.0, 1.0);
-        surface[i] = if sea[i] { (floor[i] / all[i]).min(-1.0) } else { (ground[i] / all[i] * (1.0 - wet)).max(1.0) };
+        surface[i] = (ground[i] / all[i] * (1.0 - wet)).max(1.0);
     }
+    // The planet's floor comes up to the planet's old coast, which would stay as a ridge under
+    // water. Within a cell of the new coast the floor falls away from that one instead.
+    let off = from_shore(w.n, &sea);
+    for i in (0..n).filter(|&i| sea[i]) {
+        let cells = off[i] / reach;
+        let open_sea = deep[i] / (all[i] - land[i]).max(1e-6);
+        let own = (open_sea * cells.min(1.0)).max(1.0);
+        // Out at sea, and at the window's edge, it is the planet's floor again.
+        let free = smoothstep(band_m, 2.0 * band_m, w.from_edge(i) as f64 * w.cell_m()) * (1.0 - smoothstep(1.0, 2.0, cells));
+        if free > 0.0 {
+            surface[i] = surface[i].min(-1.0) * (1.0 - free) - own * free;
+        }
+    }
+}
+
+/// Distance from each sea sample to the nearest land, in samples (straight and diagonal steps,
+/// within 8% of the true one); 0 on land.
+pub(crate) fn from_shore(n: usize, sea: &[bool]) -> Vec<f64> {
+    const DIAGONAL: f64 = std::f64::consts::SQRT_2;
+    let mut d: Vec<f64> = sea.iter().map(|&s| if s { f64::MAX } else { 0.0 }).collect();
+    // Once from the north-west and once back, each sample learns from those already passed.
+    for back in [false, true] {
+        for k in 0..n * n {
+            let i = if back { n * n - 1 - k } else { k };
+            // Mirrored coordinates on the way back.
+            let (x, y) = (k % n, k / n);
+            let mut look = |dx: i64, dy: i64, step: f64| {
+                let (a, b) = (x as i64 + dx, y as i64 + dy);
+                if a >= 0 && b >= 0 && a < n as i64 {
+                    let from = b as usize * n + a as usize;
+                    d[i] = d[i].min(d[if back { n * n - 1 - from } else { from }] + step);
+                }
+            };
+            look(-1, 0, 1.0);
+            look(0, -1, 1.0);
+            look(-1, -1, DIAGONAL);
+            look(1, -1, DIAGONAL);
+        }
+    }
+    d
 }
 
 /// Connected pieces of the samples where `of` is `is`, and whether each holds a sample of `home`.

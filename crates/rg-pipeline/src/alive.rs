@@ -969,7 +969,7 @@ pub fn from_chunks(f: &WorldFile) -> Result<Option<Alive>, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rg_routes::{RoadClass, RoadEdit, RoadEnd};
     use std::sync::OnceLock;

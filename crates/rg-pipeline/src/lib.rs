@@ -5,6 +5,7 @@
 //! run between frames.
 
 pub mod alive;
+pub mod close_up;
 pub mod export_raster;
 pub mod file;
 pub mod fjords;
@@ -103,6 +104,10 @@ pub struct World {
     pub normal: Option<Box<Ground>>,
     /// Towns, cultures, states and names. `generate` leaves this empty; see `alive::populate`.
     pub alive: Option<alive::Alive>,
+    /// The planet settings its land was eroded with. `params.planet` moves on with the climate.
+    pub eroded_under: PlanetParams,
+    /// Shared, because editing the people copies the world.
+    pub close_ups: Vec<std::sync::Arc<close_up::CloseUp>>,
     pub timings: Timings,
 }
 
@@ -122,6 +127,8 @@ pub enum Stage {
     Climate,
     /// Detailing a finer world from the canonical one (`rg_erosion::refine`).
     Refine,
+    /// Baking a close-up, reported per round.
+    CloseUp,
     /// The four steps of `alive::populate`.
     Towns,
     Realms,
@@ -137,6 +144,7 @@ impl Stage {
             Stage::Erosion => "erosion",
             Stage::Climate => "climate",
             Stage::Refine => "refine (detail)",
+            Stage::CloseUp => "close-up",
             Stage::Towns => "people and towns",
             Stage::Realms => "cultures and states",
             Stage::Roads => "names and roads",
@@ -235,6 +243,8 @@ pub fn generate_with_progress(params: &WorldParams, on: &dyn Fn(Progress) -> boo
         h.fjords = fjords::of_world(&params, &tectonics.height_m, bed_m.as_deref(), h, &climate_heights, &climate);
     }
     Some(World {
+        eroded_under: params.planet,
+        close_ups: Vec::new(),
         params,
         tectonics,
         hydrology,
@@ -387,12 +397,14 @@ fn generate_refined(params: WorldParams, canon: u32, on: &dyn Fn(Progress) -> bo
         climate: normal_climate,
         plates: Some(PlateMap { plate_id: canon_tect.plate_id.clone(), crust: canon_tect.crust.clone(), boundary: canon_tect.boundary.clone() }),
     };
-    Some(World { params, tectonics: fine, hydrology: Some(hydrology), climate_heights, climate, normal: Some(Box::new(normal)), alive: None, timings: Timings { tectonics_ms, erosion_ms, climate_ms } })
+    Some(World { eroded_under: params.planet, close_ups: Vec::new(), params, tectonics: fine, hydrology: Some(hydrology), climate_heights, climate, normal: Some(Box::new(normal)), alive: None, timings: Timings { tectonics_ms, erosion_ms, climate_ms } })
 }
 
 /// The displayed terrain surface of a world (the committed macro heights, smoothly
 /// interpolated; `rg_terrain::TerrainSampler`). Use this everywhere (app, tests, probes) so
 /// they all see the same surface.
+///
+/// This is the bare planet, without its close-ups.
 pub fn terrain_sampler(world: &World) -> rg_terrain::TerrainSampler {
     let height = std::sync::Arc::new(world.tectonics.height_m.clone());
     rg_terrain::TerrainSampler::new(height, world.params.tectonics.radius_m)
@@ -461,7 +473,8 @@ pub fn koppen_code(class: u8) -> &'static str {
     rg_climate::Koppen::from_u8(class).map_or("", |k| k.code())
 }
 
-/// Re-run only the climate (after changing planet parameters).
+/// Re-run only the climate (after changing planet parameters). Heights, and close-ups with them,
+/// stay.
 pub fn rerun_climate(world: &mut World, planet: &PlanetParams) {
     let mut planet = *planet;
     planet.radius_m = world.params.tectonics.radius_m;

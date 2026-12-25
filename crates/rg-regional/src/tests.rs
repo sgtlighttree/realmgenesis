@@ -189,6 +189,14 @@ fn coasts_run_between_the_planets_cells() {
             let other = |j: usize| (s[j] <= 0.0) != (s[i] <= 0.0);
             assert!((y - reach..=y + reach).any(|v| (x - reach..=x + reach).any(|u| other(v * w.n + u))), "sample {x}, {y} is far from the coast");
         }
+        // The planet's old coast doesn't stay behind as a ridge under water.
+        let sea: Vec<bool> = (0..s.len()).map(is_sea).collect();
+        let shore = crate::coast::from_shore(w.n, &sea);
+        let cell = p.cell_m() / w.cell_m();
+        let off: Vec<f32> = (0..s.len()).filter(|&i| sea[i] && shore[i] > 0.6 * cell && w.from_edge(i) as f64 > 2.0 * cell).map(|i| b.height_m[i]).collect();
+        let ridge = off.iter().fold(f32::MIN, |a, &h| a.max(h)) as f64;
+        let shallowest = p.nodes_near(&w, p.cell_m()).into_iter().filter(|&a| p.is_sea(a)).map(|a| p.surface.macro_height(p.rivers.dir[a])).fold(f64::MIN, f64::max);
+        assert!(ridge < 0.5 * shallowest, "{ridge} m away from the coast, but the shallowest cell has {shallowest} m");
     }
 }
 

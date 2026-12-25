@@ -37,6 +37,8 @@ pub struct Bake {
     pub window: Window,
     /// Ground, m above sea level (lake and sea beds included). Fjords are sea too: below 0.
     pub height_m: Vec<f32>,
+    /// Which of the sea is a fjord.
+    pub fjord: Vec<bool>,
     /// Water level of lakes, m; NaN where there is none.
     pub lake_level_m: Vec<f32>,
     /// Upstream area, km² (weighted by runoff, as the planet's); 0 at sea.
@@ -360,6 +362,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         lake_level_m: level,
         drainage_km2: net.area.iter().zip(&fjord).map(|(a, &f)| if f { 0.0 } else { (a * 1.0e-6) as f32 }).collect(),
         receiver: net.receiver,
+        fjord,
         crossings,
         band_m,
         change_m,

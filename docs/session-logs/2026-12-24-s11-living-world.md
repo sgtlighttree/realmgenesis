@@ -262,3 +262,6 @@ Suite on `13e6403` (stage 8): **green, 349 passed**, clippy clean, gates unchang
 - Suite on `63016b2` (glaciers in bakes, before the review's fixes): green, 363 tests.
 - **Coasts in bakes** no longer follow the planet's square cells (regional-bakes.md, last section). Before/after picture sent to Matt. Full suite on it is running.
 - CI on `63016b2`: **Linux, Windows and Mac make the same worlds with glacier wear on.** (`21ade10` is red only because the Mac job was cancelled again.)
+- **Close-ups in the app started.** Design `docs/design/close-ups.md`, reviewed by a fresh reader: build with changes; all 12 findings are in the text. Measured on seed 50 Ultra: history 28 s (once per world), planet 2 s, bake 31 s, 1.4 GB at the peak (with the test suite running beside it).
+- Stage 0 and 1 done: the sea floor falls away from the new coast (the planet's old one stayed as a ridge under water); `Window` in rg-geo; `World.close_ups` and `World.eroded_under` in the file (schema 8); one colour function for the planet's picture and close-ups (all 13 layers unchanged, hashes).
+

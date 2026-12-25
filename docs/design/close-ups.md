@@ -13,50 +13,62 @@ A **close-up** is a square window baked at 150-600 m by `rg-regional` (see `regi
 
 `rg_geo::Window` (moved from `rg_regional`): the gnomonic projection, `dir`, `place`, `from_edge`. `Window::grid` becomes a free function in `rg_regional`.
 
-`World.close_ups: Vec<CloseUp>`, in `rg-pipeline`:
+`World.close_ups: Vec<Arc<CloseUp>>` (people edits copy the world), in `rg-pipeline`:
 
 | Field | In the file | |
 |---|---|---|
-| `id`, `window`, `band_m`, `bake_version` | header `close_ups[]` | the centre as a unit vector, all numbers exact |
-| `height_m` | `closeup.<id>.height`, u16 | offset and step in the header; the step is about 0.1-0.2 m |
-| `water_m` | `closeup.<id>.water`, u16 | level of lakes in the same scale; 65535 = none; only if there is a lake |
-| `sea` | `closeup.<id>.sea`, u8 | sea and fjords. Not derived from height: dry land can lie below sea level |
-| `drainage_km2` | `closeup.<id>.drainage`, u16 | log2 scale, 0 = none |
-| `receiver` | `closeup.<id>.receiver`, u8 | neighbour 0-7, 8 = end. For drawing rivers |
+| `id`, `window`, `band_m`, `made_by` (version of the bake) | header `close_ups[]` | the centre as a unit vector, all numbers exact |
+| `height_m` | `close_up.<id>.height`, u16 | offset and step in the header; sea level is exactly one of the values, and land stays above it |
+| `lake_level_m` | `close_up.<id>.lake`, u16 | in the same scale; 65535 = none; only if there is a lake |
+| `water` | `close_up.<id>.water`, u8 | 0 land or lake, 1 sea, 2 fjord |
+| `drainage_km2` | `close_up.<id>.drainage`, u16 | log2 scale, 0 = none |
+| `receiver` | `close_up.<id>.receiver`, u8 | neighbour 0-7, 8 = end. For drawing rivers |
 
 - About 9 MB each. Values are rounded to the file's steps **when made**, so a world looks the same before and after saving.
 - The bake is committed; its inputs aren't stored (`regional-bakes.md`, Storage).
-- `WORLD_SCHEMA` 8; optional, older files load. A file with a broken close-up loads without it and says so.
-- A new world, climate or coast has no close-ups. Editing people keeps them. People never read them: towns, borders and roads come from the planet's own fields, so a close-up can't change them.
+- `WORLD_SCHEMA` 8; optional, older files load. A file with a broken close-up is refused, like one with any other broken part.
+- `World.eroded_under`: the planet settings the land was eroded with. A climate rerun replaces `params.planet`, and the crust history would then be made with the wrong rain. Older files use the current ones.
+- Generating drops the close-ups; a climate rerun keeps them (heights don't change) and only paints them again. Editing people keeps them. People never read them: towns, borders and roads come from the planet's own fields, so a close-up can't change them.
 
 ## Showing it
 
 **Heights (CPU).** `TerrainSampler` gets `patches: Arc<Vec<Patch>>`: window, display heights (ground, or the lake's level) and their mip levels (2 × 2 averages).
-- `macro_height(dir)`: the finest level inside a patch, else the planet. Camera, hover and labels use it.
+- `macro_height(dir)`: the finest level inside a patch, else the planet. Hover, labels and the camera's clearance use it; the height the camera orbits follows `height_at(dir, distance / 50)`, or it would jolt over every ridge.
 - `height_at(dir, cell_m)`: the level nearest to a tile's spacing. Tiles use it, or distant ones would shimmer. Near a window's edge the levels blend to the planet's own height, so they agree there.
-- `terrain_sampler(world)` stays the bare planet (exports, SVG); the app uses `display_sampler(world)`.
+- `terrain_sampler(world)` stays the bare planet (exports, SVG); the app uses `display_sampler(world)` for tiles, camera, hover and marks, and the bare one for the planet's lighting, river lines and fjords.
 
-**Tiles.** Today every tile splits down to one level for the whole planet (5 km cells at Ultra). A tile now says whether it is the `finest`: past the planet's level only tiles touching a patch split further, down to about the patch's cell. The morph target takes the parent level's heights, which differ from the tile's own now.
+**Tiles.** Today every tile splits down to one level for the whole planet (5 km cells at Ultra). A tile now says whether it is the `finest`: past the planet's level only tiles touching a patch split further, down to about the patch's cell. The morph target takes the parent level's heights and the split error the child level's; both differ from the tile's own now. Neighbours can now be four levels apart, so past the planet's level a skirt is at least a quarter of the planet's finest cell deep.
 
-**Shader.** A uniform with up to 8 windows (centre, east, north, size) and two texture arrays with mips, 1024² per layer:
-- *ground*, RGBA16F: slope east, slope north, height, water (1 = sea or lake);
-- *colour*, RGBA8: the layer's colour; alpha = distance to the nearest river, as the planet's river field.
+**Shader.** A uniform with up to 8 windows and two texture arrays with mips, 1024² per layer:
+- *ground*, RGBA16F: slope along the window's own axes (local east and north turn within a window and end at the poles), height, water (1 = sea, fjord or lake);
+- *colour*, RGBA8: the layer's colour.
 
-`close_up_at(up)` finds the window and the place in it. Globe and map both use it: colour, normal, water and hillshade come from the arrays, blended to the planet's over the outer 2%. The level of detail comes from metres per pixel. Memory 17 MB per close-up.
+Globe and map share the lookup: colour, slope, water and hillshade come from the arrays, blended to the planet's over the outer 2%. The level comes from metres per pixel. On the map the place in the window is worked out from the small differences to its centre: WGSL's `sin` may be 3 km off. Memory 17 MB per close-up.
 
-**Colour.** Has to be baked per close-up: the coast moved by up to a planet cell, so the planet's colours have sea on new land. The same function as the planet's layer picture, at 1024² samples with the close-up's own heights (snow lines then follow real peaks).
+**Relief from afar.** The globe exaggerates heights with distance (6.8× at 1000 km) and the map's hillshade is ×12. On real 300 m slopes that is all rock and black. Inside a window: bare rock from the true slope; slopes from a coarser level as exaggeration grows; the map's factor falls towards 2 as the level gets finer.
 
-**Rivers and fjords.** The planet's river field, river lines and fjord ribbons are left out inside a window (in the fragment shader). The window's own rivers come from the alpha channel.
+**Colour.** Baked per close-up: the coast moved by up to a planet cell, so the planet's colours have sea on new land. The same function as the planet's layer picture (`ground_colour`), with the close-up's own heights (snow lines then follow real peaks).
 
-**Zoom.** The floor is 8 px per texel. It becomes a function of the target: the close-up's texel inside, rising with the distance outside, so that panning out lifts the camera gently.
+**Rivers.** The same line drawing as the planet's (`rivers.rs`), from `receiver` and `drainage`; small ones fade in with the zoom. A distance field in the colour's alpha was planned first: a line in it can't be thinner than a texel, which is up to 38 px at the zoom floor, and one field has one size of river for all distances. The planet's river field and lines are left out inside a window. Reaches that cross a window's edge are drawn straight, without the planet's wander, so they meet the window's river.
+
+**Fjords.** The window's own are sea. A planet's ribbon is left out only where the close-up has its fjord; near the edge it has none.
+
+**Zoom.** The floor is a number of px per texel (32, a setting). It becomes a function of the target: the close-up's texel inside, rising with the distance outside, so that panning out lifts the camera gently.
 
 ## Stages
 
-1. `Window` moved; `CloseUp`, its file chunks, `make_close_up`. Tests: round trip, rounding, broken chunks, same bytes twice, people unchanged.
+0. The bake's sea floor: the planet's old coast mustn't stay as a ridge under water.
+1. `Window` moved; `CloseUp`, its file chunks, `close_up::make`. Tests: round trip, rounding, broken chunks, same bytes twice, people unchanged.
 2. Sampler, tiles, shader, colours; looked at in the app through an environment variable.
-3. Tool, panel, job, removal.
+3. Tool, panel, job, removal. A finished bake is dropped if the heights changed meanwhile (a counter; the world's address changes with every rename). A light update path: only the tiles and the layer it touches, no flash.
 4. Saving one as pictures: 16-bit heights (PNG and EXR), colour, water and river masks.
 
 ## Not now
 
 Overlaps; more than 8; baking around a place without choosing it; towns and roads fitted to the new coast; the planet's own coast; editing inside a close-up.
+
+Also left as they are: cards of towns and landmarks give the planet's height, ships may cross up to a cell of new land, towns can only be put on the planet's land, "Export maps" shows the planet without close-ups (the button's tip says so).
+
+## Review (fresh reader, 2026-12-25)
+
+"Build with changes": 12 findings, all taken into the text above. The biggest: rivers as lines, not a field; exaggeration on real slopes; the old coast on the sea floor; the climate rerun; the hover readout must read the close-up.

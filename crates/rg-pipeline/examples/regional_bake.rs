@@ -96,7 +96,7 @@ fn load(seed: u64) -> (World, CrustHistory) {
         return (world, history_from(&h));
     }
     let t = Instant::now();
-    let h = crust_history(&world.params, &|_| true).expect("only land with ages can be baked");
+    let h = crust_history(&world, &|_| true).expect("only land with ages can be baked");
     eprintln!("history made again in {:.1} s", t.elapsed().as_secs_f64());
     if let Some(path) = kept {
         let mut buf = Vec::new();
