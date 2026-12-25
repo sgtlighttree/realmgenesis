@@ -698,13 +698,14 @@ pub fn erode_climate(
     runoff: Option<&CubeField<f32>>,
     lakes: Option<(&CubeField<f32>, &CubeField<f32>)>,
 ) -> ErosionResult {
-    erode_climate_with_progress(tectonic, radius_m, p, runoff, lakes, None, &|_, _| true)
+    erode_climate_with_progress(tectonic, radius_m, p, runoff, lakes, None, None, &|_, _| true)
         .expect("erosion without a cancelling callback always finishes")
 }
 
 /// As [`erode_climate`], reporting solver steps through `on_step(k, n)`; `None` if it
 /// returned false (cancelled; see [`solve_full_with_progress`]). `plates` is what the snapshot
-/// was made from; [`LandModel::Ages`] needs it.
+/// was made from; [`LandModel::Ages`] needs it. `ice_line_m`: see `transient::solve_history`.
+#[allow(clippy::too_many_arguments)]
 pub fn erode_climate_with_progress(
     tectonic: &TectonicSnapshot,
     radius_m: f64,
@@ -712,6 +713,7 @@ pub fn erode_climate_with_progress(
     runoff: Option<&CubeField<f32>>,
     lakes: Option<(&CubeField<f32>, &CubeField<f32>)>,
     plates: Option<(&TectonicsParams, &PlateModel)>,
+    ice_line_m: Option<&CubeField<f32>>,
     on_step: &dyn Fn(u32, u32) -> bool,
 ) -> Option<ErosionResult> {
     let tectonic_h = &tectonic.height_m;
@@ -771,7 +773,7 @@ pub fn erode_climate_with_progress(
     let imported: Option<(Vec<f64>, Vec<f64>)> = if around_import {
         let steady = ErosionParams { land: LandModel::Steady, ..p.clone() };
         let first_half = |k, of| on_step(k, 2 * of);
-        let r = erode_climate_with_progress(tectonic, radius_m, &steady, runoff, lakes, None, &first_half)?;
+        let r = erode_climate_with_progress(tectonic, radius_m, &steady, runoff, lakes, None, None, &first_half)?;
         let at = |f: &CubeField<f32>| par_map(n, |i| f.sample(grid.dir[i]) as f64);
         Some((at(&r.height_m), at(&r.uplift_mm_yr).iter().map(|u| u * 1.0e-3).collect()))
     } else {
@@ -845,7 +847,8 @@ pub fn erode_climate_with_progress(
         };
         let given = imported.as_ref().zip(pin.as_ref()).map(|((height_m, _), weight)| crate::transient::Given { height_m, weight });
         let rounds = |k, of| if imported.is_some() { on_step(of + k, 2 * of) } else { on_step(k, of) };
-        let t = crate::transient::solve_history(&grid, radius_m, &h0, &ocean, &hist, runoff_w.as_deref(), net_evap.as_deref(), p, &p.ages, given, &rounds)?;
+        let ice_line: Option<Vec<f64>> = ice_line_m.map(|f| par_map(n, |i| f.sample(grid.dir[i]) as f64));
+        let t = crate::transient::solve_history(&grid, radius_m, &h0, &ocean, &hist, runoff_w.as_deref(), net_evap.as_deref(), ice_line.as_deref(), p, &p.ages, given, &rounds)?;
         for i in (0..n).filter(|&i| !ocean[i]) {
             h[i] = t.height_m[i];
             uplift[i] = t.uplift[0][i] as f64;
@@ -1154,6 +1157,7 @@ pub fn erode_climate_with_progress(
             softness: f32s(&hist.softness),
             start_m: f32s(&hist.start_m),
             late_yr: f32s(&t.late_yr),
+            ice_speed: f32s(&t.ice_speed),
             grain: hist.grain,
             closed: t.closed,
             inland_sea_m: f32s(&t.inland_sea_m),

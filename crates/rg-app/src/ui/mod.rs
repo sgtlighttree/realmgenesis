@@ -195,15 +195,17 @@ fn controls(app: &mut RealmApp, ui: &mut egui::Ui) {
             ui.add(egui::Slider::new(&mut e.river_min_area_km2, 2_000.0..=200_000.0).logarithmic(true).text("river km²"))
                 .on_hover_text("Smallest drainage area drawn as a river.");
             let drawn = app.params.tectonics.conditioning.is_drawn();
+            ui.add(egui::Slider::new(&mut a.glacier_cut, 0.0..=2.0).text("glacier wear ×"))
+                .on_hover_text("Glaciers wear cold mountains down, so few stand far above the snow line. 1: as on Earth. 0: not at all.");
             let f = &mut e.fjords;
             ui.checkbox(&mut f.enabled, "Fjords")
                 .on_hover_text("Glaciers of the ice ages dug the valleys of cold, steep coasts below the sea, as in Norway, Greenland and Chile.");
-            ui.add_enabled_ui(f.enabled, |ui| {
+            if drawn && f.enabled {
+                ui.checkbox(&mut f.on_drawn_coasts, "also on drawn coasts").on_hover_text("They cut into the coast you drew or imported.");
+            }
+            ui.add_enabled_ui(f.enabled || a.glacier_cut > 0.0, |ui| {
                 ui.add(egui::Slider::new(&mut f.colder_c, 0.0..=12.0).text("ice age, °C colder"))
-                    .on_hover_text("How cold the coldest ice age was. Earth's was about 6 °C colder than today. More: more fjords, and nearer to the equator.");
-                if drawn {
-                    ui.checkbox(&mut f.on_drawn_coasts, "also on drawn coasts").on_hover_text("They cut into the coast you drew or imported.");
-                }
+                    .on_hover_text("How cold the coldest ice age was. Earth's was about 6 °C colder than today. More: more fjords, and nearer to the equator, and lower mountains with glacier wear.");
             });
         });
         // The shown world no longer matches the edits (after an undo, a stroke, a toggle).

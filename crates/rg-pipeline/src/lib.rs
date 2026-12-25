@@ -250,6 +250,10 @@ pub fn generate_with_progress(params: &WorldParams, on: &dyn Fn(Progress) -> boo
 /// in mm/yr when lakes are on.
 type Eroded = (rg_erosion::ErosionResult, CubeField<f32>, Option<(CubeField<f32>, CubeField<f32>)>);
 
+/// How much colder than today the average of the ice ages was, as a share of the coldest one:
+/// 500 m lower snow lines instead of 900-1,000.
+const AVERAGE_ICE_AGE: f64 = 0.54;
+
 /// Climate pre-pass → erosion: climate on the tectonic surface gives runoff, so rivers carve
 /// with discharge and rain shadows and deserts erode less. Returns the eroded snapshot,
 /// the erosion result and the relative runoff the solve used.
@@ -262,7 +266,7 @@ fn erode_canonical(params: &WorldParams, tectonics: &TectonicSnapshot, plates: &
     if !stage(Stage::ClimatePre) {
         return None;
     }
-    let (_, climate0, _) = run_climate(&params.planet, &tectonics.height_m);
+    let (heights0, climate0, _) = run_climate(&params.planet, &tectonics.height_m);
     let wb = water_balance(&params.planet, &climate0, &tectonics.height_m);
     let mean = wb.mean_land_runoff_mm.max(1.0) as f32;
     let runoff = CubeField { res: wb.runoff_mm.res, data: wb.runoff_mm.data.iter().map(|v| v / mean).collect() };
@@ -272,8 +276,17 @@ fn erode_canonical(params: &WorldParams, tectonics: &TectonicSnapshot, plates: &
     if !stage(Stage::Erosion) {
         return None;
     }
+    // On average the last 2.6 million years were about half as much colder as the coldest ice age.
+    let ice_line = (params.erosion.ages.glacier_cut > 0.0).then(|| fjords::snow_line(&heights0, &climate0, AVERAGE_ICE_AGE * params.erosion.fjords.colder_c)).map(|line| {
+        let mut out = CubeField::<f32>::new(params.tectonics.res);
+        let samples: Vec<_> = out.iter_samples().map(|(k, _, _, _, d)| (k, d)).collect();
+        for (k, d) in samples {
+            out.data[k] = line.sample(d.z.clamp(-1.0, 1.0).asin_det(), d.y.atan2_det(d.x));
+        }
+        out
+    });
     let on_step = |step, steps| on(Progress { stage: Stage::Erosion, step, steps });
-    let r = rg_erosion::erode_climate_with_progress(tectonics, params.tectonics.radius_m, &ep, Some(&runoff), lakes, Some((&params.tectonics, plates)), &on_step)?;
+    let r = rg_erosion::erode_climate_with_progress(tectonics, params.tectonics.radius_m, &ep, Some(&runoff), lakes, Some((&params.tectonics, plates)), ice_line.as_ref(), &on_step)?;
     let lakes = lakes.is_some().then_some((wb.runoff_mm, net_evap));
     Some((r, runoff, lakes))
 }

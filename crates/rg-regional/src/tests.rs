@@ -76,6 +76,7 @@ fn world() -> World {
             softness: vec![1.0; n],
             start_m: vec![100.0; n],
             late_yr: vec![0.0; n],
+            ice_speed: vec![1.0; n],
             grain: vec![[0.0; 4]; n],
             closed: vec![false; n],
             inland_sea_m: vec![f32::NAN; n],

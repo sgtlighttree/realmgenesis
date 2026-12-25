@@ -75,6 +75,9 @@ pub struct AgeParams {
     /// relatively fast, big rivers slow. So the interior stands high but smooth, and is cut up only
     /// at its edges (southern Africa, the Great Plains).
     pub quiet_m_less: f64,
+    /// How much glaciers wear down ground above the snow line of an average ice age
+    /// (see [`glacier_speed`]): 1 = as on Earth, 0 = not at all.
+    pub glacier_cut: f64,
     /// Height at which uplift would stop, m: uplift is cut by the share `height / limit` and
     /// that share is spread over `spread_km` (Gaussian σ). 0 = off.
     pub crust_limit_m: f64,
@@ -135,6 +138,7 @@ impl Default for AgeParams {
             flexure_km: 100.0,
             craton_k: 0.07,
             quiet_m_less: 0.3,
+            glacier_cut: 0.0,
             crust_limit_m: 7000.0,
             spread_km: 200.0,
             background_mm_yr: 0.0015,
@@ -461,6 +465,8 @@ pub struct Transient {
     pub bare_m: Vec<f64>,
     /// How late the sea's rivers reached this ground (see `newly_cut`), years.
     pub late_yr: Vec<f64>,
+    /// How many times faster glaciers made erosion (see [`glacier_speed`]).
+    pub ice_speed: Vec<f64>,
 }
 
 /// Old bars, dunes and moraines, m: too low to see, but on a plain they decide where a river
@@ -478,6 +484,21 @@ pub fn bends(grid: &Grid, base: &[bool], radius_m: f64, cell_m: f64, seed: u64) 
 /// Time a change needs from a cell's river to its hilltops, years. Upstream area grows with
 /// the distance from the divide as l^(1/0.55) (Hack's law), so summing dl / (K·Q^m) from the
 /// stream head to the cell's full length gives the cell's own crossing time × this factor.
+/// How much faster erosion gets where glaciers cover the ground, minus one, and from how far below
+/// to how far above the snow line of an average ice age that sets in, m. Fitted: on seeds 1, 3 and
+/// 50, 0.01-0.03% of the land within 60° of the equator stands above today's snow line, Earth 0.02%
+/// (without glaciers 0.3-0.5%).
+const ICE_FASTER: f64 = 3.0;
+const ICE_FROM_M: f64 = -200.0;
+const ICE_FULL_M: f64 = 800.0;
+
+/// How many times faster than rivers alone the ground wears down that stands this far above the
+/// snow line of an average ice age, m. On Earth nearly all mountains outside the polar regions end
+/// within 1,500 m above today's snow line, however fast they rise (Egholm et al. 2009).
+pub fn glacier_speed(above_m: f64, cut: f64) -> f64 {
+    1.0 + cut * ICE_FASTER * smoothstep(ICE_FROM_M, ICE_FULL_M, above_m)
+}
+
 /// K and the exponent m of a river's speed `K·Q^m`, on ground of this `softness` (`k` already
 /// includes it). With one m everywhere, all high ground was cut up: land at 500-1000 m had 500 m of
 /// relief within 55 km, where Earth has 260. See [`AgeParams::quiet_m_less`].
@@ -555,12 +576,13 @@ impl Given<'_> {
 /// Land heights from an uplift history. `runoff` is relative (1 = the land mean).
 /// `net_evap` is open-water evaporation minus rain in the same unit; without it no basin can
 /// close. `ep` gives the rock-strength pattern and the Rho8 seed, so both match today's solver.
+/// `ice_line_m`: the snow line of an average ice age (see [`glacier_speed`]); None = no glaciers.
 /// `on_round(k, of)` is called as each round starts; `false` cancels (`None`).
 #[allow(clippy::too_many_arguments)]
-pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bool], hist: &History, runoff: Option<&[f64]>, net_evap: Option<&[f64]>, ep: &ErosionParams, p: &AgeParams, given: Option<Given>, on_round: &dyn Fn(u32, u32) -> bool) -> Option<Transient> {
+pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bool], hist: &History, runoff: Option<&[f64]>, net_evap: Option<&[f64]>, ice_line_m: Option<&[f64]>, ep: &ErosionParams, p: &AgeParams, given: Option<Given>, on_round: &dyn Fn(u32, u32) -> bool) -> Option<Transient> {
     let n = grid.n;
     let held: Vec<bool> = (0..n).map(|i| !ocean[i] && given.is_some_and(|g| g.holds(i))).collect();
-    let (k, m): (Vec<f64>, Vec<f64>) = lithology(grid, radius_m, &ErosionParams { k: p.k, ..ep.clone() }).iter().zip(&hist.softness).map(|(k, &s)| river_law(k * s, s, p)).unzip();
+    let (rock_k, m): (Vec<f64>, Vec<f64>) = lithology(grid, radius_m, &ErosionParams { k: p.k, ..ep.clone() }).iter().zip(&hist.softness).map(|(k, &s)| river_law(k * s, s, p)).unzip();
     let area: Vec<f64> = grid.weight.iter().map(|&w| w as f64 * 4.0 * std::f64::consts::PI * radius_m * radius_m).collect();
     let wet: Vec<f64> = (0..n).map(|i| area[i] * runoff.map_or(1.0, |r| r[i])).collect();
     let epochs = hist.uplift.len();
@@ -587,7 +609,10 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
     let given_to = spread.as_ref().map(|b| b.over(grid, land.clone()));
     let history_wanted = bend.is_some() || spread.is_some();
     let (mut change_m, mut plain, mut response) = (Vec::new(), vec![false; n], vec![0.0; n]);
-    let inside: Vec<f64> = (0..n).map(|i| if ocean[i] || !p.cell_mean { 0.0 } else { hilltop_yr(area[i], wet[i], k[i], m[i], p.stream_head_km2) }).collect();
+    let rock_inside: Vec<f64> = (0..n).map(|i| if ocean[i] || !p.cell_mean { 0.0 } else { hilltop_yr(area[i], wet[i], rock_k[i], m[i], p.stream_head_km2) }).collect();
+    // Glaciers make rivers and slopes answer this many times faster.
+    let ice_line_m = ice_line_m.filter(|_| p.glacier_cut > 0.0);
+    let (mut ice_speed, mut k, mut inside) = (vec![1.0; n], rock_k.clone(), rock_inside.clone());
     let mut mean_h = h.clone();
     // How unevenly valleys eat into high ground, about -0.5 to 0.5, over some 200 km.
     let front: Vec<f32> = par_map(n, |i| fbm(grid.dir[i], salt(ep.seed, 72), 30.0, 3, 0.5) as f32);
@@ -610,6 +635,16 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
     for round in 0..p.iterations {
         if !on_round(round + 1, p.iterations) {
             return None;
+        }
+        // The first round has no heights yet, only everything that was ever raised.
+        if let Some(line) = ice_line_m.filter(|_| round > 0) {
+            for i in (0..n).filter(|&i| !ocean[i] && !held[i]) {
+                // Halfway from the last round's, so that height and speed settle.
+                ice_speed[i] = 0.5 * (ice_speed[i] + glacier_speed(mean_h[i] - line[i], p.glacier_cut));
+                (k[i], inside[i]) = (rock_k[i] * ice_speed[i], rock_inside[i] / ice_speed[i]);
+                // Lakes on a dry plateau evaporate, but ice flows out over its rim.
+                wet_out[i] |= provinces.as_ref().is_some_and(|pv| pv.inside[i]) && mean_h[i] > line[i];
+            }
         }
         if let Some(pv) = &provinces {
             // Years per metre for a river with only the cell's own rain.
@@ -940,7 +975,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         mean_h[i] = mean_h[i].max(1.0);
     }
     let bare_m = (0..n).map(|i| if ocean[i] { 0.0 } else if is_sea(i) { sea_bed[i] } else { h[i] - sag[i] }).collect();
-    Some(Transient { height_m: mean_h, bed_m: h, response_myr: response, area_m2: net.area, plain, change_m, closed, receiver: net.receiver, uplift: total, inland_sea_m: inland_sea, bare_m, late_yr })
+    Some(Transient { height_m: mean_h, bed_m: h, response_myr: response, area_m2: net.area, plain, change_m, closed, receiver: net.receiver, uplift: total, inland_sea_m: inland_sea, bare_m, late_yr, ice_speed })
 }
 
 /// High ground that can lose its way out to the sea.
@@ -1627,6 +1662,27 @@ mod tests {
         assert!((1..n).all(|i| (mean[i] - z[i] - 100.0).abs() < 0.01));
         let recent = &past.unwrap().eroded[0];
         assert!((1..n).all(|i| (recent[i] - 10_000.0).abs() < 1.0));
+    }
+
+    /// Fast-rising mountains end near a low snow line and are left alone by a high one.
+    #[test]
+    fn glaciers_hold_cold_mountains_down() {
+        let (g, radius) = (Grid::new(48), 6.371e6);
+        let ocean: Vec<bool> = (0..g.n).map(|i| g.dir[i].x < 0.93).collect();
+        let start: Vec<f64> = ocean.iter().map(|&o| if o { -3000.0 } else { 100.0 }).collect();
+        let hist = History { edges_yr: vec![0.0, 40.0e6], uplift: vec![ocean.iter().map(|&o| if o { 0.0 } else { 6.0e-4 }).collect()], start_m: start.clone(), softness: vec![1.0; g.n], grain: Vec::new() };
+        let ep = ErosionParams::default();
+        let solve = |cut: f64, line: Option<f64>| {
+            let line = line.map(|m| vec![m; g.n]);
+            solve_history(&g, radius, &start, &ocean, &hist, None, None, line.as_deref(), &ep, &AgeParams { glacier_cut: cut, ..ep.ages.clone() }, None, &|_, _| true).unwrap().height_m
+        };
+        let highest = |h: &[f64]| h.iter().copied().fold(0.0, f64::max);
+        let rivers = solve(1.0, None);
+        assert!(highest(&rivers) > 3500.0, "{:.0}", highest(&rivers));
+        assert!(rivers == solve(0.0, Some(1500.0)) && rivers == solve(1.0, Some(9000.0)), "no glaciers, no change");
+        let cold = solve(1.0, Some(1500.0));
+        assert!(highest(&cold) < 0.75 * highest(&rivers), "{:.0} -> {:.0}", highest(&rivers), highest(&cold));
+        assert!(highest(&solve(2.0, Some(1500.0))) < highest(&cold));
     }
 
     /// An inland sea still holds water when the final lake step gets a little less inflow than
