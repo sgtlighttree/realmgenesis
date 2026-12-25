@@ -55,7 +55,7 @@ pub(crate) fn cut_out(world: &World, layer: &mut MapLayer) {
 
 /// Put the close-ups that `within` touches into the layers of the ground. `unit_m`: what one unit
 /// of the map covers.
-pub(super) fn put_in(world: &World, layers: &mut [MapLayer], within: &dyn Fn(DVec3) -> bool, unit_m: f64) {
+pub(crate) fn put_in(world: &World, layers: &mut [MapLayer], within: &dyn Fn(DVec3) -> bool, unit_m: f64) {
     if world.close_ups.is_empty() {
         return;
     }

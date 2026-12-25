@@ -1,0 +1,40 @@
+//! Draw a finished map (`docs/design/map-looks.md`):
+//! `cargo run -p rg-pipeline --release --example finished_map -- <world.rgworld> <folder> <lat,lon,width_km | world> [look | all] [pixels] [title]`
+#[path = "common/mod.rs"]
+mod common;
+
+use rg_pipeline::looks::{Extent, Look, MapPlan, export};
+
+fn main() -> Result<(), String> {
+    let a: Vec<String> = std::env::args().skip(1).collect();
+    let [source, folder, extent, rest @ ..] = a.as_slice() else {
+        return Err("usage: finished_map <seed | world.rgworld> <folder> <lat,lon,width_km | world> [look | all] [pixels] [title]".into());
+    };
+    let world = match source.parse::<u64>() {
+        Ok(seed) => common::world(seed),
+        Err(_) => {
+            let bytes = std::fs::read(source).map_err(|e| format!("{source}: {e}"))?;
+            rg_pipeline::file::from_file(&rg_world::WorldFile::read_from(&bytes[..]).map_err(|e| e.to_string())?)?
+        }
+    };
+    let extent = if extent == "world" {
+        Extent::World
+    } else {
+        let v: Vec<f64> = extent.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        let [lat, lon, width_km] = v[..] else { return Err("the place must be lat,lon,width_km".into()) };
+        Extent::Region { middle_deg: [lat, lon], width_km }
+    };
+    let wanted = rest.first().map_or("all", |s| s.as_str());
+    let pixels = rest.get(1).and_then(|s| s.parse().ok()).unwrap_or(2400);
+    let title = rest.get(2).map_or("A Finished Map", |s| s.as_str());
+    for look in Look::built_in().into_iter().filter(|l| wanted == "all" || l.name.eq_ignore_ascii_case(wanted)) {
+        let t = std::time::Instant::now();
+        let name = look.name.to_lowercase();
+        let files = export(&world, &MapPlan::new(title, extent, look), Some(pixels), folder.as_ref(), &name)?;
+        for f in &files[..2] {
+            println!("{:7.2} MB  {}", std::fs::metadata(f).map_or(0, |m| m.len()) as f64 / 1e6, f.display());
+        }
+        println!("{:.1} s", t.elapsed().as_secs_f64());
+    }
+    Ok(())
+}

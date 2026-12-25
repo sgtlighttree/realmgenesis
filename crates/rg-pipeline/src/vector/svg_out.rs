@@ -42,7 +42,7 @@ impl Sheet {
     }
 
     /// From the flat map to the sheet, whose y runs down.
-    fn flat(&self, p: DVec2) -> DVec2 {
+    pub(crate) fn flat(&self, p: DVec2) -> DVec2 {
         let (lo, hi) = self.projection.frame();
         DVec2::new(p.x - lo.x, hi.y - p.y) * self.scale()
     }
@@ -227,11 +227,11 @@ fn num(v: f64) -> String {
     if s == "-0" { "0".into() } else { s.into() }
 }
 
-fn color([r, g, b]: [u8; 3]) -> String {
+pub(crate) fn color([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
-fn escape(s: &str) -> String {
+pub(crate) fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
@@ -239,7 +239,7 @@ fn escape(s: &str) -> String {
 /// `_`, other special characters are their code, as in `_x23_`). The plain name goes into
 /// `data-name`, as in Illustrator's own files.
 #[derive(Default)]
-struct Ids {
+pub(crate) struct Ids {
     used: HashSet<String>,
 }
 
@@ -266,12 +266,12 @@ impl Ids {
         unique
     }
 
-    fn named(&mut self, name: &str) -> String {
+    pub(crate) fn named(&mut self, name: &str) -> String {
         let id = self.id(name);
         if id == name { format!("id=\"{id}\"") } else { format!("id=\"{id}\" data-name=\"{}\"", escape(name)) }
     }
 
-    fn layer(&mut self, name: &str) -> String {
+    pub(crate) fn layer(&mut self, name: &str) -> String {
         format!("{} inkscape:groupmode=\"layer\" inkscape:label=\"{}\"", self.named(name), escape(name))
     }
 }

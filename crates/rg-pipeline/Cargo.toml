@@ -31,4 +31,8 @@ flate2 = "1.1"
 web-time = "1.1"
 # Cuts states at the coast for the SVG and GeoJSON exports.
 i_overlay = "9.5"
+# Draws finished maps as PNG (`looks`). The same version as in rg-mcp.
+resvg = { version = "0.50", default-features = false, features = ["text", "raster-images"] }
+# Measures letters. Not a new crate in the tree: `usvg` uses it.
+skrifa = "0.49"
 

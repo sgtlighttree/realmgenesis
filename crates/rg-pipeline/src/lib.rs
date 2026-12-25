@@ -14,6 +14,7 @@ pub mod grid;
 pub mod import;
 pub mod layers;
 pub mod legend;
+pub mod looks;
 pub mod picture;
 pub mod regional;
 pub mod river_lines;
