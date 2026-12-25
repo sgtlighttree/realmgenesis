@@ -93,7 +93,7 @@ pub struct Equirect {
     pub heights: Vec<f32>,
     /// Unit ice-edge noise per pixel (see `ragged`). It depends only on the position, so it's
     /// computed once here instead of in every bake.
-    ragged: Vec<f32>,
+    pub ragged: Vec<f32>,
 }
 
 impl Equirect {
@@ -175,6 +175,11 @@ pub const CLIMATE_RULE: [f32; 3] = [LAPSE, RAIN_WITH_HEIGHT, WET_MM];
 /// Köppen's colours by the class's number; 0 is no class.
 pub fn koppen_colours() -> [Rgb; 31] {
     std::array::from_fn(|k| Koppen::from_u8(k as u8).map_or(KOPPEN_OCEAN, |c| c.color()))
+}
+
+/// The ground of each class on the satellite layer, the same way.
+pub fn ground_colours() -> [Rgb; 31] {
+    std::array::from_fn(|k| Koppen::from_u8(k as u8).map_or([0; 3], satellite_base))
 }
 
 /// Who holds each place, for layers that show people: one colour per state, culture or religion,

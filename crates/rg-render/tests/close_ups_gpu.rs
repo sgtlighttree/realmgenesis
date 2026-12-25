@@ -46,7 +46,7 @@ fn a_close_up_lies_in_its_window() {
     let mut r = PlanetRenderer::new(&device, &queue, &rg_terrain::tile_indices(), TILE_CELLS, 900);
     r.resize(&device, SIZE);
     r.set_layer(&device, &queue, &LayerImage { width: 1, height: 1, rgba: vec![40, 40, 200, 255] });
-    r.set_heights(&device, &queue, &HeightImage { width: 1, height: 1, metres: vec![500.0] });
+    r.set_heights(&device, &queue, &HeightImage { width: 1, height: 1, metres: vec![500.0], snow_noise: vec![] });
     let flat = TerrainSampler::new(Arc::new(CubeField::from_fn(16, |_| 500.0)), R);
     let tiles = TileGenerator { sampler: flat, planet_level: 3 };
     for face in CubeFace::ALL {

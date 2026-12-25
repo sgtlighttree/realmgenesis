@@ -131,6 +131,7 @@ The planet knows land and sea per cell (31 km at Normal, 10 km at Ultra). A line
 
 A layer is a picture 2,048 to 4,096 pixels wide, so mixing its pixels blurs and steps every sharp border. `LayerLook` says how a layer is drawn:
 
-- **Picture:** mixed as before (Satellite, Elevation, temperatures, ...).
+- **Picture:** mixed as before (Elevation, temperatures, ...).
 - **Areas** (States, Cultures, Religions): the picture is 8,192 wide and has the owners also under water. The shader takes the colour that most of the 3 x 3 texels around have. From afar, where a pixel is wider than a texel, it mixes.
 - **ClimateZones** (Köppen): the shader has the climate's months (360 x 180, seven RGBA32F images) and classifies four places in each pixel with the heights from the height picture. The rules are in Rust and in WGSL; `tests/zones_gpu.rs` compares them for all 30 classes. Change both. Exports still use the Rust one, at their own size.
+- **Satellite:** the same climate, with the ground tones, bare rock and snow of `layers::satellite` in WGSL (`satellite_ground`). Sea and lakes still come from the picture, which is smooth there. Same test.

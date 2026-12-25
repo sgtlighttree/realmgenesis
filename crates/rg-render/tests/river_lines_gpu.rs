@@ -66,7 +66,7 @@ fn scene(lon: f64) -> Option<Scene> {
         .collect();
     let mut r = PlanetRenderer::new(&device, &queue, &rg_terrain::tile_indices(), TILE_CELLS, 900);
     r.set_layer(&device, &queue, &LayerImage { width: 1, height: 1, rgba: vec![200, 200, 200, 255] });
-    r.set_heights(&device, &queue, &HeightImage { width: 1, height: 1, metres: vec![500.0] });
+    r.set_heights(&device, &queue, &HeightImage { width: 1, height: 1, metres: vec![500.0], snow_noise: vec![] });
     r.set_river_lines(&device, &lines, R);
     r.resize(&device, SIZE);
     let field = RiverImage { width: FIELD.0, height: FIELD.1, field: layers::bake_rivers(FIELD.0, FIELD.1, &rivers, &[]) };

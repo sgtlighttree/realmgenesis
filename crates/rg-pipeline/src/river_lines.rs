@@ -340,15 +340,21 @@ mod tests {
         let s = surface();
         let rivers = river();
         let lines = river_lines(&rivers, &[], &s, 3, 8192);
-        // Hops 0–8 start on land (the last of them reaches the sea); hop 9 is all at sea.
-        assert_eq!(lines.len(), 9);
+        // The hops that start on land have a line, and the last of them reaches the sea. The coast
+        // bends, so it is somewhere near 0°.
+        let on_land = rivers.iter().take_while(|r| s.land_share(r.from) > 0.0).count();
+        assert!((7..=9).contains(&on_land) && rivers[on_land..].iter().all(|r| s.land_share(r.from) < 0.0));
+        assert_eq!(lines.len(), on_land);
         for l in &lines {
             for p in &l[1..l.len() - 1] {
                 assert!(s.macro_height(p.dir) > 0.0, "a drawn point is at sea");
             }
         }
-        let mouth = lines[8][lines[8].len() - 2].dir;
-        assert!(mouth.y.atan2_det(mouth.x).to_degrees().abs() < 0.05, "the line ends at the shore");
+        let last = lines.last().unwrap();
+        let (mouth, beyond) = (last[last.len() - 2].dir, last[last.len() - 1].dir);
+        // 0.05° further on it is sea.
+        let further = (mouth + (beyond - mouth).normalize() * 0.05f64.to_radians()).normalize();
+        assert!(s.land_share(mouth) > 0.0 && s.land_share(further) < 0.0, "the line ends at the shore");
         // At a joint both lines see the same three points, so their corners coincide.
         for w in lines.windows(2) {
             let (a, b) = (&w[0], &w[1]);

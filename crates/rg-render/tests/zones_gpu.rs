@@ -1,5 +1,5 @@
-//! The shader works out Köppen's climate zones by itself for every pixel. They must be the ones
-//! `rg_pipeline` finds, since the legend, readouts and exports use those. Skipped where there's no
+//! The shader works out Köppen's climate zones and the ground seen from space by itself for every
+//! pixel. They must be what `rg_pipeline` finds, since the legend, readouts and exports use that. Skipped where there's no
 //! GPU (or software Vulkan).
 #![allow(clippy::disallowed_methods)] // see rg-render/src/lib.rs
 
@@ -20,7 +20,7 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
 }
 
 #[test]
-fn the_shader_finds_the_same_climate_zones() {
+fn the_shader_finds_the_same_climate() {
     let instance = wgpu::Instance::default();
     let Ok(adapter) = block_on(instance.request_adapter(&Default::default())) else {
         eprintln!("skipped: no GPU adapter");
@@ -56,14 +56,14 @@ fn the_shader_finds_the_same_climate_zones() {
     let eq = layers::Equirect::new(&world, SIZE[0], SIZE[1]);
     let mut r = PlanetRenderer::new(&device, &queue, &rg_terrain::tile_indices(), TILE_CELLS, 900);
     r.resize(&device, SIZE);
-    r.set_heights(&device, &queue, &HeightImage { width: eq.width, height: eq.height, metres: eq.heights.clone() });
+    r.set_heights(&device, &queue, &HeightImage { width: eq.width, height: eq.height, metres: eq.heights.clone(), snow_noise: eq.ragged.clone() });
     let (res, field) = layers::bake_coast(&world);
     r.set_coast(&device, &queue, &CoastImage { res, field });
     r.set_layer(&device, &queue, &LayerImage { width: 1, height: 1, rgba: vec![0, 0, 0, 255] });
     r.set_rivers(&device, &queue, &RiverImage { width: 1, height: 1, field: vec![255] }); // none
     let colours = layers::koppen_colours();
     let c = &world.climate;
-    r.set_climate(&device, &queue, &ClimateImage { width: c.width, height: c.height, data: layers::climate_images(&world), rule: layers::CLIMATE_RULE, colours });
+    r.set_climate(&device, &queue, &ClimateImage { width: c.width, height: c.height, data: layers::climate_images(&world), rule: layers::CLIMATE_RULE, colours, ground: layers::ground_colours() });
     r.set_look(LayerLook::ClimateZones);
     // Each pixel is one of the height picture's.
     let cam = EarthCamera::new(6_371_000.0);
@@ -97,4 +97,14 @@ fn the_shader_finds_the_same_climate_zones() {
     // Thin tongues of a zone can lie between the pixels.
     let share = wrong.len() as f64 / seen.iter().sum::<u32>() as f64;
     assert!(share < 1e-3, "{} pixels differ ({share:.4}), such as {:?}", wrong.len(), &wrong[..wrong.len().min(8)]);
+
+    r.set_look(LayerLook::Satellite);
+    r.render(&device, &queue, ViewMode::Map, &cam, cam.altitude_m(), 1.0, &map, &style);
+    let (_, _, rgba) = r.read_output(&device, &queue).unwrap();
+    let ours = eq.bake(&world, layers::Layer::Satellite);
+    let off = |at: usize| (0..3).map(|c| rgba[at + c].abs_diff(ours[at + c])).max().unwrap();
+    let mut wrong: Vec<_> = (0..ours.len() / 4).filter(|k| off(4 * k) > 3).collect();
+    wrong.sort_by_key(|k| std::cmp::Reverse(off(4 * k)));
+    let show: Vec<_> = wrong.iter().take(6).map(|k| (k % 1024, k / 1024, &rgba[4 * k..4 * k + 3], &ours[4 * k..4 * k + 3])).collect();
+    assert!(wrong.is_empty(), "{} pixels differ on Satellite, such as {show:?}", wrong.len());
 }

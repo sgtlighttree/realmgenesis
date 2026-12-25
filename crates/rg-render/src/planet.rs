@@ -49,6 +49,9 @@ pub enum LayerLook {
     /// Köppen's climate zones, worked out for every pixel from [`ClimateImage`]. The layer has the
     /// sea's colours.
     ClimateZones,
+    /// Land as seen from space, worked out for every pixel from [`ClimateImage`]. Sea and lakes come
+    /// from the layer.
+    Satellite,
 }
 
 /// The climate for [`LayerLook::ClimateZones`].
@@ -64,6 +67,8 @@ pub struct ClimateImage {
     pub rule: [f32; 3],
     /// sRGB, by the class's number; 0 is no class.
     pub colours: [[u8; 3]; 31],
+    /// The ground of each as seen from space, the same way.
+    pub ground: [[u8; 3]; 31],
 }
 
 /// The coast and the shores of lakes on the cube's faces, `(res + 1)²` samples each as in
@@ -88,6 +93,8 @@ pub struct HeightImage {
     pub width: u32,
     pub height: u32,
     pub metres: Vec<f32>,
+    /// What makes the edges of snow ragged on [`LayerLook::Satellite`], per sample. Empty: nothing.
+    pub snow_noise: Vec<f32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,6 +203,7 @@ struct Globals {
 struct Zones {
     rule: [f32; 4],
     colours: [[f32; 4]; 31],
+    ground: [[f32; 4]; 31],
 }
 
 /// sRGB as the GPU reads it from a texture.
@@ -426,7 +434,7 @@ impl PlanetRenderer {
         };
         r.set_layer(device, queue, &LayerImage { width: 1, height: 1, rgba: vec![40, 80, 120, 255] });
         r.set_coast(device, queue, &CoastImage { res: 1, field: [255, 0].repeat(6 * 4) });
-        r.set_heights(device, queue, &HeightImage { width: 1, height: 1, metres: vec![0.0] });
+        r.set_heights(device, queue, &HeightImage { width: 1, height: 1, metres: vec![0.0], snow_noise: vec![] });
         r.set_gradient(device, queue, &GradientImage { res: 1, data: vec![[0.0; 2]; 6 * 4] });
         r
     }
@@ -486,7 +494,7 @@ impl PlanetRenderer {
         };
         (
             make("layer albedo", aw, ah, wgpu::TextureFormat::Rgba8UnormSrgb),
-            make("layer heights", hw, hh, wgpu::TextureFormat::R32Float),
+            make("layer heights", hw, hh, wgpu::TextureFormat::Rg32Float),
         )
     }
 
@@ -610,7 +618,7 @@ impl PlanetRenderer {
         }
         write_layers(queue, &self.climate, [img.width, img.height, 7], 16, bytemuck::cast_slice(&img.data));
         let [lapse, rain, wet] = img.rule;
-        let zones = Zones { rule: [lapse, rain, wet, 0.0], colours: img.colours.map(linear) };
+        let zones = Zones { rule: [lapse, rain, wet, 0.0], colours: img.colours.map(linear), ground: img.ground.map(|rgb| [rgb[0], rgb[1], rgb[2], 255].map(|c| c as f32 / 255.0)) };
         queue.write_buffer(&self.zones, 0, bytemuck::bytes_of(&zones));
     }
 
@@ -629,14 +637,16 @@ impl PlanetRenderer {
         write_texture(queue, &self.albedo, img.width, img.height, 4, &img.rgba);
     }
 
-    /// Replace the height texture used for 2D hillshade.
+    /// Replace the height texture used for 2D hillshade and for what depends on the climate.
     pub fn set_heights(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, img: &HeightImage) {
         assert_eq!(img.metres.len(), (img.width * img.height) as usize);
         if self.heights.width() != img.width || self.heights.height() != img.height {
             self.heights = Self::make_textures(device, 1, 1, img.width, img.height).1;
             self.rebind(device);
         }
-        write_texture(queue, &self.heights, img.width, img.height, 4, bytemuck::cast_slice(&img.metres));
+        let noise = img.snow_noise.iter().copied().chain(std::iter::repeat(0.0));
+        let both: Vec<[f32; 2]> = img.metres.iter().zip(noise).map(|(&m, n)| [m, n]).collect();
+        write_texture(queue, &self.heights, img.width, img.height, 8, bytemuck::cast_slice(&both));
     }
 
     /// Replace the surface-gradient texture (per-pixel lighting on the globe). Stored as
@@ -785,6 +795,7 @@ impl PlanetRenderer {
             LayerLook::Picture => (0.0, [0.0; 4], [0.0; 4]),
             LayerLook::Areas { sea, lake } => (1.0, linear(sea), linear(lake)),
             LayerLook::ClimateZones => (2.0, [0.0; 4], [0.0; 4]),
+            LayerLook::Satellite => (3.0, [0.0; 4], [0.0; 4]),
         };
         let g = Globals {
             look: [look, 0.0, 0.0, 0.0],

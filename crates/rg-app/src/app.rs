@@ -780,7 +780,7 @@ impl RealmApp {
                 r.set_heights(
                     &rs.device,
                     &rs.queue,
-                    &HeightImage { width: eq.width, height: eq.height, metres: eq.heights.clone() },
+                    &HeightImage { width: eq.width, height: eq.height, metres: eq.heights.clone(), snow_noise: eq.ragged.clone() },
                 );
             }
             if let Some(r) = self.renderer.as_mut() {
@@ -949,11 +949,18 @@ impl RealmApp {
         r.set_layer(&rs.device, &rs.queue, &image);
         let look = match self.layer {
             l if l.is_people() => LayerLook::Areas { sea: rg_pipeline::layers::PEOPLE_SEA, lake: rg_pipeline::layers::lake_color(l) },
-            Layer::Koppen => {
+            Layer::Koppen | Layer::Satellite => {
                 let c = &world.climate;
-                let (data, colours) = (rg_pipeline::layers::climate_images(world), rg_pipeline::layers::koppen_colours());
-                r.set_climate(&rs.device, &rs.queue, &ClimateImage { width: c.width, height: c.height, data, rule: rg_pipeline::layers::CLIMATE_RULE, colours });
-                LayerLook::ClimateZones
+                let image = ClimateImage {
+                    width: c.width,
+                    height: c.height,
+                    data: rg_pipeline::layers::climate_images(world),
+                    rule: rg_pipeline::layers::CLIMATE_RULE,
+                    colours: rg_pipeline::layers::koppen_colours(),
+                    ground: rg_pipeline::layers::ground_colours(),
+                };
+                r.set_climate(&rs.device, &rs.queue, &image);
+                if self.layer == Layer::Koppen { LayerLook::ClimateZones } else { LayerLook::Satellite }
             }
             _ => LayerLook::Picture,
         };
