@@ -1,5 +1,5 @@
 //! Small worlds with random settings from the whole range of the app's sliders, each taken through
-//! what a user does with it: people, another climate, save and open, maps. Prints whatever goes wrong
+//! what a user does with it: people, another climate, a close-up, save and open, maps. Prints whatever goes wrong
 //! with the number that repeats it.
 //!
 //! `cargo run --release -p rg-pipeline --example stress -- <first> <count> [res]`
@@ -7,7 +7,7 @@
 use rg_names::rng::Rng;
 use rg_pipeline::alive::{populate, settle_again};
 use rg_pipeline::vector::{world_layers, RegionalMap, VectorOptions};
-use rg_pipeline::{file, generate, rerun_climate, WorldParams};
+use rg_pipeline::{close_up, file, generate, rerun_climate, WorldParams};
 use rg_world::WorldFile;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -88,14 +88,30 @@ fn live(n: u64, res: u32) -> String {
     w.alive = settle_again(&w, &w.params.alive.clone(), &|_| true);
     let then = w.alive.as_ref().map_or(0, |a| a.society.settlements.len());
 
+    let mut d = Dice(Rng::from_key(&[n ^ 0x3A9]));
+    let mut region = RegionalMap { centre_deg: [d.between(-90.0, 90.0), d.between(-180.0, 180.0)], size_km: [d.between(200.0, 2000.0), d.between(200.0, 2000.0)] };
+    // Every third world gets a close-up of some land, and its map is of that place.
+    let ground = rg_pipeline::terrain_sampler(&w);
+    let place = (0..200).map(|_| [d.between(-90.0, 90.0), d.between(-180.0, 180.0)]).find(|p| {
+        let [lat, lon] = p.map(f64::to_radians);
+        ground.macro_height(glam::DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin())) > 0.0
+    });
+    if let Some([lat, lon]) = place.filter(|_| n % 3 == 0 && close_up::can_have(&w)) {
+        let size_km = close_up::SIZES_KM[d.0.next_u64() as usize % 3];
+        let window = rg_geo::Window::new(lat, lon, size_km * 1000.0, close_up::SAMPLES, p.tectonics.radius_m);
+        let prepared = close_up::prepare(&w, &|_| true).expect("nobody stopped it");
+        let c = close_up::make(&w, &prepared, window, &|_| true).expect("nobody stopped it");
+        assert!(c.height_m.iter().all(|h| h.is_finite()), "heights of the close-up aren't numbers");
+        w.close_ups.push(std::sync::Arc::new(c));
+        region = RegionalMap { centre_deg: [lat, lon], size_km: [1.5 * size_km; 2] };
+    }
+
     let saved = bytes(&w);
     let opened = file::from_file(&WorldFile::read_from(&saved[..]).expect("can be read")).expect("can be opened");
     assert!(bytes(&opened) == saved, "saved, opened and saved again, it is another file");
 
-    let mut d = Dice(Rng::from_key(&[n ^ 0x3A9]));
     let layers = world_layers(&opened, &VectorOptions { spacing_km: 60.0, ..Default::default() });
     let dir = std::env::temp_dir().join(format!("rg-stress-{}", std::process::id()));
-    let region = RegionalMap { centre_deg: [d.between(-90.0, 90.0), d.between(-180.0, 180.0)], size_km: [d.between(200.0, 2000.0), d.between(200.0, 2000.0)] };
     rg_pipeline::vector::export_region(&opened, region, &dir, "map", &|_| true).expect("a map");
     std::fs::remove_dir_all(&dir).expect("its own folder");
     format!("{first} towns, then {then}; {} features", layers.iter().map(|l| l.features.len()).sum::<usize>())
