@@ -480,15 +480,25 @@ pub(crate) enum Pixels {
     Color,
     /// 8-bit grey mask.
     Mask,
+    /// 8-bit red, green and blue that are numbers, not colour.
+    Normal,
+    /// Four 8-bit masks in one: red, green, blue and alpha.
+    Four,
 }
 
 /// A PNG that takes its rows as they come (`write_all`), then `finish`.
 pub(crate) fn png_rows<W: Write>(out: W, width: u32, height: u32, pixels: Pixels, note: &str) -> Result<png::StreamWriter<'static, W>, String> {
+    png_encoder(out, width, height, pixels, note)?.write_header().and_then(|w| w.into_stream_writer_with_size(1 << 16)).map_err(text)
+}
+
+pub(crate) fn png_encoder<W: Write>(out: W, width: u32, height: u32, pixels: Pixels, note: &str) -> Result<png::Encoder<'static, W>, String> {
     let mut enc = png::Encoder::new(out, width, height);
     let (color, depth) = match pixels {
         Pixels::Grey16 => (png::ColorType::Grayscale, png::BitDepth::Sixteen),
         Pixels::Color => (png::ColorType::Rgb, png::BitDepth::Eight),
         Pixels::Mask => (png::ColorType::Grayscale, png::BitDepth::Eight),
+        Pixels::Normal => (png::ColorType::Rgb, png::BitDepth::Eight),
+        Pixels::Four => (png::ColorType::Rgba, png::BitDepth::Eight),
     };
     if pixels == Pixels::Color {
         enc.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
@@ -496,7 +506,7 @@ pub(crate) fn png_rows<W: Write>(out: W, width: u32, height: u32, pixels: Pixels
     enc.set_color(color);
     enc.set_depth(depth);
     enc.add_text_chunk("Comment".into(), note.into()).map_err(text)?;
-    enc.write_header().and_then(|w| w.into_stream_writer_with_size(1 << 16)).map_err(text)
+    Ok(enc)
 }
 
 #[cfg(test)]

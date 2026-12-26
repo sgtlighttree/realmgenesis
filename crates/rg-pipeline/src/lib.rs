@@ -9,6 +9,7 @@ pub mod by_hand;
 pub mod climate_by_hand;
 pub mod close_up;
 pub mod export_close_up;
+pub mod export_game;
 pub mod export_raster;
 pub mod file;
 pub mod fjords;

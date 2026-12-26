@@ -1,6 +1,6 @@
 # For games and 3D (roadmap step 7), and the look of the planet
 
-Status: **stopped early** (2026-12-25, usage was running low). See State at the end.
+Status: items 1 to 3 done in the core, item 4 not started (2026-12-26). See State at the end.
 
 ## Brief
 
@@ -13,22 +13,19 @@ Read `docs/swarm/COMMON.md` first and follow it exactly. Task name: `game-export
 
 **You own** new files `rg-pipeline/src/export_game/`, `src/masks.rs`, `src/grid.rs`, and the globe's shaders in `rg-render`. Write `docs/design/games-and-3d.md`.
 
-## State (2026-12-25)
+## State (2026-12-26)
 
 **Landed**
 
-- **Grid (item 3): done in the core.** `rg-pipeline/src/grid.rs`, example `grid`. The sheet calls `Grid::svg_group`, a finished SVG `grid::add_to`. In the app since 2026-12-26 (`MapPlan.grid`).
-- **Masks (item 2): the core and its tests, tuning unfinished.** `rg-pipeline/src/masks.rs`, example `masks`. Nothing calls it. Its known faults are listed in `docs/design/games-and-3d.md`; fix them before anyone gets to see it.
-- **`docs/design/games-and-3d.md`:** decisions, and what the engines' documentation says, with links.
+- **Grid (item 3)**: done, in the app.
+- **Masks (item 2)**: done and tuned. `rg-pipeline/src/masks.rs`, example `masks`.
+- **Export for engines and the mesh (item 1)**: done in the core for a close-up or any square of the planet: Godot 4, Unity 6, Unreal 5, `.glb`. `rg-pipeline/src/export_game/`, example `export_game`. Checked in Godot; **not** in Unity and Unreal.
 
-**Not started:** the export for game engines and the mesh (item 1), and the planet as a picture (item 4). There is no `export_game/` and no change in `rg-render`; only the plan in the design document.
-
-**Work in progress:** none left outside the shared branch.
+What was decided and found: `docs/design/games-and-3d.md`.
 
 **Next steps**
 
-1. Tune the masks: rock, the strip along the edges, clearings, beach. Look at close-ups 0, 2, 3 (coast in the warm belt) and 7 of seed 7's test world, and at one face of the planet.
-2. `export_game/`: a `Piece` in, one folder per engine out (sizes, scales and row order are in the design document). Begin with Godot: it can be tested without a screen.
-3. The `.glb` writer, checked in Blender's `bpy` or Godot.
-4. Clouds, sky, glint and night lights in `rg-render`, off by default, with a lavapipe test.
-5. The app's panel, once the new shell is in.
+1. The app's panel: `export_game::export` on a worker thread, with a choice of engine, points, width in the game and heights.
+2. Someone with Unity 6 and Unreal 5 follows the two READMEs once.
+3. Clouds, sky, glint and night lights in `rg-render` (item 4), off by default, with a lavapipe test. Not started.
+4. The planet as six faces with a level pyramid. Not started, and only worth it for someone who writes their own engine code.
