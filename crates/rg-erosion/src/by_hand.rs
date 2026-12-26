@@ -92,6 +92,54 @@ pub fn lake_at(n: usize, lakes: &[LakeCells]) -> Vec<u16> {
     at
 }
 
+/// How fast the sinking of a touched basin fades beyond its divide, m per m.
+const FADES: f64 = 0.005;
+
+/// Where a touched basin sank (`before` against `t`), its neighbours were held and would stand over
+/// it as a cliff. Lets the ground beyond the divide sink with it, less and less, as far as its own
+/// rivers still run downhill. Nodes that are `fixed` stay.
+pub fn soften_edges(grid: &Grid, radius_m: f64, free: &[bool], fixed: &[bool], before: &Transient, t: &mut Transient) {
+    let mm = |m: f64| (m * 1.0e3) as u64; // a heap needs whole numbers
+    let mut sinks = vec![0.0; grid.n];
+    let mut heap = BinaryHeap::new();
+    for i in (0..grid.n).filter(|&i| free[i] && !fixed[i]) {
+        let by = before.height_m[i] - t.height_m[i];
+        if by > 1.0 && grid.neighbors(i).iter().any(|&j| !free[j as usize]) {
+            sinks[i] = by;
+            heap.push((mm(by), i as u32));
+        }
+    }
+    let mut changed = Vec::new();
+    while let Some((by, i)) = heap.pop() {
+        let i = i as usize;
+        if by < mm(sinks[i]) {
+            continue; // sinks further since
+        }
+        for &j in grid.neighbors(i) {
+            let j = j as usize;
+            let by = sinks[i] - FADES * radius_m * (grid.dir[i] - grid.dir[j]).length();
+            if !free[j] && !fixed[j] && by > sinks[j] {
+                if sinks[j] == 0.0 {
+                    changed.push(j);
+                }
+                sinks[j] = by;
+                heap.push((mm(by), j as u32));
+            }
+        }
+    }
+    // From the mouths up: every river keeps a quarter of its fall at least.
+    changed.sort_by(|&a, &b| before.bed_m[a].total_cmp(&before.bed_m[b]).then(a.cmp(&b)));
+    for i in changed {
+        let r = before.receiver[i] as usize;
+        let room = |h: &[f64]| 0.75 * (h[i] - h[r].max(0.0)).max(0.0);
+        let by = sinks[i].min(sinks[r] + room(&before.height_m).min(room(&before.bed_m)));
+        sinks[i] = by;
+        t.height_m[i] -= by;
+        t.bed_m[i] -= by;
+        t.bare_m[i] -= by;
+    }
+}
+
 /// Every cell of the rivers but the last: ground that stays open.
 pub fn channels(rivers: &[Vec<u32>]) -> impl Iterator<Item = usize> {
     rivers.iter().filter(|r| !r.is_empty()).flat_map(|r| r[..r.len() - 1].iter().map(|&c| c as usize))
@@ -476,5 +524,57 @@ impl Stroke {
             sum[k] = (sum[k].0 + v, sum[k].1 + 1.0);
         }
         sum.into_iter().map(|(v, n)| (n > 0.0).then(|| v / n)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn land(height_m: Vec<f64>, receiver: Vec<u32>) -> Transient {
+        let n = height_m.len();
+        let zero = vec![0.0; n];
+        Transient {
+            bed_m: height_m.clone(),
+            bare_m: height_m.clone(),
+            height_m,
+            receiver,
+            response_myr: zero.clone(),
+            area_m2: zero.clone(),
+            plain: vec![false; n],
+            change_m: Vec::new(),
+            closed: vec![false; n],
+            uplift: Vec::new(),
+            inland_sea_m: vec![f64::NAN; n],
+            late_yr: zero.clone(),
+            ice_speed: zero,
+        }
+    }
+
+    /// Half of a round mountain sinks by 600 m. The other half has no cliff there afterwards, and
+    /// its water still runs down.
+    #[test]
+    fn no_cliff_beside_sunken_land() {
+        let grid = Grid::new(64);
+        let radius_m = 1.0e6;
+        let nature: Vec<f64> = grid.dir.iter().map(|d| 3000.0 * d.z).collect();
+        let lowest = |i: usize| grid.neighbors(i).iter().copied().chain([i as u32]).min_by(|&a, &b| nature[a as usize].total_cmp(&nature[b as usize])).unwrap();
+        let receiver: Vec<u32> = (0..grid.n).map(lowest).collect();
+        let free: Vec<bool> = grid.dir.iter().map(|d| d.x > 0.0).collect();
+        let ocean: Vec<bool> = nature.iter().map(|&h| h <= 0.0).collect();
+        let sunk = |i: usize| if free[i] && !ocean[i] { nature[i] - 600.0 * grid.dir[i].z } else { nature[i] };
+        let before = land(nature.clone(), receiver.clone());
+        let mut t = land((0..grid.n).map(sunk).collect(), receiver.clone());
+        let cliff = |h: &[f64]| {
+            let steps = (0..grid.n).filter(|&i| !free[i] && !ocean[i]).flat_map(|i| grid.neighbors(i).iter().map(move |&j| (i, j as usize)));
+            steps.filter(|&(_, j)| free[j]).map(|(i, j)| h[i] - h[j]).fold(0.0, f64::max)
+        };
+        assert!(cliff(&t.height_m) > 550.0);
+        soften_edges(&grid, radius_m, &free, &ocean, &before, &mut t);
+        assert!(cliff(&t.height_m) < 350.0, "{} m", cliff(&t.height_m));
+        for i in (0..grid.n).filter(|&i| !ocean[i] && !free[i] && nature[receiver[i] as usize] < nature[i]) {
+            assert!(t.height_m[i] > t.height_m[receiver[i] as usize], "a pit");
+            assert!(t.height_m[i] <= nature[i]);
+        }
     }
 }

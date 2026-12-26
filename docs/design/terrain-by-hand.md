@@ -148,11 +148,10 @@ Known limits: a close-up around the source doesn't know of the spring (review po
 - At the very end (`LakeCells::dig`) the bed is dug below the water. It can't lie below the sea (heights under 0 are sea here), so a lake in low land is shallow; the list says how deep.
 - On a closed plateau or in an inland sea the solver changes nothing; the water is only added at the end.
 
-Measured (seed 1): level to within 0.1 m, no new pits. Along the edge of the touched basins the ground can end in a step (197 cells over 50 m, most 401 m, where an inland basin got a way out): the other side is held as it was.
+Measured (seed 1): level to within 0.1 m, no new pits. Where a touched basin sinks, its held neighbors stood over it as a cliff (up to 400 m). `soften_edges` lets the ground beyond the divide sink with it, 5 m less for every km, but every river keeps a quarter of its fall. Now a single new step is over 200 m (253 m), and the change reaches a few cells further out.
 
 ## Next
 
 1. A plateau 700 km wide near 14° S 38° E on seed 1, where it may close like Tibet; a close-up across the edge of a touched basin.
 2. A close-up around a drawn source, and across a gorge (review point 1).
-3. The step along the edge of a basin that sinks: let the held side wear back to a slope (as `wear_rims` does for provinces).
 4. A lowland that is dry and closed (Death Valley) could lie below its surroundings' rivers.

@@ -214,4 +214,18 @@ fn outside_basins(before: &World, after: &World, far_km: &[f64]) {
         }
     }
     println!("outside the touched river basins ({n} cells of land): {} over 1 m, {} over 10 m, {} over 50 m, most {most:.0} m", over[0], over[1], over[2]);
+    // Cliffs that weren't there: between neighbours of which one hardly changed.
+    let (mut cliffs, mut highest) = ([0; 3], 0.0f32);
+    for a in 0..grid.n {
+        let of = |w: &World, a: usize| w.tectonics.height_m.data[grid.node_sample[a] as usize];
+        for b in grid.neighbors(a).iter().map(|&b| b as usize).filter(|&b| b > a) {
+            let (was, is) = ((of(before, a) - of(before, b)).abs(), (of(after, a) - of(after, b)).abs());
+            let least = (of(before, a) - of(after, a)).abs().min((of(before, b) - of(after, b)).abs());
+            if [a, b].iter().all(|&c| of(before, c) > 0.0) && least < 1.0 {
+                highest = highest.max(is - was);
+                cliffs.iter_mut().zip([100.0, 200.0, 400.0]).for_each(|(c, m)| *c += (is - was > m) as usize);
+            }
+        }
+    }
+    println!("new steps at the edge of what changed: {} over 100 m, {} over 200 m, {} over 400 m, most {highest:.0} m", cliffs[0], cliffs[1], cliffs[2]);
 }

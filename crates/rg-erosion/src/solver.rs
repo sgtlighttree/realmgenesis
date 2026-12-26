@@ -877,6 +877,9 @@ pub fn erode_climate_with_progress(
                 let weight: Vec<f64> = (0..n).map(|i| if free[i] { given.map_or(0.0, |g| g.weight[i]) } else { 1.0 }).collect();
                 let mut t = solve(&h0, &ocean, &hist, Some(crate::transient::Given { height_m: &height_m, weight: &weight, walls: &walls, sinks: &sinks }), Some(raised), solves - 1)?;
                 t.keep(&before, &|i| !free[i]);
+                let stays = |i: usize| ocean[i] || sea[i] || sinks[i] || held[i] || t.closed[i] || t.inland_sea_m[i].is_finite();
+                let fixed: Vec<bool> = (0..n).map(stays).collect();
+                crate::by_hand::soften_edges(&grid, radius_m, &free, &fixed, &before, &mut t);
                 t
             }
             _ => solve(&h0, &ocean, &hist, given, None, solves - 1)?,
