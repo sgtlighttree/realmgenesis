@@ -2,7 +2,7 @@
 
 Status: **reviewed (`terrain-by-hand-review.md`), being built** (progress at the end). Brief: `docs/swarm/hand-terrain.md`.
 
-**State (2026-12-26): part 1, ranges, plateaus and lowlands, is in the app.** Rivers and lakes are next.
+**State (2026-12-26): parts 1 and 2, ranges, plateaus, lowlands and rivers, are in the app.** Lakes are next.
 
 **Order after the review:** (1) ranges, plateaus, basins; (2) one river from source to sea; (3) lakes. Not in the first version and not in the file format: moving landmasses, hills, "large" rivers, rivers that join drawn lakes. Sections 4 and 5 change with parts 2 and 3 (review points 1-3, 5, 11-13, 16, 17); section 6 needs a design of its own.
 
@@ -126,9 +126,23 @@ Where a touched river ends inland, in a sea or on a closed plateau, that end sta
 - People (seed 7, a 2,000 km range): beyond 4,000 km 2,051 of 2,054 towns stand where they did, 90% with the same name; within 1,500 km 76 of 125.
 - Without strokes, every world is bit for bit what it was (`world_hash --same` against CI's run of 8d3eb5a).
 
+## 14. Rivers as built (2026-12-26)
+
+Simpler than section 4, because the solver's heights always fall along its own rivers, and everything after it keeps the solver's course wherever that is downhill:
+
+- `rg_tectonics::by_hand::river::lay` turns a line into a chain of cells: along the line (with some wandering), into the sea or into a river drawn earlier. A line that stops on land goes on by the lowest way out. One that would cross an imported map is left out, and the list says so.
+- `rg_erosion::by_hand::follow_drawn` sends the water down the chain in every round of the solver and of the finer presets (`AgedLand::rivers`). That is all: no change to lakes, fills or the last routing.
+- It is laid over the world **without** drawings (the first of the two solves), and frees every basin it passes. Closed plateaus and inland seas it runs through are drained.
+- **It cuts 12 times faster than others of its size and falls as gently as one with 20 times the water** (`CUTS_FASTER`, `LIKE_LARGER`; chosen by eye). Before that, a small river through a new range had to climb it: its source stood at 1,556 m in land of 200 m, like a dam (review point 5). Now 239 m, with a gorge.
+- Its source has the water of 30,000 km² of average land (`SPRING_M2`). This counts in the stored drainage, so towns, borders and names treat it as the river it is.
+
+Measured (seed 1, a range and three rivers): all run along their lines, at Normal and at 640 cells; no new pits; outside the touched basins 1 cell over 50 m at Normal.
+
+Known limits: a close-up around the source doesn't know of the spring (review point 1). The slider for the smallest river shown can hide a drawn one that is small.
+
 ## Next
 
 1. A plateau 700 km wide near 14° S 38° E on seed 1, where it may close like Tibet; a close-up across the edge of a touched basin.
-2. Part 2, one river from source to sea, with review points 1-3, 5, 11-13, 16. Unfinished drafts, never compiled: `docs/swarm/drafts/rivers_by_hand_*.rs.txt`.
-3. Part 3, lakes, with review point 17.
+2. A close-up around a drawn source, and across a gorge (review point 1).
+3. Part 3, lakes, with review point 17. A draft that was never compiled: `lake()` in `docs/swarm/drafts/rivers_by_hand_shapes.rs.txt`.
 4. A lowland that is dry and closed (Death Valley) could lie below its surroundings' rivers.

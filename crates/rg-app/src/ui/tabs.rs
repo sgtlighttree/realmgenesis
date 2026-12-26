@@ -93,7 +93,7 @@ pub fn panel(app: &mut RealmApp, ui: &mut egui::Ui) {
             Tab::World => world_tab::section(app, ui),
             Tab::Land => {
                 group(ui, "Coasts", |ui| coasts(app, ui));
-                group(ui, "Mountains", |ui| mountains::section(app, ui));
+                group(ui, "Mountains and rivers", |ui| mountains::section(app, ui));
                 close_ups::section(app, ui);
             }
             Tab::Peoples => people_card::section(app, ui),

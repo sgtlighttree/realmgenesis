@@ -7,6 +7,7 @@
 
 pub mod line;
 pub mod relief;
+pub mod river;
 pub mod rough;
 
 use glam::DVec3;
@@ -40,6 +41,23 @@ fn yes() -> bool {
 #[serde(rename_all = "snake_case")]
 pub enum Shape {
     Relief(Relief),
+    River(River),
+}
+
+impl Shape {
+    pub fn path(&self) -> &[DVec3] {
+        match self {
+            Shape::Relief(r) => &r.path,
+            Shape::River(r) => &r.path,
+        }
+    }
+}
+
+/// A river from its source to the sea (or the other way round). Where the line stops on land, it
+/// finds its own way from there. It has water of its own, so that it shows from its source on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct River {
+    pub path: Vec<DVec3>,
 }
 
 /// Ground raised or lowered along a line.
@@ -91,17 +109,20 @@ impl Edit {
 
     /// What is wrong with it, in words for the author. Damaged files and agents can bring anything.
     pub fn check(&self) -> Result<(), String> {
-        let Shape::Relief(r) = &self.shape;
-        if r.path.is_empty() || r.path.len() > 20_000 {
+        let path = self.shape.path();
+        if path.is_empty() || path.len() > 20_000 {
             return Err("The stroke needs between 1 and 20,000 points.".into());
         }
-        if r.path.iter().any(|p| !p.is_finite() || (p.length() - 1.0).abs() > 1e-3) {
+        if path.iter().any(|p| !p.is_finite() || (p.length() - 1.0).abs() > 1e-3) {
             return Err("The stroke has a point that isn't on the globe.".into());
         }
-        let long: f64 = r.path.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+        let long: f64 = path.windows(2).map(|w| (w[1] - w[0]).length()).sum();
         if long > 60.0 {
             return Err("The stroke is longer than ten times around the globe.".into());
         }
+        let Shape::Relief(r) = &self.shape else {
+            return if path.len() > 1 { Ok(()) } else { Err("A river needs at least two points.".into()) };
+        };
         if !(NARROWEST_KM..=WIDEST_KM).contains(&r.width_km) {
             return Err(format!("The width has to be between {NARROWEST_KM} and {WIDEST_KM} km."));
         }
@@ -143,9 +164,17 @@ impl ByHand {
 
     /// Relief on this world, each with its number (for the noise in it).
     pub fn reliefs(&self, seed: u64) -> impl Iterator<Item = (u32, &Relief)> {
-        self.on(seed).map(|e| {
-            let Shape::Relief(r) = &e.shape;
-            (e.id, r)
+        self.on(seed).filter_map(|e| match &e.shape {
+            Shape::Relief(r) => Some((e.id, r)),
+            Shape::River(_) => None,
+        })
+    }
+
+    /// Rivers on this world, in the order they were drawn.
+    pub fn rivers(&self, seed: u64) -> impl Iterator<Item = &River> {
+        self.on(seed).filter_map(|e| match &e.shape {
+            Shape::River(r) => Some(r),
+            Shape::Relief(_) => None,
         })
     }
 }

@@ -838,6 +838,7 @@ pub fn erode_climate_with_progress(
     let mut budget = MassBudget::default();
     // Land with ages, where it can be used (see `LandModel::Ages`).
     let mut aged: Option<(crate::transient::Transient, crate::transient::History)> = None;
+    let (mut drawn_rivers, mut springs): (Vec<Vec<glam::DVec3>>, Vec<u32>) = Default::default();
     if let Some((tp, plates)) = plates.filter(|_| ages && (pin.is_none() || imported.is_some())) {
         let (mut hist, _) = crate::transient::history(tp, &grid, tectonic, plates, &ocean, &p.ages);
         let natural = (!tp.by_hand.is_empty()).then(|| hist.clone());
@@ -860,10 +861,13 @@ pub fn erode_climate_with_progress(
         let t = match (raised, natural) {
             // First the world without the drawing. Then only the river basins it touches move: how
             // rivers share out a continent hangs on every metre, so all of it would change a little.
-            (Some(raised), Some(natural)) if solves > 1 => {
+            (Some(mut raised), Some(natural)) if solves > 1 => {
                 let nature: Vec<f64> = tectonic.untouched_m.as_ref().map_or_else(|| h0.clone(), |f| grid.node_sample.iter().map(|&s| f.data[s as usize] as f64).collect());
                 let sea: Vec<bool> = (0..n).map(|i| ocean[i] || nature[i] <= 0.0).collect();
                 let before = solve(&nature, &sea, &natural, given, None, solves - 2)?;
+                let held: Vec<bool> = (0..n).map(|i| given.is_some_and(|g| g.holds(i))).collect();
+                drawn_rivers = raised.lay_rivers(&grid, &tp.by_hand, tp.seed, radius_m, &ocean, &held, &before);
+                springs = raised.rivers.iter().filter_map(|r| r.first().copied()).collect();
                 let crate::by_hand::Reach { free, sinks } = raised.reach(&grid, &sea, &before);
                 let walls: Vec<bool> = (0..n).map(|i| !free[i] && !sinks[i]).collect();
                 let level = |i: usize| if before.inland_sea_m[i].is_finite() { before.inland_sea_m[i] } else { before.height_m[i] };
@@ -917,10 +921,11 @@ pub fn erode_climate_with_progress(
 
     // Final routing on the result. Without lakes: measure depressions, then fill them for
     // drainage. With lakes: keep the bed, route on a filled copy to the sea or closed lakes.
-    let wet: Vec<f64> = match &runoff_w {
+    let mut wet: Vec<f64> = match &runoff_w {
         Some(r) => area_m2.iter().zip(r).map(|(a, r)| a * r).collect(),
         None => area_m2.clone(),
     };
+    springs.iter().for_each(|&c| wet[c as usize] += crate::by_hand::SPRING_M2);
     let mut endorheic_frac = 0.0;
     let mut lake_frac = 0.0;
     let mut closed_nodes = vec![false; n];
@@ -1188,6 +1193,7 @@ pub fn erode_climate_with_progress(
             closed: t.closed,
             inland_sea_m: f32s(&t.inland_sea_m),
             bare_m: f32s(&t.bare_m),
+            rivers: drawn_rivers,
             ocean,
         }
     });

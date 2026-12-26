@@ -44,6 +44,8 @@ pub struct AgedLand {
     /// Water level of inland seas (NaN elsewhere) and the ground without river sediment, m.
     pub inland_sea_m: Vec<f32>,
     pub bare_m: Vec<f32>,
+    /// Drawn rivers, from the source to where they end (`by_hand::Raised::lay_rivers`).
+    pub rivers: Vec<Vec<DVec3>>,
 }
 
 /// Width of the rock bands along belts, m, and how much they change the rock's hardness (in
@@ -118,7 +120,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     let sphere = 4.0 * std::f64::consts::PI * radius_m * radius_m;
     let cell_m = std::f64::consts::FRAC_PI_2 * radius_m / grid.res as f64;
     let area: Vec<f64> = grid.weight.iter().map(|&w| w as f64 * sphere).collect();
-    let wet: Vec<f64> = par_map(n, |i| area[i] * runoff.map_or(1.0, |r| r.sample(grid.dir[i]).clamp(0.02, 6.0) as f64));
+    let mut wet: Vec<f64> = par_map(n, |i| area[i] * runoff.map_or(1.0, |r| r.sample(grid.dir[i]).clamp(0.02, 6.0) as f64));
     // A 2048 grid has 25 million nodes, so an f64 per node costs 200 MB: slow-changing inputs are
     // f32 here, and everything big is dropped as soon as it's done with.
     let node = |f: &CubeField<f32>, i: usize| f.data[grid.node_sample[i] as usize] as f64;
@@ -231,7 +233,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     crate::transient::patches(&grid, &mut closed, smallest);
     crate::transient::cut_like_around(&grid, &(0..n).map(|i| before[i] && !closed[i]).collect::<Vec<_>>(), &mut late);
     drop(before);
-    let late: Vec<f32> = late.into_iter().map(|v| v as f32).collect();
+    let mut late: Vec<f32> = late.into_iter().map(|v| v as f32).collect();
     // Inland seas: Normal's outlines, wandering within about one of its cells. (A lake of a single
     // Normal cell keeps its middle, so its basin never drains to the sea.)
     let mut sea_m: Vec<f32> = par_map(n, |i| {
@@ -259,6 +261,18 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     // Ground in a province: Normal's, plus the ranges its cells are too coarse for.
     // Sediment lies level between them, so they rise out of flats.
     let octaves = (RANGES_APART_M / (2.0 * cell_m)).log2_det().floor().clamp(1.0, 6.0) as u32 + 1;
+    let rivers = if c.rivers.is_empty() {
+        Vec::new()
+    } else {
+        let inland: Vec<bool> = (0..n).map(|i| closed[i] || sea_m[i].is_finite()).collect();
+        let height_m: Vec<f64> = normal.iter().map(|&h| h as f64).collect();
+        rg_tectonics::by_hand::river::lay(&grid, &c.rivers, radius_m, &rg_tectonics::by_hand::river::Ground { ocean: &ocean, inland: &inland, held: &held, height_m: &height_m }, salt(p.seed, 90))
+    };
+    let mut drawn = vec![false; n]; // the bed of a drawn river
+    for i in crate::by_hand::channels(&rivers) {
+        (drawn[i], closed[i], sea_m[i], late[i]) = (true, false, f32::NAN, 0.0);
+    }
+    rivers.iter().filter_map(|r| r.first()).for_each(|&c| wet[c as usize] += crate::by_hand::SPRING_M2);
     let ranges_m = |i: usize| {
         // Crests 0.7-1 over most of a range, 0.2-0.5 between them.
         // They run along the belt, like Tibet's: noise without a direction looked like a brain.
@@ -318,10 +332,10 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         for i in (0..n).filter(|&i| ends[i]) {
             net.receiver[i] = i as u32;
         }
-        net.build_stack();
+        crate::by_hand::follow_drawn(&mut net, &rivers);
         net.accumulate(&wet, &ocean);
         let length = |i: usize| ((grid.dir[i] - grid.dir[net.receiver[i] as usize]).length() * radius_m).max(1.0);
-        let mut link: Vec<f64> = par_map(n, |i| if fixed[i] { 0.0 } else { length(i) / (k[i] * net.area[i].powf_det(m[i])) });
+        let mut link: Vec<f64> = par_map(n, |i| if fixed[i] { 0.0 } else { length(i) / (k[i] * net.area[i].powf_det(m[i])) / if drawn[i] { crate::by_hand::CUTS_FASTER } else { 1.0 } });
         // Rims of provinces the rivers reached only lately stand high (see `solve_history`).
         let mut reached = vec![0.0; n];
         for &i in &net.stack {
@@ -349,7 +363,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
             let r = net.receiver[i] as usize;
             inland[i] = inland[r];
             let slope = if inland[i] { crate::transient::INLAND_PLAIN } else { 1.0 } * a.plain_slope;
-            let plain = if ocean[r] { 0.0 } else { h[r] } + plain_fall(slope, net.area[i]) * length(i);
+            let plain = if ocean[r] { 0.0 } else { h[r] } + plain_fall(slope, if drawn[i] { crate::by_hand::LIKE_LARGER } else { 1.0 } * net.area[i]) * length(i);
             h[i] = crust_holds(bed[i]).max(plain);
             mean[i] = crust_holds(average[i]).max(h[i]);
         }

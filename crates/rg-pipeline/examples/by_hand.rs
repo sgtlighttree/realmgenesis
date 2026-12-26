@@ -3,7 +3,8 @@
 //!
 //! `cargo run -p rg-pipeline --release --example by_hand -- <seed> <edits.json> <lat> <lon> <width_km> <out.png>`
 //! `RG_RES` = detail (320 is Normal). `<edits.json>`: a list of shapes with places as [lat, lon]:
-//! `[{"kind":"range","path":[[10,20],[12,28]],"width_km":300,"height_m":4000,"age":"young"}]`.
+//! `[{"kind":"range","path":[[10,20],[12,28]],"width_km":300,"height_m":4000,"age":"young"},
+//! {"kind":"river","path":[[10,20],[2,18]]}]`.
 #[path = "common/mod.rs"]
 mod common;
 
@@ -12,7 +13,7 @@ use rg_pipeline::layers::Layer;
 use rg_pipeline::picture::{ground, View};
 use rg_pipeline::vector::RegionalMap;
 use rg_pipeline::{by_hand, World};
-use rg_tectonics::by_hand::{ByHand, Relief, Shape};
+use rg_tectonics::by_hand::{ByHand, Line, Relief, River, Shape};
 use rg_tectonics::mask::dir_of;
 use rg_tectonics::util::par_map;
 
@@ -28,8 +29,8 @@ fn main() {
         for p in shape["path"].as_array_mut().unwrap() {
             *p = serde_json::to_value(dir_of(p[0].as_f64().unwrap(), p[1].as_f64().unwrap())).unwrap();
         }
-        let relief: Relief = serde_json::from_value(shape.clone()).unwrap();
-        edits.add(Shape::Relief(relief), seed).unwrap();
+        let shape = if shape["kind"] == "river" { Shape::River(serde_json::from_value::<River>(shape.clone()).unwrap()) } else { Shape::Relief(serde_json::from_value::<Relief>(shape.clone()).unwrap()) };
+        edits.add(shape, seed).unwrap();
     }
     let view = View { map: Some(RegionalMap { centre_deg: [num(2), num(3)], size_km: [num(4), num(4)] }), long_side: SIDE as u32 };
     let plain = common::world(seed);
@@ -43,10 +44,11 @@ fn main() {
     let built = rg_pipeline::generate(&params);
     println!("generate: {:.1} s", t.elapsed().as_secs_f64());
 
-    for ((id, h), e) in by_hand::reached(&built).iter().zip(&edits.edits) {
-        let Shape::Relief(r) = &e.shape;
+    for ((id, h), e) in by_hand::reached(&built).iter().zip(edits.edits.iter().filter(|e| matches!(e.shape, Shape::Relief(_)))) {
+        let Shape::Relief(r) = &e.shape else { continue };
         println!("stroke {id} {:?} {:?}: asked {:.0} m, reached {}", r.kind, r.age, r.height_m, h.map_or("-".into(), |h| format!("{h:.0} m ({:+.0}%)", 100.0 * (h / r.height_m - 1.0))));
     }
+    edits.rivers(seed).for_each(|r| follows(&built, r));
     far_away(&plain, &built, &edits);
     println!("pits: {} (without: {})", pits(&built), pits(&plain));
 
@@ -96,10 +98,35 @@ fn picture(world: &World, view: &View) -> Vec<u8> {
     img
 }
 
+/// Is there one river all along the line, how much water does it have, and how does it fall?
+fn follows(w: &World, r: &River) {
+    let radius = w.params.tectonics.radius_m;
+    let line = Line::new(&r.path, radius, 10_000.0);
+    let near = |d: DVec3, km: f64| line.spot(d, km * 1000.0);
+    let hy = w.hydrology.as_ref().unwrap();
+    // Down from the river cell nearest to the source, along the segments.
+    let mut at = hy.rivers.iter().filter(|s| near(s.from, 60.0).is_some()).min_by(|a, b| (a.from - r.path[0]).length().total_cmp(&(b.from - r.path[0]).length()));
+    let (mut on, mut steps, mut tops, mut last) = (0, 0, Vec::new(), None);
+    while let Some(s) = at {
+        steps += 1;
+        on += near(s.from, 60.0).is_some() as u32;
+        if steps % 8 == 1 {
+            tops.push(format!("{:.0} m/{:.0}k km²", w.tectonics.height_m.sample(s.from), s.area_km2 / 1000.0));
+        }
+        last = Some(s);
+        at = hy.rivers.iter().find(|n| (n.from - s.to).length() < 1e-9).filter(|_| steps < 3000);
+    }
+    let Some(last) = last else { return println!("river: NOT THERE") };
+    let left = (last.to - r.path[r.path.len() - 1]).length() * radius / 1000.0;
+    println!("river: {steps} cells, {on} of them by the line, ends {left:.0} km from the line's end at {:.0} m; {}", w.tectonics.height_m.sample(last.to), tops.join(", "));
+}
+
 /// How much the land changed, by distance from the strokes' lines.
 fn far_away(before: &World, after: &World, edits: &ByHand) {
     let t = &before.params.tectonics;
-    let lines: Vec<_> = edits.reliefs(t.seed).map(|(_, r)| (rg_tectonics::by_hand::Line::new(&r.path, t.radius_m, 10_000.0), 500.0 * r.width_km)).collect();
+    let line = |path: &[DVec3]| Line::new(path, t.radius_m, 10_000.0);
+    let reliefs = edits.reliefs(t.seed).map(|(_, r)| (line(&r.path), 500.0 * r.width_km));
+    let lines: Vec<_> = reliefs.chain(edits.rivers(t.seed).map(|r| (line(&r.path), 0.0))).collect();
     let (h0, h1) = (&before.tectonics.height_m, &after.tectonics.height_m);
     let dirs: Vec<DVec3> = h0.iter_samples().map(|s| s.4).collect();
     let far = par_map(dirs.len(), |k| lines.iter().filter_map(|(l, half)| l.spot(dirs[k], 2.1e7).map(|s| s.distance_m - half)).fold(f64::INFINITY, f64::min) / 1000.0);

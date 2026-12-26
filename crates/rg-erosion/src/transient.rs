@@ -622,7 +622,9 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
     let sink = |i: usize| given.is_some_and(|g| g.sinks.get(i) == Some(&true));
     let (rock_k, m): (Vec<f64>, Vec<f64>) = lithology(grid, radius_m, &ErosionParams { k: p.k, ..ep.clone() }).iter().zip(&hist.softness).map(|(k, &s)| river_law(k * s, s, p)).unzip();
     let area: Vec<f64> = grid.weight.iter().map(|&w| w as f64 * 4.0 * std::f64::consts::PI * radius_m * radius_m).collect();
-    let wet: Vec<f64> = (0..n).map(|i| area[i] * runoff.map_or(1.0, |r| r[i])).collect();
+    let mut wet: Vec<f64> = (0..n).map(|i| area[i] * runoff.map_or(1.0, |r| r[i])).collect();
+    let rivers: Vec<Vec<u32>> = raised.as_ref().map(|r| r.rivers.clone()).unwrap_or_default();
+    rivers.iter().filter_map(|r| r.first()).for_each(|&c| wet[c as usize] += crate::by_hand::SPRING_M2);
     let epochs = hist.uplift.len();
     let dt: Vec<f64> = hist.edges_yr.windows(2).map(|w| w[1] - w[0]).collect();
     // The crust with the author's mountains in it. `hist` stays the one without: what is drawn rises
@@ -678,6 +680,11 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         provinces
     });
     let mut wet_out = vec![false; n]; // left a province because it was too wet to stay closed
+    let mut drawn = vec![false; n]; // the bed of a drawn river
+    for i in crate::by_hand::channels(&rivers) {
+        (drawn[i], wet_out[i]) = (true, true);
+    }
+    let fall_area = |i: usize, area: f64| if drawn[i] { crate::by_hand::LIKE_LARGER * area } else { area };
     let mut iced = vec![false; n]; // left a province because ice flows out of it
     let mut to_sea = vec![false; n]; // its river ended in the sea in the last round
     let mut closed = vec![false; n];
@@ -754,7 +761,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             for i in (0..n).filter(|&i| ends(i)) {
                 net.receiver[i] = i as u32;
             }
-            net.build_stack();
+            crate::by_hand::follow_drawn(&mut net, &rivers);
             net.accumulate(&wet, ocean);
             let mut catchment = area.clone(); // plain area; `net.area` is weighted by runoff
             for &i in net.stack.iter().rev() {
@@ -778,7 +785,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             }
         };
         let length: Vec<f64> = (0..n).map(|i| ((grid.dir[i] - grid.dir[net.receiver[i] as usize]).length() * radius_m).max(1.0)).collect();
-        let mut link: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else { length[i] / (k[i] * net.area[i].powf_det(m[i])) }).collect();
+        let mut link: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else { length[i] / (k[i] * net.area[i].powf_det(m[i])) / if drawn[i] { crate::by_hand::CUTS_FASTER } else { 1.0 } }).collect();
         // Ground the sea's rivers reached only lately still stands about as high as if they had
         // not (uplift at a steady rate began twice its mean age ago). So a province's edge climbs
         // to its rim instead of ending in a cliff.
@@ -892,7 +899,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             }
             inland[i] = inland[rcv];
             let slope = if inland[i] { INLAND_PLAIN } else { 1.0 } * p.plain_slope;
-            let floor = if ocean[rcv] { 0.0 } else { h[rcv] } + plain_fall(slope, net.area[i]) * length[i];
+            let floor = if ocean[rcv] { 0.0 } else { h[rcv] } + plain_fall(slope, fall_area(i, net.area[i])) * length[i];
             plain[i] = z[i] <= floor;
             sag[i] = (floor - z[i]).max(0.0);
             let new = z[i].max(floor);
@@ -971,6 +978,13 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
                 if small[i] && !seas[i] && (water[lakes.end[i] as usize] as f64) <= MOST_LAKE * catchment[lakes.end[i] as usize] as f64 {
                     seas[i] = catchment[lakes.end[i] as usize] >= WIDE_BASIN && recent_rise(i) < QUIET_RISE_M;
                 }
+            }
+            // A drawn river runs through: no sea there.
+            let whole = patches(grid, &mut seas, 1);
+            let mut drained_by: Vec<u32> = crate::by_hand::channels(&rivers).filter(|&i| seas[i]).map(|i| whole[i]).collect();
+            drained_by.sort_unstable();
+            for i in (0..n).filter(|_| !drained_by.is_empty()) {
+                seas[i] &= drained_by.binary_search(&whole[i]).is_err();
             }
             // Mean height of each lake's cells while their rivers still ran to the sea.
             let mut drained = vec![0.0; n];

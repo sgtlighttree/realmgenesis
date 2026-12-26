@@ -1,4 +1,4 @@
-//! Mountains, plateaus and lowlands by hand (`docs/design/terrain-by-hand.md`): the part of the
+//! Mountains, plateaus, lowlands and rivers by hand (`docs/design/terrain-by-hand.md`): the part of the
 //! Land tab, drawing them on the planet, and a sketch of them until the world is made again.
 
 use super::brush::{Canvas, Patchwork, extend};
@@ -9,7 +9,7 @@ use crate::app::RealmApp;
 use egui::{Color32, Rect, RichText};
 use glam::DVec3;
 use rg_pipeline::World;
-use rg_pipeline::by_hand::{Age, ByHand, HIGHEST_M, NARROWEST_KM, Relief, ReliefKind, Shape, preview, reached};
+use rg_pipeline::by_hand::{Age, ByHand, HIGHEST_M, NARROWEST_KM, Edit, Relief, ReliefKind, River, Shape, flows, preview, reached};
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
@@ -18,6 +18,18 @@ const KINDS: [(ReliefKind, &str, &str); 3] = [
     (ReliefKind::Plateau, "Plateau", "High, flat land, like Tibet or the Altiplano."),
     (ReliefKind::Basin, "Lowland", "Low land. It stays land: the sea is painted with the brush under Coasts."),
 ];
+
+const RIVER_TIP: &str = "A river from its source to the sea. It cuts its own valley, through mountains too, and other rivers run into it.";
+/// Colour of a river that isn't in the world yet.
+const RIVER: Color32 = Color32::from_rgb(98, 176, 236);
+/// Distance between the points of a drawn river, m.
+const RIVER_STEP_M: f64 = 12_000.0;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Tool {
+    Relief(ReliefKind),
+    River,
+}
 
 /// What the next stroke of a kind will be.
 #[derive(Clone, Copy)]
@@ -29,14 +41,14 @@ struct Wish {
 
 pub struct Mountains {
     /// The tool in hand.
-    pub tool: Option<ReliefKind>,
+    pub tool: Option<Tool>,
     /// For each of [`KINDS`].
     wishes: [Wish; 3],
     /// The stroke in the list that the sliders change.
     chosen: Option<u32>,
     drawing: Vec<DVec3>,
     sketch: Sketch,
-    /// How high the strokes of this world came out.
+    /// How high the strokes of this world came out. For a river any number: it is there.
     came_out: (Weak<World>, Vec<(u32, Option<f64>)>),
 }
 
@@ -52,7 +64,7 @@ fn place(kind: ReliefKind) -> usize {
 }
 
 /// Take a tool, or put it down.
-pub fn take(app: &mut RealmApp, tool: Option<ReliefKind>) {
+pub fn take(app: &mut RealmApp, tool: Option<Tool>) {
     if tool.is_some() {
         super::people_tools::take(app, None);
         super::close_ups::take(app, false);
@@ -85,10 +97,11 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
     }
     let seed = app.params.tectonics.seed;
     ui.horizontal_wrapped(|ui| {
-        for (kind, name, tip) in KINDS {
-            let on = app.mountains.tool == Some(kind);
+        let tools = KINDS.map(|(kind, name, tip)| (Tool::Relief(kind), name, tip));
+        for (tool, name, tip) in tools.into_iter().chain([(Tool::River, "River", RIVER_TIP)]) {
+            let on = app.mountains.tool == Some(tool);
             if ui.add(egui::Button::new(name).selected(on)).on_hover_text(tip).clicked() {
-                take(app, (!on).then_some(kind));
+                take(app, (!on).then_some(tool));
             }
         }
     });
@@ -97,37 +110,39 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
     // An undo can take the chosen one away.
     let chosen = m.chosen.and_then(|id| edits.edits.iter_mut().find(|e| e.id == id && e.seed.is_none_or(|s| s == seed)));
     let kind = match (&chosen, m.tool) {
-        (Some(e), _) => {
-            let Shape::Relief(r) = &e.shape;
+        (Some(Edit { shape: Shape::Relief(r), .. }), _) => {
             m.wishes[place(r.kind)] = Wish { height_m: r.height_m, width_km: r.width_km, age: r.age };
             Some(r.kind)
         }
+        (Some(_), _) => None,
         (None, tool) => {
             m.chosen = None;
-            tool
+            tool.and_then(|t| if let Tool::Relief(kind) = t { Some(kind) } else { None })
         }
     };
     if let Some(kind) = kind {
         ui.add_space(4.0);
         let wish = &mut m.wishes[place(kind)];
         sliders(ui, kind, wish);
-        if let Some(e) = chosen {
-            let Shape::Relief(r) = &mut e.shape;
+        if let Some(Edit { shape: Shape::Relief(r), .. }) = chosen {
             (r.height_m, r.width_km, r.age) = (wish.height_m, wish.width_km, wish.age);
         }
     }
     ui.label(note(match m.tool {
-        Some(ReliefKind::Range) => "Draw a line on the planet; the right mouse button still turns it. What you see is a sketch: press Apply changes and rivers cut the valleys.",
+        Some(Tool::River) => "Draw it from the source to the sea. Where the line stops on land, the river finds its own way from there. Press Apply changes and it cuts its valley.",
+        Some(Tool::Relief(ReliefKind::Range)) => "Draw a line on the planet; the right mouse button still turns it. What you see is a sketch: press Apply changes and rivers cut the valleys.",
         Some(_) => "Click the planet for a round one, or draw a line. What you see is a sketch: press Apply changes and rivers shape it.",
         None if kind.is_some() => "The sliders change the chosen one.",
-        None => "Pick one and draw it on the planet. Rivers and ice carve it like any other land.",
+        None => "Pick one and draw it on the planet. Rivers and ice carve the land as they do everywhere.",
     }));
     let made = app.world.as_ref().filter(|w| w.params.tectonics.seed == seed);
     if let Some(w) = made.filter(|w| !m.came_out.0.ptr_eq(&Arc::downgrade(w))) {
-        m.came_out = (Arc::downgrade(w), reached(w));
+        let t = &w.params.tectonics;
+        let rivers = t.by_hand.on(seed).filter_map(|e| if let Shape::River(r) = &e.shape { Some((e.id, flows(w, r).then_some(0.0))) } else { None });
+        m.came_out = (Arc::downgrade(w), reached(w).into_iter().chain(rivers).collect());
     }
     let in_world = made.map(|w| &w.params.tectonics.by_hand);
-    list(ui, m, edits, in_world, seed);
+    list(ui, m, edits, in_world, seed, app.params.tectonics.radius_m);
 }
 
 fn sliders(ui: &mut egui::Ui, kind: ReliefKind, wish: &mut Wish) {
@@ -147,18 +162,21 @@ fn sliders(ui: &mut egui::Ui, kind: ReliefKind, wish: &mut Wish) {
 }
 
 /// One row for each stroke: on or off, choose, delete.
-fn list(ui: &mut egui::Ui, m: &mut Mountains, edits: &mut ByHand, in_world: Option<&ByHand>, seed: u64) {
+fn list(ui: &mut egui::Ui, m: &mut Mountains, edits: &mut ByHand, in_world: Option<&ByHand>, seed: u64, radius_m: f64) {
     let mut gone = None;
     for e in edits.edits.iter_mut().filter(|e| e.seed.is_none_or(|s| s == seed)) {
         // What it was made with: until the next "Apply changes" that is what stands there.
         let same = in_world.is_some_and(|w| w.edits.contains(e));
-        let Shape::Relief(r) = &e.shape;
         let stands = m.came_out.1.iter().find(|c| same && c.0 == e.id).and_then(|c| c.1);
-        let name = match (r.kind, r.age) {
-            (ReliefKind::Range, Age::Old) => "Old mountains",
-            _ => KINDS[place(r.kind)].1,
+        let text = match &e.shape {
+            Shape::Relief(r) if r.kind == ReliefKind::Range && r.age == Age::Old => format!("Old mountains · {} m", thousands(r.height_m)),
+            Shape::Relief(r) => format!("{} · {} m", KINDS[place(r.kind)].1, thousands(r.height_m)),
+            Shape::River(r) => {
+                let long: f64 = r.path.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+                format!("River · {} km", thousands(10.0 * (long * radius_m / 1e4).round()))
+            }
         };
-        let text = format!("{name} · {} m", thousands(r.height_m));
+        let tip = if matches!(e.shape, Shape::River(_)) { "Show its line" } else { "Change its height and width" };
         let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
         ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button(icons::TRASH).on_hover_text("Delete (⌘Z brings it back)").clicked() {
@@ -168,13 +186,13 @@ fn list(ui: &mut egui::Ui, m: &mut Mountains, edits: &mut ByHand, in_world: Opti
                 ui.checkbox(&mut e.enabled, "").on_hover_text("Off keeps it in the list, but not in the world.");
                 let on = m.chosen == Some(e.id);
                 let ink = if e.enabled { theme::TEXT } else { theme::MUTED };
-                if ui.add(egui::Button::selectable(on, RichText::new(text).color(ink)).truncate()).on_hover_text("Change its height and width").clicked() {
+                if ui.add(egui::Button::selectable(on, RichText::new(text).color(ink)).truncate()).on_hover_text(tip).clicked() {
                     m.chosen = (!on).then_some(e.id);
                     m.tool = None;
                 }
             });
         });
-        if e.enabled && let Some(says) = says(e.shape.clone(), same, stands) {
+        if e.enabled && let Some(says) = says(&e.shape, same, stands) {
             ui.label(note(says));
         }
     }
@@ -184,8 +202,14 @@ fn list(ui: &mut egui::Ui, m: &mut Mountains, edits: &mut ByHand, in_world: Opti
 }
 
 /// What to know about a stroke, if anything.
-fn says(Shape::Relief(r): Shape, in_world: bool, stands: Option<f64>) -> Option<String> {
-    let Some(stands) = stands else { return (!in_world).then(|| "Not in the world yet.".into()) };
+fn says(shape: &Shape, in_world: bool, stands: Option<f64>) -> Option<String> {
+    if !in_world {
+        return Some("Not in the world yet.".into());
+    }
+    let Shape::Relief(r) = shape else {
+        return stands.is_none().then(|| "This river isn't there: it has to run over land, and can't cross a map you brought.".into());
+    };
+    let stands = stands?;
     let off = stands - r.height_m;
     if off.abs() < 0.15 * r.height_m + 50.0 {
         return None;
@@ -201,7 +225,7 @@ fn says(Shape::Relief(r): Shape, in_world: bool, stands: Option<f64>) -> Option<
 /// Viewport hook: with a tool in hand, a drag draws. `released`: a drag or a click ended. `from`:
 /// where the button went down.
 pub fn paint(app: &mut RealmApp, dragging: bool, released: bool, clicked: bool, from: Option<(f64, f64)>, at: Option<(f64, f64)>) -> bool {
-    let Some(kind) = app.mountains.tool else { return false };
+    let Some(tool) = app.mountains.tool else { return false };
     // The right button turns the planet; only a click or the end of a drawing counts.
     let released = released && (clicked || !app.mountains.drawing.is_empty());
     if !dragging && !released {
@@ -213,15 +237,20 @@ pub fn paint(app: &mut RealmApp, dragging: bool, released: bool, clicked: bool, 
         return true;
     }
     let m = &mut app.mountains;
-    let wish = m.wishes[place(kind)];
+    let radius_m = app.params.tectonics.radius_m;
+    let apart = match tool {
+        Tool::Relief(kind) => 0.5 * m.wishes[place(kind)].width_km * 1000.0 / radius_m,
+        Tool::River => RIVER_STEP_M / radius_m,
+    };
     let start = from.filter(|_| m.drawing.is_empty());
     for (lat, lon) in start.into_iter().chain(at) {
-        extend(&mut m.drawing, rg_render::earth_camera::dir(lat, lon), 0.5 * wish.width_km * 1000.0 / app.params.tectonics.radius_m);
+        extend(&mut m.drawing, rg_render::earth_camera::dir(lat, lon), apart);
     }
     if released && !m.drawing.is_empty() {
         let path = std::mem::take(&mut m.drawing);
+        let shape = m.shape(tool, path);
         let t = &mut app.params.tectonics;
-        match t.by_hand.add(relief(kind, wish, path), t.seed) {
+        match t.by_hand.add(shape, t.seed) {
             Ok(_) => app.status = "Drawn · press Apply changes".into(),
             Err(why) => app.status = format!("⚠ {why}"),
         }
@@ -234,6 +263,15 @@ fn on_its_planet(app: &RealmApp) -> bool {
     !app.generating() && app.world.as_ref().is_some_and(|w| w.params.tectonics.seed == app.params.tectonics.seed)
 }
 
+impl Mountains {
+    fn shape(&self, tool: Tool, path: Vec<DVec3>) -> Shape {
+        match tool {
+            Tool::Relief(kind) => relief(kind, self.wishes[place(kind)], path),
+            Tool::River => Shape::River(River { path }),
+        }
+    }
+}
+
 fn relief(kind: ReliefKind, wish: Wish, path: Vec<DVec3>) -> Shape {
     Shape::Relief(Relief { kind, path, width_km: wish.width_km, height_m: wish.height_m, age: wish.age })
 }
@@ -244,9 +282,9 @@ pub fn overlay(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, hover
     let Some(world) = app.world.clone().filter(|_| on_its_planet(app)) else { return };
     let t = &app.params.tectonics;
     let mut wanted = t.by_hand.clone();
-    if let Some(kind) = app.mountains.tool.filter(|_| !app.mountains.drawing.is_empty()) {
+    if let Some(tool) = app.mountains.tool.filter(|_| !app.mountains.drawing.is_empty()) {
         // A stroke too large to be allowed is refused when it ends; until then nothing shows.
-        let _ = wanted.add(relief(kind, app.mountains.wishes[place(kind)], app.mountains.drawing.clone()), t.seed);
+        let _ = wanted.add(app.mountains.shape(tool, app.mountains.drawing.clone()), t.seed);
     }
     if !app.mountains.sketch.follow(&world, &wanted) {
         ui.ctx().request_repaint();
@@ -254,12 +292,21 @@ pub fn overlay(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, hover
     let canvas = Canvas::new(app, ui, rect, aspect);
     canvas.patchwork(&app.mountains.sketch.ground);
     let radius_m = app.params.tectonics.radius_m;
-    if let Some(Shape::Relief(r)) = app.mountains.chosen.and_then(|id| wanted.edits.iter().find(|e| e.id == id)).map(|e| &e.shape) {
-        canvas.line(&r.path, false, 2.0, theme::ACCENT);
-        r.path.first().into_iter().chain(r.path.last()).for_each(|&p| canvas.dot(p, 4.0, theme::ACCENT));
+    for e in wanted.on(t.seed).filter(|e| !world.params.tectonics.by_hand.edits.contains(e)) {
+        if let Shape::River(r) = &e.shape {
+            canvas.line(&r.path, false, 3.0, RIVER);
+        }
     }
-    if let Some((kind, (lat, lon))) = app.mountains.tool.zip(hover) {
-        let half = 0.5 * app.mountains.wishes[place(kind)].width_km * 1000.0 / radius_m;
+    if let Some(e) = app.mountains.chosen.and_then(|id| wanted.edits.iter().find(|e| e.id == id)) {
+        let path = e.shape.path();
+        canvas.line(path, false, 2.0, theme::ACCENT);
+        path.first().into_iter().chain(path.last()).for_each(|&p| canvas.dot(p, 4.0, theme::ACCENT));
+    }
+    if let Some((tool, (lat, lon))) = app.mountains.tool.zip(hover) {
+        let half = match tool {
+            Tool::Relief(kind) => 0.5 * app.mountains.wishes[place(kind)].width_km * 1000.0 / radius_m,
+            Tool::River => RIVER_STEP_M / radius_m,
+        };
         canvas.cursor(rg_render::earth_camera::dir(lat, lon), half, [255, 206, 92]);
     }
 }
@@ -350,10 +397,13 @@ mod tests {
 
     #[test]
     fn says_so_when_a_stroke_came_out_differently() {
-        let of = |kind, height_m, stands| says(relief(kind, Wish { height_m, width_km: 600.0, age: Age::Young }, vec![DVec3::X]), true, stands);
+        let of = |kind, height_m, stands| says(&relief(kind, Wish { height_m, width_km: 600.0, age: Age::Young }, vec![DVec3::X]), true, stands);
         assert_eq!(of(ReliefKind::Range, 4500.0, Some(4582.0)), None);
         assert!(of(ReliefKind::Basin, 200.0, Some(1302.0)).unwrap().contains("1,300 m"));
         assert!(of(ReliefKind::Plateau, 3000.0, Some(1500.0)).unwrap().contains("wear"));
+        let river = Shape::River(River { path: vec![DVec3::X, DVec3::Y] });
+        assert!(says(&river, false, None).unwrap().contains("yet") && says(&river, true, None).unwrap().contains("over land"));
+        assert_eq!(says(&river, true, Some(0.0)), None);
     }
 
     #[test]

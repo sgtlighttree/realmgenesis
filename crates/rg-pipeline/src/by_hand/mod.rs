@@ -5,7 +5,8 @@ use crate::World;
 use glam::DVec3;
 use rg_geo::{CubeFace, CubeField};
 use rg_tectonics::by_hand::rough::Rough;
-pub use rg_tectonics::by_hand::{Age, ByHand, Edit, HIGHEST_M, NARROWEST_KM, Relief, ReliefKind, Shape, WIDEST_KM};
+use rg_tectonics::by_hand::Line;
+pub use rg_tectonics::by_hand::{Age, ByHand, Edit, HIGHEST_M, NARROWEST_KM, Relief, ReliefKind, River, Shape, WIDEST_KM};
 use rg_tectonics::grid::Grid;
 use rg_tectonics::util::par_map;
 
@@ -47,6 +48,26 @@ fn samples_near(height: &CubeField<f32>, rough: &Rough, radius_m: f64) -> Vec<(u
     rows.concat()
 }
 
+/// Is a drawn river there: does water run by most of the land under its line?
+pub fn flows(world: &World, river: &River) -> bool {
+    let t = &world.params.tectonics;
+    let Some(hydrology) = &world.hydrology else { return false };
+    let line = Line::new(&river.path, t.radius_m, 10_000.0);
+    const NEAR_M: f64 = 80_000.0;
+    let mut wet: Vec<f64> = hydrology.rivers.iter().filter(|r| line.may_reach(r.from, NEAR_M)).filter_map(|r| line.spot(r.from, NEAR_M)).map(|s| s.along_m).collect();
+    wet.sort_by(f64::total_cmp);
+    let steps = (line.length_m() / 20_000.0).ceil().max(1.0) as usize;
+    let (mut land, mut with_river) = (0, 0);
+    for along in (0..=steps).map(|k| line.length_m() * k as f64 / steps as f64) {
+        if world.tectonics.height_m.sample(line.at(along)) > 0.0 {
+            land += 1;
+            let k = wet.partition_point(|&m| m < along - NEAR_M);
+            with_river += wet.get(k).is_some_and(|&m| m <= along + NEAR_M) as u32;
+        }
+    }
+    land > 0 && 3 * with_river > 2 * land
+}
+
 /// How high each stroke of this world came out: its number, and metres measured as
 /// `Relief::height_m` says (on Normal's cells at every preset). None: nothing of it can be measured,
 /// for example because it lies at sea or under later strokes. Tell the author if it is far from
@@ -76,6 +97,7 @@ pub fn reached(world: &World) -> Vec<(u32, Option<f64>)> {
 mod tests {
     use super::*;
     use crate::{generate, WorldParams};
+    use rg_geo::DetMath;
 
     /// Coarse, but with everything a real one goes through.
     fn params() -> WorldParams {
@@ -188,6 +210,39 @@ mod tests {
         let raised: Vec<usize> = (0..grid.n).filter(|&a| new(a) != old(a) && inland(&plain, a)).collect();
         let still = raised.iter().filter(|&&a| inland(&w, a)).count();
         assert!(still * 10 > raised.len() * 7, "only {still} of {} nodes still drain to the sea", raised.len());
+    }
+
+    /// From the furthest inland across the land to a coast that nature's rivers don't choose, through
+    /// a new range: the water follows the line downhill all the way, and nothing is dammed up.
+    #[test]
+    fn a_river_runs_where_it_is_drawn() {
+        let plain = generate(&params());
+        let from = inland(&plain);
+        let wet = |d: DVec3| plain.tectonics.height_m.sample(d) <= 0.0;
+        // The longest straight way to the sea.
+        let ways = (0..24).map(|k| {
+            let a = k as f64 * std::f64::consts::TAU / 24.0;
+            let (e, n) = (from.any_orthonormal_vector(), from.cross(from.any_orthonormal_vector()));
+            let side = e * a.cos_det() + n * a.sin_det();
+            let at = |t: f64| (from * t.cos_det() + side * t.sin_det()).normalize();
+            let reach = (1..200).map(|s| 0.01 * s as f64).find(|&t| wet(at(t))).unwrap_or(2.0);
+            (reach, (0..=20).map(|s| at((reach + 0.05) * s as f64 / 20.0)).collect::<Vec<_>>())
+        });
+        let (_, path) = ways.max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+        let middle = path[path.len() / 2];
+        let across = middle.cross(path[path.len() / 2 + 1]).normalize();
+        let range = Relief { kind: ReliefKind::Range, path: vec![(middle - 0.12 * across).normalize(), (middle + 0.12 * across).normalize()], width_km: 400.0, height_m: 3000.0, age: Age::Young };
+        let mut p = with(params(), &[range]);
+        let river = River { path: path.clone() };
+        assert!(!flows(&plain, &river), "nature has a river there already: the test says nothing");
+        p.tectonics.by_hand.add(Shape::River(river.clone()), 1).unwrap();
+        let w = generate(&p);
+        assert!(flows(&w, &river));
+        let source = w.tectonics.height_m.sample(from);
+        let before = plain.tectonics.height_m.sample(from);
+        assert!(source < before + 300.0, "the source stands at {source:.0} m, before at {before:.0} m");
+        let file = crate::file::from_file(&crate::file::to_file(&w)).unwrap();
+        assert_eq!(file.params.tectonics.by_hand, p.tectonics.by_hand);
     }
 
     #[test]

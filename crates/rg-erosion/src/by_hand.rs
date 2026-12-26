@@ -1,9 +1,13 @@
 //! What the author drew, as physics (`docs/design/terrain-by-hand.md`): strokes become uplift with
 //! an age, which rivers and glaciers then cut like any other.
 
+use crate::solver::Network;
 use crate::transient::{History, Transient};
+use glam::DVec3;
 use rg_geo::DetMath;
 use rg_tectonics::by_hand::relief::{Shaped, Work};
+use rg_noise::salt;
+use rg_tectonics::by_hand::river::{self, Ground};
 use rg_tectonics::by_hand::{Age, ByHand, ReliefKind};
 use rg_tectonics::grid::Grid;
 use rg_tectonics::util::{lerp, par_map, smoothstep};
@@ -18,6 +22,39 @@ use std::collections::{BTreeMap, BinaryHeap};
 /// valleys are the solver's own.
 pub struct Raised {
     strokes: Vec<Stroke>,
+    /// Drawn rivers ([`Raised::lay_rivers`]).
+    pub rivers: Vec<Vec<u32>>,
+}
+
+/// Water of a drawn river's own at its source, as the runoff of this much average land, m². Rivers
+/// show on the map from 20,000 km² on, and it needs strength to cut its valley.
+pub const SPRING_M2: f64 = 30_000.0e6;
+
+/// The author's rivers were there before the mountains, and cut as deep as it takes: this many times
+/// faster than others of their size, and in plains they fall as little as one with this many times
+/// the water. Otherwise a small river through a range has to climb it, and stands above the land
+/// behind it like a dam.
+pub const CUTS_FASTER: f64 = 12.0;
+pub const LIKE_LARGER: f64 = 20.0;
+
+/// Sends the water down the drawn `rivers`. Every other cell runs down to the sea or into one of
+/// them, so nothing can go round in a circle, except where a river ends on land that drains back
+/// into it: then it keeps its natural course. The network is stacked afterwards.
+pub fn follow_drawn(net: &mut Network, rivers: &[Vec<u32>]) {
+    let natural = net.receiver.clone();
+    for step in rivers.iter().flat_map(|r| r.windows(2)) {
+        net.receiver[step[0] as usize] = step[1];
+    }
+    net.build_stack();
+    if net.stack.len() < natural.len() {
+        net.receiver = natural;
+        net.build_stack();
+    }
+}
+
+/// Every cell of the rivers but the last: ground that stays open.
+pub fn channels(rivers: &[Vec<u32>]) -> impl Iterator<Item = usize> {
+    rivers.iter().filter(|r| !r.is_empty()).flat_map(|r| r[..r.len() - 1].iter().map(|&c| c as usize))
 }
 
 struct Stroke {
@@ -166,7 +203,7 @@ impl Raised {
                 (ReliefKind::Basin, _) => (g[0], g[2]) = (g[0] * (1.0 - share as f32), g[2] * (1.0 - share as f32)),
             }
         });
-        if strokes.is_empty() {
+        if strokes.is_empty() && by_hand.rivers(seed).next().is_none() {
             return None;
         }
         for (s, (_, r)) in strokes.iter_mut().zip(by_hand.reliefs(seed)) {
@@ -183,7 +220,33 @@ impl Raised {
                 .clamp(MOST_DOWN_M, MOST_UP_M);
             }
         }
-        Some(Self { strokes })
+        Some(Self { strokes, rivers: Vec::new() })
+    }
+
+    /// Lays the drawn rivers over the world as it is without the drawings. Returns their lines to
+    /// where they end, for finer presets.
+    #[allow(clippy::too_many_arguments)]
+    pub fn lay_rivers(&mut self, grid: &Grid, by_hand: &ByHand, seed: u64, radius_m: f64, ocean: &[bool], held: &[bool], before: &Transient) -> Vec<Vec<DVec3>> {
+        let mut lines: Vec<Vec<DVec3>> = by_hand.rivers(seed).map(|r| r.path.clone()).collect();
+        let inland: Vec<bool> = (0..grid.n).map(|i| before.closed[i] || before.inland_sea_m[i].is_finite()).collect();
+        let ground = Ground { ocean, inland: &inland, held, height_m: &before.height_m };
+        self.rivers = river::lay(grid, &lines, radius_m, &ground, salt(seed, 90));
+        for (line, cells) in lines.iter_mut().zip(&self.rivers) {
+            let (Some(&first), Some(&last)) = (cells.first(), cells.last()) else { line.clear(); continue };
+            // From the source down.
+            let far = |a: DVec3| (a - grid.dir[first as usize]).length();
+            if far(line[0]) > far(line[line.len() - 1]) {
+                line.reverse();
+            }
+            // Where it went on by itself: Normal's cells, from the one nearest to the line's end.
+            let end = line[line.len() - 1];
+            let to_end = |c: u32| (grid.dir[c as usize] - end).length();
+            let k = (0..cells.len()).min_by(|&a, &b| to_end(cells[a]).total_cmp(&to_end(cells[b]))).unwrap_or(0);
+            if !ocean[last as usize] || !ocean[grid.nearest_node(end)] {
+                line.extend(cells[k..].iter().skip(1).map(|&c| grid.dir[c as usize]));
+            }
+        }
+        lines
     }
 
     /// Adds the strokes' uplift (m/yr, times `share`) to `uplift[epoch][node]`.
@@ -255,9 +318,16 @@ impl Raised {
                 todo.push(i);
             }
         }
+        // A drawn river may change every basin it passes, and drains every sea it runs through.
+        let mut passed = vec![false; n];
+        for i in channels(&self.rivers) {
+            touched[end[i] as usize] = true;
+            if inland(i) {
+                opened[whole[i] as usize] = true;
+            }
+        }
         // An opened end overflows along the lowest way to the ocean, through others if need be.
         let over = if todo.is_empty() { Vec::new() } else { overflow(grid, ocean, &before.height_m) };
-        let mut passed = vec![false; n];
         while let Some(mut i) = todo.pop() {
             while !ocean[i] && !std::mem::replace(&mut passed[i], true) {
                 let e = end[i] as usize;
@@ -271,7 +341,8 @@ impl Raised {
         let is_open = |i: usize| opened[whole[end[i] as usize] as usize];
         let free: Vec<bool> = par_map(n, |i| is_open(i) || (touched[end[i] as usize] && !inland(i)));
         let mut sinks = vec![false; n];
-        for i in (0..n).filter(|&i| free[i]) {
+        let mouths = self.rivers.iter().filter_map(|r| r.last()).map(|&c| c as usize);
+        for i in (0..n).filter(|&i| free[i]).chain(mouths) {
             let e = end[i] as usize;
             sinks[e] |= inland(e) && !free[e];
         }
