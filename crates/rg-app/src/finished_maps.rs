@@ -122,6 +122,8 @@ pub struct FinishedMaps {
     job: Option<Job>,
     /// The name whose card is open.
     pub chosen: Option<NameId>,
+    /// The name under the pointer. While a button is down it stays the one that was pressed.
+    pub under: Option<NameId>,
     /// The name in the hand, and how far it was moved, in points of the page.
     pub held: Option<(NameId, glam::DVec2)>,
     /// Own words were just made: all of them are selected, ready to be typed over.

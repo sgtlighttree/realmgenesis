@@ -147,9 +147,10 @@ pub fn sheet(app: &mut RealmApp, ui: &mut egui::Ui) {
     let mut hand = None;
     let r = egui::Scene::new().zoom_range(0.1..=3.0).scroll_zooms(true).show(ui, &mut seen, |ui| {
         let picture = ui.image(egui::load::SizedTexture::from_handle(&map.picture));
-        hand = names(ui, map, &picture, zoom, maps.chosen, maps.held);
+        hand = names(ui, map, &picture, zoom, maps.chosen, maps.under, maps.held);
     });
     let hand = hand.unwrap_or_default();
+    maps.under = hand.under;
     if let Some(map) = &mut maps.drawn {
         map.seen = if r.response.double_clicked() { egui::Rect::ZERO } else { seen };
     }
@@ -219,6 +220,7 @@ pub fn sheet(app: &mut RealmApp, ui: &mut egui::Ui) {
 /// What the hand did to the names in this frame.
 #[derive(Default)]
 struct Hand {
+    under: Option<NameId>,
     clicked: Option<NameId>,
     /// In points of the page, since it was taken.
     held: Option<(NameId, DVec2)>,
@@ -226,7 +228,7 @@ struct Hand {
 }
 
 /// Draws the names on the map and lets the hand take them.
-fn names(ui: &mut egui::Ui, map: &Drawn, picture: &egui::Response, zoom: f32, chosen: Option<NameId>, held: Option<(NameId, DVec2)>) -> Option<Hand> {
+fn names(ui: &mut egui::Ui, map: &Drawn, picture: &egui::Response, zoom: f32, chosen: Option<NameId>, before: Option<NameId>, held: Option<(NameId, DVec2)>) -> Option<Hand> {
     let at = picture.rect;
     let scale = at.width() / map.sheet.page.size.x as f32;
     let on_screen = |p: DVec2| at.min + vec2(p.x as f32, p.y as f32) * scale;
@@ -237,6 +239,9 @@ fn names(ui: &mut egui::Ui, map: &Drawn, picture: &egui::Response, zoom: f32, ch
         let near = 4.0 / (zoom * scale) as f64;
         map.names.iter().rev().find(|n| n.0.meets(DVec2::new(p.x as f64, p.y as f64), near)).map(|n| n.0.id)
     });
+    // egui doesn't tell what is under the pointer while a button is down.
+    let over = if ui.input(|i| i.pointer.any_down()) { before } else { over };
+    out.under = over;
     // Only the name under the hand can be taken. A bent one lies in a large box, which would cover others.
     let taken = held.map(|h| h.0).or(over);
     if let Some((name, _)) = map.names.iter().find(|n| Some(n.0.id) == taken) {
