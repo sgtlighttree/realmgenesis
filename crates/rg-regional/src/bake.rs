@@ -76,7 +76,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
     let near = planet.nodes_near(w, 2.0 * planet.cell_m());
     let mut surface: Vec<f64> = par_map(n, |i| planet.surface.macro_height(grid.dir[i]));
     drop_specks(planet, w, &grid, &near, band_m, &mut surface);
-    let mut fjord = fjords(planet, w, &grid, &mut surface);
+    let (mut fjord, to_middle) = fjords(planet, w, &grid, &mut surface);
     let sea: Vec<bool> = surface.iter().map(|&h| h <= 0.0).collect();
     let Lakes { level, closed } = lakes(planet, &grid, &near, &mut surface);
     let crossings = planet.crossings(w, &near);
@@ -334,6 +334,16 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         // Undercut walls slide. Side rivers come down to the new floor.
         let lakes: Vec<bool> = (0..n).map(|i| given[i] || fjord[i] || level[i].is_finite()).collect();
         landslides_by(&grid, &mut h, &lakes, radius, &steepest);
+        // Fjords rise into the low ground beside them: bays where valleys come in, capes between.
+        for &i in &net.stack {
+            let i = i as usize;
+            let up_to = DROWNED_M * (1.0 - smoothstep(FJORD_CORE, FJORD_BAYS, to_middle[i] as f64));
+            if !lakes[i] && h[i] < up_to && fjord[net.receiver[i] as usize] {
+                fjord[i] = true;
+                h[i] = (0.5 * (h[i] - up_to)).min(-5.0);
+            }
+        }
+        let lakes: Vec<bool> = (0..n).map(|i| lakes[i] || fjord[i]).collect();
         // Nothing is averaged here: crests would lose their edges, and streams would have to saw slots
         // through what the average leaves in their way (rows of dots on every valley wall).
         floors::open_corners(&grid, &net, &(0..n).map(|i| net.area[i] > 2.0e6).collect::<Vec<_>>(), &lakes, &mut h);
@@ -517,18 +527,26 @@ fn drop_specks(planet: &Planet, w: &Window, grid: &Grid, near: &[usize], band_m:
     }
 }
 
-/// The planet's fjords: their beds in `surface`, and where they are. The rivers find them as sea.
-fn fjords(planet: &Planet, w: &Window, grid: &Grid, surface: &mut [f64]) -> Vec<bool> {
-    /// Shores wander by up to this share of the half width, over about this many metres.
-    const UNEVEN: f64 = 0.35;
+/// The part of a fjord's half width that is water whatever the land beside it, how far bays reach,
+/// and up to which height ground right beside that part goes under, m.
+const FJORD_CORE: f64 = 0.55;
+const FJORD_BAYS: f64 = 1.9;
+const DROWNED_M: f64 = 110.0;
+
+/// The planet's fjords: their beds in `surface`, where their middle part is, and how far each place
+/// is from the middle line, in half widths. The rivers find them as sea.
+fn fjords(planet: &Planet, w: &Window, grid: &Grid, surface: &mut [f64]) -> (Vec<bool>, Vec<f32>) {
+    /// Widths wander by up to this share, over about this many metres.
+    const UNEVEN: f64 = 0.6;
     const UNEVEN_M: f64 = 6_000.0;
     let cell = w.cell_m();
     // How far each sample is inside a fjord: 0 at the shore, 1 in the middle, and the depth there.
     let mut inside = vec![(0.0f64, 0.0f64); surface.len()];
+    let mut to_middle = vec![f32::INFINITY; surface.len()];
     for line in &planet.input.fjords {
         for pair in line.windows(2) {
             let (Some(p), Some(q)) = (w.place(pair[0].dir), w.place(pair[1].dir)) else { continue };
-            let reach = (1.0 + UNEVEN) * pair[0].half_m.max(pair[1].half_m) / cell;
+            let reach = FJORD_BAYS * (1.0 + UNEVEN) * pair[0].half_m.max(pair[1].half_m) / cell;
             let last = (w.n - 1) as f64;
             let (left, right) = (p.0.min(q.0) - reach, p.0.max(q.0) + reach);
             let (top, bottom) = (p.1.min(q.1) - reach, p.1.max(q.1) + reach);
@@ -547,7 +565,10 @@ fn fjords(planet: &Planet, w: &Window, grid: &Grid, surface: &mut [f64]) -> Vec<
                     let uneven = UNEVEN * own * roughness(grid.dir[i], w.radius_m, UNEVEN_M, 2.0 * cell, salt(planet.input.erosion.seed, 83));
                     let half = mix(pair[0].half_m, pair[1].half_m) * (1.0 + uneven);
                     let far = (ex - t * dx).hypot_det(ey - t * dy) * cell;
-                    let share = 1.0 - far / half.max(1.0);
+                    let share = 1.0 - far / (half * (1.0 + (FJORD_CORE - 1.0) * own)).max(1.0);
+                    if own >= 1.0 {
+                        to_middle[i] = to_middle[i].min((far / half.max(1.0)) as f32);
+                    }
                     if share > inside[i].0 {
                         inside[i] = (share, mix(pair[0].depth_m, pair[1].depth_m));
                     }
@@ -561,7 +582,7 @@ fn fjords(planet: &Planet, w: &Window, grid: &Grid, surface: &mut [f64]) -> Vec<
         // Steep sides, flat bottom.
         surface[i] = -(inside[i].1 * (1.0 - (1.0 - inside[i].0).powi_det(4))).max(5.0);
     }
-    out
+    (out, to_middle)
 }
 
 /// The planet's lakes with the shores the globe shows, and beds below their water in `surface`.

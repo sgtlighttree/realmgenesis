@@ -84,6 +84,7 @@ struct Inside {
     k: i32,
     uv: vec2<f32>,
     lod: f32, // level whose texels are about as big as a pixel
+    px: f32,  // how many of that level's texels a pixel covers, up to 1
 };
 
 // `flat_at`: the place on the window's plane, in radians east and north of its centre.
@@ -96,6 +97,7 @@ fn inside_of(k: i32, flat_at: vec2<f32>, m_per_px: f32) -> Inside {
     o.uv = (at + 0.5) / n;
     o.weight = smoothstep(0.0, 0.02 * n, edge) * close_ups.items[k].place.w;
     o.lod = max(log2(m_per_px / close_ups.items[k].place.z), 0.0);
+    o.px = min(m_per_px / close_ups.items[k].place.z, 1.0);
     return o;
 }
 
@@ -148,6 +150,26 @@ fn close_ground_at(p: Inside, more_lod: f32) -> vec4<f32> {
     return textureSampleLevel(close_ground, close_smp, p.uv, p.k, p.lod + more_lod);
 }
 
+// How much of a pixel in a close-up is water (z), and which way the water lies (x, y: a step of one
+// texel, or 0 away from shores). Samples are water or not, so four reads round the shore off, or
+// it would run in steps.
+fn close_water(p: Inside) -> vec3<f32> {
+    let texel = exp2(p.lod) / close_ups.info.y;
+    var sum = 0.0;
+    var way = vec2<f32>(0.0);
+    for (var k = 0; k < 4; k++) {
+        let side = vec2<f32>(f32(k & 1), f32(k >> 1u)) * 2.0 - 1.0;
+        let w = textureSampleLevel(close_ground, close_smp, p.uv + 0.5 * texel * side, p.k, p.lod).w;
+        sum += 0.25 * w;
+        way += w * side;
+    }
+    let far = length(way);
+    if (far > 1e-3) {
+        way *= texel / far;
+    }
+    return vec3<f32>(way, clamp((sum - 0.5) / max(p.px, 0.05) + 0.5, 0.0, 1.0));
+}
+
 // Slopes read `more` levels coarser than a pixel. Their texels then cover several pixels, so four
 // reads around the place round them off, or their grid would show.
 fn close_slope(p: Inside, more: f32) -> vec2<f32> {
@@ -192,6 +214,7 @@ struct GroundAt {
     normal: vec3<f32>, // as the light sees it, exaggerated
     steep: f32,        // 1 - cosine of the slope that shows bare rock
     water: bool,
+    wet: f32,          // how much of the pixel is water, in a close-up
     real: f32,         // 1 where the slopes are a close-up's
 };
 
@@ -217,7 +240,8 @@ fn ground_at(up: vec3<f32>, st: vec2<f32>, face: u32, land: f32, p: Inside) -> G
         let steep = mix(1.0 - inverseSqrt(1.0 + dot(slope, slope)), 1.0 - dot(own, up), smoothstep(1.5, 8.0, lift));
         o.steep = mix(o.steep, steep, p.weight);
         if (p.weight > 0.5) {
-            o.water = close_ground_at(p, 0.0).w > 0.5;
+            o.wet = close_water(p).z;
+            o.water = o.wet > 0.5;
         }
     }
     return o;
@@ -609,10 +633,15 @@ fn albedo(lon: f32, lat: f32, p: Inside) -> Sides {
     let cover = clamp(half_px + 0.5 - d_px, 0.0, 1.0) * fade * step(r, 0.985) * g.river_lod.x;
     o.land = mix(o.land, g.river.xyz, cover);
     if (p.weight > 0.0) {
-        let own = textureSampleLevel(close_colour, close_smp, p.uv, p.k, p.lod).rgb;
-        o.land = mix(o.land, own, p.weight);
-        o.sea = mix(o.sea, own, p.weight);
-        o.lake = mix(o.lake, own, p.weight);
+        // Near a shore each side takes its colour from a little further in.
+        let way = close_water(p).xy;
+        // Not as far as the other bank of a narrow one.
+        let beyond = textureSampleLevel(close_ground, close_smp, p.uv + 1.5 * way, p.k, p.lod).w;
+        let dry = textureSampleLevel(close_colour, close_smp, p.uv - 1.5 * way, p.k, p.lod).rgb;
+        let wet = textureSampleLevel(close_colour, close_smp, p.uv + (0.5 + beyond) * way, p.k, p.lod).rgb;
+        o.land = mix(o.land, dry, p.weight);
+        o.sea = mix(o.sea, wet, p.weight);
+        o.lake = mix(o.lake, wet, p.weight);
     }
     o = overlaid(o, over_a, uv, across, g.over_strength.x, g.over_kind.x);
     o = overlaid(o, over_b, uv, across, g.over_strength.y, g.over_kind.y);
@@ -815,7 +844,7 @@ fn fs_tile(i: TileOut) -> @location(0) vec4<f32> {
     let cover = land_cover(i.st, i.face);
     let colour = albedo(lon, lat, p);
     var ground = ground_at(up, i.st, i.face, cover.x, p);
-    let part = parts(cover, colour.has_lake, ground.water, p);
+    let part = parts(cover, colour.has_lake, ground.wet, p);
     // A pixel on a shore is some of both.
     var lit = vec3<f32>(0.0);
     if (part.x > 0.0) {
@@ -834,10 +863,10 @@ fn fs_tile(i: TileOut) -> @location(0) vec4<f32> {
     return vec4<f32>(lit, 1.0);
 }
 
-// How much of the pixel is land, sea and lake. In a close-up it is `water` there or not.
-fn parts(cover: vec2<f32>, has_lake: bool, water: bool, p: Inside) -> vec3<f32> {
+// How much of the pixel is land, sea and lake. In a close-up `wet` of it is water.
+fn parts(cover: vec2<f32>, has_lake: bool, wet: f32, p: Inside) -> vec3<f32> {
     if (p.weight > 0.5) {
-        return select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), water);
+        return vec3<f32>(1.0 - wet, wet, 0.0);
     }
     let lake = select(0.0, cover.y, has_lake);
     return vec3<f32>(cover.x * (1.0 - lake), 1.0 - cover.x, cover.x * lake);
@@ -970,11 +999,11 @@ fn fs_map(i: MapOut) -> @location(0) vec4<f32> {
 fn map_colour(lon: f32, lat: f32, cover: vec2<f32>, p: Inside, grid: f32) -> vec4<f32> {
     let uv = lonlat_to_uv(lon, lat);
     let colour = albedo(lon, lat, p);
-    var water = false;
+    var wet = 0.0;
     if (p.weight > 0.5) {
-        water = close_ground_at(p, 0.0).w > 0.5;
+        wet = close_water(p).z;
     }
-    let part = parts(cover, colour.has_lake, water, p);
+    let part = parts(cover, colour.has_lake, wet, p);
     var c = part.z * colour.lake;
     if (part.x > 0.0) {
         c += part.x * colour.land * map_hillshade(uv, lat, p);

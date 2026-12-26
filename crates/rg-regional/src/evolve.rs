@@ -405,7 +405,7 @@ mod tests {
     fn valleys_grow_on_an_even_slope() {
         let n = 96;
         let all = n * n;
-        let edge = |i: usize| i < n || i >= all - n || i % n == 0 || i % n == n - 1;
+        let edge = |i: usize| i < n || i >= all - n || i.is_multiple_of(n) || i % n == n - 1;
         let given: Vec<bool> = (0..all).map(edge).collect();
         // A swell 600 m high.
         let surface: Vec<f64> = (0..all)
