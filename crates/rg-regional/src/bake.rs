@@ -151,6 +151,10 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
     let uneven: Vec<f32> = par_map(n, |i| uneven_ground(grid.dir[i], radius, cell, seed) as f32);
     // Above the stream heads nothing cuts deeper than the smallest stream would.
     let head = ages.stream_head_km2 * 1.0e6;
+    // Slopes that carry no stream are evened out this often before water picks its way, over the same
+    // distance at every cell size. Else each step between cells becomes a gully.
+    let soil = if p.fabric > 0.0 { (4.0 * (300.0 / cell).powi_det(2)).round().clamp(1.0, 16.0) as u32 } else { 0 };
+    let gather_finest_m = if p.fabric > 0.0 { (2.0 * cell).max(1_200.0) } else { 2.0 * cell };
 
     // Hard rock stands in steeper walls: about 27 degrees between samples 300 m apart in clay, 40 in
     // granite.
@@ -161,7 +165,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
     let rough: Vec<f32> = par_map(n, |i| 8f64.powf_det(2.0 * roughness(grid.dir[i], radius, 12_000.0, 2.0 * cell, salt(seed, 79)) - fabric[i][0] as f64) as f32);
     // Small unevenness, −1..1. On an even slope water would run in parallel threads that never
     // meet, and the slope would stay a smooth plane; real slopes gather it into valleys.
-    let uneven_slope: Vec<f32> = par_map(n, |i| roughness(grid.dir[i], radius, GATHER_M, 2.0 * cell, salt(seed, 81)) as f32 - 0.9 * fabric[i][0]);
+    let uneven_slope: Vec<f32> = par_map(n, |i| roughness(grid.dir[i], radius, GATHER_M, gather_finest_m, salt(seed, 81)) as f32 - 0.9 * fabric[i][0]);
     // The first rivers already prefer soft rock and faults, else they keep the lazy angles of an even
     // slope for good. The planet's own rivers stay the lowest ground around: hard rock is raised.
     let uneven_rock: Vec<f64> = (0..n).map(|i| surface[i] + p.fabric * (0.12 * surface[i]).clamp(0.0, 150.0) * (3.0 - fabric[i][0] as f64).max(0.0)).collect();
@@ -200,13 +204,20 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         // From the second round on: as high as the slope falls over a share of GATHER_M, and
         // less every round, so that the rivers settle.
         let steps = if round > 0 { GATHER * GATHER_M / cell * (1.0 - round as f64 / p.rounds as f64) } else { 0.0 };
+        let mut even = h.clone();
+        if round > 0 {
+            let keep: Vec<bool> = (0..n).map(|i| given[i] || net.area[i] > head * fabric[i][2] as f64).collect();
+            for _ in 0..soil {
+                floors::average(&grid, &keep, &mut even);
+            }
+        }
         let mut ground: Vec<f64> = (0..n)
             .map(|i| {
                 if given[i] {
                     return stands[i];
                 }
                 let fall = (h[i] - h[net.receiver[i] as usize].max(0.0)).max(0.0);
-                h[i] + uneven[i] as f64 + steps * fall * uneven_slope[i] as f64
+                even[i] + uneven[i] as f64 + steps * fall * uneven_slope[i] as f64
             })
             .collect();
         find_way(&mut net, &mut ground);
@@ -384,7 +395,11 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         let lakes: Vec<bool> = (0..n).map(|i| given[i] || fjord[i] || level[i].is_finite()).collect();
         landslides_by(&grid, &mut h, &lakes, radius, &steepest);
         // Rivers keep their beds: averaged with its walls, a gorge would dam itself.
-        floors::average(&grid, &(0..n).map(|i| lakes[i] || net.area[i] > 5.0e6).collect::<Vec<_>>(), &mut h);
+        let beds: Vec<bool> = (0..n).map(|i| lakes[i] || net.area[i] > 5.0e6).collect();
+        for _ in 0..2 {
+            floors::average(&grid, &beds, &mut h);
+        }
+        floors::open_corners(&grid, &net, &(0..n).map(|i| net.area[i] > 2.0e6).collect::<Vec<_>>(), &lakes, &mut h);
         // All this moved divides, so the rivers find their way once more over the finished land. What
         // is still hollow then fills up.
         let mut ground: Vec<f64> = (0..n)

@@ -92,7 +92,7 @@ impl Fabric {
         let varied = 0.3 + 0.7 * smoothstep(-0.35, 0.25, roughness(d, r, 170_000.0, 40_000.0, s(41)));
         out.soft *= varied;
         out.lift += 0.95 * roughness(d, r, 60_000.0, 15_000.0, s(42));
-        out.head = 1.35 - 0.5 * out.soft + 0.9 * roughness(d, r, 45_000.0, 10_000.0, s(43));
+        out.head = 2.05 - 0.5 * out.soft + 0.9 * roughness(d, r, 45_000.0, 10_000.0, s(43));
         out
     }
 }

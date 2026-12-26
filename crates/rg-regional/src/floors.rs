@@ -15,11 +15,11 @@ use std::collections::BinaryHeap;
 /// Half the width of the floor, m, for an upstream area in km². The upper Rhône and the Inn have
 /// floors 2-3 km wide at some 5,000 km².
 pub fn half_width_m(area_km2: f64, soft: f64, cell_m: f64) -> f64 {
-    if area_km2 < 4.0 {
+    if area_km2 < 2.0 {
         return 0.0;
     }
     // Also in the hardest rock a gorge isn't a slot one sample wide.
-    let gorge = 0.7 * cell_m * smoothstep(4.0, 60.0, area_km2);
+    let gorge = 0.75 * cell_m * smoothstep(2.0, 12.0, area_km2);
     gorge.max(22.0 * area_km2.powf_det(0.45) * (0.8 * soft).clamp(-1.8, 1.4).exp_det())
 }
 
@@ -102,4 +102,24 @@ pub fn average(grid: &Grid, given: &[bool], h: &mut [f64]) {
         0.5 * h[i] + 0.5 * next.iter().map(|&j| h[j as usize].max(0.0)).sum::<f64>() / next.len() as f64
     });
     h.copy_from_slice(&new);
+}
+
+/// Where a river runs on across the corner of two cells, the two cells beside that corner come down
+/// most of the way to its bed. Else a river at an angle to the grid is a row of pits with walls between.
+pub fn open_corners(grid: &Grid, net: &Network, beds: &[bool], keep: &[bool], h: &mut [f64]) {
+    for i in (0..h.len()).filter(|&i| beds[i]) {
+        let next = net.receiver[i] as usize;
+        let beside = grid.neighbors(next);
+        // Cells that share a side have more than two neighbours in common.
+        let corner: Vec<usize> = grid.neighbors(i).iter().filter(|j| beside.contains(j)).map(|&j| j as usize).collect();
+        if next == i || corner.len() != 2 {
+            continue;
+        }
+        let bed = h[i].max(h[next]);
+        for j in corner {
+            if !beds[j] && !keep[j] && h[j] > bed {
+                h[j] = bed + 0.35 * (h[j] - bed);
+            }
+        }
+    }
 }
