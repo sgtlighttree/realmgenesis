@@ -23,7 +23,7 @@ change       = Paint { warmer_c, rain, season } | Current { warmer_c }
 
 `id`, `seed`, `enabled`, `path` (unit vectors) and `width_km` mean what they mean for mountains: a stroke counts only on its own seed. `add` refuses what makes no sense, with a sentence for the author; `on(seed)` leaves out what a damaged file brings. Limits: ±30 °C, 0 to 8 times the rain, 100 to 10,000 km wide.
 
-A stroke is full in the middle half of its width and fades out to the sides. The climate's cells are about 110 km wide, so a narrower one gets less than was asked for.
+A stroke is full in about the middle half of its width and fades out to the sides. Its edge wanders a little (noise that belongs to the stroke's `id`): a round patch of ice in the sea looked drawn. The climate's cells are about 110 km wide, so a narrower one gets less than was asked for.
 
 `World::eroded_by_hand` holds the strokes that the land was eroded with, beside `eroded_under` for the planet. Close-ups run erosion again and need them.
 
@@ -45,7 +45,17 @@ With `shapes_land` on, the strokes are in the climate that erosion runs under. T
 
 ## 4. What it costs
 
-See "Measured" below.
+Measured on seed 1, Normal, 2 cores that other work shared, so rather too long than too short:
+
+| | Paint only | With a current |
+|---|---|---|
+| `preview` | 16 ms | 17 ms |
+| `apply` | 8 ms | 6.5 s (the model runs) |
+| `came_out` | 18 ms | 7.1 s (the model runs once more, without strokes) |
+
+So `preview` can follow the pointer. `apply` and `came_out` belong off the UI thread as soon as a stroke is a current. Settling the people again comes on top.
+
+What the strokes did there: wet and cooler paint over a desert, 66 -> 391 mm and 15.7 -> 11.8 °C, cold desert (BWk) to cold steppe (BSk). A warm current along a cold west coast: 16.4 -> 22.0 °C in the sea, 6.9 -> 10.9 °C and 920 -> 1,297 mm on the land under the stroke, tundra to a mild oceanic climate.
 
 ## 5. What an app calls (`rg_pipeline::climate_by_hand`)
 

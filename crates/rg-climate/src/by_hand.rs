@@ -15,6 +15,7 @@ use crate::physics::{climate_pushed, Push};
 use crate::types::{ClimateFields, ClimateInput, Months, PlanetParams};
 use glam::DVec3;
 use rg_geo::DetMath;
+use rg_noise::{salt, Fbm};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{PI, TAU};
 
@@ -42,8 +43,8 @@ pub struct ClimateEdit {
     pub enabled: bool,
     /// Places on the globe (unit vectors). One alone makes a round patch.
     pub path: Vec<DVec3>,
-    /// From one side to the other, km. The change is full in the middle half and fades out to the
-    /// sides.
+    /// From one side to the other, km. The change is full in about the middle half and fades out to
+    /// the sides, along an edge that wanders a little.
     pub width_km: f64,
     pub change: Change,
 }
@@ -201,10 +202,19 @@ pub fn dir_of([lat, lon]: [f64; 2]) -> DVec3 {
     DVec3::new(ca * co, ca * so, sa)
 }
 
+/// Where the edge lies furthest out it is the radius divided by this; furthest in, by as much
+/// above 1.
+const NEAREST_EDGE: f64 = 0.82;
+/// Noise stream for the edges of strokes.
+const STREAM_EDGE: u32 = 0xED6E;
+
 /// An edit's stroke, ready to be asked about places.
 pub struct Brush {
     points: Vec<DVec3>,
     radius: f64,
+    /// Its edge wanders: a circle of ice in the sea looks drawn.
+    edge: Fbm,
+    salt: u32,
     /// A circle around all of it, to be quick about places far away.
     middle: DVec3,
     reach: f64,
@@ -219,8 +229,9 @@ impl Brush {
         let farthest = points.iter().map(|p| p.angle_between(middle)).fold(0.0, f64::max);
         // A segment can bulge out of the circle around its ends, by less than half its length.
         let bulge = points.windows(2).map(|w| w[0].angle_between(w[1])).fold(0.0, f64::max) / 2.0;
-        let reach = (farthest + bulge + radius).min(PI);
-        Self { points, radius, middle, reach, cos_reach: reach.cos_det() }
+        let reach = (farthest + bulge + radius / NEAREST_EDGE).min(PI);
+        let edge = Fbm { octaves: 4, frequency: 1.3 / radius, lacunarity: 2.0, gain: 0.5 };
+        Self { points, radius, edge, salt: salt(edit.id as u64, STREAM_EDGE), middle, reach, cos_reach: reach.cos_det() }
     }
 
     /// False: nothing within `more` (radians) of the place gets any of it.
@@ -241,8 +252,9 @@ impl Brush {
                 best = (angle.min(best.0), (w[1] - w[0]).normalize_or_zero());
             }
         }
-        // Full up to half of the radius, then evenly down.
-        let t = (2.0 * (1.0 - best.0 / self.radius)).clamp(0.0, 1.0);
+        // Full up to about half of the radius, then evenly down.
+        let wander = NEAREST_EDGE + (2.0 - 2.0 * NEAREST_EDGE) * (0.5 + 0.7 * self.edge.sample(d, self.salt)).clamp(0.0, 1.0);
+        let t = (2.0 * (1.0 - wander * best.0 / self.radius)).clamp(0.0, 1.0);
         ((t * t * (3.0 - 2.0 * t)) as f32, best.1)
     }
 }
@@ -406,14 +418,19 @@ mod tests {
     }
 
     #[test]
-    fn a_brush_is_full_in_the_middle_and_ends_at_its_radius() {
+    fn a_brush_is_full_in_the_middle_and_ends_near_its_radius() {
         let e = stroke(&[[10.0, 170.0], [10.0, -170.0]], 1000.0, Change::Paint { warmer_c: 5.0, rain: 1.0, season: Season::AllYear });
         let b = Brush::new(&e.edits[0], R);
         let km = |km: f64| dir_of([10.0 + km / 111.2, 170.0]);
         assert_eq!(b.at(km(0.0)).0, 1.0);
-        assert_eq!(b.at(km(490.0)).0, 1.0);
-        assert!((b.at(km(750.0)).0 - 0.5).abs() < 0.02, "{:?}", b.at(km(750.0)));
-        assert_eq!(b.at(km(1010.0)).0, 0.0);
+        assert_eq!(b.at(km(420.0)).0, 1.0);
+        assert!((0.1..0.9).contains(&b.at(km(750.0)).0), "{:?}", b.at(km(750.0)));
+        assert_eq!(b.at(km(1230.0)).0, 0.0);
+        // The edge wanders, but the stroke is as wide as asked, on average.
+        let half_way = |lon: f64| (0..130).find(|k| b.at(dir_of([10.0 + *k as f64 / 11.12, lon])).0 < 0.5).unwrap() as f64 * 10.0;
+        let edges: Vec<f64> = (0..20).map(|k| half_way(170.0 + k as f64)).collect();
+        let (mean, spread) = (edges.iter().sum::<f64>() / 20.0, edges.iter().copied().fold(0.0, f64::max) - edges.iter().copied().fold(9e9, f64::min));
+        assert!((mean - 750.0).abs() < 90.0 && spread > 40.0, "{edges:?}");
         // Across the date line, and it runs east.
         let (c, along) = b.at(dir_of([10.0, 180.0]));
         assert!(c == 1.0 && along.dot(DVec3::new(0.0, -1.0, 0.0)) > 0.98, "{along}");

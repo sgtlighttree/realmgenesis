@@ -155,7 +155,7 @@ fn measure(before: &ClimateFields, now: &ClimateFields, cells: &[usize]) -> Opti
         cells.iter().for_each(|&i| of[c.koppen.data[i] as usize] += area(i));
         Koppen::from_u8((0..256).max_by(|&a, &b| of[a].total_cmp(&of[b])).unwrap_or(0) as u8)
     };
-    let moved: f32 = cells.iter().filter(|&&i| before.koppen.data[i] != now.koppen.data[i]).map(|&i| area(i)).sum();
+    let moved = cells.iter().filter(|&&i| before.koppen.data[i] != now.koppen.data[i]).fold(0.0, |sum, &i| sum + area(i));
     Some(Here {
         temp_c: [mean(&before.temp_c) / 12.0, mean(&now.temp_c) / 12.0],
         rain_mm: [mean(&before.precip_mm), mean(&now.precip_mm)],
