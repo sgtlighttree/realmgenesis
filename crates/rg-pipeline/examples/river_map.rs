@@ -3,6 +3,7 @@
 //! Same `RG_*` env overrides and cache as `probe_realism`.
 #[path = "common/mod.rs"]
 mod common;
+use rg_geo::DetMath;
 use glam::DVec3;
 
 fn main() {
@@ -17,12 +18,12 @@ fn main() {
     let px = 1000usize;
     let m_per_px = 2.0 * half / px as f64;
     let at = |x: f64, y: f64| {
-        let (la, lo) = (lat0 + y / r, lon0 + x / (r * lat0.cos()));
-        DVec3::new(la.cos() * lo.cos(), la.cos() * lo.sin(), la.sin())
+        let (la, lo) = (lat0 + y / r, lon0 + x / (r * lat0.cos_det()));
+        DVec3::new(la.cos_det() * lo.cos_det(), la.cos_det() * lo.sin_det(), la.sin_det())
     };
     let to_px = |d: DVec3| {
-        let (la, lo) = (d.z.asin(), d.y.atan2(d.x));
-        let x = (lo - lon0) * r * lat0.cos();
+        let (la, lo) = (d.z.asin_det(), d.y.atan2_det(d.x));
+        let x = (lo - lon0) * r * lat0.cos_det();
         let y = (la - lat0) * r;
         ((x + half) / m_per_px, (half - y) / m_per_px)
     };
@@ -66,8 +67,8 @@ fn main() {
         let recv = nearest_sample(&hy.drainage_km2, to);
         let (x0, y0) = to_px(d);
         let (x1, y1) = to_px(recv);
-        let width = (0.6 * (area / a_min).log10() + 0.5).min(4.0);
-        let steps = ((x1 - x0).hypot(y1 - y0) * 2.0).ceil().max(1.0) as usize;
+        let width = (0.6 * (area / a_min).log10_det() + 0.5).min(4.0);
+        let steps = ((x1 - x0).hypot_det(y1 - y0) * 2.0).ceil().max(1.0) as usize;
         for s in 0..=steps {
             let t = s as f64 / steps as f64;
             let (x, y) = (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t);

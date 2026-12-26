@@ -9,6 +9,7 @@
 //! Climate isn't used: this checks whether our *topography* holds Earth-like closures.
 #[path = "common/mod.rs"]
 mod common;
+use rg_geo::DetMath;
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
@@ -52,7 +53,7 @@ fn earth_grid() -> Vec<f64> {
             let (lat, lon) = (lat_of(k / W), lon_of(k % W));
             let px = ((lon + 180.0) / 360.0 * n).clamp(0.0, n - 1.0);
             let lr = lat.to_radians();
-            let py = ((1.0 - (lr.tan() + 1.0 / lr.cos()).ln() / std::f64::consts::PI) / 2.0 * n).clamp(0.0, n - 1.0);
+            let py = ((1.0 - (lr.tan_det() + 1.0 / lr.cos_det()).ln_det() / std::f64::consts::PI) / 2.0 * n).clamp(0.0, n - 1.0);
             let (xi, yi) = (px as u32, py as u32);
             let t = tile(xi / 256, yi / 256);
             t[((yi % 256) * 256 + xi % 256) as usize]
@@ -92,7 +93,7 @@ fn neighbours(k: usize) -> impl Iterator<Item = usize> {
 /// (endorheic share of land %, sink count, land share in sinks themselves %).
 fn endorheic(h: &[f64]) -> (f64, usize, f64) {
     let n = W * H;
-    let area = |k: usize| lat_of(k / W).to_radians().cos();
+    let area = |k: usize| lat_of(k / W).to_radians().cos_det();
     // Open ocean: flood from the deepest node through h ≤ 0.
     let seed = (0..n).min_by(|&a, &b| h[a].total_cmp(&h[b])).unwrap();
     let mut sea = vec![false; n];
@@ -189,7 +190,7 @@ fn main() {
     let ours: Vec<f64> = (0..W * H)
         .map(|k| {
             let (lat, lon) = (lat_of(k / W).to_radians(), lon_of(k % W).to_radians());
-            let d = glam::DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+            let d = glam::DVec3::new(lat.cos_det() * lon.cos_det(), lat.cos_det() * lon.sin_det(), lat.sin_det());
             // Drained (triangle-split) interpolant: bilinear resampling dams diagonal valleys and
             // would invent sinks. Water surface over lakes (what a DEM sees).
             hm.sample_tri(d) + lake.map_or(0.0, |l| l.sample(d).max(0.0) as f64)

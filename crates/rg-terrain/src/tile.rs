@@ -6,7 +6,8 @@
 
 use crate::TerrainSampler;
 use glam::DVec3;
-use rg_geo::TileId;
+use crate::patch::is_near;
+use rg_geo::{DetMath, TileId, Window};
 
 /// Cells per render-tile edge. Data tiles are 256 (ARCHITECTURE §4); 256 = 4 × 64, so a
 /// render tile at level L lines up with data tile level L − 2.
@@ -42,17 +43,42 @@ pub struct TileData {
     pub child_error_m: f64,
     /// Largest gap between this tile and its parent's surface (m), sizes the skirt.
     pub parent_error_m: f64,
+    /// No finer tiles are worth making here: the surface has no more detail.
+    pub finest: bool,
 }
 
 #[derive(Clone)]
 pub struct TileGenerator {
     pub sampler: TerrainSampler,
+    /// The level at which tiles are fine enough for the planet's own surface. Only patches get
+    /// finer ones.
+    pub planet_level: u8,
 }
 
 impl TileGenerator {
     /// Ground cell size of a render tile at `level`, metres.
     pub fn cell_size_m(&self, level: u8) -> f64 {
         cell_size_m(level, self.sampler.radius_m)
+    }
+
+    /// The level that is fine enough for a patch with this window: cells about as wide as its samples.
+    pub fn patch_level(&self, window: &Window) -> u8 {
+        let wide = self.cell_size_m(0) / (1.25 * window.cell_m());
+        (wide.log2_det().ceil().max(0.0) as u8).max(self.planet_level)
+    }
+
+    /// The finest level anywhere.
+    pub fn max_level(&self) -> u8 {
+        self.sampler.patches.iter().map(|p| self.patch_level(&p.window)).max().unwrap_or(self.planet_level)
+    }
+
+    /// Whether a tile shows any of a window.
+    pub fn touches(&self, id: TileId, window: &Window) -> bool {
+        let (u0, v0, u1, v1) = id.uv_bounds();
+        let centre = id.face.uv_to_dir((u0 + u1) * 0.5, (v0 + v1) * 0.5);
+        // Half a tile's diagonal; the cube's warp makes some cells a little wider than the mean.
+        let reach = 1.2 * std::f64::consts::FRAC_1_SQRT_2 * TILE_CELLS as f64 * self.cell_size_m(id.level);
+        id.level < 3 || is_near(window, centre, reach)
     }
 
     /// Pure function of (sampler, id): safe to run on any thread.
@@ -76,18 +102,29 @@ impl TileGenerator {
             max_height_m: 0.0,
             child_error_m: 0.0,
             parent_error_m: 0.0,
+            finest: true,
         };
+        // In a patch each level has heights of its own; elsewhere all levels show one surface.
+        let cell = self.cell_size_m(id.level);
+        let mut patched = false;
+        for p in self.sampler.patches.iter().filter(|p| self.touches(id, &p.window)) {
+            patched = true;
+            out.finest &= id.level >= self.patch_level(&p.window);
+        }
+        out.finest &= id.level >= self.planet_level;
         for j in 0..N {
             for i in 0..N {
                 let (u, v) = (u0 + i as f64 * du, v0 + j as f64 * dv);
                 let dir = id.face.uv_to_dir(u, v);
-                let h = self.sampler.macro_height(dir);
+                let h = self.sampler.height_at(dir, cell);
+                // Every other vertex is the parent's too (see below).
+                let coarse = if patched && i % 2 == 0 && j % 2 == 0 { self.sampler.height_at(dir, 2.0 * cell) } else { h };
                 let p = dir * r;
                 out.positions.push((p - center).as_vec3().to_array());
                 // Where the vertex sits on its face (0..1), for the gradient texture lookup.
                 out.face_uv.push([((u + 1.0) * 0.5) as f32, ((v + 1.0) * 0.5) as f32, id.face as u8 as f32]);
                 out.heights.push(h as f32);
-                out.parent_heights.push(h as f32);
+                out.parent_heights.push(coarse as f32);
                 out.skirt.push(0.0);
                 out.patch_radius_m = out.patch_radius_m.max((p - center).length());
                 out.max_height_m = out.max_height_m.max(h);
@@ -101,7 +138,7 @@ impl TileGenerator {
             for i in 0..N - 1 {
                 let avg = (hv(i, j) + hv(i + 1, j) + hv(i, j + 1) + hv(i + 1, j + 1)) / 4.0;
                 let mid = id.face.uv_to_dir(u0 + (i as f64 + 0.5) * du, v0 + (j as f64 + 0.5) * dv);
-                let e = (self.sampler.macro_height(mid).max(0.0) - avg).abs();
+                let e = (self.sampler.height_at(mid, 0.5 * cell).max(0.0) - avg).abs();
                 out.child_error_m = out.child_error_m.max(e);
             }
         }
@@ -185,7 +222,78 @@ mod tests {
 
     fn generator() -> TileGenerator {
         let f = Arc::new(CubeField::from_fn(32, |d| (d.z * 3000.0) as f32));
-        TileGenerator { sampler: TerrainSampler::new(f, 6_371_000.0) }
+        TileGenerator { sampler: TerrainSampler::new(f, 6_371_000.0), planet_level: 3 }
+    }
+
+    /// The same with a window of rough ground at 40 N 20 E, 256 samples across 300 km.
+    fn with_a_patch() -> TileGenerator {
+        let mut g = generator();
+        let window = rg_geo::Window::new(40.0, 20.0, 300_000.0, 256, 6_371_000.0);
+        let (n, last) = (window.n, window.n - 1);
+        let heights = (0..n * n).map(|k| {
+            let (x, y) = (k % n, k / n);
+            let planet = g.sampler.macro_height(window.dir(x as f64, y as f64)) as f32;
+            let edge = x == 0 || y == 0 || x == last || y == last;
+            planet + if edge { 0.0 } else { (x * 7919 + y * 104_729) as f32 % 500.0 }
+        });
+        let patch = crate::Patch::new(window, heights.collect());
+        g.sampler.patches = Arc::new(vec![patch]);
+        g
+    }
+
+    /// Down to a tile that shows a place, level by level.
+    fn way_to(d: DVec3, levels: u8) -> Vec<TileId> {
+        let (face, u, v) = CubeFace::from_dir(d);
+        let at = |a: f64, level: u8| (((a + 1.0) * 0.5 * (1u32 << level) as f64) as u32).min((1 << level) - 1);
+        (0..=levels).map(|level| TileId { face, level, x: at(u, level), y: at(v, level) }).collect()
+    }
+
+    #[test]
+    fn tiles_get_finer_only_in_a_patch() {
+        let g = with_a_patch();
+        // 1176 m between samples: cells of 1222 m are the first that are fine enough.
+        assert_eq!(g.max_level(), 7);
+        let place = rg_geo::Window::new(40.0, 20.0, 1.0, 16, 1.0e6).centre;
+        let finest = |d: DVec3| way_to(d, 8).into_iter().map(|id| g.generate(id).finest).collect::<Vec<_>>();
+        assert_eq!(finest(place), [false, false, false, false, false, false, false, true, true]);
+        assert_eq!(finest(-place), [false, false, false, true, true, true, true, true, true]);
+    }
+
+    /// A tile that is all morphed looks exactly like its parent, in a patch and at its edge.
+    #[test]
+    fn a_tile_can_become_its_parent_in_a_patch() {
+        let g = with_a_patch();
+        let window = g.sampler.patches[0].window;
+        for (x, y) in [(127.0, 127.0), (0.0, 100.0), (255.0, 255.0), (40.0, 3.0)] {
+            let way = way_to(window.dir(x, y), 7);
+            for pair in way.windows(2) {
+                let (parent, tile) = (g.generate(pair[0]), g.generate(pair[1]));
+                let (dx, dy) = ((pair[1].x % 2) as usize * 32, (pair[1].y % 2) as usize * 32);
+                for j in 0..=32 {
+                    for i in 0..=32 {
+                        let (a, b) = (tile.parent_heights[2 * j * N + 2 * i], parent.heights[(dy + j) * N + dx + i]);
+                        assert!((a - b).abs() < 0.01, "level {}: {a} m, its parent has {b} m", pair[1].level);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Coarser copies meet the planet at the window's edge.
+    #[test]
+    fn a_patch_joins_the_planet_at_every_distance() {
+        let g = with_a_patch();
+        let (s, bare) = (&g.sampler, g.sampler.bare());
+        let w = s.patches[0].window;
+        for cell_m in [0.0, 2_400.0, 5_000.0, 10_000.0, 80_000.0] {
+            for t in (0..255).step_by(5).map(|t| t as f64) {
+                for d in [w.dir(0.001, t), w.dir(t, 254.999), w.dir(-0.001, t)] {
+                    let (a, b) = (s.height_at(d, cell_m), bare.macro_height(d));
+                    assert!((a - b).abs() < 3.0, "{a} m beside {b} m, seen at {cell_m} m");
+                }
+            }
+        }
+        assert!((s.macro_height(w.centre) - bare.macro_height(w.centre)).abs() > 1.0);
     }
 
     #[test]

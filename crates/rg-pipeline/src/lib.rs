@@ -4,22 +4,44 @@
 //! calls into stepped `Job`s (ARCHITECTURE §5b). For the MVP they're plain functions
 //! run between frames.
 
-pub mod export;
+pub mod alive;
+pub mod by_hand;
+pub mod climate_by_hand;
+pub mod close_up;
+pub mod export_close_up;
+pub mod export_game;
+pub mod export_raster;
 pub mod file;
+pub mod fjords;
+pub mod flow_lines;
+pub mod grid;
 pub mod import;
 pub mod layers;
 pub mod legend;
+pub mod looks;
+pub mod picture;
+pub mod regional;
+pub mod river_lines;
+pub mod rocks;
+pub mod masks;
 mod palette;
 pub mod svg;
+pub mod vector;
 /// The coast mask types (R3), re-exported for the app.
+use rg_geo::DetMath;
 pub use rg_tectonics::mask;
 
-use rg_climate::{ClimateFields, ClimateInput, LatLonGrid, PlanetParams};
-use rg_erosion::{ErosionParams, ErosionStats, RiverSegment};
+pub use rg_climate::PlanetParams;
+pub use rg_erosion::ErosionParams;
+pub use rg_tectonics::TectonicsParams;
+use rg_climate::by_hand::ClimateEdits;
+use rg_climate::{ClimateFields, ClimateInput, LatLonGrid};
+use rg_erosion::{ErosionStats, RiverSegment};
 use rg_geo::CubeField;
-use rg_tectonics::{TectonicSnapshot, TectonicsParams};
+use rg_tectonics::plates::PlateModel;
+use rg_tectonics::TectonicSnapshot;
 
-pub use layers::{Equirect, Layer};
+pub use layers::{Equirect, Layer, When};
 pub use legend::Legend;
 
 /// Everything the user sets before generating.
@@ -28,6 +50,12 @@ pub struct WorldParams {
     pub tectonics: TectonicsParams,
     pub erosion: ErosionParams,
     pub planet: PlanetParams,
+    /// Settings for towns, cultures, states and names.
+    pub alive: alive::AliveParams,
+    /// Warmer, colder, wetter, drier: what the author painted, and the currents they drew.
+    pub climate_by_hand: ClimateEdits,
+    /// Finished maps that the author keeps with the world. Nothing in the world follows from them.
+    pub maps: Vec<looks::KeptMap>,
 }
 
 /// Wall-clock timings of the last run of each stage, for the HUD.
@@ -40,6 +68,7 @@ pub struct Timings {
 
 /// A generated world: the committed fields plus derived data.
 /// Hydrology from the erosion stage (committed with the world).
+#[derive(Clone)]
 pub struct Hydrology {
     /// Upstream drainage area, km² (erosion grid resolution).
     pub drainage_km2: CubeField<f32>,
@@ -53,9 +82,31 @@ pub struct Hydrology {
     /// Solved → committed height factor under linear calibration (k_sn = factor·U/K).
     pub height_scale: Option<f64>,
     pub rivers: Vec<RiverSegment>,
+    /// Drowned glacier valleys; empty in worlds from before 2026-12-25.
+    pub fjords: Vec<rg_erosion::fjords::FjordReach>,
     pub stats: ErosionStats,
 }
 
+/// Land, rivers and climate at one resolution: what `alive::populate` settles.
+#[derive(Clone)]
+pub struct Ground {
+    pub height_m: CubeField<f32>,
+    pub hydrology: Hydrology,
+    pub climate_heights: LatLonGrid<f32>,
+    pub climate: ClimateFields,
+    /// None in files from before there were landmarks.
+    pub plates: Option<PlateMap>,
+}
+
+/// Plates, crust and borders as in `TectonicSnapshot`.
+#[derive(Clone)]
+pub struct PlateMap {
+    pub plate_id: CubeField<u16>,
+    pub crust: CubeField<u8>,
+    pub boundary: CubeField<u8>,
+}
+
+#[derive(Clone)]
 pub struct World {
     pub params: WorldParams,
     /// `tectonics.height_m` holds the **eroded** macro heights (the committed surface).
@@ -66,6 +117,20 @@ pub struct World {
     /// compare fine heights with what the climate model saw.
     pub climate_heights: LatLonGrid<f32>,
     pub climate: ClimateFields,
+    /// Only on worlds finer than Normal: the same world as Normal shows it. People settle on this,
+    /// so a seed has the same towns, states and names at every preset.
+    pub normal: Option<Box<Ground>>,
+    /// Towns, cultures, states and names. `generate` leaves this empty; see `alive::populate`.
+    pub alive: Option<alive::Alive>,
+    /// The planet settings its land was eroded with. `params.planet` moves on with the climate.
+    pub eroded_under: PlanetParams,
+    /// The climate strokes its land was eroded with; empty unless they shape the land.
+    pub eroded_by_hand: ClimateEdits,
+    /// Shared, because editing the people copies the world.
+    pub close_ups: Vec<std::sync::Arc<close_up::CloseUp>>,
+    /// How the crust came to be, for close-ups (about 70 MB). Files don't have it; without it the
+    /// first close-up works it out again, which takes half a minute.
+    pub history: Option<std::sync::Arc<regional::CrustHistory>>,
     pub timings: Timings,
 }
 
@@ -77,14 +142,21 @@ pub const CLIMATE_H: u32 = 180;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     Tectonics,
-    /// Tier A climate on the tectonic surface (feeds erosion's runoff and lakes).
+    /// Climate on the tectonic surface (feeds erosion's runoff and lakes).
     ClimatePre,
     /// The erosion solve, reported per implicit step.
     Erosion,
-    /// Tier A climate on the eroded surface.
+    /// Climate on the eroded surface.
     Climate,
     /// Detailing a finer world from the canonical one (`rg_erosion::refine`).
     Refine,
+    /// Baking a close-up, reported per round.
+    CloseUp,
+    /// The four steps of `alive::populate`.
+    Towns,
+    Realms,
+    Names,
+    Roads,
 }
 
 impl Stage {
@@ -95,6 +167,11 @@ impl Stage {
             Stage::Erosion => "erosion",
             Stage::Climate => "climate",
             Stage::Refine => "refine (detail)",
+            Stage::CloseUp => "close-up",
+            Stage::Towns => "people and towns",
+            Stage::Realms => "cultures and states",
+            Stage::Roads => "roads, trade and beliefs",
+            Stage::Names => "names",
         }
     }
 }
@@ -124,7 +201,7 @@ pub fn is_seed_scanner(params: &WorldParams) -> bool {
     canon > 0 && params.tectonics.res < canon
 }
 
-/// Generate a world: tectonics → fluvial erosion → tier A climate.
+/// Generate a world: tectonics → fluvial erosion → climate.
 pub fn generate(params: &WorldParams) -> World {
     generate_with_progress(params, &|_| true).expect("generation without a cancelling callback always finishes")
 }
@@ -138,6 +215,12 @@ pub fn generate_with_progress(params: &WorldParams, on: &dyn Fn(Progress) -> boo
     // One radius for everything; erosion's random streams follow the world seed.
     params.planet.radius_m = params.tectonics.radius_m;
     params.erosion.seed = params.tectonics.seed;
+    // The sliders of an import may have moved since its lakes were found.
+    for m in &mut params.tectonics.conditioning.masks {
+        if m.elevation.is_some_and(|e| e.flat_lakes) {
+            std::sync::Arc::make_mut(m).build_lakes();
+        }
+    }
 
     // Finer than the canonical world (Normal): erode at the canonical resolution, then
     // refine. The large-scale shape is then the same at every preset (s04).
@@ -151,33 +234,17 @@ pub fn generate_with_progress(params: &WorldParams, on: &dyn Fn(Progress) -> boo
     if !stage(Stage::Tectonics) {
         return None;
     }
-    let mut tectonics = rg_tectonics::generate(&params.tectonics);
+    let (mut tectonics, plates, _) = rg_tectonics::generate_with_model(&params.tectonics);
     let tectonics_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     let t1 = web_time::Instant::now();
-    let hydrology = if erode_now {
-        // The "mountains" setting scales the target hypsometry (Earth = 1.0).
-        let mut ep = params.erosion.clone();
-        ep.hypsometry_scale = params.tectonics.mountain_scale as f64 * params.erosion.hypsometry_scale;
-        // Climate feeds erosion: a first tier-A pass on the tectonic surface gives annual
-        // precipitation; rivers carve with precipitation-weighted drainage (a discharge
-        // proxy), so rain shadows and deserts erode less. Climate is rerun on the result.
-        if !stage(Stage::ClimatePre) {
-            return None;
-        }
-        let (_, climate0, _) = run_climate(&params.planet, &tectonics);
-        let wb = water_balance(&params.planet, &climate0, &tectonics.height_m);
-        let mean = wb.mean_land_runoff_mm.max(1.0) as f32;
-        let runoff = CubeField { res: wb.runoff_mm.res, data: wb.runoff_mm.data.iter().map(|v| v / mean).collect() };
-        // Lakes and closed basins from the water balance: open-water net evaporation ≈ PET − P.
-        let net_evap = CubeField { res: wb.pet_mm.res, data: wb.pet_mm.data.iter().zip(&wb.precip_mm.data).map(|(e, p)| e - p).collect() };
-        let lakes = ep.lakes.then_some((&wb.runoff_mm, &net_evap));
-        if !stage(Stage::Erosion) {
-            return None;
-        }
-        let on_step = |step, steps| on(Progress { stage: Stage::Erosion, step, steps });
-        let r = rg_erosion::erode_climate_with_progress(&tectonics, params.tectonics.radius_m, &ep, Some(&runoff), lakes, &on_step)?;
+    let mut bed_m = None;
+    let mut history = None;
+    let mut hydrology = if erode_now {
+        let (r, runoff, _) = erode_canonical(&params, &tectonics, &plates, on)?;
         tectonics.height_m = r.height_m;
+        bed_m = r.bed_m;
+        history = regional::CrustHistory::of(r.aged, runoff);
         Some(Hydrology {
             drainage_km2: r.drainage_km2,
             flow_dir: r.flow_dir,
@@ -185,6 +252,7 @@ pub fn generate_with_progress(params: &WorldParams, on: &dyn Fn(Progress) -> boo
             uplift_mm_yr: Some(r.uplift_mm_yr),
             height_scale: r.height_scale,
             rivers: r.rivers,
+            fjords: Vec::new(),
             stats: r.stats,
         })
     } else {
@@ -195,39 +263,78 @@ pub fn generate_with_progress(params: &WorldParams, on: &dyn Fn(Progress) -> boo
     if !stage(Stage::Climate) {
         return None;
     }
-    let (climate_heights, climate, climate_ms) = run_climate(&params.planet, &tectonics);
+    let (climate_heights, climate, climate_ms) = run_climate(&params, &params.climate_by_hand, &tectonics.height_m);
+    if let Some(h) = &mut hydrology {
+        let known = climate_by_hand::for_land(&params, &tectonics.height_m, &climate);
+        h.fjords = fjords::of_world(&params, &tectonics.height_m, bed_m.as_deref(), h, &climate_heights, &known);
+    }
     Some(World {
+        eroded_under: params.planet,
+        eroded_by_hand: params.climate_by_hand.for_land(),
+        close_ups: Vec::new(),
+        history,
         params,
         tectonics,
         hydrology,
         climate_heights,
         climate,
+        normal: None,
+        alive: None,
         timings: Timings { tectonics_ms, erosion_ms, climate_ms },
     })
 }
 
-/// Tectonics → climate pre-pass → erosion, the canonical way: the same steps (and bytes)
-/// as `generate_with_progress` for a world at this resolution. Returns the eroded snapshot,
+/// The erosion result, the relative runoff it used, and (runoff, open-water evaporation − rain)
+/// in mm/yr when lakes are on.
+type Eroded = (rg_erosion::ErosionResult, CubeField<f32>, Option<(CubeField<f32>, CubeField<f32>)>);
+
+/// The snow line of an average ice age, m. None without glacier wear.
+fn ice_age_line(params: &WorldParams, heights: &LatLonGrid<f32>, climate: &ClimateFields, res: u32) -> Option<CubeField<f32>> {
+    (params.erosion.ages.glacier_cut > 0.0).then(|| {
+        let line = fjords::snow_line(heights, climate, AVERAGE_ICE_AGE * params.erosion.fjords.colder_c);
+        let mut out = CubeField::<f32>::new(res);
+        let samples: Vec<_> = out.iter_samples().map(|(k, _, _, _, d)| (k, d)).collect();
+        for (k, d) in samples {
+            out.data[k] = line.sample(d.z.clamp(-1.0, 1.0).asin_det(), d.y.atan2_det(d.x));
+        }
+        out
+    })
+}
+
+/// How much colder than today the average of the ice ages was, as a share of the coldest one:
+/// 500 m lower snow lines instead of 900-1,000.
+const AVERAGE_ICE_AGE: f64 = 0.54;
+
+/// Climate pre-pass → erosion: climate on the tectonic surface gives runoff, so rivers carve
+/// with discharge and rain shadows and deserts erode less. Returns the eroded snapshot,
 /// the erosion result and the relative runoff the solve used.
-fn erode_canonical(params: &WorldParams, tectonics: &TectonicSnapshot, on: &dyn Fn(Progress) -> bool) -> Option<(rg_erosion::ErosionResult, CubeField<f32>)> {
+fn erode_canonical(params: &WorldParams, tectonics: &TectonicSnapshot, plates: &PlateModel, on: &dyn Fn(Progress) -> bool) -> Option<Eroded> {
     let stage = |stage: Stage| on(Progress { stage, step: 0, steps: 0 });
     let mut ep = params.erosion.clone();
+    // The "mountains" setting scales the target heights (Earth = 1; steady land only: land
+    // with ages has it in its uplift).
     ep.hypsometry_scale = params.tectonics.mountain_scale as f64 * params.erosion.hypsometry_scale;
     if !stage(Stage::ClimatePre) {
         return None;
     }
-    let (_, climate0, _) = run_climate(&params.planet, tectonics);
-    let wb = water_balance(&params.planet, &climate0, &tectonics.height_m);
+    // Mountains by hand: rivers get the rain of the planet without them. One range changes rain and
+    // the planet's average, and with them rivers on every continent.
+    let ground = tectonics.untouched_m.as_ref().unwrap_or(&tectonics.height_m);
+    let (heights0, climate0, _) = run_climate(params, &params.climate_by_hand.for_land(), ground);
+    let wb = water_balance(&params.planet, &climate0, ground);
     let mean = wb.mean_land_runoff_mm.max(1.0) as f32;
     let runoff = CubeField { res: wb.runoff_mm.res, data: wb.runoff_mm.data.iter().map(|v| v / mean).collect() };
+    // Lakes and closed basins from the water balance: open-water net evaporation ≈ PET − P.
     let net_evap = CubeField { res: wb.pet_mm.res, data: wb.pet_mm.data.iter().zip(&wb.precip_mm.data).map(|(e, p)| e - p).collect() };
     let lakes = ep.lakes.then_some((&wb.runoff_mm, &net_evap));
     if !stage(Stage::Erosion) {
         return None;
     }
+    let ice_line = ice_age_line(params, &heights0, &climate0, params.tectonics.res);
     let on_step = |step, steps| on(Progress { stage: Stage::Erosion, step, steps });
-    let r = rg_erosion::erode_climate_with_progress(tectonics, params.tectonics.radius_m, &ep, Some(&runoff), lakes, &on_step)?;
-    Some((r, runoff))
+    let r = rg_erosion::erode_climate_with_progress(tectonics, params.tectonics.radius_m, &ep, Some(&runoff), lakes, Some((&params.tectonics, plates)), ice_line.as_ref(), &on_step)?;
+    let lakes = lakes.is_some().then_some((wb.runoff_mm, net_evap));
+    Some((r, runoff, lakes))
 }
 
 /// A world finer than the canonical resolution: the canonical world (Normal) is generated
@@ -240,29 +347,46 @@ fn generate_refined(params: WorldParams, canon: u32, on: &dyn Fn(Progress) -> bo
         return None;
     }
     let canon_tp = TectonicsParams { res: canon, ..params.tectonics.clone() };
-    let canon_tect = rg_tectonics::generate(&canon_tp);
-    let mut fine = rg_tectonics::generate(&params.tectonics);
+    let (canon_tect, plates, _) = rg_tectonics::generate_with_model(&canon_tp);
+    let mut fine = rg_tectonics::generate_finer(&params.tectonics, rg_tectonics::Normal::of(&canon_tect, &plates));
     let tectonics_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     let t1 = web_time::Instant::now();
     let canon_params = WorldParams { tectonics: canon_tp, ..params.clone() };
-    let (r, runoff) = erode_canonical(&canon_params, &canon_tect, on)?;
+    let (r, runoff, lakes) = erode_canonical(&canon_params, &canon_tect, &plates, on)?;
     if !stage(Stage::Refine) {
         return None;
     }
-    let input = rg_erosion::refine::RefineInput {
-        canon_h: &r.height_m,
-        canon_t: &canon_tect.height_m,
-        canon_lake_m: &r.lake_depth_m,
-        canon_closed: &r.closed_lake,
-        fine_t: &fine.height_m,
-        height_scale: r.height_scale.unwrap_or(1.0),
-        fine_pin: fine.pin.as_ref(),
-        runoff: Some(&runoff),
+    // Upsampled and carved: every world of the steady solver, and imported land on any world.
+    let carved = || {
+        let input = rg_erosion::refine::RefineInput {
+            canon_h: &r.height_m,
+            canon_t: &canon_tect.height_m,
+            canon_lake_m: &r.lake_depth_m,
+            canon_closed: &r.closed_lake,
+            fine_t: &fine.height_m,
+            height_scale: r.height_scale.unwrap_or(1.0),
+            fine_pin: fine.pin.as_ref(),
+            fine_freedom: fine.guided.as_ref(),
+            fine_tolerance: fine.guided_tolerance.as_ref(),
+            fine_valley: fine.valley_m.as_ref(),
+            // With ages this result is only a guide, and the lakes come last.
+            map_lake: fine.map_lake.as_ref().filter(|_| r.aged.is_none()),
+            map_downstream: fine.map_downstream.as_ref(),
+            runoff: Some(&runoff),
+        };
+        let mut ep = params.erosion.clone();
+        ep.hypsometry_scale = params.tectonics.mountain_scale as f64 * params.erosion.hypsometry_scale;
+        rg_erosion::refine::refine(&input, params.tectonics.radius_m, &ep)
     };
-    let mut ep = params.erosion.clone();
-    ep.hypsometry_scale = params.tectonics.mountain_scale as f64 * params.erosion.hypsometry_scale;
-    let refined = rg_erosion::refine::refine(&input, params.tectonics.radius_m, &ep);
+    let refined = if let Some(aged) = &r.aged {
+        let on_round = |step, steps| on(Progress { stage: Stage::Refine, step, steps });
+        let on_import = fine.pin.as_ref().map(|_| carved());
+        let import = on_import.as_ref().zip(fine.pin.as_ref()).map(|(r, weight)| rg_erosion::refine_aged::Import { height_m: &r.height_m, course_m: r.course_m.as_ref(), valley_m: fine.valley_m.as_ref(), map_lake: fine.map_lake.as_ref(), map_downstream: fine.map_downstream.as_ref(), weight });
+        rg_erosion::refine_aged::refine_aged(aged, &fine.height_m, Some(&runoff), lakes.as_ref().map(|(r, e)| (r, e)), import, params.tectonics.radius_m, &params.erosion, &on_round)?
+    } else {
+        carved()
+    };
     fine.height_m = refined.height_m;
     // Uplift is the canonical rate, sampled onto the hydrology grid.
     let mut uplift = CubeField::<f32>::new(refined.drainage_km2.res);
@@ -270,27 +394,50 @@ fn generate_refined(params: WorldParams, canon: u32, on: &dyn Fn(Progress) -> bo
     for (k, d) in samples {
         uplift.data[k] = r.uplift_mm_yr.sample(d);
     }
-    let hydrology = Some(Hydrology {
+    let mut hydrology = Hydrology {
         drainage_km2: refined.drainage_km2,
         flow_dir: refined.flow_dir,
         lake_depth_m: refined.lake_depth_m,
         uplift_mm_yr: Some(uplift),
         height_scale: r.height_scale,
         rivers: refined.rivers,
-        stats: r.stats,
-    });
+        fjords: Vec::new(),
+        stats: r.stats.clone(),
+    };
     let erosion_ms = t1.elapsed().as_secs_f64() * 1000.0;
 
     if !stage(Stage::Climate) {
         return None;
     }
-    let (climate_heights, climate, climate_ms) = run_climate(&params.planet, &fine);
-    Some(World { params, tectonics: fine, hydrology, climate_heights, climate, timings: Timings { tectonics_ms, erosion_ms, climate_ms } })
+    let (climate_heights, climate, climate_ms) = run_climate(&params, &params.climate_by_hand, &fine.height_m);
+    let known = climate_by_hand::for_land(&params, &fine.height_m, &climate);
+    hydrology.fjords = fjords::of_world(&params, &fine.height_m, refined.bed_m.as_deref(), &hydrology, &climate_heights, &known);
+    drop(known);
+    let (normal_heights, normal_climate, _) = run_climate(&params, &params.climate_by_hand, &r.height_m);
+    let normal = Ground {
+        height_m: r.height_m,
+        hydrology: Hydrology {
+            drainage_km2: r.drainage_km2,
+            flow_dir: r.flow_dir,
+            lake_depth_m: r.lake_depth_m,
+            uplift_mm_yr: None, // people don't need it
+            height_scale: None,
+            rivers: r.rivers,
+            fjords: Vec::new(),
+            stats: r.stats,
+        },
+        climate_heights: normal_heights,
+        climate: normal_climate,
+        plates: Some(PlateMap { plate_id: canon_tect.plate_id.clone(), crust: canon_tect.crust.clone(), boundary: canon_tect.boundary.clone() }),
+    };
+    Some(World { eroded_under: params.planet, eroded_by_hand: params.climate_by_hand.for_land(), close_ups: Vec::new(), history: regional::CrustHistory::of(r.aged, runoff), params, tectonics: fine, hydrology: Some(hydrology), climate_heights, climate, normal: Some(Box::new(normal)), alive: None, timings: Timings { tectonics_ms, erosion_ms, climate_ms } })
 }
 
 /// The displayed terrain surface of a world (the committed macro heights, smoothly
 /// interpolated; `rg_terrain::TerrainSampler`). Use this everywhere (app, tests, probes) so
 /// they all see the same surface.
+///
+/// This is the bare planet, without its close-ups.
 pub fn terrain_sampler(world: &World) -> rg_terrain::TerrainSampler {
     let height = std::sync::Arc::new(world.tectonics.height_m.clone());
     rg_terrain::TerrainSampler::new(height, world.params.tectonics.radius_m)
@@ -324,7 +471,7 @@ pub fn water_balance(planet: &PlanetParams, climate: &ClimateFields, height: &Cu
     }
     let to_cube = |v: Vec<f32>| {
         let g = LatLonGrid::from_vec(w, h, v);
-        CubeField::<f32>::from_fn(128, |d| g.sample(d.z.clamp(-1.0, 1.0).asin(), d.y.atan2(d.x)))
+        CubeField::<f32>::from_fn(128, |d| g.sample(d.z.clamp(-1.0, 1.0).asin_det(), d.y.atan2_det(d.x)))
     };
     let (precip_mm, pet_mm, runoff_mm) = (to_cube(pr), to_cube(pe), to_cube(ro));
     // Land mean (sample density on the cube is uneven; the tangent warp keeps it within
@@ -343,7 +490,8 @@ pub fn water_balance(planet: &PlanetParams, climate: &ClimateFields, height: &Cu
 /// solve's discharge proxy. Runoff (Budyko), not precipitation: deserts shed far less water
 /// than their rainfall suggests.
 fn relative_runoff(planet: &PlanetParams, t: &TectonicSnapshot) -> CubeField<f32> {
-    let (_, climate, _) = run_climate(planet, t);
+    let p = WorldParams { planet: *planet, ..Default::default() };
+    let (_, climate, _) = run_climate(&p, &p.climate_by_hand, &t.height_m);
     let wb = water_balance(planet, &climate, &t.height_m);
     let mean = wb.mean_land_runoff_mm.max(1.0) as f32;
     CubeField { res: wb.runoff_mm.res, data: wb.runoff_mm.data.iter().map(|v| v / mean).collect() }
@@ -354,21 +502,36 @@ pub fn relative_runoff_for_probe(planet: &PlanetParams, t: &TectonicSnapshot) ->
     relative_runoff(planet, t)
 }
 
-/// Re-run only the climate (after changing planet parameters).
+/// The two or three letters of a stored Köppen class, such as "Cfb"; empty when unknown.
+pub fn koppen_code(class: u8) -> &'static str {
+    rg_climate::Koppen::from_u8(class).map_or("", |k| k.code())
+}
+
+/// Re-run only the climate (after changing planet parameters), with the strokes the world has.
+/// Heights, and close-ups with them, stay. `climate_by_hand::apply` changes the strokes too.
 pub fn rerun_climate(world: &mut World, planet: &PlanetParams) {
-    let mut planet = *planet;
-    planet.radius_m = world.params.tectonics.radius_m;
-    world.params.planet = planet;
-    let (h, c, ms) = run_climate(&planet, &world.tectonics);
+    world.params.planet = PlanetParams { radius_m: world.params.tectonics.radius_m, ..*planet };
+    let (h, c, ms) = run_climate(&world.params, &world.params.climate_by_hand, &world.tectonics.height_m);
     world.climate_heights = h;
     world.climate = c;
     world.timings.climate_ms = ms;
+    if let Some(n) = &mut world.normal {
+        (n.climate_heights, n.climate, _) = run_climate(&world.params, &world.params.climate_by_hand, &n.height_m);
+    }
+    if let Some(a) = &mut world.alive {
+        a.behind = true;
+    }
 }
 
-fn run_climate(planet: &PlanetParams, t: &TectonicSnapshot) -> (LatLonGrid<f32>, ClimateFields, f64) {
+/// The climate over these heights: of `params.planet`, with `edits`, which can be fewer than the
+/// params have.
+fn run_climate(params: &WorldParams, edits: &ClimateEdits, height_m: &CubeField<f32>) -> (LatLonGrid<f32>, ClimateFields, f64) {
     let t0 = web_time::Instant::now();
-    let heights = LatLonGrid::from_cube_field(&t.height_m, CLIMATE_W, CLIMATE_H);
-    let climate = rg_climate::tier_a(planet, &ClimateInput { height_m: heights.clone() });
+    // Six samples per cell each way, as for Earth when the model was fitted.
+    let fine = LatLonGrid::from_cube_field(height_m, 6 * CLIMATE_W, 6 * CLIMATE_H);
+    let input = ClimateInput::from_fine(&fine, 6);
+    let heights = input.height_m.clone();
+    let climate = rg_climate::by_hand::climate_by_hand(&params.planet, &input, edits, params.tectonics.seed);
     (heights, climate, t0.elapsed().as_secs_f64() * 1000.0)
 }
 
@@ -478,7 +641,7 @@ mod coherence_tests {
             ys.push(mean);
         }
         let n = xs.len() as f64;
-        let rms = (xs.iter().zip(&ys).map(|(a, b)| (a - b).powi(2)).sum::<f64>() / n).sqrt();
+        let rms = (xs.iter().zip(&ys).map(|(a, b)| (a - b).powi_det(2)).sum::<f64>() / n).sqrt();
         let q = |v: &mut Vec<f64>, f: f64| {
             v.sort_by(f64::total_cmp);
             v[((v.len() - 1) as f64 * f) as usize]

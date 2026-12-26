@@ -4,6 +4,7 @@
 //! Optional keys: `res`, `plates`, `land`, `continents`, `mountain`, `rough`, `w` (image width).
 //! Writes `height.png`, `plates.png`, `crust.png` into `<out_dir>`.
 
+use rg_geo::DetMath;
 use glam::DVec3;
 use rg_tectonics::{TectonicsParams, generate};
 use std::fs::File;
@@ -60,7 +61,7 @@ fn main() {
     let dir_at = |x: usize, y: usize| -> DVec3 {
         let lon = ((x as f64 + 0.5) / width as f64 - 0.5) * std::f64::consts::TAU;
         let lat = (0.5 - (y as f64 + 0.5) / height as f64) * std::f64::consts::PI;
-        DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin())
+        DVec3::new(lat.cos_det() * lon.cos_det(), lat.cos_det() * lon.sin_det(), lat.sin_det())
     };
     let mut h = vec![0f32; width * height];
     for y in 0..height {
@@ -74,7 +75,7 @@ fn main() {
     let m_per_px = p.radius_m * std::f64::consts::TAU / width as f64;
     for y in 0..height {
         let lat = (0.5 - (y as f64 + 0.5) / height as f64) * std::f64::consts::PI;
-        let dx = m_per_px * lat.cos().max(0.05);
+        let dx = m_per_px * lat.cos_det().max(0.05);
         let dy = m_per_px;
         for x in 0..width {
             let at = |xx: isize, yy: isize| {

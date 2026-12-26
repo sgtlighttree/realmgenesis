@@ -3,15 +3,25 @@
 //! M0/MVP: one preview mesh of the whole planet plus equirectangular layer textures.
 //! M1 replaces the mesh with the streamed tile quadtree.
 
+// What is worked out here is only shown, never stored in a world, so it needn't be the same on
+// every computer (rg-geo/src/det.rs).
+#![allow(clippy::disallowed_methods)]
+
 pub mod camera;
+mod close_ups;
 pub mod earth_camera;
+pub mod flat_map;
 pub mod graticule;
 pub mod mesh;
 pub mod planet;
+pub mod rivers;
 pub mod terrain;
 
 pub use camera::OrbitCamera;
 pub use earth_camera::EarthCamera;
+pub use flat_map::{FlatMap, FlatView};
 pub use mesh::{PlanetMesh, Vertex};
 pub use terrain::{SelectView, Selection, TileCache, TileInstance, TileUpload, TileVertex};
-pub use planet::{GradientImage, HeightImage, LayerImage, MapView, PlanetRenderer, RenderStyle, RiverImage, ViewMode};
+pub use planet::{ClimateImage, CoastImage, GradientImage, HeightImage, LayerImage, LayerLook, MapView, Overlay, OverlayKind, PlanetRenderer, RenderStyle, RiverImage, ViewMode, OVERLAYS};
+pub use close_ups::{CloseUpImage, MOST_CLOSE_UPS};
+pub use rivers::{CloseRiver, RiverPoint, WideWater};

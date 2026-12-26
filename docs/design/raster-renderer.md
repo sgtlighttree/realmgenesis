@@ -26,7 +26,7 @@ Built and working, kept as is:
 
 - **Layout:** 6 faces × (S+1)² samples, **corner-aligned like `CubeField`** (face-edge samples duplicated). Bilinear and bicubic then agree at face edges without cross-face lookups, except for the 1-texel bicubic footprint (see seams).
 - **S = 2048** for every preset: ~4.9 km per texel at Earth radius. One code path and predictable memory. For presets coarser than 2048 it's a bicubic upsample.
-- **Height:** baked from `TerrainSampler::macro_height` in macro-only mode: Catmull-Rom, with the coast sign taken from the drained surface (s02 fix). This is a *display* cache derived from committed fields; it isn't committed, and it isn't stored in the world file. Region bakes (R4) will be committed and stored.
+- **Height:** baked from `TerrainSampler::macro_height` in macro-only mode: Catmull-Rom, brought to 0 at the coast (see "Coasts and shores" at the end; until s11 the coast sign came from the drained surface). This is a *display* cache derived from committed fields; it isn't committed, and it isn't stored in the world file. Region bakes (R4) will be committed and stored.
 - **Gradient:** the tangent-plane gradient of h (m/m) in a local (east, north) frame. It's baked by 3D central differences on the sphere (`macro_height(dir ± ε·east)`, etc.), so it crosses face edges correctly; that's the cross-face apron the reviewer asked for. The frame is singular exactly at the poles: there, fall back to a fixed tangent (`normalize_or`); it only affects a pixel or so.
 - **GPU formats:**
   - height `R32Float` in a `texture_2d_array` (6 layers), read with `textureLoad` (needs no filterable-float feature);
@@ -106,7 +106,7 @@ Reviewer findings (verified file:line in its report):
    - a `Rg16Float` `texture_2d_array`, 6 layers of (S+1)², **fragment-only**, with a new clamp sampler and normalised uv `(x + 0.5) / (S + 1)`;
    - the vertex gets a face uv (+ the face layer per instance);
    - this is the visible gain over today: full raster lighting detail at every LOD, including coarse orbit tiles.
-3. **One surface everywhere:** tiles, camera clearance/target height and hover all read `DisplayRaster::height(dir)` (the same Catmull-Rom + drained coast sign).
+3. **One surface everywhere:** tiles, camera clearance/target height and hover all read `DisplayRaster::height(dir)` (the same Catmull-Rom, with the coast as in the last section).
 4. **Level cap** = the deepest level whose cell exceeds texel/2 (L6 at S = 2048).
 5. **Zoom floor:**
    - clamp `distance_m` to ≥ raster texel × (viewport_h / (2·tan(fov/2))) / M;
@@ -114,3 +114,24 @@ Reviewer findings (verified file:line in its report):
    - M is a slider, default 8.
 6. **Web:** a 2049² texture exceeds WebGL2's 2048 limit. The native and WebGPU builds are fine. The web build is optional now (native-first).
 7. Height textures: none needed on the GPU for now. Memory = ~100 MB gradient array + ~100 MB CPU height copy.
+
+## Coasts and shores (s11, 2026-12-25)
+
+The planet knows land and sea per cell (31 km at Normal, 10 km at Ultra). A line along the cells is a staircase, so it is drawn between their centres (`rg-terrain/src/coast.rs`):
+
+- **Line:** share of land over the 3 × 3 cells around a place (quadratic B-spline) minus one half, plus noise. Small bends along flat land, larger ones where the land nearby is above 200 m.
+- **What stays:** every cell's centre is what it was, and neighbouring cells stay connected (land across a side; sea nearly always across a corner too). So rivers reach the sea and towns stand on land. The bends only take the room that is left at each place.
+- **Heights** rise from 0 at the line to their own value at the cells' centres, with no steps, also across the cube's edges (test).
+- **Lakes** get their shores by the same rule.
+- **Sharp at any zoom:** `bake_coast` writes the two shares (land against sea, lake against land) into a two-channel texture on the cube's faces, six times 2049² at Ultra (50 MB). Every cell's centre is a texel, so no small island is lost. The shader finds the line in it per pixel and takes each side's colour only from pixels of that kind.
+- **One rule for all:** exports and close-ups read the same heights. Roads, ships, landmarks and towns ask `rg_terrain::is_land` and `lake_share`, not the sign of a height read between cells: that puts the coast near the sea cell's centre, and roads ran 1% of their length through the shown sea.
+- **Still blocky:** climate zones and bare rock, which come from the layer picture's own cells.
+
+## Layers up close (s11, 2026-12-25)
+
+A layer is a picture 2,048 to 4,096 pixels wide, so mixing its pixels blurs and steps every sharp border. `LayerLook` says how a layer is drawn:
+
+- **Picture:** mixed as before (Elevation, temperatures, ...).
+- **Areas** (States, Cultures, Religions): the picture is 8,192 wide and has the owners also under water. The shader takes the colour that most of the 3 x 3 texels around have. From afar, where a pixel is wider than a texel, it mixes.
+- **ClimateZones** (Köppen): the shader has the climate's months (360 x 180, seven RGBA32F images) and classifies four places in each pixel with the heights from the height picture. The rules are in Rust and in WGSL; `tests/zones_gpu.rs` compares them for all 30 classes. Change both. Exports still use the Rust one, at their own size.
+- **Satellite:** the same climate, with the ground tones, bare rock and snow of `layers::satellite` in WGSL (`satellite_ground`). Sea and lakes still come from the picture, which is smooth there. Same test.

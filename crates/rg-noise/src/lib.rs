@@ -69,6 +69,19 @@ pub fn gradient3(p: DVec3, salt: u32) -> f64 {
     lerp(lerp(x00, x10, v), lerp(x01, x11, v), w)
 }
 
+/// Octaves of noise at `p`, each half as long and `gain` times as high as the one before. The first
+/// has length 1 in `p`. In [-1, 1].
+pub fn roughness(p: DVec3, octaves: u32, gain: f64, salt: u32) -> f64 {
+    let (mut sum, mut scale, mut amp) = (0.0, 1.0, 1.0);
+    for octave in 0..octaves {
+        sum += amp * gradient3(p * scale, salt.wrapping_add(octave));
+        scale *= 2.0;
+        amp *= gain;
+    }
+    // By what endless octaves would add up to.
+    (2.0 * sum * (1.0 - gain)).clamp(-1.0, 1.0)
+}
+
 /// fBm parameters. `frequency` is in cycles per planet radius.
 #[derive(Clone, Copy, Debug)]
 pub struct Fbm {
@@ -125,6 +138,7 @@ impl Fbm {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rg_geo::DetMath;
 
     #[test]
     fn deterministic_and_seed_sensitive() {
@@ -142,7 +156,7 @@ mod tests {
         let (mut lo, mut hi) = (f64::MAX, f64::MIN);
         for i in 0..2000 {
             let t = i as f64 * 0.37;
-            let d = DVec3::new(t.sin(), (t * 1.3).cos(), (t * 0.7).sin()).normalize();
+            let d = DVec3::new(t.sin_det(), (t * 1.3).cos_det(), (t * 0.7).sin_det()).normalize();
             let v = f.sample(d, s);
             lo = lo.min(v);
             hi = hi.max(v);

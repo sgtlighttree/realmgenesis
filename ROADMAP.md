@@ -1,61 +1,80 @@
 # RealmGenesis v2: roadmap
 
-Current state and evidence: `HANDOFF.md`. Detail and history: `docs/session-logs/`. Terrain design: `docs/design/terrain-model.md` and `docs/design/drained-detail-network.md`.
+Checked against the code on 2026-12-25; the seven steps on 2026-12-26. Current state and evidence: `HANDOFF.md`. History: `docs/session-logs/`. The older roadmap, with its reasoning, is in git (`git show 501f407:ROADMAP.md`).
 
-## Direction since s03 (2026-11-04): the R-sequence
+**The product (s03):** a fantasy-oriented, user-friendly FOSS alternative to Gaea; native-first; Rust.
 
-Decided in the s03 review (`docs/design/v2-direction-s03.md`; log `docs/session-logs/2026-11-04-s03-project-review.md`). Product: a fantasy-oriented, user-friendly FOSS alternative to Gaea; native-first; Rust stays.
+## Built
 
-| | What | Status |
-|---|---|---|
-| **R1** | Un-grid the terrain: resolution coherence, no lattice-bound rivers | **Done differently.** The real cause of "different terrain per resolution" was plate seeds picked by node index (fixed: r 0.38 → 0.93). The straight escarpments were uplift Voronoi steps (fixed: "uplift blend"). Noisy plateaus came from open lakes never eroding (fixed: "plateau dryness"). Drainage jitter tested; off (code kept for R4). |
-| **R2** | Raster renderer: heights from the stored raster, per-pixel lighting, zoom floor | **Done.** The detail network was deleted. |
-| **R3** | **Coastline conditioning:** import (vector/raster), place/scale on the sphere, draw or edit coastlines, regenerate terrain that fits. Includes the **plausibility pass**: plates fitted to the continents, active coasts (boundary + trench + arc + mountains) vs passive coasts (shelf, rift shape). Active coasts are chosen automatically by default and can be repainted (Matt: "both"). **Bathymetry near the coasts is part of it:** shelf/slope/rise from passive vs active margins, trenches only at active margins and arcs, mid-ocean ridges placed to mirror the rifted coasts. | **Built (s05):** R3.1a plausibility pass, R3.1b strict coasts, R3.2 PNG + SVG import, R3.3 brush (MVP). **Waiting on Matt's feedback.** GeoJSON, polygon rotation, escarpments deferred. |
-| **R3b** | **Open-ocean seafloor:** ridge–transform segmentation, fracture zones, abyssal hills, seamount chains; replaces the "unnatural blobs and trenches" (Matt, s02, parked). Fixes the circular validation (age remap and dynamic-topography std were tuned on the bands they're checked against). | Right after R3 (needs R3's plate boundaries). |
-| **R4** | Regional bakes ("Gaea mode"): 150–300 m detail in chosen windows, own rivers inside, stored rasters | After R3. Reuses R2's raster path. |
-| **R5** | Exports: Blender (16-bit/EXR height + albedo), Illustrator (SVG coasts/rivers/borders), game-engine tiles | After R4 (the heightmap PNG export already exists). |
+| What | Where to read more |
+|---|---|
+| **R1, R2** Terrain that agrees at every resolution; raster renderer | `docs/design/raster-renderer.md` |
+| **R3** Coastlines: PNG and SVG import, brush, active and passive coasts; heightmap import | `coastline-conditioning.md`, `heightmap-import.md` |
+| **R3b** Open-ocean sea floor: ridges, fracture zones, seamounts, trenches | `open-ocean-seafloor.md` |
+| Land with ages: old and young ranges, plateaus, river plains, inland seas | `ages-pipeline.md` |
+| Climate from physics | `climate-physics.md` |
+| **R4** Close-ups (150-600 km windows at 150-600 m) with their own rivers and glaciers; fjords on the planet | `close-ups.md`, `regional-bakes.md`, `peaks-and-glacial.md` |
+| **R5** Exports: height and colour maps, SVG, GeoJSON, regional maps, gazetteer | `exports-raster.md`, `exports-vector.md` |
+| **Alive world**, all eight stages: towns, cultures, states, names, roads and ships, provinces, landmarks, boats, trade, religions, diplomacy, arms, armies; all editable | `alive-world.md`, `alive-world-roads-and-provinces.md`, `alive-world-powers.md` |
+| Worlds as files; the same seed gives the same world on every computer | session log s11 |
+| **Agents, stage 1 of 5:** a read-only server on a world file | `agent-api.md` §6 |
 
-Then the "alive world" layer (below). Matt, s03: "largely satisfied with land terrain."
+(All in `docs/design/`.)
 
-## Where terrain stood (end of s01; superseded where the table above says so)
+## Waiting for Matt
 
-The terrain is physically grounded and checked against Earth by the same code that scores ours (`examples/earth_reference.rs`):
-- **Drainage:** closed depressions 0.00% on the final surface, by construction.
-- **Slopes:** mountains 10–18° mean (Appalachian-class), lowlands 2–5°.
-- **Hypsometry (emergent, not forced):** > 2 km 9.1%, > 4 km 2.0% (Earth 6–9% / ~2%).
-- **Oceans:** mean depth 3626–3709 m across seeds (Earth 3688).
-- **Climate:** land runoff 333 mm/yr (Earth ~300).
-- **Lakes and erosion:** climate-driven erosion; lakes and closed basins from a water balance; exact mass balance.
+- How it looks and feels: land, sea floor, climate, close-ups, borders, names.
+- The SVG in Illustrator: names editable, layers useful?
+- Agents: which world first (Klerga?), and may the agent settle small misfits itself and list them (`agent-api.md` §8)? This decides stages 2-5.
+- Coats of arms for provinces too? Would Matt draw a lion or an eagle?
+- Should painted rain also reshape the rivers (off now)?
 
-## Next: terrain (choose one per session)
+## Next: on a par with other map creators (Matt, 2026-12-25)
 
-1. **Peaks** (the lake-rim half of this item is obsolete: it was about the detail network, deleted in s03)
-   - ~~Closed-lake rims leak:~~ valleys of a neighbouring basin cut below the lake level across the macro divide, so water stands as a wall on part of the shore. Fix: inside closed catchments, only wedges draining to that lake count, with a continuous rim at catchment boundaries (beware: min/max compositions can create pits).
-   - Peaks top out near 5 km (Earth 8.8). Real summits stand 2–3 km above smoothed plateau levels through deep valley and glacial incision.
-2. **Sediment & deltas** *(big scientific step, multi-session)*: transport-limited deposition (Yuan et al. 2019, implicit ξ–q). Alluvial plains, fans and deltas fed by the erosion flux, filled basins, and margin sediment tied to river mouths (today GlobSed's wedge is uniform).
-3. **Crustal isostasy** *(fixes "heights fitted" at its root, multi-session)*: crustal thickness from shortening with a 65–70 km cap, Airy isostasy, then flexure (Te 20–40 km). Rock uplift = thickening rate (replaces the exp(−d/L) belts and the 7 km elevation cap). Hypsometry stays a check only.
-4. **Endorheic share:** we get 2.3–4.5% of land vs Earth's ~20%. 90–95% of ours is arid (the mechanism is right). Needs a fair Earth measurement at macro resolution (HydroSHEDS-conditioned DEM; the 0.25° test is dominated by resampling artifacts on both sides), a better arid PET than Thornthwaite, and tectonically maintained basins.
-5. **Slope–area θ:** ours is −0.04–0.27 vs Earth's 0.19–0.45. Channel heads are relief-capped.
-6. **Glacial regime:** ELA "buzzsaw", U-shaped valleys, cirques, fjords. **Seafloor fabric:** ridge–transform segmentation, axial morphology vs spreading rate, ridge-parallel abyssal hills.
-7. **Validation debt:** the bathymetry age remap and dynamic-topography std were tuned on the bands they're checked against; Horton/Tokunaga ratios and per-basin HI on the final surface; shelf width and continental-slope gradient.
+Who can do what, with sources: `docs/research/2026-12-25-other-map-creators.md`. We lead in the planet itself and in going from the globe down to a valley. We trail in shaping it by hand and in finishing a map. In this order; each step is of use alone.
 
-## Next: the "alive world" layer
+Where they stand (2026-12-26):
 
-From `docs/research/2026-11-02-alive-world-features.md` (licences verified there). In dependency order:
-1. Population / habitability.
-2. Names (our own phoneme grammars; don't copy FMG's name lists).
-3. Burgs, capitals, ports.
-4. Cultures (cost-weighted flood fill).
-5. States / borders.
+1. **Everyday things: done.** Search, measuring, scale bar, autosave.
+2. **Mountains and rivers by hand: built.** Mountains, plateaus, lowlands, rivers, lakes; ⌘Z; it survives "Generate" (`terrain-by-hand.md`). **Open:** move, turn or resize a landmass.
+3. **Map looks: built.** Parchment, atlas, ink; symbols follow the real terrain and climate (`map-looks.md`). **Open:** one's own colors, fonts and symbols; more looks.
+4. **A finished map: done.** Names moved, sized, bent, hidden; free text; title, frame, compass, scale, legend; PNG, PDF, SVG; maps stay with the world.
+5. **Projections: done.** Ten, on screen and in exports (`projections.md`). **Open:** the d20 is slow at middle zoom.
+6. **Layers and climate: done.** Months, winds, currents, up to three layers over the first, climate by hand (`layers-and-climate-by-hand.md`).
+7. **For games: built.** Landscapes for Godot, Unity, Unreal and Blender, masks, hexes and squares (`games-and-3d.md`). **Open:** Unity, Unreal and Blender never tried; the planet as six cube faces; clouds and night lights.
 
-Then labels, markers (waterfalls from knickpoints, volcanoes on arcs), roads and trade, provinces, religions, and later military, diplomacy and heraldry.
+**Then, the feature to perfect (Matt, 2026-12-26): detailed terrain on zooming in.** Close-ups have it (150-600 m cells), but one must ask for each, and there are at most 8. Steps: (1) measure frames per second and the time for one on the M1; (compared with real elevation data and rock structure built in on 2026-12-26: `docs/design/regional-bakes.md`, "Sameness"; the planet itself, 31 km cells, still has none); (2) **done:** when the user zooms in and rests, the view is worked out by itself, only to look at until kept (`docs/design/close-ups.md`); (3) finer than 150 m by going one level deeper inside a close-up; (4) plains and young plateaus less even, the soft frame at the edges gone.
 
-Licence rules: FMG (MIT), mewo2 (MIT) and mapgen4 (Apache-2.0) may be ported with attribution. watabou TownGenerator and planet_heightmap_generation are GPL-3.0: ideas only. Armoria has no LICENSE file, so hold off. WappenWiki charges are CC BY-NC: blocked.
+**Beside it: agents as co-authors, stages 2-5** (`agent-api.md` §6). 2: old maps laid on the planet, facts with their source. 3: changes, on a copy, one step = one undo. 4: with step 2 above. 5: beside the open app. Starts when Matt has answered.
 
-## Engineering
+**On purpose not:** battle maps, city and house plans, a stock of thousands of stamps (Inkarnate and Dungeondraft do that), battle and economy simulators, a node graph as in Gaea.
 
-- **Mobile/web performance (Matt, s01: "pretty bad" on his phone, web preview v7):** measure frame and tile time on the phone first. Then: a lighter detail path for web/mobile (fewer network levels, or the old detail as a quality option), smaller cache budgets on wasm, and the GPU tile port.
-- **Tile cost:** network tiles cost 85–240 ms on the CPU (old noise detail: 9–33 ms). Native copes on worker threads; the web build streams slowly. Plan: the GPU port (`rg-gpu`), since the per-patch channel buffers port directly; per-level window reuse across tiles in the meantime.
-- **Generation time:** ~6 s at Normal (two climate passes + lakes per step).
-- **Cleanup:** retire the old hills/gully detail once the app no longer needs the fallback (the MPL port stays in its own file until removed deliberately). Store macro receivers instead of snapping `flow_dir`.
-- **App:** M1c items (close-up albedo, LOD normal seams, picking), tier B climate, vector layer, sculpting.
+## Later: terrain
+
+None of these blocks anything. Each makes the land more correct.
+
+- **Terrain controllers, an advanced feature (Matt, 2026-12-26):** in the spirit of Gaea, turn single traits of the land up or down: rock layers, faults, uplifted blocks, valley floors, steepness, ice. The knobs exist inside (`Fabric`, `BakeParams`). Out of sight for everyone who doesn't look for them, and not a node graph.
+- **Sediment that travels:** deltas, fans and margins fed by their rivers. Today basins and river plains fill, but nothing is carried from one place to another. Several sessions; no design yet (`docs/swarm/spec-sediment.md`).
+- **Crustal isostasy:** mountain heights that follow from crustal thickness, in place of a limit set by hand (`crust_limit_m`, 7 km). Several sessions; no design yet (`docs/swarm/spec-isostasy.md`).
+- **Summit heights** per cell (an 8 km peak hides in a 6 km cell), **trough lakes** on the planet, and **ice sheets** with a shape (`peaks-and-glacial.md` §7, §8). Glaciers that wear down cold mountains are built.
+- **Checks still owed:** drainage ratios, shelf width and slope, share of closed basins and slope-area against Earth on today's land. The old numbers for these are from before land had ages.
+- **Escarpments** along passive coasts.
+
+## Later: small things
+
+- GeoJSON import.
+- Rocks, ores and what the land could feed (begun 2026-12-26, `rocks-and-ores.md`), from the plates, ages and climate we have (World Orogen shows how useful that is; its code is GPL, so ideas only).
+- Clouds and a sky for pictures of the planet.
+- Harbours that prefer fjords; two oceans with nearly the same name; notes on armies.
+- Sea floor speed at Ultra.
+- Web and phone: kept compiling, not designed for (s03). The phone was slow in s01; not measured since.
+
+## Dropped
+
+- **Detail network and its GPU port:** deleted in s03; close-ups do that job.
+- **Drainage jitter:** tested, off.
+- **Bowls (cirques) in close-ups:** they need 30-50 m cells.
+
+## Licences
+
+FMG (MIT), mewo2 (MIT) and mapgen4 (Apache-2.0) may be ported with attribution. watabou TownGenerator and planet_heightmap_generation are GPL-3.0: ideas only. Armoria has no LICENSE file: hold off. WappenWiki charges are CC BY-NC: blocked.

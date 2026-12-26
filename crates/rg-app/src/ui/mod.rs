@@ -1,64 +1,154 @@
 //! The egui front end. It reads `RealmApp` state and pushes `Command`s; it never runs
 //! generation itself.
 
+pub mod armies;
+pub mod arms;
+pub mod brush;
+pub mod climate;
+pub mod close_ups;
 pub mod coasts;
+mod developer;
+mod export_tab;
+pub mod layers;
+pub mod mountains;
+mod finished_map;
+mod own_look;
+pub mod game;
+pub mod ores;
+pub mod icons;
+pub mod measure;
+pub mod nature;
+pub mod people;
+pub mod people_card;
+pub mod people_tools;
+pub mod search;
+pub mod shell;
+pub mod tabs;
 pub mod theme;
+mod top_bar;
+pub mod view_bar;
+pub mod ways;
+pub mod welcome;
+pub mod widgets;
+mod world_tab;
 
 use crate::app::RealmApp;
-use crate::commands::Command;
+use crate::commands::{Command, Open};
 use rg_pipeline::Layer;
 use rg_render::ViewMode;
-use theme::section;
+
+/// Where the bar of a tool goes: below the one at the top left of the view.
+pub const TOOL_BAR: egui::Vec2 = egui::vec2(10.0, 60.0);
 
 pub fn draw(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) {
+    own_look::keys(app, ui);
+    finished_map::keys(app, ui);
     shortcuts(app, ui);
-    let show = *app.show_panel.get_or_insert_with(|| ui.ctx().content_rect().width() >= 700.0);
-    if show {
-        egui::Panel::left("controls")
-            .resizable(true)
-            .default_size(290.0)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| controls(app, ui));
-            });
+    top_bar::show(app, ui);
+    if app.shell.shortcuts && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        app.shell.shortcuts = false;
     }
-    egui::Panel::bottom("status").show(ui, |ui| status_bar(app, ui));
-    if app.console_open {
-        egui::Panel::bottom("console").resizable(true).default_size(150.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
-                for line in app.console.lines() {
-                    ui.label(egui::RichText::new(line).monospace().small());
-                }
-            });
+    if app.shell.welcome {
+        let frame = egui::Frame::NONE.fill(theme::BG);
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| welcome::show(app, ui));
+    } else {
+        let show = *app.show_panel.get_or_insert_with(|| ui.ctx().content_rect().width() >= 700.0);
+        if show {
+            egui::Panel::left("controls").frame(egui::Frame::new().fill(theme::PANEL)).resizable(true).default_size(336.0).size_range(290.0..=460.0).show(ui, |ui| tabs::panel(app, ui));
+        }
+        egui::Panel::bottom("status").frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(8, 3))).show(ui, |ui| view_bar::status(app, ui));
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::BG)).show(ui, |ui| {
+            if app.finished_maps.drawn.is_some() {
+                finished_map::sheet(app, ui);
+            } else {
+                viewport(app, ui, rs);
+            }
         });
     }
-    egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(theme::BG))
-        .show(ui, |ui| viewport(app, ui, rs));
+    top_bar::shortcuts_window(app, ui);
+    developer::window(app, ui);
 }
 
 fn shortcuts(app: &mut RealmApp, ui: &mut egui::Ui) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.document.asks() {
+        return;
+    }
+    // These always work, also while a slider or a text field has the keyboard.
+    let file = ui.input_mut(|i| {
+        use egui::{Key, Modifiers};
+        // ⇧⌘S first: ⌘S would take it too.
+        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S) {
+            Some(Command::SaveWorldAs)
+        } else if i.consume_key(Modifiers::COMMAND, Key::S) {
+            Some(Command::SaveWorld)
+        } else if i.consume_key(Modifiers::COMMAND, Key::N) {
+            Some(Command::Welcome(true))
+        } else {
+            i.consume_key(Modifiers::COMMAND, Key::O).then_some(Command::OpenWorld(Open::Ask))
+        }
+    });
+    if app.shell.welcome {
+        if app.world.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            app.push(Command::Welcome(false));
+        }
+        if let Some(c) = file {
+            app.push(c);
+        }
+        return;
+    }
+    let (tab, find) = ui.input_mut(|i| {
+        use egui::{Key, Modifiers};
+        let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4];
+        let tab = keys.iter().zip(tabs::Tab::ALL).find_map(|(k, t)| i.consume_key(Modifiers::COMMAND, *k).then_some(t));
+        (tab, i.consume_key(Modifiers::COMMAND, Key::F))
+    });
+    if let Some(t) = tab {
+        top_bar::choose(app, t);
+    }
+    app.shell.search.focus |= find;
+    if let Some(c) = file {
+        app.push(c);
+    }
     if ui.ctx().egui_wants_keyboard_input() {
         return;
     }
-    let view = app.view;
+    let (view, selected, tool) = (app.view, app.people.selected.is_some(), app.people.tool.is_some() || app.close_up_tool.placing || app.coasts.brush.is_some() || app.mountains.tool.is_some() || app.climate.tool.is_some() || app.shell.measure.is_some());
+    // The / itself must not end up in the field.
+    let slash = |e: &egui::Event| matches!(e, egui::Event::Text(t) if t == "/");
+    if ui.input_mut(|i| { let there = i.events.iter().any(slash); i.events.retain(|e| !slash(e)); there }) {
+        app.shell.search.focus = true;
+        return; // what was typed right after it is for the search, not a key
+    }
+    if ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t == "?"))) {
+        app.shell.shortcuts = !app.shell.shortcuts;
+    }
+    // Escape closes an open list or palette, and nothing else.
+    let popup = egui::Popup::is_any_open(ui.ctx());
     let keys = ui.input(|i| {
         let mut v = Vec::new();
-        if i.key_pressed(egui::Key::G) {
+        // Of the press itself: in a slow frame the ⌘ of ⌘R can be up again by now.
+        let pressed = |key: egui::Key| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: k, pressed: true, modifiers, .. } if *k == key && !modifiers.command && !modifiers.ctrl));
+        if pressed(egui::Key::G) {
             v.push(Command::Regenerate);
         }
-        if i.key_pressed(egui::Key::R) {
+        if pressed(egui::Key::R) {
             v.push(Command::RandomizeSeed);
         }
-        if i.key_pressed(egui::Key::Escape) {
-            v.push(Command::CancelGeneration);
+        if pressed(egui::Key::Escape) && !tool && !popup {
+            // First the tool in hand (`people_tools::keys`), then the open card, then the work in the background.
+            v.push(if app.finished_maps.drawn.is_some() { Command::CloseMap } else if selected { Command::Select(None) } else { Command::CancelGeneration });
         }
-        if i.key_pressed(egui::Key::H) {
+        if pressed(egui::Key::B) {
+            v.push(Command::TogglePeople);
+        }
+        if pressed(egui::Key::H) {
             v.push(Command::TogglePanel);
         }
-        if i.key_pressed(egui::Key::F12) {
+        if pressed(egui::Key::F12) {
             v.push(Command::SaveScreenshot);
         }
-        if i.key_pressed(egui::Key::M) {
+        if pressed(egui::Key::M) {
             v.push(Command::SetView(if view == ViewMode::Globe { ViewMode::Map } else { ViewMode::Globe }));
         }
         let nums = [
@@ -71,9 +161,9 @@ fn shortcuts(app: &mut RealmApp, ui: &mut egui::Ui) {
             egui::Key::Num7,
             egui::Key::Num8,
         ];
-        for (k, l) in nums.iter().zip(Layer::ALL) {
-            if i.key_pressed(*k) {
-                v.push(Command::SetLayer(l));
+        for (k, l) in nums.iter().zip(layers::KEYS) {
+            if pressed(*k) {
+                v.push(Command::SetLayer(l.at(app.layers.when)));
             }
         }
         v
@@ -83,351 +173,34 @@ fn shortcuts(app: &mut RealmApp, ui: &mut egui::Ui) {
     }
 }
 
-fn controls(app: &mut RealmApp, ui: &mut egui::Ui) {
-    ui.add_space(8.0);
-    ui.heading("RealmGenesis");
-    ui.label(egui::RichText::new("v2 · MVP preview").small().color(theme::MUTED));
-    ui.separator();
-
-    // ---------------------------------------------------------------- world
-    section(ui, "World");
-    let busy = app.generating();
-    ui.add_enabled_ui(!busy, |ui| {
-        let mut random = false;
-        ui.horizontal(|ui| {
-            ui.label("Seed");
-            ui.add(egui::DragValue::new(&mut app.params.tectonics.seed).range(0..=999_999));
-            random = ui.button("Random").on_hover_text("New random seed (R)").clicked();
-        });
-        if random {
-            app.push(Command::RandomizeSeed);
-        }
-        // The achieved plate count can exceed the slider: every big landmass is its own plate.
-        let achieved_plates = app.world.as_ref().map(|w| w.tectonics.plates.len());
-        let t = &mut app.params.tectonics;
-        let mut radius_km = t.radius_m / 1000.0;
-        if ui.add(egui::Slider::new(&mut radius_km, 1500.0..=12000.0).text("radius km").integer()).changed() {
-            t.radius_m = radius_km * 1000.0;
-        }
-        // An imported mask fixes the land itself; land % only matters for procedural
-        // continents (no mask, or outside a regional patch).
-        let cond = &t.conditioning;
-        let land_used = cond.outside_procedural
-            && !cond.masks.iter().any(|m| m.enabled && matches!(m.place, rg_pipeline::mask::Placement::WorldEquirect));
-        let mut land = t.land_fraction * 100.0;
-        let land_resp = ui.add_enabled(land_used, egui::Slider::new(&mut land, 5.0..=70.0).text("land %").integer());
-        if land_resp.changed() {
-            t.land_fraction = land / 100.0;
-        }
-        if !land_used {
-            land_resp.on_disabled_hover_text("The imported mask sets the land. Land % applies only to procedural continents outside a regional patch.");
-        }
-        ui.horizontal(|ui| {
-            ui.add(egui::Slider::new(&mut t.plate_count, 4..=30).text("plates"))
-                .on_hover_text("A target. Each landmass over 200,000 km² is its own plate, so the result can be higher.");
-            if let Some(n) = achieved_plates {
-                ui.weak(format!("({n} made)"));
-            }
-        });
-        ui.horizontal(|ui| {
-            let mut act = t.active_share * 100.0;
-            if ui
-                .add(egui::Slider::new(&mut act, 0.0..=60.0).text("active coasts %").integer())
-                .on_hover_text("Share of continental coast that is active: a trench offshore and a cordillera or island arc (Andes, Japan). The rest is passive: a wide shelf, no trench (Atlantic). Earth: about 23%.")
-                .changed()
-            {
-                t.active_share = act / 100.0;
-            }
-            if ui.small_button("All passive").on_hover_text("A young, rifting world: every ocean is opening.").clicked() {
-                t.active_share = 0.0;
-            }
-        });
-        ui.add(egui::Slider::new(&mut t.continent_count_hint, 1..=12).text("continents"));
-        ui.add(egui::Slider::new(&mut t.mountain_scale, 0.3..=2.0).text("mountains"));
-        ui.add(egui::Slider::new(&mut t.roughness, 0.3..=2.0).text("roughness"));
-        detail_picker(ui, &mut t.res, t.radius_m);
-        coasts::coasts_section(app, ui);
-        if let Some(redo) = app.coasts.pending_step.take() {
-            coasts::history_step(app, redo);
-        }
-        // ---------------------------------------------------------------- erosion
-        let e = &mut app.params.erosion;
-        ui.checkbox(&mut e.enabled, "River erosion")
-            .on_hover_text("Stream-power erosion (Braun & Willett 2013): rivers carve valleys and drainage networks into the tectonic relief.");
-        ui.add_enabled_ui(e.enabled, |ui| {
-            ui.add(egui::Slider::new(&mut e.duration_myr, 1.0..=60.0).logarithmic(true).text("maturity Myr"))
-                .on_hover_text("Simulated time. Short: young, sharp ranges with shallow valleys. Long: mature, deeply dissected relief.");
-            // (s03: this used to be "uplift focus" = uplift_exponent, which only applies to the
-            // legacy elevation-based uplift, so it did nothing with tectonic uplift.)
-            ui.add(egui::Slider::new(&mut e.belt_width_km, 150.0..=800.0).text("belt width km"))
-                .on_hover_text("How far mountain-building uplift reaches from a converging plate boundary. Narrow: tight ranges along the boundaries. Wide: broad uplands.");
-            ui.add(egui::Slider::new(&mut e.convergence_smoothing_km, 0.0..=600.0).text("uplift blend km"))
-                .on_hover_text("How smoothly uplift blends between boundary stretches that close at different speeds. 0: terraced \"floors\" with straight escarpments between them. Higher: natural ramps.");
-            ui.add(egui::Slider::new(&mut e.plateau_runoff_mm, 0.0..=300.0).text("plateau dryness mm"))
-                .on_hover_text("How dry the ground must be for its undrained hollows to hold up a plateau (runoff below this, mm/yr). 0: dry interiors erode like everywhere else. Higher: more and wider plateaus behind escarpments.");
-            ui.add(egui::Slider::new(&mut e.river_min_area_km2, 2_000.0..=200_000.0).logarithmic(true).text("river km²"))
-                .on_hover_text("Smallest drainage area drawn as a river.");
-        });
-        // The shown world no longer matches the edits (after an undo, a stroke, a toggle).
-        let stale = app.world.is_some()
-            && app.coasts.history.generated.as_ref().is_some_and(|g| !crate::history::same_edits(g, &app.params.tectonics.conditioning));
-        let label = if stale { "Generate world  (edits not applied yet)" } else { "Generate world" };
-        let generate = egui::Button::new(egui::RichText::new(label).strong())
-            .fill(if stale { theme::ACCENT.linear_multiply(0.85) } else { theme::ACCENT.linear_multiply(0.45) });
-        if ui.add_sized([ui.available_width(), 30.0], generate).on_hover_text("G").clicked() {
-            app.push(Command::Regenerate);
-        }
-        world_history_ui(app, ui);
-    });
-
-    // ---------------------------------------------------------------- climate
-    section(ui, "Planet & climate");
-    let mut climate_changed = false;
-    ui.add_enabled_ui(!busy, |ui| {
-        let p = &mut app.params.planet;
-        climate_changed |= ui.add(egui::Slider::new(&mut p.axial_tilt_deg, 0.0..=60.0).text("axial tilt °")).drag_stopped();
-        climate_changed |= ui.add(egui::Slider::new(&mut p.rotation_hours, 6.0..=96.0).text("day length h")).drag_stopped();
-        climate_changed |= ui.add(egui::Slider::new(&mut p.solar_constant_rel, 0.7..=1.3).text("sunlight ×")).drag_stopped();
-        climate_changed |=
-            ui.add(egui::Slider::new(&mut p.global_temp_offset_c, -15.0..=15.0).text("temp offset °C")).drag_stopped();
-        climate_changed |= ui.add(egui::Slider::new(&mut p.global_precip_mult, 0.3..=2.5).text("rainfall ×")).drag_stopped();
-        let rerun = ui.add_enabled(app.world.is_some(), egui::Button::new("Re-run climate"));
-        if rerun.clicked() || (climate_changed && app.world.is_some()) {
-            app.push(Command::RerunClimate);
-        }
-    });
-    ui.label(egui::RichText::new("Tier A (rule-based). The physics solver comes later.").small().color(theme::MUTED));
-
-    // ---------------------------------------------------------------- view
-    section(ui, "View");
-    ui.horizontal(|ui| {
-        for (label, v) in [("Globe", ViewMode::Globe), ("Map", ViewMode::Map)] {
-            if ui.selectable_label(app.view == v, label).on_hover_text("M toggles").clicked() {
-                app.push(Command::SetView(v));
-            }
-        }
-    });
-    let mut layer = app.layer;
-    egui::ComboBox::from_id_salt("layer")
-        .width(ui.available_width() - 8.0)
-        .selected_text(layer.label())
-        .show_ui(ui, |ui| {
-            for (n, l) in Layer::ALL.into_iter().enumerate() {
-                ui.selectable_value(&mut layer, l, format!("{}  {}", n + 1, l.label()));
-            }
-        });
-    if layer != app.layer {
-        app.push(Command::SetLayer(layer));
-    }
-    ui.add(egui::Slider::new(&mut app.display.exaggeration, 1.0..=60.0).text("relief × (orbit)"))
-        .on_hover_text("Vertical exaggeration seen from orbit. It fades to 1.5× as you zoom in to the ground, unless kept below.");
-    ui.checkbox(&mut app.display.keep_relief, "Keep relief when zooming in")
-        .on_hover_text("Use the same exaggeration at every distance instead of fading to 1.5× near the ground.");
-    ui.add(egui::Slider::new(&mut app.style.map_exaggeration, 1.0..=40.0).text("map hillshade"));
-    ui.checkbox(&mut app.style.graticule, "Lat/lon grid")
-        .on_hover_text("Latitude and longitude lines with degree labels. The spacing adapts to the zoom.");
-    ui.checkbox(&mut app.display.legend, "Legend").on_hover_text("Colour key for the active layer, bottom-left of the view.");
-    ui.add(
-        egui::Slider::new(&mut app.display.max_px_per_texel, 4.0..=512.0)
-            .logarithmic(true)
-            .text(format!("zoom floor ({:.0} km)", app.zoom_floor_m / 1000.0)),
-    )
-    .on_hover_text("How far you can zoom in: the screen pixels one texel of the stored terrain may cover. Higher goes closer (and blurrier).");
-    if ui.button("Reset view").clicked() {
-        app.push(Command::ResetCamera);
-    }
-
-    // ---------------------------------------------------------------- files
-    section(ui, "File");
-    ui.horizontal_wrapped(|ui| {
-        if ui.button("Save").on_hover_text("~/RealmGenesis/world-<seed>.rgworld").clicked() {
-            app.push(Command::SaveWorld);
-        }
-        ui.add_enabled_ui(!busy, |ui| {
-            if ui.button("Load latest").clicked() {
-                app.push(Command::LoadWorld);
-            }
-        });
-        if ui.button("Export heightmap").on_hover_text("16-bit PNG + JSON sidecar, 4096×2048").clicked() {
-            app.push(Command::ExportHeightmap);
-        }
-    });
-
-    // ---------------------------------------------------------------- perf
-    section(ui, "Performance");
-    let s = &app.stats;
-    let fps = match s.fps(crate::app::now_s()) {
-        Some(f) => format!("{f:6.0}"),
-        None => "  idle".to_string(),
-    };
-    ui.monospace(format!("fps      {fps}"))
-        .on_hover_text("Frames actually presented in the last second. 'idle' = not repainting (nothing is moving).");
-    ui.monospace(format!("cpu      {:6.1} ms (worst {:.1})", s.cpu_avg_ms(), s.cpu_worst_ms()))
-        .on_hover_text("Time our code spends per frame (UI + render submission), averaged over 2 s. GPU time isn't included.");
-    if let Some(w) = app.world.as_ref() {
-        ui.monospace(format!("tecton.  {:6.0} ms", w.timings.tectonics_ms));
-        ui.monospace(format!("erosion  {:6.0} ms", w.timings.erosion_ms));
-        if let Some(hy) = w.hydrology.as_ref().filter(|h| h.stats.grid_res > 0) {
-            ui.monospace(format!("Hack h   {:6.2}   θ {:.2}", hy.stats.hack_h, hy.stats.concavity))
-                .on_hover_text("Geomorphic checks. Hack's law exponent (real rivers 0.45–0.7) and channel concavity θ (real 0.3–0.7).");
-        }
-        ui.monospace(format!("climate  {:6.0} ms", w.timings.climate_ms));
-    }
-    ui.monospace(format!("bake     {:6.0} ms", s.bake_ms));
-    if app.view == ViewMode::Globe {
-        ui.monospace(format!("tiles    {:>4} drawn  {:>4} cached", s.tiles_drawn, s.tiles_resident))
-            .on_hover_text("Terrain tiles on screen / held in memory. Each is 64×64 cells.");
-        ui.monospace(format!("loading  {:>4}", s.tiles_in_flight));
-        let alt = app.camera.altitude_m();
-        let alt = if alt >= 10_000.0 { format!("{:.0} km", alt / 1000.0) } else { format!("{alt:.0} m") };
-        ui.monospace(format!("altitude {alt:>8}  relief ×{:.1}", s.exaggeration));
-    }
-    ui.label(egui::RichText::new(&app.adapter_info).small().color(theme::MUTED));
-    ui.add_space(4.0);
-    ui.label(
-        egui::RichText::new(
-            "G generate · Esc cancel · R random · H panel · M map/globe · 1–8 layers · drag to move · scroll to zoom · \
-             right-drag (or Shift+drag, or two fingers) to tilt and turn",
-        )
-            .small()
-            .color(theme::MUTED),
-    );
-}
-
-/// Base-grid resolution presets (cube-face cells per edge). Cell size is about
-/// `pi/2 * radius / res`, so on an Earth-sized planet Draft is ~52 km and Ultra ~10 km.
-const DETAIL_PRESETS: [(&str, u32); 5] =
-    [("Draft", 192), ("Normal", 320), ("High", 448), ("XHigh", 640), ("Ultra", 1024)];
-const DETAIL_MIN_RES: u32 = 32;
-// Native: up to res 2048 (~5 km cells on an Earth-size planet, ~4 GB peak estimated).
-// Matt confirmed Ultra (1024) runs well on the M1 (2026-11-02). Web: capped at 1024,
-// since wasm32 can't address more than 4 GB and 1024 measured 1.04 GB peak.
-#[cfg(not(target_arch = "wasm32"))]
-const DETAIL_MAX_RES: u32 = 2048;
-#[cfg(target_arch = "wasm32")]
-const DETAIL_MAX_RES: u32 = 1024;
-
-/// Estimated peak memory for generation, GB, scaling with the point count (res²). Fitted
-/// to the app's peak RSS on Matt's M1 at res 2002 (4.6 GB, s02, n=1; swap also grew by
-/// ~4.4 GB there, so ~2048 is this machine's practical ceiling). s01's container: 1.04 GB at
-/// 1024.
-fn estimate_peak_gb(res: u32) -> f64 {
-    1.2 * (res as f64 / 1024.0).powi(2)
-}
-
-/// Size of one grid cell in km for a given resolution and planet radius.
-fn cell_km(res: u32, radius_m: f64) -> f64 {
-    std::f64::consts::FRAC_PI_2 * radius_m / 1000.0 / res as f64
-}
-
-/// The "Detail" row: preset buttons, a custom slider in km per cell, and a readout.
-fn detail_picker(ui: &mut egui::Ui, res: &mut u32, radius_m: f64) {
-    // Whether "Custom" is the chosen mode. It's kept in egui's temporary memory, because
-    // a custom value can equal a preset's value and the buttons then look the same.
-    let mode_id = ui.make_persistent_id("detail_custom_mode");
-    let mut custom = ui.data(|d| d.get_temp::<bool>(mode_id)).unwrap_or(false);
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Detail");
-        for (label, preset) in DETAIL_PRESETS {
-            if ui.selectable_label(!custom && *res == preset, label).clicked() {
-                *res = preset;
-                custom = false;
-            }
-        }
-        let is_custom_value = !DETAIL_PRESETS.iter().any(|&(_, r)| r == *res);
-        if ui.selectable_label(custom || is_custom_value, "Custom").clicked() {
-            custom = true;
-        }
-    });
-    if custom || !DETAIL_PRESETS.iter().any(|&(_, r)| r == *res) {
-        let mut km = cell_km(*res, radius_m);
-        let min_km = cell_km(DETAIL_MAX_RES, radius_m).ceil();
-        let slider = egui::Slider::new(&mut km, min_km..=100.0).logarithmic(true).text("km / cell").max_decimals(1);
-        if ui.add(slider).changed() {
-            let cells = (std::f64::consts::FRAC_PI_2 * radius_m / 1000.0 / km).round();
-            *res = (cells as u32).clamp(DETAIL_MIN_RES, DETAIL_MAX_RES);
-        }
-    }
-    ui.data_mut(|d| d.insert_temp(mode_id, custom));
-
-    let points = 6.0 * (*res as f64 + 1.0).powi(2);
-    let gb = estimate_peak_gb(*res);
-    let heavy = gb > 2.0;
-    ui.label(
-        egui::RichText::new(format!(
-            "≈ {:.1} km cells · {:.1} M points · est. {} · ~{:.1} GB",
-            cell_km(*res, radius_m),
-            points / 1.0e6,
-            fmt_seconds(estimate_generate_s(*res)),
-            gb,
-        ))
-        .small()
-        .color(if heavy { egui::Color32::from_rgb(222, 170, 80) } else { theme::MUTED }),
-    )
-    .on_hover_text("Estimated peak memory while generating. Above ~2 GB, close other heavy apps first.");
-    // Coarser than the canonical (Normal) world: no erosion, so it can't disagree with
-    // Normal (s04). Matches `rg_pipeline::is_seed_scanner` with the default canonical res.
-    if *res < rg_pipeline::WorldParams::default().erosion.canonical_res {
-        ui.label(
-            egui::RichText::new("Seed scanner: coastlines, plates, biomes, climate. Mountains are carved from Normal up.")
-                .small()
-                .color(theme::MUTED),
-        );
-    }
-}
-
-/// Rough generation time, fitted to the app on Matt's M1 Air (background thread at utility
-/// QoS, s02, n=1 each): 3.0 s at 320, 40.5 s at 1024, 276 s at 2002. Grows faster than the
-/// point count (memory pressure at high res), so the exponent is ~2.3. The web build is
-/// single-threaded, so it's several times slower.
-fn estimate_generate_s(res: u32) -> f64 {
-    let native = 3.0 * (res as f64 / 320.0).powf(2.3);
-    if cfg!(target_arch = "wasm32") { native * 3.0 } else { native }
-}
-
-fn fmt_seconds(s: f64) -> String {
-    if s < 10.0 { format!("{s:.1} s") } else { format!("{s:.0} s") }
-}
-
-fn status_bar(app: &mut RealmApp, ui: &mut egui::Ui) {
-    let activity = app.activity(crate::app::now_s());
-    let mut toggle_console = false;
-    ui.horizontal(|ui| {
-        match &activity {
-            Some(a) => ui.label(egui::RichText::new(a).monospace().small().color(theme::ACCENT)),
-            None => ui.label(egui::RichText::new(&app.status).small()),
-        };
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.selectable_label(app.console_open, "Console").on_hover_text("Show what the app is doing (log)").clicked() {
-                toggle_console = true;
-            }
-            if let Some(h) = &app.hover {
-                ui.monospace(h);
-            }
-        });
-    });
-    if toggle_console {
-        app.push(Command::ToggleConsole);
-    }
-}
-
 fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) {
     let rect = ui.available_rect_before_wrap();
     let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+    // The first world is being made: nothing to look at or to move yet.
+    if app.world.is_none() && app.generating() {
+        ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgb(4, 5, 9));
+        making_first_world(app, ui, rect);
+        return;
+    }
+    if app.world.is_none() {
+        empty_view(app, ui, rect);
+        coasts::handle_drops(app, ui, rect);
+        coasts::handle_keys(app, ui.ctx());
+        app.view_rect = rect;
+        return;
+    }
+    app.fly(crate::app::now_s());
     let aspect = (rect.width() / rect.height().max(1.0)) as f64;
     let multi = ui.input(|i| i.multi_touch());
     let touching = multi.is_some();
+    // Of the view: 0..1 from its left and top edge.
+    let share = |p: egui::Pos2| [((p.x - rect.left()) / rect.width()) as f64, ((p.y - rect.top()) / rect.height()) as f64];
     // R3.3 brush: with a brush active, a primary drag paints instead of panning.
     let lat_lon_at = |app: &RealmApp, p: egui::Pos2| -> Option<(f64, f64)> {
-        let fx = ((p.x - rect.left()) / rect.width()) as f64;
-        let fy = ((p.y - rect.top()) / rect.height()) as f64;
+        let [fx, fy] = share(p);
         match app.view {
             ViewMode::Globe => app.camera.pick(fx, fy, aspect),
-            ViewMode::Map => {
-                use std::f64::consts::{FRAC_PI_2, PI, TAU};
-                let (lon, lat) = app.map.lonlat_at(fx, fy, aspect);
-                (lat.abs() <= FRAC_PI_2).then(|| (lat, (lon + PI).rem_euclid(TAU) - PI))
-            }
+            ViewMode::Map => app.map.on(aspect).ground([fx, fy]).map(|d| (d.z.clamp(-1.0, 1.0).asin(), d.y.atan2(d.x))),
         }
     };
     let primary = response.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift);
@@ -445,13 +218,27 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
         rect,
         aspect,
     );
-    let painting = placing || coasts::paint(app, primary, response.drag_stopped(), brush_at);
+    if app.coasts.brush.is_some() || app.coasts.placing {
+        app.people.tool = None; // one tool at a time
+        app.close_up_tool.placing = false;
+        app.shell.measure = None;
+        (app.mountains.tool, app.climate.tool) = (None, None);
+    }
+    // A drag is one only after a few points of way: where the button went down.
+    let press_at = ui.input(|i| i.pointer.press_origin()).filter(|p| rect.contains(*p)).and_then(|p| lat_lon_at(app, p));
+    let clicked = response.clicked_by(egui::PointerButton::Primary);
+    let painting = placing
+        || mountains::paint(app, primary, response.drag_stopped() || clicked, clicked, press_at, brush_at)
+        || climate::paint(app, primary, response.drag_stopped() || clicked, clicked, press_at, brush_at)
+        || coasts::paint(app, primary, response.drag_stopped(), brush_at)
+        || people_tools::drag(app, primary, response.drag_stopped(), brush_at);
     if painting {
         // The brush owns this drag.
     } else if let (ViewMode::Globe, Some(mt)) = (app.view, multi) {
         // Two fingers: twist to turn, slide up/down to tilt (pinch zoom is handled below).
         app.camera.orbit(-mt.rotation_delta as f64, -mt.translation_delta.y as f64 * 0.005);
     } else if response.dragged() {
+        app.flight = None;
         let d = response.drag_delta();
         let rotate = response.dragged_by(egui::PointerButton::Secondary)
             || response.dragged_by(egui::PointerButton::Middle)
@@ -459,7 +246,10 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
         match app.view {
             ViewMode::Globe if rotate => app.camera.orbit(d.x as f64 * 0.006, -d.y as f64 * 0.006),
             ViewMode::Globe => app.camera.pan(d.x as f64, d.y as f64, rect.height() as f64),
-            ViewMode::Map => app.map.drag(d.x as f64, d.y as f64, rect.width() as f64),
+            ViewMode::Map => {
+                let at = response.interact_pointer_pos().unwrap_or(rect.center());
+                app.map.drag(share(at - d), share(at), aspect);
+            }
         }
     }
     if response.hovered() {
@@ -476,26 +266,16 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
             factor /= zoom as f64;
         }
         if factor != 1.0 {
+            app.flight = None;
             match app.view {
                 ViewMode::Globe => app.camera.zoom(factor),
-                ViewMode::Map => app.map.zoom(factor),
+                ViewMode::Map => app.map.zoom(factor, share(response.hover_pos().unwrap_or(rect.center())), aspect),
             }
         }
     }
-    app.hover = response.hover_pos().and_then(|p| {
-        let fx = ((p.x - rect.left()) / rect.width()) as f64;
-        let fy = ((p.y - rect.top()) / rect.height()) as f64;
-        let ll = match app.view {
-            ViewMode::Globe => app.camera.pick(fx, fy, aspect),
-            ViewMode::Map => {
-                use std::f64::consts::{FRAC_PI_2, PI, TAU};
-                let (lon, lat) = app.map.lonlat_at(fx, fy, aspect);
-                (lat.abs() <= FRAC_PI_2).then(|| (lat, (lon + PI).rem_euclid(TAU) - PI))
-            }
-        };
-        ll.and_then(|(lat, lon)| app.describe(lat, lon))
-    });
+    app.hover = response.hover_pos().and_then(|p| lat_lon_at(app, p)).and_then(|(lat, lon)| app.describe(lat, lon));
 
+    app.view_rect = rect;
     let ppp = ui.ctx().pixels_per_point();
     let size_px = [(rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32];
     if let Some(id) = app.planet_texture(rs, size_px) {
@@ -506,73 +286,130 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
             egui::Color32::WHITE,
         );
     }
-    if app.style.graticule {
-        graticule_labels(app, ui, rect, size_px);
+    let degrees = if app.style.graticule { degree_labels(app, ui, rect, size_px) } else { Vec::new() };
+    let mut covered: Vec<egui::Rect> = degrees.iter().map(|(at, text)| egui::Rect::from_min_size(*at, text.size())).collect();
+    // The legend's place is last frame's: it is drawn later, over everything.
+    covered.extend(app.legend_rect);
+    covered.append(&mut app.shell.over_view);
+    // Before drawing, so that the map and the card change in the same frame.
+    coasts::handle_keys(app, ui.ctx());
+    if response.clicked()
+        && app.coasts.brush.is_none()
+        && !app.coasts.placing
+        && app.mountains.tool.is_none()
+        && app.climate.tool.is_none()
+        && let Some((lat, lon)) = brush_at
+    {
+        if app.shell.measure.is_some() {
+            measure::click(app, lat, lon);
+        } else if app.close_up_tool.placing {
+            close_ups::click(app, lat, lon);
+        } else if app.people.tool.is_some() {
+            people_tools::click(app, lat, lon, response.double_clicked());
+        } else {
+            people::click(app, response.interact_pointer_pos(), lat, lon);
+        }
+    }
+    let hover_ll = response.hover_pos().or(response.interact_pointer_pos()).and_then(|p| lat_lon_at(app, p));
+    // Ground, so borders and names lie on it.
+    if app.shell.tab == tabs::Tab::Land || app.mountains.tool.is_some() {
+        mountains::overlay(app, ui, rect, aspect, hover_ll);
+    }
+    if app.shell.tab == tabs::Tab::Land || app.climate.tool.is_some() {
+        climate::overlay(app, ui, rect, aspect, hover_ll);
+    }
+    layers::lines(app, ui, rect, aspect);
+    ores::draw(app, ui, rect, aspect, &covered);
+    people::draw(app, ui, rect, aspect, covered);
+    let painter = ui.painter().with_clip_rect(rect);
+    for (at, text) in degrees {
+        painter.galley_with_override_text_color(at + egui::vec2(1.0, 1.0), text.clone(), egui::Color32::from_black_alpha(190));
+        painter.galley(at, text, egui::Color32::WHITE);
     }
     // s06: the imported mask (tint + patch outline) before Generate.
-    coasts::handle_keys(app, ui.ctx());
     coasts::ensure_preview(app, ui.ctx());
     coasts::mask_overlay(app, ui, rect, aspect);
     if response.hovered() || response.dragged() {
         coasts::place_cursor(app, ui, rect, aspect, response.hover_pos(), response.dragged());
     }
     // R3.3: strokes, the stroke in progress and the circle cursor while a brush is active.
+    if hover_ll.is_some() && (app.coasts.brush.is_some() || app.mountains.tool.is_some() || app.climate.tool.is_some() || app.people.tool.is_some() || app.close_up_tool.placing || app.shell.measure.is_some()) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+    }
+    people_tools::overlay(app, ui, rect, aspect, hover_ll);
+    if !app.bare_view {
+        close_ups::overlay(app, ui, rect, aspect, hover_ll);
+        measure::overlay(app, ui, rect, aspect, hover_ll);
+    }
     if app.coasts.brush.is_some() {
-        let hover_ll = response.hover_pos().or(response.interact_pointer_pos()).and_then(|p| lat_lon_at(app, p));
-        if hover_ll.is_some() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-        }
         coasts::overlay(app, ui, rect, aspect, hover_ll);
     }
     coasts::handle_drops(app, ui, rect);
-    if app.display.legend {
-        legend_panel(app.layer, ui, rect);
+    // F12 with people on it: the planet with its names, without the buttons and the legend.
+    if app.bare_view {
+        app.legend_rect = None;
+        return;
     }
-    // Sidebar toggle, top-left of the viewport. Added after the viewport's drag area so
-    // it wins the click.
-    let open = app.show_panel.unwrap_or(true);
-    let toggle = egui::Button::new(egui::RichText::new(if open { "«" } else { "»" }).size(18.0))
-        .fill(theme::PANEL.gamma_multiply(0.85))
-        .min_size(egui::vec2(36.0, 36.0));
-    let toggle_rect = egui::Rect::from_min_size(rect.min + egui::vec2(8.0, 8.0), egui::vec2(36.0, 36.0));
-    if ui
-        .put(toggle_rect, toggle)
-        .on_hover_text(if open { "Hide controls (H)" } else { "Show controls (H)" })
-        .clicked()
-    {
-        app.push(Command::TogglePanel);
-    }
-    if app.view == ViewMode::Globe {
-        stop_tiles_button(app, ui, rect);
-    }
+    people_card::show(app, ui, rect);
+    people_tools::bar(app, ui, rect);
+    close_ups::bar(app, ui, rect);
+    app.legend_rect = app.display.legend.then(|| legend(app, ui, rect));
+    let places = [Some(view_bar::top(app, ui, rect)), Some(view_bar::corner(app, ui, rect)), measure::panel(app, ui, rect)];
+    app.shell.over_view = places.into_iter().flatten().collect();
     if let Some(msg) = app.busy {
         let r = egui::Rect::from_center_size(rect.center(), egui::vec2(260.0, 48.0));
-        ui.painter().rect_filled(r, 6.0, theme::PANEL.gamma_multiply(0.92));
+        ui.painter().rect_filled(r, theme::ROUND_FLOAT, theme::PANEL.gamma_multiply(0.92));
         ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, msg, egui::FontId::proportional(15.0), theme::TEXT);
-    }
-    if app.world.is_none()
-        && let Some(a) = app.activity(crate::app::now_s())
-    {
-        let r = egui::Rect::from_center_size(rect.center(), egui::vec2(420.0, 48.0));
-        ui.painter().rect_filled(r, 6.0, theme::PANEL.gamma_multiply(0.92));
-        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, a, egui::FontId::monospace(14.0), theme::ACCENT);
     }
     // Repaint for real input only: hovering alone used to keep a 60 fps loop running.
     let input_moving = response.hovered()
         && ui.input(|i| i.pointer.is_moving() || i.smooth_scroll_delta != egui::Vec2::ZERO || i.zoom_delta() != 1.0);
-    if response.dragged() || input_moving || touching || app.settling || app.busy.is_some() || app.streaming {
+    if response.dragged() || input_moving || touching || app.settling || app.flight.is_some() || app.busy.is_some() || app.streaming {
         ui.ctx().request_repaint();
     }
 }
 
-/// Degree labels for the lat/lon grid, drawn over the planet image. `size_px` is the planet
-/// texture's size, which the lines' spacing was chosen for.
-fn graticule_labels(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, size_px: [u32; 2]) {
+/// How far the world is, in the middle of the empty view.
+fn making_first_world(app: &mut RealmApp, ui: &egui::Ui, rect: egui::Rect) {
+    let Some(work) = app.work(crate::app::now_s()) else { return };
+    egui::Area::new(egui::Id::unique("making")).pivot(egui::Align2::CENTER_CENTER).fixed_pos(rect.center()).show(ui.ctx(), |ui| {
+        ui.set_width(340.0);
+        ui.vertical_centered(|ui| {
+            ui.label(egui::RichText::new("Making a world").font(theme::strong(22.0)));
+            ui.label(egui::RichText::new(&work.what).color(theme::MUTED));
+            ui.add_space(8.0);
+            ui.add(egui::ProgressBar::new(work.share.unwrap_or(0.0)).desired_width(340.0).desired_height(8.0).fill(theme::ACCENT));
+            ui.add_space(10.0);
+            if work.stops && ui.button("Stop").on_hover_text("Esc").clicked() {
+                app.push(Command::CancelGeneration);
+            }
+        });
+    });
+}
+
+/// What to do when there is nothing to look at yet.
+fn empty_view(app: &mut RealmApp, ui: &egui::Ui, rect: egui::Rect) {
+    egui::Area::new(egui::Id::unique("empty")).pivot(egui::Align2::CENTER_CENTER).fixed_pos(rect.center()).show(ui.ctx(), |ui| {
+        ui.set_width(380.0);
+        ui.vertical_centered(|ui| {
+            ui.label(egui::RichText::new(icons::PLANET).size(44.0).color(theme::MUTED));
+            let map = !app.params.tectonics.conditioning.masks.is_empty();
+            ui.label(egui::RichText::new(if map { "Your map is in" } else { "No world yet" }).font(theme::strong(20.0)));
+            ui.label(egui::RichText::new(if map { "Say on the left what it shows, then make the world." } else { "Drop a map here (PNG, JPG, SVG), or choose one on the left. Or begin with another kind of world." }).color(theme::MUTED));
+            ui.add_space(8.0);
+            if ui.button("Kinds of worlds").clicked() {
+                app.push(Command::Welcome(true));
+            }
+        });
+    });
+}
+
+/// Degree labels for the lat/lon grid and where they go. `size_px` is the planet texture's
+/// size, which the lines' spacing was chosen for.
+fn degree_labels(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, size_px: [u32; 2]) -> Vec<(egui::Pos2, std::sync::Arc<egui::Galley>)> {
     use rg_render::graticule::{LabelKind, labels};
-    let painter = ui.painter().with_clip_rect(rect);
     let font = egui::FontId::proportional(11.0);
-    let text_color = egui::Color32::from_white_alpha(225);
-    let shadow = egui::Color32::from_black_alpha(190);
+    let mut out = Vec::new();
     // Labels whose anchor is within this many points of an earlier one are skipped.
     let min_gap = 34.0;
     let mut placed: Vec<egui::Pos2> = Vec::new();
@@ -583,60 +420,55 @@ fn graticule_labels(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, size_px: [u
         }
         placed.push(at);
         let (pos, align) = match (app.view, l.kind) {
-            (ViewMode::Map, LabelKind::Parallel) => (egui::pos2(rect.left() + 5.0, at.y - 1.0), egui::Align2::LEFT_BOTTOM),
-            (ViewMode::Map, LabelKind::Meridian) => (egui::pos2(at.x + 3.0, rect.bottom() - 4.0), egui::Align2::LEFT_BOTTOM),
+            (ViewMode::Map, LabelKind::Parallel) => (egui::pos2(at.x + 5.0, at.y - 1.0), egui::Align2::LEFT_BOTTOM),
+            (ViewMode::Map, LabelKind::Meridian) => (egui::pos2(at.x + 3.0, at.y - 4.0), egui::Align2::LEFT_BOTTOM),
             (_, LabelKind::Parallel) => (at + egui::vec2(4.0, -2.0), egui::Align2::LEFT_BOTTOM),
             (_, LabelKind::Meridian) => (at + egui::vec2(3.0, 3.0), egui::Align2::LEFT_TOP),
         };
-        painter.text(pos + egui::vec2(1.0, 1.0), align, &l.text, font.clone(), shadow);
-        painter.text(pos, align, &l.text, font.clone(), text_color);
+        let text = ui.painter().layout_no_wrap(l.text.clone(), font.clone(), egui::Color32::from_white_alpha(225));
+        out.push((align.anchor_size(pos, text.size()).min, text));
     }
+    out
 }
 
-/// The red "stop background rendering" button, top-right of the viewport (the sidebar can
-/// be hidden, so it isn't there). Stopping cancels queued terrain tiles; resuming picks up
-/// whatever the view needs.
-fn stop_tiles_button(app: &mut RealmApp, ui: &mut egui::Ui, rect: egui::Rect) {
-    let paused = app.tiles_paused();
-    let (label, fill, tip) = if paused {
-        (
-            "RESUME BACKGROUND RENDERING",
-            theme::SURFACE.gamma_multiply(0.92),
-            "Terrain tiles are stopped, so zooming in won't add detail. Click to resume.",
-        )
-    } else {
-        (
-            "STOP BACKGROUND RENDERING",
-            theme::DANGER,
-            "Stop generating terrain tiles in the background and free the CPU. \
-             A tile already being built finishes first (under a second).",
-        )
-    };
-    let size = egui::vec2(250.0, 32.0);
-    // Right-aligned, but never over the sidebar toggle at the top-left.
-    let x = (rect.right() - size.x - 8.0).max(rect.left() + 52.0);
-    let r = egui::Rect::from_min_size(egui::pos2(x, rect.top() + 8.0), size);
-    let button = egui::Button::new(egui::RichText::new(label).strong().color(egui::Color32::WHITE)).fill(fill);
-    if ui.put(r, button).on_hover_text(tip).clicked() {
-        app.push(Command::ToggleTileStreaming);
+/// The legend, or only its button. A click folds it and opens it. Returns the place it takes.
+fn legend(app: &mut RealmApp, ui: &egui::Ui, rect: egui::Rect) -> egui::Rect {
+    let which = usize::from(app.layer != Layer::Satellite);
+    let open = app.shell.legend_open[which];
+    if open {
+        let r = legend_panel(app.layer, ui, rect);
+        if ui.interact(r, egui::Id::unique("legend"), egui::Sense::click()).on_hover_text("Click to fold it").clicked() {
+            app.shell.legend_open[which] = false;
+        }
+        return r;
     }
+    let at = rect.left_bottom() + egui::vec2(10.0, -10.0);
+    let r = egui::Area::new(egui::Id::unique("legend-button")).pivot(egui::Align2::LEFT_BOTTOM).fixed_pos(at).constrain_to(rect).show(ui.ctx(), |ui| {
+        widgets::glass().show(ui, |ui| {
+            if ui.add(egui::Button::new(format!("{}  Legend", icons::INFO)).frame_when_inactive(false)).on_hover_text("What the colors mean").clicked() {
+                app.shell.legend_open[which] = true;
+            }
+        });
+    });
+    r.response.rect
 }
 
 /// Colour key for the active layer: a compact translucent panel, bottom-left of the view.
-fn legend_panel(layer: Layer, ui: &egui::Ui, rect: egui::Rect) {
+/// Returns the place it takes.
+fn legend_panel(layer: Layer, ui: &egui::Ui, rect: egui::Rect) -> egui::Rect {
     use rg_pipeline::legend::{Legend, legend};
     let painter = ui.painter().with_clip_rect(rect);
     let font = egui::FontId::proportional(11.0);
-    let title_font = egui::FontId::proportional(12.0);
-    let pad = 8.0;
+    let title_font = theme::strong(12.0);
+    let pad = 10.0;
     let line = 15.0;
     let rgb = |c: [u8; 3]| egui::Color32::from_rgb(c[0], c[1], c[2]);
     let measure = |text: &str, f: &egui::FontId| {
         painter.layout_no_wrap(text.to_string(), f.clone(), theme::TEXT).size()
     };
     let draw_panel = |size: egui::Vec2| {
-        let r = egui::Rect::from_min_size(egui::pos2(rect.left() + 8.0, rect.bottom() - 8.0 - size.y), size);
-        painter.rect_filled(r, 6.0, theme::PANEL.gamma_multiply(0.82));
+        let r = egui::Rect::from_min_size(egui::pos2(rect.left() + 10.0, rect.bottom() - 10.0 - size.y), size);
+        painter.rect(r, 9.0, theme::PANEL.gamma_multiply(0.88), egui::Stroke::new(1.0, theme::LINE), egui::StrokeKind::Inside);
         r
     };
     match legend(layer) {
@@ -663,6 +495,7 @@ fn legend_panel(layer: Layer, ui: &egui::Ui, rect: egui::Rect) {
                 painter.line_segment([egui::pos2(x - 3.0, y), egui::pos2(x + 2.0, y)], (1.0, theme::TEXT));
                 painter.text(egui::pos2(x + 5.0, y), egui::Align2::LEFT_CENTER, text, font.clone(), theme::TEXT);
             }
+            r
         }
         Legend::Swatches { title, items } => {
             // Two columns when the list is long.
@@ -684,43 +517,13 @@ fn legend_panel(layer: Layer, ui: &egui::Ui, rect: egui::Rect) {
                 }
                 x += cw + 8.0;
             }
+            r
         }
         Legend::Caption(text) => {
             let galley = painter.layout(text.to_string(), font.clone(), theme::TEXT, 230.0);
             let r = draw_panel(galley.size() + egui::vec2(2.0 * pad, 2.0 * pad));
             painter.galley(r.min + egui::vec2(pad, pad), galley, theme::TEXT);
+            r
         }
-    }
-}
-
-/// The worlds generated this session (their parameters; going back regenerates, which is
-/// exact because generation is deterministic). Newest first.
-fn world_history_ui(app: &mut RealmApp, ui: &mut egui::Ui) {
-    if app.world_history.len() < 2 {
-        return;
-    }
-    let mut restore = None;
-    egui::CollapsingHeader::new(format!("World history ({})", app.world_history.len()))
-        .id_salt("world-history")
-        .show(ui, |ui| {
-            for (i, p) in app.world_history.iter().enumerate().rev() {
-                let c = &p.tectonics.conditioning;
-                let edits = c.strokes.iter().filter(|s| s.applies(p.tectonics.seed)).count() + c.masks.len();
-                let src = if !c.masks.is_empty() { "import" } else if !c.outside_procedural { "blank" } else if c.strict { "strict" } else { "procedural" };
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(format!("seed {} · {} cells · {src} · {edits} edits", p.tectonics.seed, p.tectonics.res))
-                            .small(),
-                    );
-                    if ui.small_button("Restore").on_hover_text("Bring back these settings and edits, and regenerate").clicked() {
-                        restore = Some(i);
-                    }
-                });
-            }
-        });
-    if let Some(i) = restore {
-        app.params = app.world_history[i].clone();
-        coasts::after_params_replaced(app);
-        app.push(Command::Regenerate);
     }
 }

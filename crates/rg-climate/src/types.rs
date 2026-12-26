@@ -1,4 +1,4 @@
-//! Input and output types shared by Tier A and (later) Tier B.
+//! What the climate model takes and gives.
 
 use crate::grid::LatLonGrid;
 
@@ -38,6 +38,9 @@ pub struct ClimateInput {
     /// Elevation in metres relative to sea level. Negative = ocean. Any resolution; the
     /// climate fields come out on the same grid.
     pub height_m: LatLonGrid<f32>,
+    /// Height air must climb to cross each cell, m (see [`ClimateInput::from_fine`]):
+    /// a cell's mean height hides its ridges. `None`: the mean height will do.
+    pub crest_m: Option<LatLonGrid<f32>>,
 }
 
 /// Monthly climate on the input grid. Month 0 is January; "January" is just the first twelfth
@@ -57,6 +60,20 @@ pub struct ClimateFields {
     pub wind_u: Vec<[f32; 12]>,
     /// Prevailing surface wind, northward component, m/s per month.
     pub wind_v: Vec<[f32; 12]>,
+    /// The sea's currents, m/s eastward and northward: the mean of the year, as the model has no
+    /// other. 0 on land. Empty in a world
+    /// from a file of before schema 10.
+    pub current_u: Vec<f32>,
+    pub current_v: Vec<f32>,
+    /// Temperature and rain before the author painted on them (`by_hand`). None: nobody did.
+    pub before_paint: Option<Box<Months>>,
+}
+
+/// Twelve months of temperature (°C) and rain (mm) for every cell.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Months {
+    pub temp_c: Vec<[f32; 12]>,
+    pub precip_mm: Vec<[f32; 12]>,
 }
 
 impl ClimateFields {

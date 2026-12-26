@@ -7,3 +7,5 @@ publish.workspace = true
 
 [dependencies]
 glam.workspace = true
+libm.workspace = true
+serde = { version = "1", features = ["derive"] }

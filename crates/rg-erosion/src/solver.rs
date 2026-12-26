@@ -1,15 +1,29 @@
+use rg_geo::DetMath;
 use crate::stats::{self, ErosionStats};
 use crate::{hypsometry, uplift};
 use glam::DVec3;
 use rg_geo::CubeField;
 use rg_tectonics::grid::Grid;
 use rg_tectonics::util::par_map;
-use rg_tectonics::TectonicSnapshot;
+use rg_tectonics::plates::PlateModel;
+use rg_tectonics::{TectonicSnapshot, TectonicsParams};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, VecDeque};
 
 /// Where the rock uplift rate comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+/// How land gets its heights.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum LandModel {
+    /// Uplift with a history: young and old ranges, high plateaus, plains
+    /// (`transient.rs`). Needs the plate model on the erosion grid itself; without it, and for
+    /// worlds with imported heightmaps, `Steady` is used.
+    #[default]
+    Ages,
+    /// Time steps towards a steady state (this file).
+    Steady,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum UpliftSource {
     /// Uplift decays with distance from convergent plate boundaries, scaled by crust type and
     /// the plates' closing speed (see `uplift.rs`). Falls back to `Elevation` if the
@@ -21,10 +35,15 @@ pub enum UpliftSource {
     Elevation,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ErosionParams {
+    pub land: LandModel,
+    /// Settings of [`LandModel::Ages`]. The fields below marked *steady* don't affect it.
+    pub ages: crate::transient::AgeParams,
     /// Run erosion at all.
     pub enabled: bool,
+    pub fjords: crate::fjords::FjordParams,
     /// The solve runs on a grid of at most this many cells per face edge; finer macro
     /// fields get the erosion *change* upsampled onto them (Schott 2023: blend changes,
     /// never two eroded surfaces).
@@ -132,7 +151,10 @@ pub struct ErosionParams {
 impl Default for ErosionParams {
     fn default() -> Self {
         Self {
+            land: LandModel::Ages,
+            ages: Default::default(),
             enabled: true,
+            fjords: Default::default(),
             max_res: 2048,
             res: 0,
             duration_myr: 30.0,
@@ -200,6 +222,11 @@ pub struct ErosionResult {
     /// 1 where a closed (terminal) lake stands at the end, at the erosion grid's resolution.
     /// Not committed; refinement uses it to keep closed basins closed.
     pub closed_lake: CubeField<u8>,
+    /// With [`LandModel::Ages`]: what finer presets are made from.
+    pub aged: Option<crate::refine_aged::AgedLand>,
+    /// With [`LandModel::Ages`]: height of the river bed in each cell, m, per node of the grid
+    /// (`height_m` is the cell's average). Not committed; fjords need it.
+    pub bed_m: Option<Vec<f32>>,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -208,7 +235,7 @@ pub struct ErosionResult {
 
 /// Per-node erodibility: `K · exp(σ · z)`, with z a smooth noise field of unit variance and
 /// correlation length `lithology_scale_km` (log-normal, as rock strength data are).
-pub(crate) fn lithology(grid: &Grid, radius_m: f64, p: &ErosionParams) -> Vec<f64> {
+pub fn lithology(grid: &Grid, radius_m: f64, p: &ErosionParams) -> Vec<f64> {
     if p.k_variability <= 0.0 {
         return vec![p.k; grid.n];
     }
@@ -240,7 +267,7 @@ pub(crate) fn lithology(grid: &Grid, radius_m: f64, p: &ErosionParams) -> Vec<f6
     });
     let mean = z.iter().sum::<f64>() / z.len() as f64;
     let sd = (z.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / z.len() as f64).sqrt().max(1e-9);
-    z.iter().map(|v| p.k * (p.k_variability * (v - mean) / sd).exp()).collect()
+    z.iter().map(|v| p.k * (p.k_variability * (v - mean) / sd).exp_det()).collect()
 }
 
 /// Which neighbours are diagonal, by topology rather than distance (the tangent warp makes
@@ -345,7 +372,7 @@ pub fn implicit_step_varying(c: &Column, h: &mut [f64], k: impl Fn(usize) -> f64
         }
         let r = c.receiver[i] as usize;
         let hr = if c.base[r] { 0.0 } else { h[r] };
-        let f = k(i) * dt * c.drainage_m2[i].powf(m) / c.length_m[i].max(1.0);
+        let f = k(i) * dt * c.drainage_m2[i].powf_det(m) / c.length_m[i].max(1.0);
         let new = (h[i] + c.uplift_m_yr[i] * dt + f * hr) / (1.0 + f);
         b.uplift_m3 += c.uplift_m_yr[i] * dt * c.cell_area_m2[i];
         b.eroded_m3 += f * (new - hr) * c.cell_area_m2[i];
@@ -365,7 +392,7 @@ pub(crate) fn implicit_step_based(c: &Column, h: &mut [f64], k: impl Fn(usize) -
         }
         let r = c.receiver[i] as usize;
         let hr = if c.base[r] { base_h[r] } else { h[r] };
-        let f = k(i) * dt * c.drainage_m2[i].powf(m) / c.length_m[i].max(1.0);
+        let f = k(i) * dt * c.drainage_m2[i].powf_det(m) / c.length_m[i].max(1.0);
         let new = (h[i] + c.uplift_m_yr[i] * dt + f * hr) / (1.0 + f);
         b.uplift_m3 += c.uplift_m_yr[i] * dt * c.cell_area_m2[i];
         b.eroded_m3 += f * (new - hr) * c.cell_area_m2[i];
@@ -428,7 +455,7 @@ pub fn solve_full(
     lake_in: Option<&LakeInputs>,
     p: &ErosionParams,
 ) -> Solved {
-    solve_full_with_progress(grid, radius_m, h, ocean, uplift_m_yr, k, runoff, elevation_limit_m, lake_in, p, None, &|_, _| true)
+    solve_full_with_progress(grid, radius_m, h, ocean, uplift_m_yr, k, runoff, elevation_limit_m, lake_in, p, None, None, &|_, _| true)
         .expect("a solve without a cancelling callback always finishes")
 }
 
@@ -436,6 +463,13 @@ pub fn solve_full(
 /// If it returns false the solve stops there and returns `None` (cancelled; `h` is left
 /// part-way). Called on this thread only.
 /// Called on this thread only (progress for the app's console, s02).
+///
+/// `hold` (0..1 per node) is how firmly a node keeps its starting height after each step: 1
+/// for "exact" heightmap land, its pin weight in the feathered edge, 0 for free land. The
+/// inverted uplift should do that by itself, but its steady state is **unstable**: it only
+/// holds for one exact river network. On gentle land, tiny changes are enough to move a
+/// river between steps, and uplift sized for a trunk river then lifts a trickle by
+/// kilometres (s10, a gentle drawn map: 1.5% of the land off after 2 steps, 90% after 20).
 #[allow(clippy::too_many_arguments)]
 pub fn solve_full_with_progress(
     grid: &Grid,
@@ -449,9 +483,11 @@ pub fn solve_full_with_progress(
     lake_in: Option<&LakeInputs>,
     p: &ErosionParams,
     pin: Option<&[f64]>,
+    hold: Option<&[f64]>,
     on_step: &dyn Fn(u32, u32) -> bool,
 ) -> Option<Solved> {
     let n = grid.n;
+    let held_h: Option<Vec<f64>> = hold.map(|_| h.to_vec());
     let cell_area: Vec<f64> = grid.weight.iter().map(|w| *w as f64 * 4.0 * std::f64::consts::PI * radius_m * radius_m).collect();
     let wet_area: Vec<f64> = match runoff {
         Some(r) => cell_area.iter().zip(r).map(|(a, r)| a * r).collect(),
@@ -553,6 +589,14 @@ pub fn solve_full_with_progress(
         } else {
             budget.add(implicit_step_varying(&col, h, |i| k[i], p.m, dt));
         }
+        if let (Some(hold), Some(held_h)) = (hold, &held_h) {
+            for i in (0..n).filter(|&i| hold[i] > 0.0 && !ocean[i]) {
+                // Booked as uplift: it's the uplift that would have held this height.
+                let to = if hold[i] >= 1.0 { held_h[i] } else { h[i] + (held_h[i] - h[i]) * hold[i] };
+                budget.uplift_m3 += (to - h[i]) * cell_area[i];
+                h[i] = to;
+            }
+        }
     }
     Some(Solved { net, budget, filled_steps, lakes: lakes_now })
 }
@@ -599,7 +643,7 @@ pub fn invert_uplift(
     let one = ErosionParams { steps: 1, ..p.clone() };
     let mut scratch = h.to_vec();
     let zero = vec![0.0; n];
-    let solved = solve_full_with_progress(grid, radius_m, &mut scratch, ocean, &zero, k, runoff, None, lake_in, &one, None, &|_, _| true)
+    let solved = solve_full_with_progress(grid, radius_m, &mut scratch, ocean, &zero, k, runoff, None, lake_in, &one, None, None, &|_, _| true)
         .expect("no cancelling callback");
     let net = &solved.net;
     // Base level as in the step: the ocean (0 m) plus held lakes (their level).
@@ -623,7 +667,7 @@ pub fn invert_uplift(
             let r = net.receiver[i] as usize;
             let hr = if base[r] { base_h[r] } else { hf[r] };
             let l = ((grid.dir[i] - grid.dir[r]).length() * radius_m).max(1.0);
-            k[i] * net.area[i].powf(p.m) * (hf[i] - hr) / l
+            k[i] * net.area[i].powf_det(p.m) * (hf[i] - hr) / l
         })
         .collect();
     (u, hf)
@@ -654,18 +698,22 @@ pub fn erode_climate(
     runoff: Option<&CubeField<f32>>,
     lakes: Option<(&CubeField<f32>, &CubeField<f32>)>,
 ) -> ErosionResult {
-    erode_climate_with_progress(tectonic, radius_m, p, runoff, lakes, &|_, _| true)
+    erode_climate_with_progress(tectonic, radius_m, p, runoff, lakes, None, None, &|_, _| true)
         .expect("erosion without a cancelling callback always finishes")
 }
 
 /// As [`erode_climate`], reporting solver steps through `on_step(k, n)`; `None` if it
-/// returned false (cancelled; see [`solve_full_with_progress`]).
+/// returned false (cancelled; see [`solve_full_with_progress`]). `plates` is what the snapshot
+/// was made from; [`LandModel::Ages`] needs it. `ice_line_m`: see `transient::solve_history`.
+#[allow(clippy::too_many_arguments)]
 pub fn erode_climate_with_progress(
     tectonic: &TectonicSnapshot,
     radius_m: f64,
     p: &ErosionParams,
     runoff: Option<&CubeField<f32>>,
     lakes: Option<(&CubeField<f32>, &CubeField<f32>)>,
+    plates: Option<(&TectonicsParams, &PlateModel)>,
+    ice_line_m: Option<&CubeField<f32>>,
     on_step: &dyn Fn(u32, u32) -> bool,
 ) -> Option<ErosionResult> {
     let tectonic_h = &tectonic.height_m;
@@ -703,7 +751,7 @@ pub fn erode_climate_with_progress(
             // turn it into ε-flats whose Priority-Flood routing is straight (s01 review).
             let relief = grid.neighbors(i).iter().map(|&j| (tectonic_relief[i] - tectonic_relief[j as usize]).abs()).fold(0.0, f64::max);
             // None on pinned (heightmap) land: it must stay a steady state of its uplift.
-            let amp = p.initial_roughness_m.min(0.25 * relief) * if std::env::var("RG_PIN_ROUGH").is_ok() { 1.0 } else { 1.0 - pin_at(i) };
+            let amp = p.initial_roughness_m.min(0.25 * relief) * (1.0 - pin_at(i));
             let r = if p.roughness_wavelength_km > 0.0 {
                 // Position-keyed, so every resolution starts from the same large-scale bumps.
                 let cell_m = std::f64::consts::FRAC_PI_2 * radius_m / res as f64;
@@ -715,6 +763,26 @@ pub fn erode_climate_with_progress(
             h0[i] = (h0[i] + r).max(h0[i].min(1.0));
         }
     }
+    let mixed = ocean.contains(&true) && ocean.contains(&false);
+    let ages = p.enabled && p.land == LandModel::Ages && mixed && jitter_offsets.is_none() && plates.is_some_and(|(tp, _)| tp.res == res);
+    // A heightmap on part of the land: the steady solver decides the imported land, then land
+    // with ages builds the rest of the planet around it. With nothing left to build, the steady
+    // result is the world.
+    let some_free = (0..n).any(|i| !ocean[i] && pin_at(i) <= 0.99);
+    let around_import = ages && pin.is_some() && some_free;
+    // An import and a drawing each take one solve more before the last.
+    let solves = 1 + around_import as u32 + (ages && tectonic.untouched_m.is_some()) as u32;
+    let imported: Option<(Vec<f64>, Vec<f64>)> = if around_import {
+        let steady = ErosionParams { land: LandModel::Steady, ..p.clone() };
+        let first = |k, of| on_step(k, solves * of);
+        // An import doesn't depend on what is drawn beside it.
+        let nature = tectonic.untouched_m.as_ref().map(|h| TectonicSnapshot { height_m: h.clone(), ..tectonic.clone() });
+        let r = erode_climate_with_progress(nature.as_ref().unwrap_or(tectonic), radius_m, &steady, runoff, lakes, None, None, &first)?;
+        let at = |f: &CubeField<f32>| par_map(n, |i| f.sample(grid.dir[i]) as f64);
+        Some((at(&r.height_m), at(&r.uplift_mm_yr).iter().map(|u| u * 1.0e-3).collect()))
+    } else {
+        None
+    };
     let k_field = lithology(&grid, radius_m, p);
     let runoff_w: Option<Vec<f64>> = runoff.map(|f| par_map(n, |i| f.sample(grid.dir[i]).clamp(0.02, 6.0) as f64));
     let lake_fields: Option<(Vec<f64>, Vec<f64>)> = lakes.map(|(ro, ev)| {
@@ -740,8 +808,8 @@ pub fn erode_climate_with_progress(
     let freedom_at = |i: usize| guided.as_ref().map_or(0.0, |g| g[i]);
     let guided_at = |i: usize| if freedom_at(i) > 0.0 { pin_at(i) } else { 0.0 };
     let tolerance: Option<Vec<f64>> = tectonic.guided_tolerance.as_ref().map(|f| par_map(n, |i| f.sample(grid.dir[i]).clamp(0.0, 1.0) as f64));
-    if let Some(w) = &pin {
-        let (mut u_inv, _) = invert_uplift(&grid, radius_m, if std::env::var("RG_PIN_ROUGH").is_ok() { &tectonic_relief } else { &h0 }, &ocean, &k_field, runoff_w.as_deref(), lake_in.as_ref(), p);
+    if let Some(w) = pin.as_ref().filter(|_| imported.is_none()) {
+        let (mut u_inv, _) = invert_uplift(&grid, radius_m, &h0, &ocean, &k_field, runoff_w.as_deref(), lake_in.as_ref(), p);
         if (0..n).any(|i| guided_at(i) > 0.0) {
             let land: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else { 1.0 }).collect();
             let u_land: Vec<f64> = (0..n).map(|i| u_inv[i] * land[i]).collect();
@@ -759,16 +827,76 @@ pub fn erode_climate_with_progress(
         }
     }
 
+    // Exact heightmap land (freedom 0) keeps its height through every step, its feathered
+    // edge in proportion to the pin.
+    let hold: Option<Vec<f64>> = pin.as_ref().map(|w| (0..n).map(|i| if freedom_at(i) <= 0.0 { w[i] } else { 0.0 }).collect());
     let mut h = h0.clone();
     let mut net = Network::new(n);
     // Jitter already breaks the 8-direction bias (and Rho8's diagonal test assumes a lattice).
     net.rho8_seed = (p.rho8 && p.node_jitter <= 0.0).then_some(p.seed);
     let mut filled_steps = 0u32;
     let mut budget = MassBudget::default();
+    // Land with ages, where it can be used (see `LandModel::Ages`).
+    let mut aged: Option<(crate::transient::Transient, crate::transient::History)> = None;
+    let mut drawn_lakes = Vec::new();
+    let (mut drawn_rivers, mut springs): (Vec<Vec<glam::DVec3>>, Vec<u32>) = Default::default();
+    if let Some((tp, plates)) = plates.filter(|_| ages && (pin.is_none() || imported.is_some())) {
+        let (mut hist, _) = crate::transient::history(tp, &grid, tectonic, plates, &ocean, &p.ages);
+        let natural = (!tp.by_hand.is_empty()).then(|| hist.clone());
+        let raised = crate::by_hand::Raised::new(&grid, &tp.by_hand, tp.seed, radius_m, &ocean, pin.as_deref(), p.ages.craton_k, &mut hist);
+        // Evaporation in the unit of `runoff`: 1 = the land's mean runoff.
+        let sum = |f: &CubeField<f32>| f.data.iter().map(|&v| v as f64).sum::<f64>();
+        let net_evap: Option<Vec<f64>> = match (lakes, runoff) {
+            (Some((ro, ev)), Some(relative)) => {
+                let mean_runoff = (sum(ro) / sum(relative).max(1e-9)).max(1.0);
+                Some(par_map(n, |i| ev.sample(grid.dir[i]) as f64 / mean_runoff))
+            }
+            _ => None,
+        };
+        let given = imported.as_ref().zip(pin.as_ref()).map(|((height_m, _), weight)| crate::transient::Given { height_m, weight, walls: &[], sinks: &[] });
+        let rounds = |solve: u32| move |k, of| on_step(solve * of + k, solves * of);
+        let ice_line: Option<Vec<f64>> = ice_line_m.map(|f| par_map(n, |i| f.sample(grid.dir[i]) as f64));
+        let solve = |h0: &[f64], ocean: &[bool], hist: &crate::transient::History, given, raised, k: u32| {
+            crate::transient::solve_history(&grid, radius_m, h0, ocean, hist, runoff_w.as_deref(), net_evap.as_deref(), ice_line.as_deref(), p, &p.ages, given, raised, &rounds(k))
+        };
+        let t = match (raised, natural) {
+            // First the world without the drawing. Then only the river basins it touches move: how
+            // rivers share out a continent hangs on every metre, so all of it would change a little.
+            (Some(mut raised), Some(natural)) if solves > 1 => {
+                let nature: Vec<f64> = tectonic.untouched_m.as_ref().map_or_else(|| h0.clone(), |f| grid.node_sample.iter().map(|&s| f.data[s as usize] as f64).collect());
+                let sea: Vec<bool> = (0..n).map(|i| ocean[i] || nature[i] <= 0.0).collect();
+                let before = solve(&nature, &sea, &natural, given, None, solves - 2)?;
+                let held: Vec<bool> = (0..n).map(|i| given.is_some_and(|g| g.holds(i))).collect();
+                drawn_rivers = raised.lay_rivers(&grid, &tp.by_hand, tp.seed, radius_m, &ocean, &held, &before);
+                springs = raised.rivers.iter().filter_map(|r| r.first().copied()).collect();
+                drawn_lakes.clone_from(&raised.lakes);
+                let crate::by_hand::Reach { free, sinks } = raised.reach(&grid, &sea, &before);
+                let walls: Vec<bool> = (0..n).map(|i| !free[i] && !sinks[i]).collect();
+                let level = |i: usize| if before.inland_sea_m[i].is_finite() { before.inland_sea_m[i] } else { before.height_m[i] };
+                let height_m: Vec<f64> = (0..n).map(|i| if free[i] { given.map_or(0.0, |g| g.height_m[i]) } else { level(i) }).collect();
+                let weight: Vec<f64> = (0..n).map(|i| if free[i] { given.map_or(0.0, |g| g.weight[i]) } else { 1.0 }).collect();
+                let mut t = solve(&h0, &ocean, &hist, Some(crate::transient::Given { height_m: &height_m, weight: &weight, walls: &walls, sinks: &sinks }), Some(raised), solves - 1)?;
+                t.keep(&before, &|i| !free[i]);
+                let stays = |i: usize| ocean[i] || sea[i] || sinks[i] || held[i] || t.closed[i] || t.inland_sea_m[i].is_finite();
+                let fixed: Vec<bool> = (0..n).map(stays).collect();
+                crate::by_hand::soften_edges(&grid, radius_m, &free, &fixed, &before, &mut t);
+                t
+            }
+            _ => solve(&h0, &ocean, &hist, given, None, solves - 1)?,
+        };
+        for i in (0..n).filter(|&i| !ocean[i]) {
+            h[i] = t.height_m[i];
+            uplift[i] = t.uplift[0][i] as f64;
+            if let Some((_, u)) = &imported {
+                uplift[i] += (u[i] - uplift[i]) * pin_at(i);
+            }
+        }
+        aged = Some((t, hist));
+    }
     // Any land at all (pinned heightmap land too; `land_h` holds free land only).
-    if p.enabled && ocean.iter().any(|&o| !o) {
+    if aged.is_none() && p.enabled && ocean.iter().any(|&o| !o) {
         let lim = (p.elevation_limit_m > 0.0).then_some(p.elevation_limit_m);
-        let solved = solve_full_with_progress(&grid, radius_m, &mut h, &ocean, &uplift, &k_field, runoff_w.as_deref(), lim, lake_in.as_ref(), p, pin.as_deref(), on_step)?;
+        let solved = solve_full_with_progress(&grid, radius_m, &mut h, &ocean, &uplift, &k_field, runoff_w.as_deref(), lim, lake_in.as_ref(), p, pin.as_deref(), hold.as_deref(), on_step)?;
         net = solved.net;
         budget = solved.budget;
         filled_steps = solved.filled_steps;
@@ -777,7 +905,7 @@ pub fn erode_climate_with_progress(
     // import, and of that change the layer's freedom is the share kept (s08). So a layer at
     // freedom 0.3 has the guided valleys at 30% of their depth, always inside the tolerance.
     // Freedom 0 (exact) is left alone, bit for bit.
-    if guided.is_some() {
+    if guided.is_some() && aged.is_none() {
         for i in (0..n).filter(|&i| !ocean[i]) {
             let g = guided_at(i);
             if g > 0.0 {
@@ -798,25 +926,20 @@ pub fn erode_climate_with_progress(
 
     // Final routing on the result. Without lakes: measure depressions, then fill them for
     // drainage. With lakes: keep the bed, route on a filled copy to the sea or closed lakes.
-    let wet: Vec<f64> = match &runoff_w {
+    let mut wet: Vec<f64> = match &runoff_w {
         Some(r) => area_m2.iter().zip(r).map(|(a, r)| a * r).collect(),
         None => area_m2.clone(),
     };
+    springs.iter().for_each(|&c| wet[c as usize] += crate::by_hand::SPRING_M2);
     let mut endorheic_frac = 0.0;
     let mut lake_frac = 0.0;
     let mut closed_nodes = vec![false; n];
-    // Heightmap land (s09): lakes and rivers are routed on a conditioned copy (`condition`),
-    // the committed heights stay as they are. Without a heightmap this is `h` itself.
-    let mut flat_cost: Option<Vec<f64>> = None;
-    let routed_h: Option<Vec<f64>> = match &pin {
-        Some(w) if std::env::var("RG_COND_OFF").is_err() => {
-            let c = crate::condition::condition(&grid, radius_m, &h, &ocean, w, p.seed, &Default::default());
-            net.wander = Some(c.wander);
-            flat_cost = Some(c.flat_cost);
-            Some(c.surface)
-        }
-        _ => None,
-    };
+    // Heightmap land (s09): lakes and rivers see a copy without the drawing's shallow pits,
+    // and rivers are steered (`condition`). The committed heights stay as they are.
+    let valley: Option<Vec<f64>> = tectonic.valley_m.as_ref().map(|f| (0..n).map(|i| f.data[grid.node_sample[i] as usize] as f64).collect());
+    let smooth: Option<Vec<f64>> = pin.as_ref().map(|w| crate::condition::smooth_part(&h, valley.as_deref(), w));
+    let routed_h: Option<Vec<f64>> = pin.as_ref().map(|w| crate::condition::valley_bed(&grid, &h, valley.as_deref(), &ocean, w));
+    net.steer = smooth.as_ref().map(|w| crate::condition::steering(&grid, radius_m, w, p.seed));
     let mut lake: Vec<f64> = match &lake_in {
         Some(li) => {
             let hr: &[f64] = routed_h.as_deref().unwrap_or(&h);
@@ -826,59 +949,68 @@ pub fn erode_climate_with_progress(
             let sink: Vec<bool> = (0..n).map(|i| ocean[i] || lk.closed_lake[i]).collect();
             let base_h: Vec<f64> = (0..n).map(|i| if sub[i] { lk.level[i] } else { 0.0 }).collect();
             let mut f: Vec<f64> = (0..n).map(|i| if sub[i] { lk.level[i] } else { hr[i] }).collect();
-            priority_flood_fill_eps(&grid, &mut f, &sink, Some(&base_h), FLAT_EPS_PER_RAD, flat_cost.as_deref());
+            priority_flood_fill_to(&grid, &mut f, &sink, Some(&base_h));
             net.route(&grid, &f, &sink);
-            if std::env::var("RG_COND_DEBUG").is_ok() && net.wander.is_some() {
-                let with = net.receiver.clone();
-                let w = net.wander.take();
-                net.route(&grid, &f, &sink);
-                let land_n = (0..n).filter(|&i| !ocean[i]).count();
-                let changed = (0..n).filter(|&i| !ocean[i] && with[i] != net.receiver[i]).count();
-                let mut amps: Vec<f64> = w.as_ref().unwrap().iter().zip(&ocean).filter(|(_, o)| !**o).map(|(a, _)| a.abs()).collect();
-                amps.sort_by(f64::total_cmp);
-                let mut drops: Vec<f64> = (0..n).filter(|&i| !ocean[i]).map(|i| f[i] - f[with[i] as usize]).collect();
-                drops.sort_by(f64::total_cmp);
-                let q = |v: &[f64], p: f64| v[((v.len() - 1) as f64 * p) as usize];
-                eprintln!("wander: {changed} of {land_n} receivers changed; |wander| m p10 {:.2} p50 {:.2} p90 {:.2}; drop to receiver m p10 {:.4} p50 {:.3} p90 {:.1}", q(&amps, 0.1), q(&amps, 0.5), q(&amps, 0.9), q(&drops, 0.1), q(&drops, 0.5), q(&drops, 0.9));
-                // Longest straight run: follow receivers while the step direction repeats.
-                let step = |i: usize| grid.dir[with[i] as usize] - grid.dir[i];
-                let mut best: (usize, usize) = (0, 0);
-                for s0 in (0..n).filter(|&i| !ocean[i]) {
-                    let (mut i, mut len) = (s0, 0);
-                    loop {
-                        let r = with[i] as usize;
-                        if r == i || ocean[r] || with[r] as usize == r {
-                            break;
-                        }
-                        if step(i).normalize().dot(step(r).normalize()) < 0.9995 {
-                            break;
-                        }
-                        i = r;
-                        len += 1;
+            if let Some(w) = &smooth {
+                // Rivers on a smooth drawn slope run side by side and never meet: it's the
+                // carving that lets one capture its neighbours. So carve a copy for a while,
+                // as refinement does with the real surface (same time and steps), and let a
+                // river take the copy's course wherever that is downhill on the real one.
+                let mut carved = f.clone();
+                let base: Vec<bool> = (0..n).map(|i| ocean[i] || sub[i]).collect();
+                let mut on_copy = Network::new(n);
+                on_copy.rho8_seed = net.rho8_seed;
+                on_copy.steer = net.steer.clone();
+                let zero = vec![0.0; n];
+                let steps = p.refine_steps.max(1);
+                for _ in 0..steps {
+                    on_copy.route(&grid, &carved, &sink);
+                    on_copy.build_stack();
+                    on_copy.accumulate(&wet, &sink);
+                    let length: Vec<f64> = (0..n).map(|i| (grid.dir[i] - grid.dir[on_copy.receiver[i] as usize]).length() * radius_m).collect();
+                    let col = Column {
+                        receiver: &on_copy.receiver,
+                        stack: &on_copy.stack,
+                        drainage_m2: &on_copy.area,
+                        length_m: &length,
+                        uplift_m_yr: &zero,
+                        base: &base,
+                        cell_area_m2: &area_m2,
+                    };
+                    implicit_step_based(&col, &mut carved, |i| k_field[i], p.m, p.refine_myr.max(0.0) * 1.0e6 / steps as f64, &base_h);
+                    for i in (0..n).filter(|&i| w[i] < 0.5 || base[i]) {
+                        carved[i] = f[i];
                     }
-                    if len > best.1 {
-                        best = (s0, len);
+                    priority_flood_fill_to(&grid, &mut carved, &sink, Some(&base_h));
+                }
+                on_copy.route(&grid, &carved, &sink);
+                for i in (0..n).filter(|&i| w[i] >= 0.5 && !sink[i]) {
+                    let r = on_copy.receiver[i] as usize;
+                    // Every receiver is lower on `f`, so the network stays a tree.
+                    if f[r] < f[i] || sink[r] {
+                        net.receiver[i] = r as u32;
                     }
                 }
-                eprintln!("longest straight run: {} steps", best.1);
-                let ww = w.as_ref().unwrap();
-                let mut i = best.0;
-                for _ in 0..best.1.min(8) {
-                    let r = with[i] as usize;
-                    let d = grid.dir[i];
-                    let nb: Vec<String> = grid.neighbors(i).iter().map(|&j| format!("{}{:.1}/{:.0}", if j as usize == r { "*" } else { "" }, f[j as usize] - f[i], ww[j as usize] - ww[i])).collect();
-                    eprintln!("  lat {:.1} lon {:.1} f {:.1} h {:.1} pinned {} neighbours (df/dw): {}", d.z.asin().to_degrees(), d.y.atan2(d.x).to_degrees(), f[i], h[i], pin_at(i), nb.join(" "));
-                    i = r;
+            }
+            if let Some((t, _)) = &aged {
+                // Rivers keep the solver's own course wherever it is downhill here too.
+                for i in (0..n).filter(|&i| !sink[i] && pin_at(i) < 0.5) {
+                    let r = t.receiver[i] as usize;
+                    if r != i && (f[r] < f[i] || sink[r]) {
+                        net.receiver[i] = r as u32;
+                    }
                 }
-                net.wander = w;
-                net.receiver = with;
             }
             net.build_stack();
+            if let Some(w) = &pin {
+                crate::condition::follow_map(&grid, &mut net, tectonic.map_downstream.as_ref(), w, &ocean, &sink);
+            }
             net.accumulate(&wet, &sink);
             let land: f64 = (0..n).filter(|&i| !ocean[i]).map(|i| area_m2[i]).sum::<f64>().max(1.0);
             endorheic_frac = (0..n).filter(|&i| !ocean[i] && lk.endorheic[i]).map(|i| area_m2[i]).sum::<f64>() / land;
             lake_frac = (0..n).filter(|&i| sub[i]).map(|i| area_m2[i]).sum::<f64>() / land;
-            (0..n).map(|i| if sub[i] { lk.level[i] - hr[i] } else { 0.0 }).collect()
+            // Water below a cell's average ground stays in its valley, too narrow to show.
+            (0..n).map(|i| if sub[i] { (lk.level[i] - hr[i].max(h[i])).max(0.0) } else { 0.0 }).collect()
         }
         None => {
             let pre_fill = h.clone();
@@ -892,7 +1024,7 @@ pub fn erode_climate_with_progress(
 
     // Committed as ≥ 0: inverted uplift can be slightly negative under open-lake beds.
     let uplift_eff: Vec<f64> = (0..n)
-        .map(|i| if p.elevation_limit_m > 0.0 { uplift[i] * taper(h[i], p.elevation_limit_m, pin_at(i)) } else { uplift[i] }.max(0.0))
+        .map(|i| if p.elevation_limit_m > 0.0 && aged.is_none() { uplift[i] * taper(h[i], p.elevation_limit_m, pin_at(i)) } else { uplift[i] }.max(0.0))
         .collect();
 
     // Rescale land so the 99th percentile matches tectonics (see crate docs: calibration).
@@ -900,7 +1032,7 @@ pub fn erode_climate_with_progress(
     // free land (a blank ocean plus heightmaps) there's nothing to calibrate.
     let mut eroded_land: Vec<f64> = (0..n).filter(|&i| free(i)).map(|i| h[i]).collect();
     eroded_land.sort_by(f64::total_cmp);
-    let scale = if eroded_land.is_empty() { 1.0 } else { p99 / percentile(&eroded_land, 0.99).max(1.0) };
+    let scale = if eroded_land.is_empty() || aged.is_some() { 1.0 } else { p99 / percentile(&eroded_land, 0.99).max(1.0) };
     let pinned_factor = |f: f64, i: usize| f + (1.0 - f) * pin_at(i);
     for i in 0..n {
         if !ocean[i] {
@@ -920,7 +1052,12 @@ pub fn erode_climate_with_progress(
     stats.lake_fraction = lake_frac;
 
     let mut height_scale = None;
-    if p.linear_mean_m > 0.0 {
+    if aged.is_some() {
+        // Heights are the physics' own: K is fitted to Earth once, not to every world.
+        let (sum, area) = (0..n).filter(|&i| !ocean[i]).fold((0.0, 0.0), |(s, a), i| (s + h[i] * weight[i], a + weight[i]));
+        stats.mean_land_m = sum / area;
+        height_scale = Some(1.0);
+    } else if p.linear_mean_m > 0.0 {
         // One factor: undo the p99 rescale's arbitrariness and hit the target mean.
         let (mut sum, mut wsum) = (0.0, 0.0);
         for i in (0..n).filter(|&i| free(i)) {
@@ -964,6 +1101,8 @@ pub fn erode_climate_with_progress(
         }
         f
     };
+    crate::condition::add_map_lakes(&grid, tectonic.map_lake.as_ref(), valley.as_deref(), &ocean, &mut h, &mut lake);
+    drawn_lakes.iter().for_each(|l| l.dig(&mut h, &mut lake));
     let delta: Vec<f64> = (0..n).map(|i| h[i] - h0[i]).collect();
     let delta_f = to_field(&delta);
     let height_m = if res >= tectonic_h.res {
@@ -1043,7 +1182,33 @@ pub fn erode_climate_with_progress(
 
     let closed_f = to_field(&closed_nodes.iter().map(|&c| c as u8 as f64).collect::<Vec<_>>());
     let closed_lake = CubeField { res: closed_f.res, data: closed_f.data.iter().map(|&v| (v > 0.5) as u8).collect() };
-    Some(ErosionResult { height_m, drainage_km2, flow_dir, lake_depth_m, uplift_mm_yr, height_scale, rivers, stats, closed_lake })
+    let bed_m = aged.as_ref().map(|(t, _)| t.bed_m.iter().zip(&h).map(|(&bed, &mean)| bed.min(mean) as f32).collect());
+    let aged = aged.map(|(t, hist)| {
+        let f32s = |v: &[f64]| v.iter().map(|&v| v as f32).collect::<Vec<f32>>();
+        let epochs = t.uplift.len();
+        crate::refine_aged::AgedLand {
+            res,
+            // Finer presets need the water of drawn lakes, not their beds: they dig these again.
+            height_m: drawn_lakes.iter().flat_map(|l| &l.cells).fold(f32s(&h), |mut to, &c| {
+                to[c as usize] = (h[c as usize] + lake[c as usize]) as f32;
+                to
+            }),
+            edges_yr: hist.edges_yr,
+            uplift: (0..n * epochs).map(|k| t.uplift[k % epochs][k / epochs]).collect(),
+            softness: f32s(&hist.softness),
+            start_m: f32s(&hist.start_m),
+            late_yr: f32s(&t.late_yr),
+            ice_speed: f32s(&t.ice_speed),
+            grain: hist.grain,
+            closed: t.closed,
+            inland_sea_m: f32s(&t.inland_sea_m),
+            bare_m: f32s(&t.bare_m),
+            rivers: drawn_rivers,
+            lakes: plates.map(|(tp, _)| tp.by_hand.lakes(tp.seed).cloned().collect()).unwrap_or_default(),
+            ocean,
+        }
+    });
+    Some(ErosionResult { height_m, drainage_km2, flow_dir, lake_depth_m, uplift_mm_yr, height_scale, rivers, stats, closed_lake, aged, bed_m })
 }
 
 /// The drainage network: receivers, the topological stack and drainage areas.
@@ -1056,10 +1221,9 @@ pub struct Network {
     pub area: Vec<f64>,
     /// `Some(seed)` routes with Rho8 (see [`ErosionParams::rho8`]); `None` is plain D8.
     pub rho8_seed: Option<u64>,
-    /// Heightmap land (s09, `condition`): metres added per node when comparing slopes. Only
-    /// neighbours lower on the real surface are candidates, so this bends courses without
-    /// making pits. None = plain steepest descent.
-    pub wander: Option<Vec<f64>>,
+    /// Heightmap land (`condition::steering`): the angle, radians, between each node's river
+    /// and straight downhill. `NaN` = not steered. None = plain steepest descent everywhere.
+    pub steer: Option<Vec<f64>>,
     /// Per node, bit k set if adjacency slot k is a diagonal neighbour (see
     /// [`diagonal_mask`]). Filled on the first Rho8 route.
     diag: Vec<u16>,
@@ -1074,7 +1238,7 @@ impl Network {
             stack: Vec::with_capacity(n),
             area: vec![0.0; n],
             rho8_seed: None,
-            wander: None,
+            steer: None,
             diag: Vec::new(),
             donors_start: vec![0; n + 1],
             donors: vec![0; n],
@@ -1089,48 +1253,9 @@ impl Network {
             self.diag = diagonal_mask(grid);
         }
         let diag = &self.diag;
-        let wander = self.wander.as_deref();
         let rec: Vec<u32> = par_map(grid.n, |i| {
             if ocean[i] {
                 return i as u32;
-            }
-            if let Some(w) = wander.filter(|w| w[i] != 0.0) {
-                // Among the truly lower neighbours, one is drawn with odds ∝ (slope on
-                // surface + wander)^power: the mean course follows the real gradient in any
-                // direction (plain steepest descent only knows the lattice's eight), and
-                // courses come out irregular. One fixed random number per node.
-                let power = std::env::var("RG_COND_POW").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0);
-                let mut cand: [(f64, u32); 8] = [(0.0, 0); 8];
-                let (mut m, mut total) = (0, 0.0);
-                let mut least_bad = (f64::NEG_INFINITY, i as u32);
-                for &j in grid.neighbors(i) {
-                    let hj = if ocean[j as usize] { 0.0f64.min(h[j as usize]) } else { h[j as usize] };
-                    if hj >= h[i] {
-                        continue;
-                    }
-                    let d = (grid.dir[i] - grid.dir[j as usize]).length();
-                    let s = (h[i] + w[i] - hj - w[j as usize]) / d;
-                    if s > least_bad.0 {
-                        least_bad = (s, j);
-                    }
-                    if s > 0.0 {
-                        let wgt = s.powf(power);
-                        cand[m] = (wgt, j);
-                        m += 1;
-                        total += wgt;
-                    }
-                }
-                if m == 0 {
-                    return least_bad.1;
-                }
-                let mut u = unit_hash(rho8.unwrap_or(0) ^ 0x5709_CA57, i as u64) * total;
-                for &(wgt, j) in &cand[..m] {
-                    if u < wgt {
-                        return j;
-                    }
-                    u -= wgt;
-                }
-                return cand[m - 1].1;
             }
             // Rho8: one random number per node, fixed for the whole run.
             let diag_len = rho8.map(|seed| 2.0 - unit_hash(seed, i as u64));
@@ -1156,6 +1281,9 @@ impl Network {
             best
         });
         self.receiver = rec;
+        if let Some(steer) = &self.steer {
+            steer_receivers(grid, h, ocean, steer, &mut self.receiver);
+        }
         (0..grid.n).filter(|&i| !ocean[i] && self.receiver[i] as usize == i).count()
     }
 
@@ -1204,6 +1332,94 @@ impl Network {
     }
 }
 
+/// Re-route the steered nodes (heightmap land) along their bent downhill direction.
+///
+/// Steepest descent only knows the lattice's eight directions, so on a smooth drawn slope it
+/// runs straight for hundreds of km. Here a river has a *target* direction (downhill, turned
+/// by the node's `steer` angle) and carries its sideways distance from that target line
+/// downstream; each step goes to the lower neighbour that leaves the smallest distance (the
+/// idea of D8-LTD, Orlandini et al. 2003). Over a few steps the course follows any direction,
+/// the way a pixel line does. Only lower neighbours are allowed, so water never runs uphill
+/// and the network stays a tree.
+fn steer_receivers(grid: &Grid, h: &[f64], ocean: &[bool], steer: &[f64], receiver: &mut [u32]) {
+    let level = |j: usize| if ocean[j] { h[j].min(0.0) } else { h[j] };
+    // Along the target direction and across it.
+    let aim: Vec<Option<[DVec3; 2]>> = par_map(grid.n, |i| {
+        if ocean[i] || !steer[i].is_finite() {
+            return None;
+        }
+        // Filled flats keep the flood's own routes.
+        let (target, _) = downhill(grid, i, &level).filter(|d| d.1 > 3.0 * FLAT_EPS_PER_RAD)?;
+        let (sin, cos) = steer[i].sin_cos_det();
+        let along = target * cos + grid.dir[i].cross(target) * sin;
+        Some([along, grid.dir[i].cross(along)])
+    });
+    // Upstream before downstream: a receiver is always lower than its donors.
+    let mut order: Vec<u32> = (0..grid.n as u32).filter(|&i| !ocean[i as usize]).collect();
+    // `+ 0.0`: see `OrdF` in lakes.rs.
+    order.sort_unstable_by(|&a, &b| (h[b as usize] + 0.0).total_cmp(&(h[a as usize] + 0.0)).then(a.cmp(&b)));
+    // A river that a valley kept off its line for long would later overshoot to make up for
+    // it, so it never carries more than one cell of offset.
+    let cell = std::f64::consts::FRAC_PI_2 / grid.res as f64;
+    // Drainage so far, and the offset handed down by the biggest donor.
+    let mut area = vec![1.0f64; grid.n];
+    let mut biggest = vec![0.0f64; grid.n];
+    let mut offset = vec![0.0f64; grid.n];
+    for &i in &order {
+        let i = i as usize;
+        let mut new_offset = 0.0;
+        if let Some([along, across]) = aim[i] {
+            let up = grid.dir[i];
+            let mut best: Option<(f64, f64, u32)> = None;
+            for &j in grid.neighbors(i) {
+                let step = grid.dir[j as usize] - up;
+                // Within 60° of the target, and lower.
+                if level(j as usize) >= h[i] || step.dot(along) < 0.5 * step.length() {
+                    continue;
+                }
+                let off = offset[i] + step.dot(across);
+                if best.is_none_or(|b| off.abs() < b.0) {
+                    best = Some((off.abs(), off, j));
+                }
+            }
+            if let Some((_, off, j)) = best {
+                receiver[i] = j;
+                new_offset = off.clamp(-cell, cell);
+            }
+        }
+        let r = receiver[i] as usize;
+        if r != i && !ocean[r] {
+            area[r] += area[i];
+            if area[i] > biggest[r] {
+                biggest[r] = area[i];
+                offset[r] = new_offset;
+            }
+        }
+    }
+}
+
+/// The unit downhill direction at node `i` and the slope along it (m per radian of arc): a
+/// plane fitted to the node and its neighbours. None on a perfectly flat patch.
+fn downhill(grid: &Grid, i: usize, level: &impl Fn(usize) -> f64) -> Option<(DVec3, f64)> {
+    let up = grid.dir[i];
+    let east = up.any_orthonormal_vector();
+    let north = up.cross(east);
+    let (mut xx, mut xy, mut yy, mut xz, mut yz) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    for &j in grid.neighbors(i) {
+        let d = grid.dir[j as usize] - up;
+        let (x, y, z) = (d.dot(east), d.dot(north), level(j as usize) - level(i));
+        xx += x * x;
+        xy += x * y;
+        yy += y * y;
+        xz += x * z;
+        yz += y * z;
+    }
+    let det = xx * yy - xy * xy;
+    let (gx, gy) = ((xz * yy - yz * xy) / det, (yz * xx - xz * xy) / det);
+    let slope = gx.hypot_det(gy);
+    (slope > 0.0 && slope.is_finite()).then(|| ((east * -gx + north * -gy) / slope, slope))
+}
+
 /// Priority-Flood+ε (Barnes et al. 2014): raise every closed depression on land to its
 /// spill height plus a tiny gradient, so each land node has a strictly lower path to the sea.
 pub fn priority_flood_fill(grid: &Grid, h: &mut [f64], ocean: &[bool]) {
@@ -1214,7 +1430,7 @@ pub fn priority_flood_fill(grid: &Grid, h: &mut [f64], ocean: &[bool]) {
 /// (closed lakes are outlets at their water level).
 pub fn priority_flood_fill_to(grid: &Grid, h: &mut [f64], ocean: &[bool], base: Option<&[f64]>) {
     // ε per metre of arc: ~1 mm per km, too small to see, enough to route flats.
-    priority_flood_fill_eps(grid, h, ocean, base, FLAT_EPS_PER_RAD, None)
+    priority_flood_fill_eps(grid, h, ocean, base, FLAT_EPS_PER_RAD)
 }
 
 /// ε per radian of arc across filled flats (~1 mm per km).
@@ -1222,18 +1438,14 @@ pub(crate) const FLAT_EPS_PER_RAD: f64 = 1.0e-3 * 6_371.0;
 
 /// As [`priority_flood_fill_to`] with the gradient given (`eps_per_rad` = 0: plain fill to
 /// the spill height, for measuring how deep a depression is).
-///
-/// `cost` (s09, heightmap land) multiplies the gradient per node. Across a flat the flood
-/// then spreads from the outlet as a weighted shortest path, so the routes over it wander
-/// and merge like a drainage tree instead of running straight.
-pub(crate) fn priority_flood_fill_eps(grid: &Grid, h: &mut [f64], ocean: &[bool], base: Option<&[f64]>, eps_per_rad: f64, cost: Option<&[f64]>) {
+pub(crate) fn priority_flood_fill_eps(grid: &Grid, h: &mut [f64], ocean: &[bool], base: Option<&[f64]>, eps_per_rad: f64) {
     #[derive(PartialEq)]
     struct Item(f64, u32);
     impl Eq for Item {}
     impl Ord for Item {
         fn cmp(&self, o: &Self) -> Ordering {
             // Min-heap on height, then on index (determinism).
-            o.0.total_cmp(&self.0).then_with(|| o.1.cmp(&self.1))
+            (o.0 + 0.0).total_cmp(&(self.0 + 0.0)).then_with(|| o.1.cmp(&self.1))
         }
     }
     impl PartialOrd for Item {
@@ -1252,7 +1464,7 @@ pub(crate) fn priority_flood_fill_eps(grid: &Grid, h: &mut [f64], ocean: &[bool]
     }
     // A world with no ocean: drain to the lowest node.
     if heap.is_empty() {
-        let lowest = (0..n).min_by(|&a, &b| h[a].total_cmp(&h[b])).unwrap_or(0);
+        let lowest = (0..n).min_by(|&a, &b| (h[a] + 0.0).total_cmp(&(h[b] + 0.0))).unwrap_or(0);
         done[lowest] = true;
         heap.push(Item(h[lowest], lowest as u32));
     }
@@ -1264,7 +1476,7 @@ pub(crate) fn priority_flood_fill_eps(grid: &Grid, h: &mut [f64], ocean: &[bool]
             }
             done[j] = true;
             let d = (grid.dir[c as usize] - grid.dir[j]).length();
-            let min_h = hc + eps_per_rad * d * cost.map_or(1.0, |c| c[j]);
+            let min_h = hc + eps_per_rad * d;
             if h[j] < min_h {
                 h[j] = min_h;
             }

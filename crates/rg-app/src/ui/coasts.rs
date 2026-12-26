@@ -5,6 +5,8 @@
 //! s06 (Matt): an imported PNG gets a quick adjust panel (preview, threshold, invert,
 //! channel, crop), and a regional patch can be dragged across the globe or map.
 
+use super::brush::{Canvas, projector};
+use super::widgets::note;
 use crate::app::RealmApp;
 use glam::{DQuat, DVec3};
 use rg_pipeline::import;
@@ -46,7 +48,7 @@ pub struct CoastUi {
     pub brush_km: f64,
     /// The stroke being drawn (directions on the unit sphere).
     pub drawing: Vec<DVec3>,
-    /// "Move patch": a primary drag moves the imported patch (never with a brush).
+    /// "Move it": a primary drag moves the imported patch (never with a brush).
     pub placing: bool,
     drag_prev: Option<DVec3>,
     /// Draw the imported mask over the globe or map.
@@ -61,6 +63,8 @@ pub struct CoastUi {
     crop_drag: Option<([f32; 2], [f32; 2])>,
     /// Undo/redo of the coast edits (s06).
     pub history: EditHistory,
+    /// Is there anything to undo, to redo? People edits count too (`people_edits.rs`).
+    pub can_step: [bool; 2],
     /// The history checkpoint Esc returns to while "Move patch" is on (taken at the import,
     /// or when the mode was switched on).
     move_mark: Option<usize>,
@@ -103,6 +107,7 @@ impl Default for CoastUi {
             tex: None,
             crop_drag: None,
             history: EditHistory::default(),
+            can_step: [false; 2],
             pending_step: None,
             move_mark: None,
             handle: None,
@@ -111,6 +116,16 @@ impl Default for CoastUi {
 }
 
 impl CoastUi {
+    /// Another world was opened: its coasts are in it already, and those of the last one can't be
+    /// brought back into it.
+    pub fn opened(&mut self, t: &rg_pipeline::TectonicsParams) {
+        self.history = EditHistory::begin();
+        self.history.generated = Some(t.clone());
+        (self.show_mask, self.placing, self.brush) = (false, false, None);
+        self.drawing.clear();
+        self.sync_from_mask(&t.conditioning);
+    }
+
     /// The panel's placement fields and caches, read back from the mask after the edits
     /// changed under them (undo, redo, cancel, restoring an older world).
     fn sync_from_mask(&mut self, c: &Conditioning) {
@@ -134,10 +149,6 @@ impl CoastUi {
         }
     }
 
-    fn current(&self, c: &Conditioning) -> Snapshot {
-        Snapshot { cond: c.clone(), file_name: self.file_name.clone() }
-    }
-
     fn placement(&self) -> Placement {
         if self.patch {
             Placement::Patch { center_deg: [self.lat, self.lon], km_per_px: self.km_per_px, rotation_deg: self.rotation, projection: self.projection }
@@ -147,13 +158,16 @@ impl CoastUi {
     }
 }
 
-const SOURCES: [&str; 3] = ["Procedural (coast from heights)", "Procedural, strict coasts", "Blank ocean"];
+const SOURCES: [&str; 3] = ["from mountains and plains", "from a coastline of its own", "nowhere: empty ocean"];
 
 /// (lat, lon) in degrees at the centre of the current view, where a new patch goes.
 pub fn view_centre_deg(app: &RealmApp) -> (f64, f64) {
     match app.view {
         rg_render::ViewMode::Globe => (app.camera.lat.to_degrees(), app.camera.lon.to_degrees()),
-        rg_render::ViewMode::Map => (app.map.center_lat.to_degrees(), app.map.center_lon.to_degrees()),
+        rg_render::ViewMode::Map => {
+            let (lat, lon) = app.map_middle();
+            (lat.to_degrees(), lon.to_degrees())
+        },
     }
 }
 
@@ -179,10 +193,47 @@ pub fn coasts_section(app: &mut RealmApp, ui: &mut egui::Ui) {
     let radius_m = app.params.tectonics.radius_m;
     let c = &mut app.params.tectonics.conditioning;
     let st = &mut app.coasts;
+    brushes(st, ui);
+    ui.add_space(6.0);
+    // Import is always one click away (Matt, s06: the combo box hid it). Each import is a
+    // layer; a later layer wins inside its own patch.
+    ui.horizontal(|ui| {
+        #[cfg(not(target_arch = "wasm32"))]
+        if ui
+            .button("Bring my own map…")
+            .on_hover_text("A map of coasts or of heights: a .png or .jpg (land lighter or darker than the sea, or opaque land on a transparent sea; grayscale is fine) or an .svg (every filled shape is land). You can also drop the file on the window.")
+            .clicked()
+            && let Some(path) = rfd::FileDialog::new().add_filter("Coastline map", &["png", "jpg", "jpeg", "svg"]).pick_file()
+        {
+            import_file(c, st, &path, centre);
+        }
+        if !st.debug_drops.is_empty() && std::env::var("RG_DROP_BUTTON").is_ok() {
+            ui.ctx().request_repaint();
+            if let Some(path) = next_debug_drop(st) {
+                import_file(c, st, &path, centre);
+                log_layers("button", c, st);
+            }
+        }
+        if c.masks.is_empty() {
+            ui.label(egui::RichText::new("or drop a picture here").small().color(super::theme::MUTED));
+        }
+    });
+    if !c.masks.is_empty() {
+        layers_list(c, st, ui);
+        mask_panel(c, st, ui, radius_m);
+    }
+    edits_list(c, st, ui, seed);
+    super::widgets::more(ui, |ui| ground(c, ui));
+}
+
+/// Where the land comes from that nobody drew.
+fn ground(c: &mut Conditioning, ui: &mut egui::Ui) {
+    ui.label("Other land comes");
     // Base: what's under (and around) the imports.
     let mut base = if !c.outside_procedural { 2 } else if c.strict { 1 } else { 0 };
     let before = base;
-    egui::ComboBox::from_label("base")
+    egui::ComboBox::from_id_salt("base")
+        .width(ui.available_width())
         .selected_text(SOURCES[base])
         .show_ui(ui, |ui| {
             for (i, s) in SOURCES.iter().enumerate() {
@@ -190,7 +241,7 @@ pub fn coasts_section(app: &mut RealmApp, ui: &mut egui::Ui) {
             }
         })
         .response
-        .on_hover_text("Procedural: continents from the tectonics; the coast emerges from the heights (land % sets the sea level). Strict: the coastline is drawn first and the terrain conforms to it. Blank ocean: no continents, for importing your own coastlines.");
+        .on_hover_text("From the mountains and plains: the sea fills whatever is low. From a coastline of its own: the shore is drawn first and the land is made to fit it. Nowhere: only what you paint or bring.");
     if base != before {
         match base {
             0 => {
@@ -204,59 +255,35 @@ pub fn coasts_section(app: &mut RealmApp, ui: &mut egui::Ui) {
             _ => (c.strict, c.outside_procedural, c.islands) = (true, false, false),
         }
     }
-    // Import is always one click away (Matt, s06: the combo box hid it). Each import is a
-    // layer; a later layer wins inside its own patch.
-    ui.horizontal(|ui| {
-        #[cfg(not(target_arch = "wasm32"))]
-        if ui
-            .button("Import coastline…")
-            .on_hover_text("Add a coastline layer: a .png (land brighter than sea, or opaque land on a transparent sea; greyscale is fine) or an .svg (every filled shape is land). You can also drop the file on the window.")
-            .clicked()
-            && let Some(path) = rfd::FileDialog::new().add_filter("Coastline map", &["png", "svg"]).pick_file()
-        {
-            import_file(c, st, &path, centre);
-        }
-        if !st.debug_drops.is_empty() && std::env::var("RG_DROP_BUTTON").is_ok() {
-            ui.ctx().request_repaint();
-            if let Some(path) = next_debug_drop(st) {
-                import_file(c, st, &path, centre);
-                log_layers("button", c, st);
-            }
-        }
-        if c.masks.is_empty() {
-            ui.label(egui::RichText::new("or drop a .png / .svg here").small().color(super::theme::MUTED));
-        }
-    });
-    if !c.masks.is_empty() {
-        layers_list(c, st, ui);
-        mask_panel(c, st, ui, radius_m);
-    }
     if c.strict {
-        ui.checkbox(&mut c.islands, "tectonic islands offshore")
+        ui.checkbox(&mut c.islands, "Volcanic islands out at sea")
             .on_hover_text("Island arcs and hotspot volcanoes may rise above the sea farther than 100 km from the drawn coasts. Drawn coasts never move.");
     }
+}
 
-    // ---- brush (R3.3)
-    ui.horizontal(|ui| {
-        ui.label("brush");
+/// The brushes (R3.3). A click on the one in hand puts it away.
+fn brushes(st: &mut CoastUi, ui: &mut egui::Ui) {
+    ui.horizontal_wrapped(|ui| {
         for (op, name, tip) in [
-            (StrokeOp::Land, "land", "Paint land (switches to strict coasts)."),
-            (StrokeOp::Sea, "erase", "Erase to open sea: clears land and offshore islands under the brush (switches to strict coasts)."),
-            (StrokeOp::Active, "active", "Force a coast active: trench and mountains."),
-            (StrokeOp::Passive, "passive", "Force a coast passive: wide shelf, no trench."),
+            (StrokeOp::Land, "Land", "Paint land where there is sea."),
+            (StrokeOp::Sea, "Sea", "Paint sea where there is land; small islands under the brush go too."),
+            (StrokeOp::Active, "Steep coast", "This coast gets mountains behind it and a deep trench in front, like the Andes."),
+            (StrokeOp::Passive, "Gentle coast", "This coast gets a wide, shallow shelf, like the east of America."),
         ] {
             let on = st.brush == Some(op);
-            if ui.selectable_label(on, name).on_hover_text(tip).clicked() {
+            if ui.add(egui::Button::new(name).selected(on)).on_hover_text(tip).clicked() {
                 st.brush = if on { None } else { Some(op) };
                 st.placing = false;
             }
         }
     });
     if st.brush.is_some() {
-        ui.add(egui::Slider::new(&mut st.brush_km, 20.0..=1500.0).logarithmic(true).text("brush km"));
-        ui.label(egui::RichText::new("Drag on the globe to paint; right-drag still orbits. Generate to apply.").small().color(super::theme::MUTED));
+        ui.add_space(4.0);
+        super::widgets::Slide::new("Size of the brush", 20.0..=1500.0).logarithmic().suffix(" km").show(ui, &mut st.brush_km);
+        ui.label(note("Drag on the planet to paint; the right mouse button still turns it. Then press Apply changes."));
+    } else {
+        ui.label(note("Pick a brush and paint on the planet."));
     }
-    edits_list(c, st, ui, seed);
 }
 
 /// The imported mask: file, placement, and (PNG) the adjust panel.
@@ -273,8 +300,8 @@ fn mask_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, radius_
     // Placement.
     let was_patch = st.patch;
     ui.horizontal(|ui| {
-        ui.radio_value(&mut st.patch, false, "whole world").on_hover_text("A 2:1 equirectangular map of the whole planet.");
-        ui.radio_value(&mut st.patch, true, "regional patch").on_hover_text("A map of one region, placed by its centre, scale and rotation.");
+        ui.radio_value(&mut st.patch, false, "The whole world").on_hover_text("A 2:1 equirectangular map of the whole planet.");
+        ui.radio_value(&mut st.patch, true, "One region").on_hover_text("A map of one region, placed by its center, scale and rotation.");
     });
     if st.patch != was_patch {
         // An SVG's raster depends on the placement kind, so re-decode.
@@ -302,10 +329,10 @@ fn mask_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, radius_
             changed |= ui.add(egui::DragValue::new(&mut st.rotation).range(-180.0..=180.0).speed(0.5).prefix("rot° ")).changed();
         });
         ui.horizontal(|ui| {
-            ui.label("projection");
+            ui.label("Drawn as");
             changed |= ui
                 .radio_value(&mut st.projection, Projection::Azimuthal, "regional")
-                .on_hover_text("Azimuthal equidistant: true distances from the centre. Right for a map of one region; it keeps its shape wherever it sits.")
+                .on_hover_text("Azimuthal equidistant: true distances from the center. Right for a map of one region; it keeps its shape wherever it sits.")
                 .changed();
             changed |= ui
                 .radio_value(&mut st.projection, Projection::Equirect, "flat lat/lon")
@@ -366,7 +393,7 @@ fn mask_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, radius_
         let Some(m) = sel_mask(c, st) else { return };
         adjust_panel(c, st, ui, &m);
     }
-    ui.checkbox(&mut st.show_mask, "show mask on the view").on_hover_text("Tint the imported land over the globe or map (before you Generate).");
+    ui.checkbox(&mut st.show_mask, "Show it on the planet").on_hover_text("Tint the imported land over the globe or map. Off by itself once a world is made from it.");
     // Around the imports: the "base" above (procedural continents, kept 800 km away, or a
     // blank ocean).
     if !st.msg.is_empty() {
@@ -381,10 +408,10 @@ fn heightmap_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, m:
     let was = m.elevation.is_some();
     let mut is_h = was;
     ui.horizontal(|ui| {
-        ui.label("kind");
-        ui.radio_value(&mut is_h, false, "coastline").on_hover_text("Only the land/sea split; heights come from the generator.");
-        ui.radio_value(&mut is_h, true, "heightmap")
-            .on_hover_text("Greys are heights: above the sea-level grey is land, rising to the max height. Erosion keeps the drawn relief.");
+        ui.label("It shows");
+        ui.radio_value(&mut is_h, false, "coasts").on_hover_text("Only the land/sea split; heights come from the generator.");
+        ui.radio_value(&mut is_h, true, "heights")
+            .on_hover_text("Grays are heights: above the sea-level gray is land, rising to the max height. Erosion keeps the drawn relief.");
     });
     if is_h != was {
         // Exact (freedom 0) by default until Matt has judged Guided (s07).
@@ -399,7 +426,7 @@ fn heightmap_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, m:
                 new.enabled = m.enabled;
                 new.name = m.name.clone();
                 c.masks[st.sel] = Arc::new(new);
-                st.msg = "Generate to apply".into();
+                st.msg = "Press Apply changes".into();
             }
             Err(e) => st.msg = e,
         }
@@ -407,39 +434,43 @@ fn heightmap_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, m:
     }
     let Some(mut e) = m.elevation else { return };
     let before = e;
-    ui.add(egui::Slider::new(&mut e.max_m, 200.0..=9000.0).integer().suffix(" m").text("max height"))
+    ui.add(egui::Slider::new(&mut e.max_m, 200.0..=9000.0).integer().suffix(" m").text("Highest point"))
         .on_hover_text("The height of white. The map has no fixed scale, so this sets it.");
-    ui.add(egui::Slider::new(&mut e.gamma, 0.3..=3.0).logarithmic(true).text("curve"))
+    ui.add(egui::Slider::new(&mut e.gamma, 0.3..=3.0).logarithmic(true).text("Curve"))
         .on_hover_text("1 = linear. Above 1 flattens the lowlands and sharpens the peaks; below 1 lifts the lowlands.");
-    ui.add(egui::Slider::new(&mut e.peak_boost, 1.0..=3.0).text("peak boost ×"))
+    ui.add(egui::Slider::new(&mut e.peak_boost, 1.0..=3.0).text("Raise the peaks ×"))
         .on_hover_text("Raise the upper half of the heights (up to this × at white) without moving the lowlands.");
     let sm = ui
-        .add(egui::Slider::new(&mut e.smooth_px, 0.0..=16.0).text("smooth px"))
+        .add(egui::Slider::new(&mut e.smooth_px, 0.0..=16.0).text("Smooth (pixels)"))
         .on_hover_text("Blur the heights by this many source pixels: removes cell steps (Azgaar) and 8-bit terraces. The coast isn't blurred.");
     let rebuild = sm.drag_stopped() || (sm.changed() && !sm.dragged());
-    ui.add(egui::Slider::new(&mut e.freedom, 0.0..=1.0).text("erosion freedom"))
+    ui.add(egui::Slider::new(&mut e.freedom, 0.0..=1.0).text("Freedom of the rivers"))
         .on_hover_text("0 = exact: the drawn heights are kept and rivers route over them. 1 = guided: erosion cuts its own valleys into the drawing. In between, the same valleys at that share of their depth.");
     let mut tol_pct = e.tolerance * 100.0;
     if ui
-        .add_enabled(e.freedom > 0.0, egui::Slider::new(&mut tol_pct, 1.0..=50.0).suffix(" %").text("tolerance"))
+        .add_enabled(e.freedom > 0.0, egui::Slider::new(&mut tol_pct, 1.0..=50.0).suffix(" %").text("Change at most"))
         .on_hover_text("How far erosion may move each height from the drawing (never less than 30 m).")
         .on_disabled_hover_text("Erosion freedom is 0, so the heights don't move.")
         .changed()
     {
         e.tolerance = tol_pct / 100.0;
     }
-    ui.checkbox(&mut e.sea_floor, "use the map's sea floor")
-        .on_hover_text("Darker than the sea-level grey becomes depth. Off: the generator's shelves, slopes and trenches.");
+    ui.checkbox(&mut e.sea_floor, "Use its sea floor too")
+        .on_hover_text("Darker than the sea-level gray becomes depth. Off: the generator's shelves, slopes and trenches.");
     if e.sea_floor {
-        ui.add(egui::Slider::new(&mut e.sea_depth_m, 200.0..=11000.0).integer().suffix(" m").text("depth of black"));
+        ui.add(egui::Slider::new(&mut e.sea_depth_m, 200.0..=11000.0).integer().suffix(" m").text("Depth of black"));
     }
+    ui.checkbox(&mut e.flat_lakes, "Flat areas are lakes")
+        .on_hover_text("For real elevation maps (16-bit): level patches ringed by higher ground become lakes. Leave it off for drawn or 8-bit maps, which are full of flat areas.");
+    ui.checkbox(&mut e.own_rivers, "Rivers follow its valleys")
+        .on_hover_text("For real elevation maps: rivers are traced on the map itself, so they reach the right sea. Leave it off for drawn maps, which have no valleys to follow.");
     if e != before || rebuild {
         let mm = Arc::make_mut(&mut c.masks[st.sel]);
         mm.elevation = Some(e);
         if rebuild {
             mm.build_heights();
         }
-        st.msg = "Generate to apply".into();
+        st.msg = "Press Apply changes".into();
     }
 }
 
@@ -506,8 +537,8 @@ fn adjust_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, m: &A
             // Heightmaps: the sea-level grey in 8-bit levels (Klerga V2's coast step ≈ 60).
             let mut grey = (adj.threshold * 255.0).round();
             if ui
-                .add(egui::Slider::new(&mut grey, 1.0..=254.0).integer().text("sea-level grey"))
-                .on_hover_text("The grey of the coast (0–255). Brighter is land and rises to the max height; darker is sea.")
+                .add(egui::Slider::new(&mut grey, 1.0..=254.0).integer().text("Gray of the shore"))
+                .on_hover_text("The gray of the coast (0–255). Brighter is land and rises to the max height; darker is sea.")
                 .changed()
             {
                 adj.threshold = grey / 255.0;
@@ -515,8 +546,8 @@ fn adjust_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, m: &A
         } else {
             let mut pct = adj.threshold * 100.0;
             if ui
-                .add(egui::Slider::new(&mut pct, 1.0..=99.0).integer().suffix("%").text("land above"))
-                .on_hover_text("The grey level that becomes the coast. Brighter than this is land (darker, with Invert).")
+                .add(egui::Slider::new(&mut pct, 1.0..=99.0).integer().suffix("%").text("Land is brighter than"))
+                .on_hover_text("The gray level that becomes the coast. Brighter than this is land (darker, with Invert).")
                 .changed()
             {
                 adj.threshold = pct / 100.0;
@@ -524,7 +555,7 @@ fn adjust_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, m: &A
         }
     });
     ui.horizontal(|ui| {
-        ui.checkbox(&mut adj.invert, "invert").on_hover_text("Dark land on a light sea.");
+        ui.checkbox(&mut adj.invert, "Land is dark").on_hover_text("Dark land on a light sea.");
         let mut ch = m.decode.channel;
         egui::ComboBox::from_id_salt("mask-channel")
             .selected_text(match ch {
@@ -644,7 +675,7 @@ fn reload(c: &mut Conditioning, st: &mut CoastUi, decode: DecodeOpts, adjust: Ma
             new.enabled = m.enabled;
             new.name = m.name.clone();
             c.masks[st.sel] = Arc::new(new);
-            st.msg = "Generate to apply".into();
+            st.msg = "Press Apply changes".into();
         }
         Err(e) => st.msg = e,
     }
@@ -766,7 +797,7 @@ pub fn place_drag(
     if released {
         app.coasts.drag_prev = None;
         app.coasts.handle = None;
-        app.coasts.msg = "Enter accepts, Esc cancels · Generate to apply".into();
+        app.coasts.msg = "Enter accepts, Esc cancels · press Apply changes".into();
     }
     dragging_primary || released
 }
@@ -775,6 +806,10 @@ pub fn place_drag(
 /// cancels (back to the state before this import, or before "Move patch" was switched on)
 /// and Enter accepts. Esc also drops an active brush.
 pub fn handle_keys(app: &mut RealmApp, ctx: &egui::Context) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.document.asks() {
+        return;
+    }
     if ctx.egui_wants_keyboard_input() {
         return; // typing in a field (it has its own undo)
     }
@@ -784,16 +819,14 @@ pub fn handle_keys(app: &mut RealmApp, ctx: &egui::Context) {
             || i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::Z);
         (redo, !redo && (i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z) || i.consume_key(egui::Modifiers::CTRL, egui::Key::Z)))
     });
-    if undo {
-        history_step(app, false);
-    } else if redo {
-        history_step(app, true);
+    if undo || redo {
+        crate::people_edits::step(app, redo);
     }
     let (esc, enter) = ctx.input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter)));
     if app.coasts.placing {
         if esc {
             if let Some(mark) = app.coasts.move_mark.take() {
-                let mut cur = app.coasts.current(&app.params.tectonics.conditioning);
+                let mut cur = Snapshot::of(&app.params, &app.coasts.file_name);
                 app.coasts.history.cancel_to(mark, &mut cur);
                 apply_snapshot(app, cur);
             }
@@ -805,21 +838,31 @@ pub fn handle_keys(app: &mut RealmApp, ctx: &egui::Context) {
             let st = &mut app.coasts;
             st.placing = false;
             st.move_mark = None;
-            st.msg = "Placed · Generate to apply".into();
+            st.msg = "Placed · press Apply changes".into();
         }
     } else if esc && app.coasts.brush.is_some() {
         app.coasts.brush = None;
         app.coasts.drawing.clear();
+    } else if esc && super::mountains::wants_escape(app) {
+        super::mountains::escape(app);
+    } else if esc && super::climate::wants_escape(app) {
+        super::climate::escape(app);
+    } else if esc && app.shell.measure.is_some() {
+        super::measure::escape(app);
+    } else if app.people.tool.is_some() {
+        super::people_tools::keys(app, esc, enter);
+    } else if esc && app.close_up_tool.placing {
+        super::close_ups::take(app, false);
     }
 }
 
 /// One undo (or redo) step of the coast edits.
 pub fn history_step(app: &mut RealmApp, redo: bool) {
     let in_sync = |app: &RealmApp| {
-        app.coasts.history.generated.as_ref().is_some_and(|g| crate::history::same_edits(g, &app.params.tectonics.conditioning))
+        app.coasts.history.generated.as_ref().is_some_and(|g| crate::history::same_drawing(g, &app.params.tectonics))
     };
     let was_in_sync = in_sync(app);
-    let mut cur = app.coasts.current(&app.params.tectonics.conditioning);
+    let mut cur = Snapshot::of(&app.params, &app.coasts.file_name);
     let moved = if redo { app.coasts.history.redo(&mut cur) } else { app.coasts.history.undo(&mut cur) };
     if moved {
         apply_snapshot(app, cur);
@@ -832,7 +875,7 @@ pub fn history_step(app: &mut RealmApp, redo: bool) {
             app.coasts.msg = if redo { "Redone" } else { "Undone" }.to_string() + " · regenerating";
             app.push(crate::commands::Command::Regenerate);
         } else {
-            app.coasts.msg = if redo { "Redone" } else { "Undone" }.to_string() + " · Generate to apply";
+            app.coasts.msg = if redo { "Redone" } else { "Undone" }.to_string() + if super::world_tab::up_to_date(app) { "" } else { " · press Apply changes" };
         }
     }
 }
@@ -840,6 +883,8 @@ pub fn history_step(app: &mut RealmApp, redo: bool) {
 /// Put a snapshot's edits in place and bring the panel in step with them.
 fn apply_snapshot(app: &mut RealmApp, snap: Snapshot) {
     app.params.tectonics.conditioning = snap.cond;
+    app.params.tectonics.by_hand = snap.by_hand;
+    app.params.climate_by_hand = snap.climate;
     app.coasts.file_name = snap.file_name;
     app.coasts.sync_from_mask(&app.params.tectonics.conditioning);
 }
@@ -879,11 +924,7 @@ pub fn paint(app: &mut RealmApp, dragging_primary: bool, released: bool, at: Opt
     let Some(op) = app.coasts.brush else { return false };
     if dragging_primary && let Some((lat, lon)) = at {
         let d = DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
-        // Keep points ~a fifth of the brush apart.
-        let min_rad = app.coasts.brush_km * 0.2 * 1000.0 / app.params.tectonics.radius_m;
-        if app.coasts.drawing.last().is_none_or(|q| q.dot(d).clamp(-1.0, 1.0).acos() > min_rad) {
-            app.coasts.drawing.push(d);
-        }
+        super::brush::extend(&mut app.coasts.drawing, d, app.coasts.brush_km * 1000.0 / app.params.tectonics.radius_m);
     }
     if released && !app.coasts.drawing.is_empty() {
         let c = &mut app.params.tectonics.conditioning;
@@ -893,7 +934,7 @@ pub fn paint(app: &mut RealmApp, dragging_primary: bool, released: bool, at: Opt
         let mut st = Stroke::new(std::mem::take(&mut app.coasts.drawing), app.coasts.brush_km, op);
         st.seed = Some(app.params.tectonics.seed); // strokes belong to their seed (Matt, s06)
         c.strokes.push(st);
-        app.status = format!("{} strokes; Generate to apply", c.strokes.len());
+        app.status = "Painted · press Apply changes".into();
     }
     dragging_primary || released
 }
@@ -914,7 +955,7 @@ fn import_file(c: &mut Conditioning, st: &mut CoastUi, path: &std::path::Path, c
             c.masks.push(Arc::new(m));
             st.sel = c.masks.len() - 1;
             c.strict = true;
-            st.msg = "Generate to apply".into();
+            st.msg = "Press Apply changes".into();
         }
         Err(e) => {
             st.msg = e;
@@ -937,8 +978,11 @@ fn import_file(c: &mut Conditioning, st: &mut CoastUi, path: &std::path::Path, c
             (m.w.max(m.h) * m.step) as f64
         };
         st.km_per_px = ((3000.0 / side_units) * 1000.0).round() / 1000.0;
-        reload(c, st, DecodeOpts::default(), MaskAdjust::default());
-        st.msg = "Not 2:1, so placed as a regional patch at the view centre: drag it into place, then Generate".into();
+        reload(c, st, DecodeOpts::default(), m.adjust);
+        st.msg = "Not 2:1, so placed as a regional patch at the view center: drag it into place, then press Apply changes".into();
+    }
+    if m.adjust.invert {
+        st.msg += ". Its edge is light all round, so dark is taken as land (\"invert\" swaps)";
     }
 }
 
@@ -947,18 +991,22 @@ fn import_file(c: &mut Conditioning, st: &mut CoastUi, path: &std::path::Path, c
 pub fn handle_drops(app: &mut RealmApp, ui: &egui::Ui, rect: egui::Rect) {
     let (hovering, dropped) = ui.ctx().input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.clone()));
     if hovering {
-        let r = egui::Rect::from_center_size(rect.center(), egui::vec2(320.0, 48.0));
-        ui.painter().rect_filled(r, 6.0, super::theme::PANEL.gamma_multiply(0.92));
+        let r = egui::Rect::from_center_size(rect.center(), egui::vec2(520.0, 48.0));
+        ui.painter().rect_filled(r, super::theme::ROUND_FLOAT, super::theme::PANEL.gamma_multiply(0.92));
         ui.painter().text(
             r.center(),
             egui::Align2::CENTER_CENTER,
-            "Drop a .png or .svg to import a coastline",
+            "Drop a .png, .jpg or .svg to import a coastline, or a world to open it",
             egui::FontId::proportional(15.0),
             super::theme::TEXT,
         );
     }
     // Every dropped file becomes its own layer (s08b: only the first used to).
-    let mut paths: Vec<std::path::PathBuf> = dropped.iter().map(|f| f.path().to_path_buf()).collect();
+    let paths = dropped.iter().map(|f| f.path().to_path_buf());
+    let (worlds, mut paths): (Vec<std::path::PathBuf>, Vec<_>) = paths.partition(|p| p.extension().is_some_and(|x| x == "rgworld"));
+    if let Some(world) = worlds.into_iter().next() {
+        app.push(crate::commands::Command::OpenWorld(crate::commands::Open::File(world)));
+    }
     if !app.coasts.debug_drops.is_empty() && std::env::var("RG_DROP_BUTTON").is_err() {
         ui.ctx().request_repaint();
         paths.extend(next_debug_drop(&mut app.coasts));
@@ -1009,176 +1057,20 @@ fn op_colour(op: StrokeOp) -> [u8; 3] {
     }
 }
 
-/// Point at angular distance `a` from `c` in the direction `t` (unit, tangent at `c`).
-fn offset(c: DVec3, t: DVec3, a: f64) -> DVec3 {
-    c * a.cos() + t * a.sin()
-}
-
-/// Some unit vector perpendicular to `c`.
-fn any_tangent(c: DVec3) -> DVec3 {
-    let helper = if c.z.abs() < 0.9 { DVec3::Z } else { DVec3::X };
-    c.cross(helper).normalize()
-}
-
-/// A stroke's footprint on the sphere: a band `a` radians wide on each side of the path,
-/// with round caps, as triangles to fill and a ring to outline.
-struct Band {
-    /// Triangles on the sphere (three points each).
-    tris: Vec<[DVec3; 3]>,
-    /// The closed outline.
-    ring: Vec<DVec3>,
-}
-
-fn band(path: &[DVec3], a: f64) -> Band {
-    const CAP: usize = 12;
-    let mut tris = Vec::new();
-    if path.len() == 1 {
-        let c = path[0];
-        let e1 = any_tangent(c);
-        let e2 = c.cross(e1);
-        let ring: Vec<DVec3> = (0..CAP * 2)
-            .map(|k| {
-                let th = k as f64 / (CAP * 2) as f64 * std::f64::consts::TAU;
-                offset(c, e1 * th.cos() + e2 * th.sin(), a)
-            })
-            .collect();
-        for k in 0..ring.len() {
-            tris.push([c, ring[k], ring[(k + 1) % ring.len()]]);
-        }
-        return Band { tris, ring };
-    }
-    // Per-point forward tangent and left normal.
-    let n = path.len();
-    let frames: Vec<(DVec3, DVec3)> = (0..n)
-        .map(|i| {
-            let d = path[i];
-            let raw = path[(i + 1).min(n - 1)] - path[i.saturating_sub(1)];
-            let t = raw - d * d.dot(raw);
-            let t = if t.length_squared() > 1e-24 { t.normalize() } else { any_tangent(d) };
-            (t, d.cross(t))
-        })
-        .collect();
-    let left: Vec<DVec3> = (0..n).map(|i| offset(path[i], frames[i].1, a)).collect();
-    let right: Vec<DVec3> = (0..n).map(|i| offset(path[i], -frames[i].1, a)).collect();
-    for i in 0..n - 1 {
-        tris.push([left[i], right[i], right[i + 1]]);
-        tris.push([left[i], right[i + 1], left[i + 1]]);
-    }
-    // Half-disc caps, so they don't overlap the band (overlaps would read darker).
-    let cap = |c: DVec3, t: DVec3, nrm: DVec3| -> Vec<DVec3> {
-        (0..=CAP)
-            .map(|k| {
-                let th = k as f64 / CAP as f64 * std::f64::consts::PI;
-                offset(c, nrm * th.cos() + t * th.sin(), a)
-            })
-            .collect()
-    };
-    let end = cap(path[n - 1], frames[n - 1].0, frames[n - 1].1); // left → forward → right
-    let start = cap(path[0], -frames[0].0, -frames[0].1); // right → backward → left
-    for w in end.windows(2) {
-        tris.push([path[n - 1], w[0], w[1]]);
-    }
-    for w in start.windows(2) {
-        tris.push([path[0], w[0], w[1]]);
-    }
-    let mut ring = left;
-    ring.extend(end);
-    ring.extend(right.into_iter().rev());
-    ring.extend(start);
-    Band { tris, ring }
-}
-
 /// Viewport overlay while a brush is active: every stroke (painted but maybe not generated
 /// yet) as a translucent band, the stroke in progress, and a circle cursor at the brush
 /// radius. `hover` is the (lat, lon) under the pointer.
 pub fn overlay(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, aspect: f64, hover: Option<(f64, f64)>) {
     let Some(op) = app.coasts.brush else { return };
-    let r_m = app.params.tectonics.radius_m;
-    let painter = ui.painter().with_clip_rect(rect);
-    let project = projector(app, rect, aspect);
-    // On the map, an edge longer than a quarter of the view wraps around the antimeridian.
-    let max_jump = rect.width() * 0.25;
-    let ok = |p: egui::Pos2, q: egui::Pos2| (p.x - q.x).abs() < max_jump && (p.y - q.y).abs() < max_jump;
-
-    let draw_band = |path: &[DVec3], radius_km: f64, op: StrokeOp, strong: bool| {
-        if path.is_empty() {
-            return;
-        }
-        let [cr, cg, cb] = op_colour(op);
-        let fill = egui::Color32::from_rgba_unmultiplied(cr, cg, cb, if strong { 110 } else { 80 });
-        let line = egui::Color32::from_rgba_unmultiplied(cr, cg, cb, 220);
-        let b = band(path, radius_km * 1000.0 / r_m);
-        let mut mesh = egui::Mesh::default();
-        for t in &b.tris {
-            let (Some(p0), Some(p1), Some(p2)) = (project(t[0]), project(t[1]), project(t[2])) else { continue };
-            if !(ok(p0, p1) && ok(p1, p2) && ok(p0, p2)) {
-                continue;
-            }
-            let i = mesh.vertices.len() as u32;
-            for p in [p0, p1, p2] {
-                mesh.colored_vertex(p, fill);
-            }
-            mesh.add_triangle(i, i + 1, i + 2);
-        }
-        painter.add(egui::Shape::mesh(mesh));
-        let pts: Vec<Option<egui::Pos2>> = b.ring.iter().map(|&d| project(d)).collect();
-        for k in 0..pts.len() {
-            if let (Some(p), Some(q)) = (pts[k], pts[(k + 1) % pts.len()])
-                && ok(p, q)
-            {
-                painter.line_segment([p, q], (1.2, line));
-            }
-        }
-    };
+    let canvas = Canvas::new(app, ui, rect, aspect);
+    let rad = |km: f64| km * 1000.0 / app.params.tectonics.radius_m;
     let seed = app.params.tectonics.seed;
     for st in app.params.tectonics.conditioning.strokes.iter().filter(|st| st.applies(seed)) {
-        draw_band(&st.path, st.radius_km, st.op, false);
+        canvas.band(&st.path, rad(st.radius_km), op_colour(st.op), 80);
     }
-    draw_band(&app.coasts.drawing, app.coasts.brush_km, op, true);
-
-    // Circle cursor at the brush radius.
+    canvas.band(&app.coasts.drawing, rad(app.coasts.brush_km), op_colour(op), 110);
     if let Some((lat, lon)) = hover {
-        let c = rg_render::earth_camera::dir(lat, lon);
-        let a = app.coasts.brush_km * 1000.0 / r_m;
-        let e1 = any_tangent(c);
-        let e2 = c.cross(e1);
-        let ring: Vec<Option<egui::Pos2>> = (0..64)
-            .map(|k| {
-                let th = k as f64 / 64.0 * std::f64::consts::TAU;
-                project(offset(c, e1 * th.cos() + e2 * th.sin(), a))
-            })
-            .collect();
-        let [cr, cg, cb] = op_colour(op);
-        for k in 0..ring.len() {
-            if let (Some(p), Some(q)) = (ring[k], ring[(k + 1) % ring.len()])
-                && ok(p, q)
-            {
-                painter.line_segment([p, q], (3.0, egui::Color32::from_black_alpha(140)));
-                painter.line_segment([p, q], (1.5, egui::Color32::from_rgb(cr, cg, cb)));
-            }
-        }
-        if let Some(p) = project(c) {
-            painter.circle_filled(p, 2.0, egui::Color32::WHITE);
-        }
-    }
-}
-
-/// Screen position of a direction in the current view (globe or map), `None` when hidden.
-fn projector(app: &RealmApp, rect: egui::Rect, aspect: f64) -> impl Fn(DVec3) -> Option<egui::Pos2> + '_ {
-    use rg_render::ViewMode;
-    let to_screen = move |fx: f64, fy: f64| egui::pos2(rect.left() + fx as f32 * rect.width(), rect.top() + fy as f32 * rect.height());
-    move |d: DVec3| {
-        let lat = d.z.clamp(-1.0, 1.0).asin();
-        let lon = d.y.atan2(d.x);
-        match app.view {
-            ViewMode::Globe => rg_render::graticule::project_globe(&app.camera, aspect, lat, lon).map(|[fx, fy]| to_screen(fx, fy)),
-            ViewMode::Map => {
-                use std::f64::consts::{PI, TAU};
-                let m = &app.map;
-                let dlon = (lon - m.center_lon + PI).rem_euclid(TAU) - PI;
-                Some(to_screen(0.5 + dlon / m.width_rad, 0.5 - (lat - m.center_lat) / (m.width_rad / aspect)))
-            }
-        }
+        canvas.cursor(rg_render::earth_camera::dir(lat, lon), rad(app.coasts.brush_km), op_colour(op));
     }
 }
 
@@ -1200,10 +1092,8 @@ pub fn mask_overlay(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, aspect: f64
         return;
     }
     let r_m = app.params.tectonics.radius_m;
-    let project = projector(app, rect, aspect);
+    let canvas = Canvas::new(app, ui, rect, aspect);
     let painter = ui.painter().with_clip_rect(rect);
-    let max_jump = rect.width() * 0.25;
-    let ok = |p: egui::Pos2, q: egui::Pos2| (p.x - q.x).abs() < max_jump && (p.y - q.y).abs() < max_jump;
     let patch = matches!(m.place, Placement::Patch { .. });
     let (w, h) = (m.w as f64, m.h as f64);
     let (nx, ny) = if patch {
@@ -1216,11 +1106,12 @@ pub fn mask_overlay(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, aspect: f64
     let (crop_x, crop_y) = m.decode.crop.map_or((0.0, 0.0), |c| (c[0] as f32, c[1] as f32));
     let (src_w, src_h) = app.coasts.thumb.as_ref().map_or((m.w as f32, m.h as f32), |t| (t.src_w as f32, t.src_h as f32));
     let grid = |i: usize, j: usize| (-0.5 + i as f64 * w / nx as f64, -0.5 + j as f64 * h / ny as f64);
-    let pts: Vec<Option<egui::Pos2>> = (0..=ny)
+    let pts: Vec<(DVec3, Option<egui::Pos2>)> = (0..=ny)
         .flat_map(|j| (0..=nx).map(move |i| (i, j)))
         .map(|(i, j)| {
             let (x, y) = grid(i, j);
-            project(m.dir_of_pixel(x, y, r_m))
+            let d = m.dir_of_pixel(x, y, r_m);
+            (d, canvas.at(d))
         })
         .collect();
     let at = |i: usize, j: usize| pts[j * (nx + 1) + i];
@@ -1229,20 +1120,18 @@ pub fn mask_overlay(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, aspect: f64
         let tint = egui::Color32::from_white_alpha(if app.coasts.placing { 200 } else { 150 });
         for j in 0..ny {
             for i in 0..nx {
-                let (Some(a), Some(b), Some(cc), Some(d)) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)) else { continue };
-                if !(ok(a, b) && ok(b, cc) && ok(cc, d) && ok(d, a)) {
-                    continue;
-                }
-                let k = mesh.vertices.len() as u32;
-                for (p, (ii, jj)) in [(a, (i, j)), (b, (i + 1, j)), (cc, (i + 1, j + 1)), (d, (i, j + 1))] {
-                    let (x, y) = grid(ii, jj);
+                let corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
+                let uv = corners.map(|(i, j)| {
+                    let (x, y) = grid(i, j);
                     // Raster px → source px (a heightmap is downsampled by `step`, s07).
                     let k = m.step as f32;
-                    let uv = egui::pos2((crop_x + (x as f32 + 0.5) * k) / src_w, (crop_y + (y as f32 + 0.5) * k) / src_h);
-                    mesh.vertices.push(egui::epaint::Vertex { pos: p, uv, color: tint });
-                }
-                mesh.add_triangle(k, k + 1, k + 2);
-                mesh.add_triangle(k, k + 2, k + 3);
+                    egui::pos2((crop_x + (x as f32 + 0.5) * k) / src_w, (crop_y + (y as f32 + 0.5) * k) / src_h)
+                });
+                canvas.cell(corners.map(|(i, j)| at(i, j)), &mut |pos, share| {
+                    let uv = (0..4).fold(egui::Vec2::ZERO, |sum, k| sum + uv[k].to_vec2() * share[k]).to_pos2();
+                    mesh.indices.push(mesh.vertices.len() as u32);
+                    mesh.vertices.push(egui::epaint::Vertex { pos, uv, color: tint });
+                });
             }
         }
         painter.add(egui::Shape::mesh(mesh));
@@ -1269,15 +1158,9 @@ pub fn mask_overlay(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, aspect: f64
         let t = k as f64 / per_side as f64;
         ring.push((-0.5, (1.0 - t) * h - 0.5));
     }
-    let ring: Vec<Option<egui::Pos2>> = ring.iter().map(|&(x, y)| project(m.dir_of_pixel(x, y, r_m))).collect();
+    let ring: Vec<DVec3> = ring.iter().map(|&(x, y)| m.dir_of_pixel(x, y, r_m)).collect();
     let col = if app.coasts.placing { egui::Color32::from_rgb(255, 220, 90) } else { egui::Color32::from_white_alpha(200) };
-    for k in 0..ring.len() {
-        if let (Some(p), Some(q)) = (ring[k], ring[(k + 1) % ring.len()])
-            && ok(p, q)
-        {
-            painter.line_segment([p, q], (1.5, col));
-        }
-    }
+    canvas.line(&ring, true, 1.5, col);
     if !app.coasts.placing {
         return;
     }
@@ -1302,15 +1185,15 @@ pub fn mask_overlay(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, aspect: f64
 /// painted on another seed are listed greyed out (they only apply on their own seed).
 fn edits_list(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, seed: u64) {
     ui.horizontal(|ui| {
-        ui.label("edits");
-        if ui.add_enabled(st.history.can_undo(), egui::Button::new("Undo").small()).on_hover_text("⌘Z / Ctrl+Z").clicked() {
+        ui.label("Painted");
+        if ui.add_enabled(st.can_step[0], egui::Button::new("Undo").small()).on_hover_text("⌘Z / Ctrl+Z").clicked() {
             st.pending_step = Some(false);
         }
-        if ui.add_enabled(st.history.can_redo(), egui::Button::new("Redo").small()).on_hover_text("⇧⌘Z / Ctrl+Shift+Z").clicked() {
+        if ui.add_enabled(st.can_step[1], egui::Button::new("Redo").small()).on_hover_text("⇧⌘Z / Ctrl+Shift+Z").clicked() {
             st.pending_step = Some(true);
         }
         let here = c.strokes.iter().filter(|s| s.seed.is_none_or(|x| x == seed)).count();
-        if here > 0 && ui.small_button("Clear this seed").on_hover_text("Delete the strokes painted on this seed (undoable).").clicked() {
+        if here > 0 && ui.small_button("Clear all").on_hover_text("Delete the strokes painted on this seed (undoable).").clicked() {
             c.strokes.retain(|s| s.seed.is_some_and(|x| x != seed));
         }
     });
@@ -1319,9 +1202,9 @@ fn edits_list(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, seed: u
     }
     let op_name = |op: StrokeOp| match op {
         StrokeOp::Land => "land",
-        StrokeOp::Sea => "erase",
-        StrokeOp::Active => "active coast",
-        StrokeOp::Passive => "passive coast",
+        StrokeOp::Sea => "sea",
+        StrokeOp::Active => "steep coast",
+        StrokeOp::Passive => "gentle coast",
     };
     let mut delete = None;
     egui::ScrollArea::vertical().max_height(140.0).id_salt("coast-edits").show(ui, |ui| {
@@ -1354,9 +1237,6 @@ fn layer_outline(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, aspect: f64, m
         return;
     }
     let r_m = app.params.tectonics.radius_m;
-    let project = projector(app, rect, aspect);
-    let painter = ui.painter().with_clip_rect(rect);
-    let max_jump = rect.width() * 0.25;
     let (w, h) = (m.w as f64, m.h as f64);
     let n = 32;
     let mut ring = Vec::new();
@@ -1372,15 +1252,8 @@ fn layer_outline(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, aspect: f64, m
     for side in 0..4 {
         lp.extend(ring.iter().skip(side).step_by(4));
     }
-    let pts: Vec<Option<egui::Pos2>> = lp.iter().map(|&(x, y)| project(m.dir_of_pixel(x, y, r_m))).collect();
-    for k in 0..pts.len() {
-        if let (Some(p), Some(q)) = (pts[k], pts[(k + 1) % pts.len()])
-            && (p.x - q.x).abs() < max_jump
-            && (p.y - q.y).abs() < max_jump
-        {
-            painter.line_segment([p, q], (1.2, col));
-        }
-    }
+    let ring: Vec<DVec3> = lp.iter().map(|&(x, y)| m.dir_of_pixel(x, y, r_m)).collect();
+    Canvas::new(app, ui, rect, aspect).line(&ring, true, 1.2, col);
 }
 
 /// The import layers, top to bottom in apply order (a later layer wins inside its patch):

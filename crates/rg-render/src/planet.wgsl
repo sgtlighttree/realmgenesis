@@ -1,17 +1,25 @@
-// Planet renderer: a 3D globe and a 2D equirectangular map, sharing one layer texture.
+// Planet renderer: a 3D globe and flat maps, sharing one layer texture.
 //
 // Layer texture: equirectangular RGBA8 sRGB albedo (lon -180..180 left→right, lat +90 top).
-// Height texture: equirectangular R32Float metres above sea level, read with textureLoad
-// (manual bilinear) since 32-bit float textures aren't filterable everywhere.
+// Height texture: equirectangular Rg32Float, metres above sea level and the noise of snow edges, read
+// with textureLoad (manual bilinear) since 32-bit float textures aren't filterable everywhere.
 
 struct Globals {
     view_proj: mat4x4<f32>,
-    sun_dir: vec4<f32>,  // xyz towards the sun (planet frame)
+    sun_dir: vec4<f32>,  // xyz towards the sun (planet frame), w: how strongly the sea floor's relief shows
     eye: vec4<f32>,      // xyz camera position (globe)
     params: vec4<f32>,   // x: relief shading strength, y: ocean specular on/off, z: radius m, w: exaggeration (globe) / hillshade exaggeration (map)
     map: vec4<f32>,      // x: centre lon (rad), y: centre lat (rad), z: view width (rad of lon), w: aspect (w/h)
     lod: vec4<f32>,      // x: px per radian, y: cell px where tiles show their parent surface, z: morph range px, w: lat/lon grid spacing in degrees (0 = off)
-    river: vec4<f32>,    // xyz: river tint (linear) over the coverage stored in the layer's alpha, w: viewport width px
+    river: vec4<f32>,    // xyz: river tint (linear), w: viewport width px
+    river_lod: vec4<f32>, // strength of x: the river field, y: river lines (rivers.wgsl); z: metres per field texel, w: field texels per px at the view centre
+    look: vec4<f32>,     // x: 0 the layer is a picture, 1 areas of one colour each, 2 climate zones, 3 satellite; yzw: beside the map (linear)
+    area_sea: vec4<f32>, // the colours of the sea and of lakes on a layer of areas (linear)
+    area_lake: vec4<f32>,
+    // Overlays: how strong each is (0: not there), and which kind: 0 a picture over
+    // land, 1 areas of one colour each, 2 a picture over land and water.
+    over_strength: vec4<f32>,
+    over_kind: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -23,20 +31,567 @@ struct Globals {
 @group(0) @binding(5) var grad_smp: sampler;
 @group(0) @binding(6) var river_tex: texture_2d<f32>;
 
+// Close-ups (close_ups.rs): windows with finer ground and colours of their own.
+struct CloseUp {
+    centre: vec4<f32>, // xyz: direction, w: samples per radian
+    east: vec4<f32>,   // xyz: axis, w: sine of the centre's latitude
+    north: vec4<f32>,  // xyz: axis, w: cosine of it
+    place: vec4<f32>,  // centre's latitude and longitude, metres between samples
+};
+struct CloseUps {
+    info: vec4<f32>, // how many, samples along a side, the planet's own cell (m)
+    items: array<CloseUp, 8>,
+};
+@group(0) @binding(7) var<uniform> close_ups: CloseUps;
+// Slope towards the window's east and north, height (m), water (1) or not (0).
+@group(0) @binding(8) var close_ground: texture_2d_array<f32>;
+@group(0) @binding(9) var close_colour: texture_2d_array<f32>;
+@group(0) @binding(10) var close_smp: sampler;
+// The planet's coast (x) and the shores of its lakes (y): 128/255 on the line, more on land and in
+// lakes (rg_pipeline::layers::bake_coast).
+@group(0) @binding(11) var coast_tex: texture_2d_array<f32>;
+// The climate model's months: temperature (°C, layers 0 to 2), rain (mm, 3 to 5), and the height it
+// saw (m, layer 6).
+@group(0) @binding(12) var climate_tex: texture_2d_array<f32>;
+struct Zones {
+    rule: vec4<f32>,               // how warmth and rain change with height, see `zone`
+    colours: array<vec4<f32>, 31>, // linear, by `rg_climate::Koppen`'s numbers
+    ground: array<vec4<f32>, 31>,  // what grows there as seen from space, sRGB
+};
+@group(0) @binding(13) var<uniform> zones: Zones;
+
+// Other layers over the first one (`Overlay` in planet.rs), from the bottom up.
+@group(0) @binding(14) var over_a: texture_2d<f32>;
+@group(0) @binding(15) var over_b: texture_2d<f32>;
+@group(0) @binding(16) var over_c: texture_2d<f32>;
+
 const PI: f32 = 3.14159265358979;
+
+// Not `asin`: some drivers' has a jump at 30°, which drew that parallel twice.
+fn latitude(d: vec3<f32>) -> f32 {
+    return atan2(d.z, length(d.xy));
+}
 
 fn lonlat_to_uv(lon: f32, lat: f32) -> vec2<f32> {
     return vec2<f32>(fract(lon / (2.0 * PI) + 0.5), clamp(0.5 - lat / PI, 0.0, 1.0));
 }
 
-// Layer colour with rivers tinted in. Rivers come from their own, finer texture as a
-// distance field (s08b, `rg_pipeline::layers::bake_rivers`): `r · 8 − 2` = texels from the
-// nearest river's centre line, less its size bonus; 1.0 = no river near. A river is drawn
-// about 1.2 px wide on screen at any zoom (plus the bonus), not as a baked band that the
-// view magnifies.
-fn albedo(lon: f32, lat: f32) -> vec3<f32> {
+// ---------------------------------------------------------------- close-ups
+
+// Where a place lies in a close-up. weight: 0 outside, 1 well inside.
+struct Inside {
+    weight: f32,
+    k: i32,
+    uv: vec2<f32>,
+    lod: f32, // level whose texels are about as big as a pixel
+};
+
+// `flat_at`: the place on the window's plane, in radians east and north of its centre.
+fn inside_of(k: i32, flat_at: vec2<f32>, m_per_px: f32) -> Inside {
+    let n = close_ups.info.y;
+    let at = vec2<f32>(flat_at.x, -flat_at.y) * close_ups.items[k].centre.w + 0.5 * (n - 1.0);
+    let edge = min(min(at.x, at.y), n - 1.0 - max(at.x, at.y));
+    var o: Inside;
+    o.k = k;
+    o.uv = (at + 0.5) / n;
+    o.weight = smoothstep(0.0, 0.02 * n, edge) * close_ups.items[k].place.w;
+    o.lod = max(log2(m_per_px / close_ups.items[k].place.z), 0.0);
+    return o;
+}
+
+fn close_up_globe(up: vec3<f32>, m_per_px: f32) -> Inside {
+    var none: Inside;
+    for (var k = 0; k < i32(close_ups.info.x); k++) {
+        let c = close_ups.items[k];
+        let ahead = dot(up, c.centre.xyz);
+        if (ahead > 0.5) {
+            let o = inside_of(k, vec2<f32>(dot(up, c.east.xyz), dot(up, c.north.xyz)) / ahead, m_per_px);
+            if (o.weight > 0.0) {
+                return o;
+            }
+        }
+    }
+    return none;
+}
+
+// Sine and 1 - cosine, to the last digits also for small angles. WGSL promises only 1/2048 for
+// its own, which is 3 km on the ground. |x| up to pi.
+fn fine_sine(x: f32) -> vec2<f32> {
+    let h = 0.5 * x; // at most pi/2
+    let h2 = h * h;
+    let s = h * (1.0 + h2 * (-1.0 / 6.0 + h2 * (1.0 / 120.0 + h2 * (-1.0 / 5040.0 + h2 * (1.0 / 362880.0 - h2 / 39916800.0)))));
+    let c = 1.0 + h2 * (-0.5 + h2 * (1.0 / 24.0 + h2 * (-1.0 / 720.0 + h2 * (1.0 / 40320.0 - h2 / 3628800.0))));
+    return vec2<f32>(2.0 * s * c, 2.0 * s * s);
+}
+
+// The same from longitude and latitude, by the small differences to the window's centre.
+fn close_up_map(lon: f32, lat: f32, m_per_px: f32) -> Inside {
+    var none: Inside;
+    for (var k = 0; k < i32(close_ups.info.x); k++) {
+        let c = close_ups.items[k];
+        let d_lon = lon - c.place.y;
+        let l = fine_sine(d_lon - 2.0 * PI * round(d_lon / (2.0 * PI)));
+        let p = fine_sine(lat - c.place.x);
+        let cos_lat = c.north.w * (1.0 - p.y) - c.east.w * p.x;
+        let ahead = 1.0 - p.y - c.north.w * cos_lat * l.y;
+        if (ahead > 0.5) {
+            let o = inside_of(k, vec2<f32>(cos_lat * l.x, p.x + c.east.w * cos_lat * l.y) / ahead, m_per_px);
+            if (o.weight > 0.0) {
+                return o;
+            }
+        }
+    }
+    return none;
+}
+
+fn close_ground_at(p: Inside, more_lod: f32) -> vec4<f32> {
+    return textureSampleLevel(close_ground, close_smp, p.uv, p.k, p.lod + more_lod);
+}
+
+// Slopes read `more` levels coarser than a pixel. Their texels then cover several pixels, so four
+// reads around the place round them off, or their grid would show.
+fn close_slope(p: Inside, more: f32) -> vec2<f32> {
+    let h = 0.5 * exp2(p.lod + more) / close_ups.info.y * min(more, 1.0);
+    var sum = vec2<f32>(0.0);
+    for (var k = 0; k < 4; k++) {
+        let off = vec2<f32>(f32(k & 1) - 0.5, f32(k >> 1u) - 0.5) * 2.0 * h;
+        sum += textureSampleLevel(close_ground, close_smp, p.uv + off, p.k, p.lod + more).xy;
+    }
+    return 0.25 * sum;
+}
+
+// Relief of the sea floor, as `sea_floor_shade`: read as coarsely as the planet's, which looks
+// deeper (the strength fits its slopes).
+fn close_floor_shade(p: Inside, strength: f32) -> f32 {
+    let as_planet = log2(close_ups.info.z / close_ups.items[p.k].place.z);
+    let slope = close_slope(p, max(as_planet - p.lod, 0.0));
+    return mix(1.0, slope_shade(slope, 25.0), strength);
+}
+
+// Relief on the map. Real slopes need less exaggeration than the planet's smooth ones.
+fn close_map_shade(p: Inside) -> f32 {
+    let texel_m = close_ups.items[p.k].place.z * exp2(p.lod);
+    let ex = g.params.w * clamp(pow(texel_m / close_ups.info.z, 0.6), 0.15, 1.0);
+    return mix(1.0, slope_shade(close_ground_at(p, 0.0).xy, ex), g.params.x);
+}
+
+// Which way north is on the screen (x right, y up), of length 1: not up everywhere on every map.
+var<private> north: vec2<f32> = vec2<f32>(0.0, 1.0);
+
+// Light from the upper left (the north-west where north is up) on a slope (rise to the east and to
+// the north), 1.0 on flat ground.
+fn slope_shade(slope: vec2<f32>, ex: f32) -> f32 {
+    let on_screen = vec2<f32>(slope.x * north.y + slope.y * north.x, slope.y * north.y - slope.x * north.x);
+    let n = normalize(vec3<f32>(-on_screen * ex, 1.0));
+    let light = normalize(vec3<f32>(-0.6, 0.6, 0.7));
+    return clamp(dot(n, light) / light.z, 0.35, 1.6);
+}
+
+// The ground at a place on the globe, planet or close-up.
+struct GroundAt {
+    normal: vec3<f32>, // as the light sees it, exaggerated
+    steep: f32,        // 1 - cosine of the slope that shows bare rock
+    water: bool,
+    real: f32,         // 1 where the slopes are a close-up's
+};
+
+fn ground_at(up: vec3<f32>, st: vec2<f32>, face: u32, land: f32, p: Inside) -> GroundAt {
+    let exag = g.params.w;
+    var o: GroundAt;
+    o.normal = surface_normal(up, st, face, exag);
+    o.steep = 1.0 - dot(o.normal, up);
+    o.water = land < 0.5;
+    o.real = p.weight;
+    if (p.weight > 0.0) {
+        // From afar heights are exaggerated a lot, which suits the planet's gentle slopes. Real ones
+        // are steep enough by themselves; the more ground a pixel covers, the gentler they get and
+        // the more they need of it.
+        let as_planet = log2(close_ups.info.z / close_ups.items[p.k].place.z);
+        let lift = min(exag, 1.25 * pow(max(exag, 1.0), clamp(p.lod / as_planet, 0.0, 1.0)));
+        let slope = close_slope(p, 0.0);
+        let axes = close_ups.items[p.k];
+        let rise = axes.east.xyz * slope.x + axes.north.xyz * slope.y;
+        let own = normalize(up - lift * (rise - up * dot(rise, up)));
+        o.normal = normalize(mix(o.normal, own, p.weight));
+        // Near, real slopes show rock where they are steep; from afar it is the planet's rule.
+        let steep = mix(1.0 - inverseSqrt(1.0 + dot(slope, slope)), 1.0 - dot(own, up), smoothstep(1.5, 8.0, lift));
+        o.steep = mix(o.steep, steep, p.weight);
+        if (p.weight > 0.5) {
+            o.water = close_ground_at(p, 0.0).w > 0.5;
+        }
+    }
+    return o;
+}
+
+// How many metres of ground a pixel covers, between its longer and its shorter side.
+fn pixel_m(up: vec3<f32>) -> f32 {
+    let a = length(dpdx(up));
+    let b = length(dpdy(up));
+    return max(sqrt(a * b), 0.35 * max(a, b)) * g.params.z;
+}
+
+// Where a direction meets the cube, as `rg_geo::CubeFace::from_dir`: s and t (0..1), and the face.
+fn on_cube(d: vec3<f32>) -> vec3<f32> {
+    let a = abs(d);
+    var st: vec2<f32>;
+    var face: f32;
+    if (a.x >= a.y && a.x >= a.z) {
+        st = vec2<f32>(d.y / d.x, d.z / a.x);
+        face = select(1.0, 0.0, d.x > 0.0);
+    } else if (a.y >= a.z) {
+        st = vec2<f32>(-d.x / d.y, d.z / a.y);
+        face = select(3.0, 2.0, d.y > 0.0);
+    } else {
+        st = vec2<f32>(d.y / a.z, -d.x / d.z);
+        face = select(5.0, 4.0, d.z > 0.0);
+    }
+    return vec3<f32>(atan(st) * (2.0 / PI) + 0.5, face);
+}
+
+// Texture coordinates of face position (s, t) in a texture whose first and last texels' centres
+// lie on the face's edges.
+fn face_uv(st: vec2<f32>, texels: u32) -> vec2<f32> {
+    let n = f32(texels);
+    return (st * (n - 1.0) + 0.5) / n;
+}
+
+// How much of the pixel at face position (s, t) is land (x), and how much of that a lake (y). Call
+// it where derivatives are allowed.
+fn land_cover(st: vec2<f32>, face: u32) -> vec2<f32> {
+    let at = face_uv(st, textureDimensions(coast_tex).x);
+    let c = textureSampleLevel(coast_tex, grad_smp, at, face, 0.0).rg - 128.0 / 255.0;
+    let dx = dpdx(c);
+    let dy = dpdy(c);
+    return clamp(c / max(sqrt(dx * dx + dy * dy), vec2<f32>(1e-5)) + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+}
+
+// The layer's colour if the place is land, sea or a lake.
+struct Sides {
+    land: vec3<f32>,
+    sea: vec3<f32>,
+    lake: vec3<f32>,
+    has_lake: bool, // not every layer shows them
+};
+
+// The layer's texels are far bigger than a pixel when zoomed in. Each side only takes the texels
+// of its own kind (their alpha), so all keep their colours right up to the shore.
+fn layer_sides(tex: texture_2d<f32>, uv: vec2<f32>) -> Sides {
+    let size = vec2<i32>(textureDimensions(tex));
+    let at = uv * vec2<f32>(size) - 0.5;
+    let first = vec2<i32>(floor(at));
+    let f = at - floor(at);
+    // Sea, lake, land; w: how much of it there is.
+    var near = array<vec4<f32>, 3>();
+    for (var k = 0; k < 4; k++) {
+        let off = vec2<i32>(k & 1, k >> 1u);
+        let w = mix(1.0 - f, f, vec2<f32>(off));
+        let t = texel(tex, first + off, size);
+        near[t.kind] += vec4<f32>(t.rgb, 1.0) * w.x * w.y;
+    }
+    if (near[0].w < 1e-4 || near[1].w < 1e-4 || near[2].w < 1e-4) {
+        // The others from a little further away, if there are any.
+        var far = array<vec4<f32>, 3>();
+        for (var k = 0; k < 16; k++) {
+            let off = vec2<i32>(k & 3, k >> 2u) - 1;
+            let d = vec2<f32>(off) - f;
+            let t = texel(tex, first + off, size);
+            far[t.kind] += vec4<f32>(t.rgb, 1.0) / (0.01 + dot(d, d) * dot(d, d));
+        }
+        for (var k = 0; k < 3; k++) {
+            if (near[k].w < 1e-4) {
+                near[k] = far[k];
+            }
+        }
+    }
+    let all = near[0] + near[1] + near[2];
+    var o: Sides;
+    o.has_lake = near[1].w > 0.0;
+    for (var k = 0; k < 3; k++) {
+        if (near[k].w == 0.0) {
+            near[k] = all;
+        }
+        near[k] /= near[k].w;
+    }
+    o.sea = near[0].rgb;
+    o.lake = near[1].rgb;
+    o.land = near[2].rgb;
+    return o;
+}
+
+// A difference of longitudes, the short way round.
+fn turn(a: f32) -> f32 {
+    return a - 2.0 * PI * round(a / (2.0 * PI));
+}
+
+// A layer of areas in one colour each (states, cultures): the colour that most of the texels around
+// have, so borders are lines and not blurred. `per_px`: texels per pixel. The result has how much of
+// the pixel is anyone's (alpha) in w, and the colour times that. `all_of_it`: whatever the alpha.
+fn area(tex: texture_2d<f32>, uv: vec2<f32>, per_px: f32, all_of_it: bool) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(tex));
+    let at = uv * vec2<f32>(size);
+    let f = at - floor(at) - 0.5;
+    var rgb: array<vec4<f32>, 9>;
+    var part: array<f32, 9>;
+    var mean = vec4<f32>(0.0);
+    for (var k = 0; k < 9; k++) {
+        let off = vec2<i32>(k % 3, k / 3) - 1;
+        // Share of the texel in a smooth 3 x 3 window around the place.
+        let side = 0.5 + vec2<f32>(off) * f;
+        let w = select(0.5 * side * side, 0.75 - f * f, off == vec2<i32>(0));
+        let t = load(tex, vec2<i32>(floor(at)) + off, size);
+        rgb[k] = vec4<f32>(t.rgb, 1.0) * select(0.0, 1.0, all_of_it || t.a > 0.75);
+        part[k] = w.x * w.y;
+        mean += rgb[k] * part[k];
+    }
+    var most = 0.0;
+    var best = rgb[4];
+    for (var k = 0; k < 9; k++) {
+        var sum = 0.0;
+        for (var j = 0; j < 9; j++) {
+            sum += select(0.0, part[j], all(rgb[j] == rgb[k]));
+        }
+        if (sum > most) {
+            most = sum;
+            best = rgb[k];
+        }
+    }
+    var next = 0.0;
+    var other = best;
+    for (var k = 0; k < 9; k++) {
+        var sum = 0.0;
+        for (var j = 0; j < 9; j++) {
+            sum += select(0.0, part[j], all(rgb[j] == rgb[k]));
+        }
+        if (sum > next && any(rgb[k] != best)) {
+            next = sum;
+            other = rgb[k];
+        }
+    }
+    // Across a straight border the shares part by 1.5 per texel.
+    let cover = clamp(0.5 + (most - next) / (1.5 * max(per_px, 1e-4)), 0.5, 1.0);
+    return mix(mix(other, best, cover), mean, smoothstep(0.5, 1.0, per_px));
+}
+
+// The colour of the climate zones in a pixel on land. `across`: how longitude and latitude change
+// over a pixel, to the right (xy) and down (zw).
+fn zone_colour(lon: f32, lat: f32, across: vec4<f32>) -> vec3<f32> {
+    let size = vec2<i32>(textureDimensions(climate_tex));
+    let at = lonlat_to_uv(lon, lat) * vec2<f32>(size) - 0.5;
+    let first = vec2<i32>(floor(at));
+    // The climate at the four cells around. Between them it changes evenly: it is `a + b x + c y +
+    // d x y`. The pixel is far smaller than a cell, so these do for all of it.
+    var a: array<vec4<f32>, 7>;
+    var b: array<vec4<f32>, 7>;
+    var c: array<vec4<f32>, 7>;
+    var d: array<vec4<f32>, 7>;
+    let x = vec2<i32>((first.x + size.x) % size.x, (first.x + 1 + size.x) % size.x);
+    let y = clamp(vec2<i32>(first.y, first.y + 1), vec2<i32>(0), vec2<i32>(size.y - 1));
+    for (var m = 0; m < 7; m++) {
+        let v = textureLoad(climate_tex, vec2<i32>(x.x, y.x), m, 0);
+        let right = textureLoad(climate_tex, vec2<i32>(x.y, y.x), m, 0);
+        let below = textureLoad(climate_tex, vec2<i32>(x.x, y.y), m, 0);
+        a[m] = v;
+        b[m] = right - v;
+        c[m] = below - v;
+        d[m] = textureLoad(climate_tex, vec2<i32>(x.y, y.y), m, 0) - right - below + v;
+    }
+    // Four places in the pixel, for smooth borders.
+    var rgb = vec3<f32>(0.0);
+    for (var k = 0; k < 4; k++) {
+        let s = vec2<f32>(f32(k & 1), f32(k >> 1u)) * 0.5 - 0.25;
+        let off = s.x * across.xy + s.y * across.zw;
+        // Around a pole a pixel can span many cells.
+        let f = at - floor(at) + clamp(off * vec2<f32>(0.5, -1.0) / PI * vec2<f32>(size), vec2<f32>(-0.5), vec2<f32>(0.5));
+        var got: array<vec4<f32>, 7>;
+        for (var m = 0; m < 7; m++) {
+            got[m] = a[m] + b[m] * f.x + c[m] * f.y + d[m] * f.x * f.y;
+        }
+        rgb += 0.25 * zones.colours[zone(&got, lonlat_to_uv(lon + off.x, lat + off.y), lat + off.y)].rgb;
+    }
+    return rgb;
+}
+
+// Months of a place, four to a vector.
+struct Months {
+    t: array<vec4<f32>, 3>, // °C
+    p: array<vec4<f32>, 3>, // mm of rain
+};
+
+// From the climate model's cells to the ground's own height (x), as
+// `rg_pipeline::layers::ClimateSample`.
+fn at_height(climate: ptr<function, array<vec4<f32>, 7>>, height_m: f32) -> Months {
+    let got = *climate;
+    let up = height_m - got[6].x;
+    let year = dot(got[3] + got[4] + got[5], vec4<f32>(1.0));
+    let more = exp(zones.rule.y * max(1.0 - year / zones.rule.z, 0.0) * clamp(up, -2000.0, 2000.0));
+    var o: Months;
+    for (var k = 0; k < 3; k++) {
+        o.t[k] = got[k] - zones.rule.x * up;
+        o.p[k] = max(got[3 + k] * more, vec4<f32>(0.0));
+    }
+    return o;
+}
+
+fn is_summer(m: i32, lat: f32) -> bool {
+    return (m >= 3 && m <= 8) == (lat >= 0.0);
+}
+
+// Ground, what grows on it, bare rock and snow: `rg_pipeline::layers::satellite` for land, in every
+// pixel (test `zones_gpu`).
+fn satellite_ground(uv: vec2<f32>, lat: f32) -> vec3<f32> {
+    let size = vec2<i32>(textureDimensions(climate_tex));
+    let at = uv * vec2<f32>(size) - 0.5;
+    let first = vec2<i32>(floor(at));
+    let f = at - floor(at);
+    var got: array<vec4<f32>, 7>;
+    for (var c = 0; c < 4; c++) {
+        let off = vec2<i32>(c & 1, c >> 1u);
+        let w = mix(1.0 - f, f, vec2<f32>(off));
+        let k = vec2<i32>((first.x + off.x + size.x) % size.x, clamp(first.y + off.y, 0, size.y - 1));
+        for (var m = 0; m < 7; m++) {
+            got[m] += textureLoad(climate_tex, k, m, 0) * w.x * w.y;
+        }
+    }
+    let ground = land_at(uv);
+    let c = at_height(&got, ground.x);
+    let one = vec4<f32>(1.0);
+    let mean = dot(c.t[0] + c.t[1] + c.t[2], one) / 12.0;
+    let rain = dot(c.p[0] + c.p[1] + c.p[2], one);
+    var warmest = -1e9;
+    var coldest = 1e9;
+    var summer = 0.0;
+    var drought = 0.0;
+    for (var m = 0; m < 12; m++) {
+        let t = c.t[m / 4][m % 4];
+        let p = c.p[m / 4][m % 4];
+        warmest = max(warmest, t);
+        coldest = min(coldest, t);
+        summer += select(0.0, p, is_summer(m, lat));
+        drought += clamp((2.0 * t - p) / (max(t, 5.0) + 10.0), 0.0, 1.0) / 12.0;
+    }
+
+    // `ground_tone`. The numbers are Köppen's classes.
+    let moist = rain / max(10.0 * (2.0 * mean + 28.0 * summer / max(rain, 1.0)), 80.0);
+    let hot = smoothstep(13.0, 22.0, mean);
+    let desert = mix(zones.ground[5], zones.ground[4], hot);
+    let steppe = mix(zones.ground[7], zones.ground[6], hot);
+    let tropical = mix(zones.ground[1], zones.ground[3], smoothstep(0.05, 0.45, drought));
+    let mild = mix(mix(zones.ground[15], zones.ground[14], hot), zones.ground[8], smoothstep(0.12, 0.42, drought));
+    let cool = mix(zones.ground[27], zones.ground[26], smoothstep(13.0, 19.0, warmest));
+    let green = mix(mix(cool, mild, smoothstep(-8.0, 4.0, coldest)), tropical, smoothstep(10.0, 19.0, coldest));
+    var tone = mix(mix(desert, steppe, smoothstep(0.25, 0.8, moist)), green, smoothstep(0.7, 1.7, moist));
+    let meadow = vec4<f32>(76.0, 88.0, 54.0, 255.0) / 255.0;
+    tone = mix(meadow, tone, smoothstep(9.5, 13.5, warmest));
+    tone = mix(zones.ground[29], tone, smoothstep(3.0, 9.0, warmest));
+    tone = mix(zones.ground[30], tone, smoothstep(-1.0, 1.5, warmest));
+
+    var rgb = tone.rgb;
+    let wet = clamp((rain - 400.0) / 1600.0, -1.0, 1.0);
+    rgb = select(mix(rgb, vec3<f32>(36.0, 72.0, 34.0) / 255.0, wet * 0.25), mix(rgb, vec3<f32>(150.0, 136.0, 96.0) / 255.0, -wet * 0.35), wet < 0.0);
+    if (warmest < 12.0) {
+        rgb = mix(rgb, vec3<f32>(120.0, 112.0, 106.0) / 255.0, clamp((ground.x - 2200.0) / 1200.0, 0.0, 0.8));
+    }
+    let cold = clamp((10.0 - mean) / 15.0, 0.0, 1.0);
+    let ragged = 0.5 * ground.y * cold * cold * (3.0 - 2.0 * cold);
+    let snow = max(clamp((-(mean + ragged) - 7.0) / 9.0, 0.0, 0.85), clamp((-(warmest + ragged) + 1.5) / 4.0, 0.0, 1.0));
+    rgb = mix(rgb, vec3<f32>(234.0, 238.0, 244.0) / 255.0, snow);
+    return select(pow((rgb + 0.055) / 1.055, vec3<f32>(2.4)), rgb / 12.92, rgb <= vec3<f32>(0.04045));
+}
+
+// The Köppen class of a place, from the climate there, as `rg_pipeline::layers::ClimateSample` and
+// `rg_climate::Koppen::classify` have it (test `zones_gpu`).
+fn zone(climate: ptr<function, array<vec4<f32>, 7>>, uv: vec2<f32>, lat: f32) -> u32 {
+    let c = at_height(climate, land_at(uv).x);
+
+    // Peel et al. 2007, in the order of `Koppen::classify`.
+    var hot = -1e9;
+    var cold = 1e9;
+    var warm_months = 0;
+    var mean_t = 0.0;
+    var sum = vec2<f32>(0.0); // rain in winter, in summer
+    var dry = vec2<f32>(1e9);
+    var wet = vec2<f32>(0.0);
+    for (var m = 0; m < 12; m++) {
+        let t = c.t[m / 4][m % 4];
+        let p = c.p[m / 4][m % 4];
+        hot = max(hot, t);
+        cold = min(cold, t);
+        warm_months += select(0, 1, t > 10.0);
+        mean_t += t / 12.0;
+        let half = select(0, 1, is_summer(m, lat));
+        sum[half] += p;
+        dry[half] = min(dry[half], p);
+        wet[half] = max(wet[half], p);
+    }
+    let rain = sum.x + sum.y;
+    let driest = min(dry.x, dry.y);
+    if (hot < 10.0) {
+        return select(30u, 29u, hot > 0.0);
+    }
+    var need = 2.0 * mean_t + 14.0;
+    if (sum.x >= 0.7 * rain) {
+        need = 2.0 * mean_t;
+    } else if (sum.y >= 0.7 * rain) {
+        need = 2.0 * mean_t + 28.0;
+    }
+    need = max(need, 0.0);
+    if (rain < 10.0 * need) {
+        return select(6u, 4u, rain < 5.0 * need) + select(1u, 0u, mean_t >= 18.0);
+    }
+    if (cold >= 18.0) {
+        return select(select(3u, 2u, driest >= 100.0 - rain / 25.0), 1u, driest >= 60.0);
+    }
+    let dry_summer = dry.y < 40.0 && dry.y < wet.x / 3.0;
+    let dry_winter = dry.x < wet.y / 10.0;
+    let second = select(select(2u, 1u, dry_winter), 0u, dry_summer);
+    var third = select(select(2u, 1u, warm_months >= 4), 0u, hot >= 22.0);
+    if (cold > 0.0) {
+        return 8u + 3u * second + third;
+    }
+    if (third == 2u && cold <= -38.0) {
+        third = 3u;
+    }
+    return 17u + 4u * second + third;
+}
+
+struct Texel {
+    rgb: vec3<f32>,
+    kind: i32, // 0: sea, 1: lake, 2: land
+};
+
+fn load(tex: texture_2d<f32>, at: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
+    return textureLoad(tex, vec2<i32>((at.x + size.x) % size.x, clamp(at.y, 0, size.y - 1)), 0);
+}
+
+fn texel(tex: texture_2d<f32>, at: vec2<i32>, size: vec2<i32>) -> Texel {
+    let t = load(tex, at, size);
+    return Texel(t.rgb, i32(t.a * 2.0 + 0.5));
+}
+
+// The layer's colours with rivers tinted into the land. In a close-up its own colours; its rivers
+// are lines. The planet's rivers come from their own, finer texture as a distance field (s08b,
+// `rg_pipeline::layers::bake_rivers`): `r · 8 − 2` = texels from the nearest river's centre line,
+// less its size bonus; 1.0 = no river near. A river is drawn about 1.2 px wide on screen at any
+// zoom (plus the bonus), not as a baked band that the view magnifies.
+fn albedo(lon: f32, lat: f32, p: Inside) -> Sides {
     let uv = lonlat_to_uv(lon, lat);
-    let t = textureSampleLevel(albedo_tex, albedo_smp, uv, 0.0);
+    var o = layer_sides(albedo_tex, uv);
+    let across = vec4<f32>(turn(dpdx(lon)), dpdx(lat), turn(dpdy(lon)), dpdy(lat));
+    if (g.look.x == 1.0) {
+        o.land = area(albedo_tex, uv, texels_per_pixel(albedo_tex, across), true).rgb;
+        o.sea = g.area_sea.rgb;
+        o.lake = g.area_lake.rgb;
+        o.has_lake = true;
+    } else if (g.look.x == 2.0) {
+        o.land = zone_colour(lon, lat, across);
+    } else if (g.look.x == 3.0) {
+        o.land = satellite_ground(uv, lat);
+        if (!o.has_lake) {
+            // Smaller than the texels of the layer.
+            o.lake = g.area_lake.rgb;
+            o.has_lake = true;
+        }
+    }
     let r = textureSampleLevel(river_tex, albedo_smp, uv, 0.0).r;
     // River texels per screen pixel, from how fast lat and lon change across the screen
     // (the lon term is capped: it jumps at the ±180° seam and near the poles).
@@ -51,8 +606,44 @@ fn albedo(lon: f32, lat: f32) -> vec3<f32> {
     // Zoomed far out, lines would crowd the globe: thin them out.
     let fade = clamp(1.5 / tpp, 0.35, 1.0);
     // (No early return: the derivatives above need uniform control flow.)
-    let cover = clamp(half_px + 0.5 - d_px, 0.0, 1.0) * fade * step(r, 0.985);
-    return mix(t.rgb, g.river.xyz, cover);
+    let cover = clamp(half_px + 0.5 - d_px, 0.0, 1.0) * fade * step(r, 0.985) * g.river_lod.x;
+    o.land = mix(o.land, g.river.xyz, cover);
+    if (p.weight > 0.0) {
+        let own = textureSampleLevel(close_colour, close_smp, p.uv, p.k, p.lod).rgb;
+        o.land = mix(o.land, own, p.weight);
+        o.sea = mix(o.sea, own, p.weight);
+        o.lake = mix(o.lake, own, p.weight);
+    }
+    o = overlaid(o, over_a, uv, across, g.over_strength.x, g.over_kind.x);
+    o = overlaid(o, over_b, uv, across, g.over_strength.y, g.over_kind.y);
+    o = overlaid(o, over_c, uv, across, g.over_strength.z, g.over_kind.z);
+    return o;
+}
+
+fn texels_per_pixel(tex: texture_2d<f32>, across: vec4<f32>) -> f32 {
+    return max(abs(across.y), abs(across.w)) / PI * f32(textureDimensions(tex).y);
+}
+
+// `under` with another layer over it. `rg_pipeline::layers::overlay` does the same for files.
+fn overlaid(under: Sides, tex: texture_2d<f32>, uv: vec2<f32>, across: vec4<f32>, strength: f32, kind: f32) -> Sides {
+    var o = under;
+    if (strength <= 0.0) {
+        return o;
+    }
+    if (kind == 1.0) {
+        let own = area(tex, uv, texels_per_pixel(tex, across), false);
+        o.land = o.land * (1.0 - strength * own.w) + strength * own.rgb;
+        return o;
+    }
+    let top = layer_sides(tex, uv);
+    o.land = mix(o.land, top.land, strength);
+    if (kind == 2.0) {
+        o.sea = mix(o.sea, top.sea, strength);
+        if (top.has_lake) {
+            o.lake = mix(o.lake, top.lake, strength);
+        }
+    }
+    return o;
 }
 
 // The local (east, north) frame, exactly as `rg_terrain::gradient::east_north` bakes it.
@@ -68,13 +659,39 @@ fn east_of(up: vec3<f32>) -> vec3<f32> {
 // Surface normal from the baked gradient at face position (s, t) on `face`, with the
 // vertical exaggeration applied to the slope.
 fn surface_normal(up: vec3<f32>, st: vec2<f32>, face: u32, exag: f32) -> vec3<f32> {
-    let n = f32(textureDimensions(grad_tex).x);
-    // Corner-aligned samples: s = 0 is the centre of texel 0, s = 1 the centre of the last.
-    let tc = (st * (n - 1.0) + 0.5) / n;
+    let tc = face_uv(st, textureDimensions(grad_tex).x);
     let grad = textureSampleLevel(grad_tex, grad_smp, tc, face, 0.0).xy;
     let east = east_of(up);
     let north = cross(up, east);
     return normalize(up - exag * (grad.x * east + grad.y * north));
+}
+
+// Height (m) and snow noise on land, from the texels on land only: next to a deep sea the others
+// would bring a mountain's foot down to the shore.
+fn land_at(uv: vec2<f32>) -> vec2<f32> {
+    let size = vec2<i32>(textureDimensions(height_tex));
+    let at = uv * vec2<f32>(size) - 0.5;
+    let first = vec2<i32>(floor(at));
+    let f = at - floor(at);
+    var sum = vec3<f32>(0.0);
+    for (var k = 0; k < 4; k++) {
+        let off = vec2<i32>(k & 1, k >> 1u);
+        let w = mix(1.0 - f, f, vec2<f32>(off));
+        sum += land_texel(first + off, size) * w.x * w.y;
+    }
+    if (sum.z < 1e-4) {
+        for (var k = 0; k < 16; k++) {
+            let off = vec2<i32>(k & 3, k >> 2u) - 1;
+            let d = vec2<f32>(off) - f;
+            sum += land_texel(first + off, size) / (0.01 + dot(d, d) * dot(d, d));
+        }
+    }
+    return select(vec2<f32>(0.0), sum.xy / sum.z, sum.z > 0.0);
+}
+
+fn land_texel(at: vec2<i32>, size: vec2<i32>) -> vec3<f32> {
+    let t = textureLoad(height_tex, vec2<i32>((at.x + size.x) % size.x, clamp(at.y, 0, size.y - 1)), 0).rg;
+    return select(vec3<f32>(0.0), vec3<f32>(t, 1.0), t.x > 0.0);
 }
 
 fn height_at(uv: vec2<f32>) -> f32 {
@@ -124,14 +741,15 @@ fn graticule(lon: f32, lat: f32) -> f32 {
     let lat_line = grid_line(lat * deg / step, 1.0e9);
     // Meridians converge on the poles: fade them out rather than smear.
     let pole_fade = 1.0 - smoothstep(82.0, 87.0, abs(lat) * deg);
-    let lon_a = lon_line.x * pole_fade * mix(0.35, 0.6, lon_line.y);
-    let lat_a = lat_line.x * mix(0.35, 0.6, lat_line.y);
+    let lon_a = lon_line.x * pole_fade * mix(0.12, 0.28, lon_line.y);
+    let lat_a = lat_line.x * mix(0.12, 0.28, lat_line.y);
     // The prime meridian and the antimeridian: thicker and brighter, so the map's wrap
     // point is clear when zoomed (s07, Matt). Distance in degrees to 0° or 180°.
-    let a = abs(lon * deg);
+    let a = abs(lon * deg - 360.0 * round(lon * deg / 360.0)); // the map runs on past 180°
     let d_special = min(a, 180.0 - a);
-    let fw = max(min(fwidth(lon * deg), fwidth(fract(lon * deg))), 1e-6);
-    let special = clamp(3.0 - d_special / fw, 0.0, 1.0) * pole_fade * 0.85;
+    // Degrees per pixel, from the sine: longitude itself jumps from 180° to -180° there.
+    let fw = max(fwidth(sin(lon)) * deg, 1e-6);
+    let special = clamp(3.0 - d_special / fw, 0.0, 1.0) * pole_fade * 0.45;
     return max(max(lon_a, lat_a), special);
 }
 
@@ -191,46 +809,85 @@ fn vs_tile(v: TileIn) -> TileOut {
 fn fs_tile(i: TileOut) -> @location(0) vec4<f32> {
     let up = normalize(i.up);
     let lon = atan2(up.y, up.x);
-    let lat = asin(clamp(up.z, -1.0, 1.0));
+    let lat = latitude(up);
     let grid = graticule(lon, lat);
-    var base = albedo(lon, lat);
-    let normal = surface_normal(up, i.st, i.face, g.params.w);
+    let p = close_up_globe(up, pixel_m(up));
+    let cover = land_cover(i.st, i.face);
+    let colour = albedo(lon, lat, p);
+    var ground = ground_at(up, i.st, i.face, cover.x, p);
+    let part = parts(cover, colour.has_lake, ground.water, p);
+    // A pixel on a shore is some of both.
+    var lit = vec3<f32>(0.0);
+    if (part.x > 0.0) {
+        ground.water = false;
+        lit += part.x * shade_ground(colour.land, up, ground, i.rel, grid);
+    }
+    // Water is lit as a flat surface; the floor below the sea only tints its colour.
+    ground.water = true;
+    if (part.y > 0.0) {
+        let floor = sea_floor_shade(colour.sea, lon, lat, p);
+        lit += part.y * shade_ground(colour.sea * floor, up, ground, i.rel, grid);
+    }
+    if (part.z > 0.0) {
+        lit += part.z * shade_ground(colour.lake, up, ground, i.rel, grid);
+    }
+    return vec4<f32>(lit, 1.0);
+}
+
+// How much of the pixel is land, sea and lake. In a close-up it is `water` there or not.
+fn parts(cover: vec2<f32>, has_lake: bool, water: bool, p: Inside) -> vec3<f32> {
+    if (p.weight > 0.5) {
+        return select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), water);
+    }
+    let lake = select(0.0, cover.y, has_lake);
+    return vec3<f32>(cover.x * (1.0 - lake), 1.0 - cover.x, cover.x * lake);
+}
+
+// Light the ground: `colour` is its own colour, `rel` its position relative to the eye, `grid`
+// the lat/lon grid's strength there. River lines (rivers.wgsl) are lit by this too.
+fn shade_ground(colour: vec3<f32>, up: vec3<f32>, ground: GroundAt, rel: vec3<f32>, grid: f32) -> vec3<f32> {
+    var base = colour;
     // Steep slopes show bare rock whatever the biome (the biome layer is ~km-scale).
-    if (i.height_m > 0.0) {
-        let slope = 1.0 - dot(normal, up);
-        let rock = smoothstep(0.12, 0.35, slope) * g.params.x;
-        base = mix(base, vec3<f32>(0.20, 0.18, 0.16), rock * 0.7);
+    if (!ground.water) {
+        let rock = smoothstep(0.12, 0.35, ground.steep) * g.params.x;
+        base = mix(base, vec3<f32>(0.14, 0.125, 0.11), rock * 0.7);
     }
     let sun = normalize(g.sun_dir.xyz);
-    let dist = length(i.rel);
-    let view = -i.rel / max(dist, 1e-3);
-    let ocean = i.height_m < 0.0;
+    let dist = length(rel);
+    let view = -rel / max(dist, 1e-3);
+    let ocean = ground.water;
     var n = up;
     if (!ocean) {
-        n = normalize(mix(up, normal, g.params.x));
+        n = normalize(mix(up, ground.normal, g.params.x));
     }
-    // Wrapped diffuse keeps the day side readable; exposure lifts the sRGB-authored
-    // palettes (which are dark in linear space) back to how they look on a flat map.
-    let diffuse = clamp((dot(n, sun) + 0.25) / 1.25, 0.0, 1.0);
+    // Wrapped diffuse keeps the day side readable. Under a high sun a colour looks as on the flat map.
+    var diffuse = clamp((dot(n, sun) + 0.25) / 1.25, 0.0, 1.0);
+    if (!ocean) {
+        // Real slopes: light and shadow have to say more than the colours of forest and rock.
+        let level = clamp((dot(up, sun) + 0.25) / 1.25, 0.05, 1.0);
+        diffuse = min(level * pow(diffuse / level, 1.0 + 1.1 * ground.real), 1.3);
+    }
     let day = smoothstep(-0.2, 0.2, dot(up, sun));
-    var lit = base * (0.16 + 1.45 * diffuse * day);
+    var lit = base * (0.03 + 1.05 * diffuse * day);
     if (ocean && g.params.y > 0.5) {
         let hlf = normalize(sun + view);
-        lit += vec3<f32>(1.0, 0.95, 0.85) * pow(max(dot(n, hlf), 0.0), 400.0) * 0.35 * day;
+        lit += vec3<f32>(1.0, 0.95, 0.85) * pow(max(dot(n, hlf), 0.0), 400.0) * 0.12 * day;
     }
     // Atmosphere: a rim at grazing angles from orbit, aerial haze with distance near the
     // ground (scaled to the planet radius so it works for any planet size).
     let rim = pow(1.0 - max(dot(up, view), 0.0), 3.0);
-    let sky = vec3<f32>(0.42, 0.60, 0.92) * (0.25 + 0.75 * day);
-    lit += vec3<f32>(0.30, 0.50, 0.90) * rim * 0.30 * (0.2 + 0.8 * day);
+    let sky = vec3<f32>(0.147, 0.319, 0.827) * (0.25 + 0.75 * day);
+    lit += vec3<f32>(0.30, 0.50, 0.90) * rim * 0.16 * (0.2 + 0.8 * day);
     // Haze only matters near the ground: from orbit a ray crosses little air (the rim
     // covers the limb). Fade it in below ~3% of the radius in altitude.
     let altitude = length(g.eye.xyz) - g.params.z;
     let near_ground = 1.0 - smoothstep(0.004 * g.params.z, 0.03 * g.params.z, altitude);
-    let haze = (1.0 - exp(-dist / (g.params.z * 0.02))) * near_ground;
+    // Nearly all air lies in the lowest 8 km (of the Earth's 6371): a look down crosses little of
+    // it from any height, a look along the ground a lot.
+    let air = min(dist, 0.0013 * g.params.z / max(dot(up, view), 0.01));
+    let haze = (1.0 - exp(-air / (g.params.z * 0.02))) * near_ground;
     lit = mix(lit, sky, clamp(haze, 0.0, 1.0) * 0.6);
-    lit = mix(lit, vec3<f32>(1.0), grid);
-    return vec4<f32>(lit, 1.0);
+    return mix(lit, vec3<f32>(1.0), grid);
 }
 
 // ---------------------------------------------------------------- map
@@ -250,6 +907,51 @@ fn vs_map(@builtin(vertex_index) vi: u32) -> MapOut {
     return o;
 }
 
+// Hillshade from the height texture, lit from the north-west as on printed maps: what to
+// multiply the colour by, 1.0 on flat ground.
+fn map_hillshade(uv: vec2<f32>, lat: f32, p: Inside) -> f32 {
+    var shade = 1.0;
+    if (p.weight < 1.0 && g.params.x > 0.0) {
+        shade = mix(1.0, hillshade(uv, lat, g.params.w), g.params.x);
+    }
+    if (p.weight > 0.0) {
+        shade = mix(shade, close_map_shade(p), p.weight);
+    }
+    return shade;
+}
+
+// The same for the sea floor, as on maps of the oceans. `colour` is the water's: ice hides it.
+fn sea_floor_shade(colour: vec3<f32>, lon: f32, lat: f32, p: Inside) -> f32 {
+    let strength = g.sun_dir.w * (1.0 - smoothstep(0.10, 0.25, colour.r));
+    if (strength <= 0.0) {
+        return 1.0;
+    }
+    var shade = 1.0;
+    if (p.weight < 1.0) {
+        shade = mix(1.0, hillshade(lonlat_to_uv(lon, lat), lat, 25.0), strength);
+    }
+    if (p.weight > 0.0) {
+        shade = mix(shade, close_floor_shade(p, strength), p.weight);
+    }
+    return shade;
+}
+
+fn hillshade(uv: vec2<f32>, lat: f32, ex: f32) -> f32 {
+    let dims = vec2<f32>(textureDimensions(height_tex));
+    let du = 1.0 / dims.x;
+    let dv = 1.0 / dims.y;
+    let px_m = g.params.z * 2.0 * PI / dims.x; // metres per texel along the equator
+    let coslat = max(cos(lat), 0.05);
+    let dx = (height_at(uv + vec2<f32>(du, 0.0)) - height_at(uv - vec2<f32>(du, 0.0))) / (2.0 * px_m * coslat);
+    let dy = (height_at(uv - vec2<f32>(0.0, dv)) - height_at(uv + vec2<f32>(0.0, dv))) / (2.0 * px_m);
+    return slope_shade(vec2<f32>(dx, dy), ex);
+}
+
+// Metres north to south that a pixel of the map covers.
+fn map_pixel_m() -> f32 {
+    return g.map.z / g.river.w * g.params.z;
+}
+
 @fragment
 fn fs_map(i: MapOut) -> @location(0) vec4<f32> {
     let width = g.map.z;
@@ -257,28 +959,62 @@ fn fs_map(i: MapOut) -> @location(0) vec4<f32> {
     let lon = g.map.x + i.ndc.x * 0.5 * width;
     let lat = g.map.y + i.ndc.y * 0.5 * height;
     let grid = graticule(lon, lat);
-    if (abs(lat) > PI * 0.5) {
-        return vec4<f32>(0.055, 0.067, 0.078, 1.0);
-    }
+    let at = on_cube(vec3<f32>(cos(lat) * cos(lon), cos(lat) * sin(lon), sin(lat)));
+    let cover = land_cover(at.xy, u32(at.z + 0.5));
+    // Beside the map the colour is worked out too and not used: with an early return here, Mesa's
+    // software driver (llvmpipe, in our cloud containers) crashed now and then.
+    let colour = map_colour(lon, lat, cover, close_up_map(lon, lat, map_pixel_m()), grid);
+    return select(colour, vec4<f32>(g.look.yzw, 1.0), abs(lat) > PI * 0.5);
+}
+
+fn map_colour(lon: f32, lat: f32, cover: vec2<f32>, p: Inside, grid: f32) -> vec4<f32> {
     let uv = lonlat_to_uv(lon, lat);
-    var c = albedo(lon, lat);
-    // Hillshade from the height texture (land only), lit from the north-west as on
-    // printed maps.
-    let h = height_at(uv);
-    if (h > 0.0 && g.params.x > 0.0) {
-        let dims = vec2<f32>(textureDimensions(height_tex));
-        let du = 1.0 / dims.x;
-        let dv = 1.0 / dims.y;
-        let px_m = g.params.z * 2.0 * PI / dims.x; // metres per texel along the equator
-        let coslat = max(cos(lat), 0.05);
-        let dx = (height_at(uv + vec2<f32>(du, 0.0)) - height_at(uv - vec2<f32>(du, 0.0))) / (2.0 * px_m * coslat);
-        let dy = (height_at(uv - vec2<f32>(0.0, dv)) - height_at(uv + vec2<f32>(0.0, dv))) / (2.0 * px_m);
-        let ex = g.params.w;
-        let n = normalize(vec3<f32>(-dx * ex, -dy * ex, 1.0));
-        let light = normalize(vec3<f32>(-0.6, 0.6, 0.7));
-        let shade = dot(n, light) / light.z; // 1.0 on flat ground
-        c = c * mix(1.0, clamp(shade, 0.35, 1.6), g.params.x);
+    let colour = albedo(lon, lat, p);
+    var water = false;
+    if (p.weight > 0.5) {
+        water = close_ground_at(p, 0.0).w > 0.5;
     }
-    c = mix(c, vec3<f32>(1.0), grid);
-    return vec4<f32>(c, 1.0);
+    let part = parts(cover, colour.has_lake, water, p);
+    var c = part.z * colour.lake;
+    if (part.x > 0.0) {
+        c += part.x * colour.land * map_hillshade(uv, lat, p);
+    }
+    if (part.y > 0.0) {
+        c += part.y * colour.sea * sea_floor_shade(colour.sea, lon, lat, p);
+    }
+    return vec4<f32>(mix(c, vec3<f32>(1.0), grid), 1.0);
+}
+
+// ---------------------------------------------------------------- maps in other projections
+//
+// A mesh made on the CPU (flat_map.rs), with the place on the planet at every corner.
+
+struct FlatOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) up: vec3<f32>,
+};
+
+@vertex
+fn vs_flat(@location(0) at: vec2<f32>, @location(1) up: vec3<f32>) -> FlatOut {
+    var o: FlatOut;
+    o.clip = vec4<f32>(at, 0.0, 1.0);
+    o.up = up;
+    return o;
+}
+
+@fragment
+fn fs_flat(i: FlatOut) -> @location(0) vec4<f32> {
+    let up = normalize(i.up);
+    let lon = atan2(up.y, up.x);
+    let lat = latitude(up);
+    let grid = graticule(lon, lat);
+    // How far east and north each step on the screen leads. On a map that shears the ground those two
+    // aren't at right angles: the turn that suits both best (`FlatView::north` does the same).
+    let east = vec2<f32>(turn(dpdx(lon)), -turn(dpdy(lon))) * cos(lat);
+    let climb = vec2<f32>(dpdx(lat), -dpdy(lat));
+    let upward = vec2<f32>(climb.x - east.y, climb.y + east.x);
+    north = select(vec2<f32>(0.0, 1.0), upward / max(length(upward), 1e-12), length(upward) > 1e-12);
+    let at = on_cube(up);
+    let cover = land_cover(at.xy, u32(at.z + 0.5));
+    return map_colour(lon, lat, cover, close_up_globe(up, pixel_m(up)), grid);
 }

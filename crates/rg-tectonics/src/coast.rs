@@ -18,6 +18,7 @@
 //! trench into that detail. On one fixed grid every discrete decision is identical at every
 //! resolution; the generation grid only samples the results.
 
+use rg_geo::DetMath;
 use crate::Params;
 use crate::crust::{self, Crust};
 use crate::grid::Grid;
@@ -34,6 +35,9 @@ pub const CLASS_RES: u32 = 128;
 pub const NONE: u16 = u16::MAX;
 /// Landmasses smaller than this are islands (Britain 209,000 km², Iceland 103,000).
 pub const LANDMASS_MIN_KM2: f64 = 200_000.0;
+/// An island whose coast is painted active or passive counts as a landmass from this size on:
+/// smaller ones are a few cells of the classification grid.
+pub const PAINTED_MIN_KM2: f64 = 20_000.0;
 /// Landmasses larger than this are split into 2–3 plates along sutures (Australia 7.7 M km²).
 pub const SUTURE_AREA_KM2: f64 = 8_000_000.0;
 /// Seaways narrower than this (half-width) are one-sided when active (Mediterranean).
@@ -151,7 +155,7 @@ impl Classification {
         };
         let r = p.radius_m;
         let n = grid.n;
-        let sphere_km2 = 4.0 * PI * (r / 1000.0).powi(2);
+        let sphere_km2 = 4.0 * PI * (r / 1000.0).powi_det(2);
 
         // --- 1. landmasses: crust components above the size floor (scan order is stable:
         // this grid never changes).
@@ -180,8 +184,10 @@ impl Classification {
         }
         let mut landmass_of = vec![NONE; n];
         let mut areas = Vec::new();
+        let painted = |a: usize| painted_margin(p, grid.dir[a]).is_some();
         for (area, members) in &comps {
-            if *area >= LANDMASS_MIN_KM2 {
+            // Without the second test, strokes on Luzon or Honshu did nothing at all.
+            if *area >= LANDMASS_MIN_KM2 || (*area >= PAINTED_MIN_KM2 && members.iter().any(|&a| painted(a as usize))) {
                 let l = areas.len() as u16;
                 for &a in members {
                     landmass_of[a as usize] = l;
@@ -354,14 +360,8 @@ impl Classification {
                     }
                 }
             };
-            // Painted overrides win (R3.3); the last stroke covering the node decides.
-            let m = p
-                .conditioning
-                .strokes
-                .iter()
-                .rev()
-                .find(|st| st.applies(p.seed) && matches!(st.op, StrokeOp::Active | StrokeOp::Passive) && st.weight(grid.dir[c], r) > 0.5)
-                .map_or(m, |st| if st.op == StrokeOp::Active { margin::ACTIVE } else { margin::PASSIVE });
+            // Painted overrides win (R3.3).
+            let m = painted_margin(p, grid.dir[c]).unwrap_or(m);
             node_margin[c] = m;
             if m == margin::ACTIVE {
                 active_len += cell_len_m(&grid, c, r);
@@ -389,7 +389,7 @@ impl Classification {
                             continue;
                         }
                         let d = grid.dir[c];
-                        let score = split_seeds.iter().map(|s| s.dot(d).clamp(-1.0, 1.0).acos()).fold(PI, f64::min);
+                        let score = split_seeds.iter().map(|s| s.dot(d).clamp(-1.0, 1.0).acos_det()).fold(PI, f64::min);
                         if best.is_none_or(|b| score > b.0) {
                             best = Some((score, d));
                         }
@@ -460,11 +460,18 @@ impl Classification {
     }
 }
 
+/// The margin class painted at `d`: the last active or passive stroke that covers it decides.
+fn painted_margin(p: &Params, d: DVec3) -> Option<u8> {
+    let covers = |st: &&crate::mask::Stroke| st.applies(p.seed) && matches!(st.op, StrokeOp::Active | StrokeOp::Passive) && st.weight(d, p.radius_m) > 0.5;
+    let stroke = p.conditioning.strokes.iter().rev().find(covers)?;
+    Some(if stroke.op == StrokeOp::Active { margin::ACTIVE } else { margin::PASSIVE })
+}
+
 /// A seed-keyed set of points roughly `spacing` radians apart (dart throwing).
 fn segment_points(seed: u64, spacing: f64) -> Vec<DVec3> {
     let mut rng = Rng::new(seed, STREAM_COAST + 3);
     let target = (4.0 * PI / (spacing * spacing)).ceil() as usize;
-    let min_dot = (0.8 * spacing).cos();
+    let min_dot = (0.8 * spacing).cos_det();
     let mut pts: Vec<DVec3> = Vec::with_capacity(target);
     for _ in 0..target * 30 {
         if pts.len() >= target {

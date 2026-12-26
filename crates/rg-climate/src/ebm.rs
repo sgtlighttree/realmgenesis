@@ -15,11 +15,11 @@
 //!   between "land-like" and "ocean-like" behaviour: a deep ocean mixed layer answers slowly
 //!   (small, late seasonal swing) and thin land answers quickly (large swing).
 //!
-//! Tier A runs the model twice, once with ocean heat capacity and once with land heat
-//! capacity, and then blends the two per cell by continentality. The solver uses backward Euler
+//! [`crate::physics`] starts from this model's annual means. The solver uses backward Euler
 //! (unconditionally stable, so thin "land" layers are fine) and repeats the year until the
 //! monthly means stop changing.
 
+use rg_geo::DetMath;
 use crate::insolation::{SOLAR_CONSTANT, daily_mean_insolation, declination};
 use crate::types::PlanetParams;
 
@@ -60,7 +60,7 @@ impl ZonalClimate {
     /// Monthly mean temperature (C) at `lat_rad`, linearly interpolated between bands in sin(lat).
     pub fn at(&self, lat_rad: f64, month: usize) -> f64 {
         let dx = 2.0 / BANDS as f64;
-        let f = ((lat_rad.sin() - self.x[0]) / dx).clamp(0.0, (BANDS - 1) as f64);
+        let f = ((lat_rad.sin_det() - self.x[0]) / dx).clamp(0.0, (BANDS - 1) as f64);
         let i0 = (f.floor() as usize).min(BANDS - 2);
         let t = f - i0 as f64;
         self.temp[i0][month] * (1.0 - t) + self.temp[i0 + 1][month] * t
@@ -85,14 +85,14 @@ pub fn solve_zonal_ebm(planet: &PlanetParams, heat_capacity: f64) -> ZonalClimat
         *ki = diffusion * (1.0 - xe * xe) / (dx * dx);
     }
     let albedo_base: Vec<f64> =
-        x_centre.iter().map(|x| ALBEDO_EQUATOR + ALBEDO_POLE_EXTRA * x * x + ALBEDO_POLE_EXTRA4 * x.powi(4)).collect();
+        x_centre.iter().map(|x| ALBEDO_EQUATOR + ALBEDO_POLE_EXTRA * x * x + ALBEDO_POLE_EXTRA4 * x.powi_det(4)).collect();
 
     // Insolation table [step][band].
     let dt = DAYS_YEAR * 86400.0 / STEPS_PER_YEAR as f64;
     let q: Vec<Vec<f64>> = (0..STEPS_PER_YEAR)
         .map(|s| {
             let decl = declination((s as f64 + 0.5) * DAYS_YEAR / STEPS_PER_YEAR as f64, tilt);
-            x_centre.iter().map(|x| daily_mean_insolation(x.asin(), decl, s0)).collect()
+            x_centre.iter().map(|x| daily_mean_insolation(x.asin_det(), decl, s0)).collect()
         })
         .collect();
 

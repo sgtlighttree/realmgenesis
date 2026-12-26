@@ -2,9 +2,91 @@
 
 The current state, for the next session. History lives in `docs/session-logs/`. The newest log is the detail behind this file. **What to do next: `ROADMAP.md`.**
 
-## Roadmap at a glance (s03)
 
-R1 un-grid/coherence (done differently) → R2 raster renderer (done) → **R3 coastline conditioning + plate plausibility pass + coastal bathymetry (built s05; Matt's feedback next)** → R3b open-ocean seafloor → R4 regional bakes → R5 exports → alive world. Table with definitions: `ROADMAP.md` top. Matt: land terrain "largely satisfied"; active coasts: automatic + repaintable ("both").
+**Newest (2026-12-26 evening):** close-ups got rock layers, faults, uneven blocks and flat valley floors ("Sameness" in `docs/design/regional-bakes.md`), then steeper crests and valleys that follow the rock ("Still a bit uncanny", same file; it says what is still off), and broad faces instead of furry slopes (version 7). Version 8 (2026-12-27): massifs with valleys between them, crisp crests, and light instead of glowing ridges ("Maybe it's the shading", same file); waits for Matt's look. **Detail now comes by itself** when the view is near and still ("Detail that comes by itself" in `docs/design/close-ups.md`), only to look at until "Keep it". Next: measure both on the M1; a coarse version first; finer than 150 m; neighbors without the soft edge.
+
+## Roadmap at a glance
+
+R1-R5, the climate and the whole alive world are built. Next: seven steps to be on a par with other map creators (everyday things, mountains and rivers by hand, map looks, finished maps, projections, layers and climate, games), and beside them the agents (stage 1 of 5 built; stage 2 waits for Matt's answers). Everything else is in `ROADMAP.md`, rewritten and checked against the code on 2026-12-25. "Next" and "open" further down in this file are from their own day: the roadmap wins.
+
+## Now (s12, 2026-12-26): a friendlier window, and roadmap steps 1-7 begun
+
+Log: `docs/session-logs/2026-12-26-s12-friendlier-app.md` (its end says what is still unchecked). Design: `docs/design/ui.md`. Five agents' states are in `docs/swarm/*.md` and `docs/design/terrain-by-hand.md`; next, tell or do: each feature gets its panel in the new window (one file, one line in `ui/tabs.rs`).
+
+**In the app since:** finished maps (Map tab; `docs/design/map-looks.md`); Matt's house style (`docs/design/ui.md`); **mountains, plateaus, lowlands, rivers and lakes by hand** (Land tab; `docs/design/terrain-by-hand.md`, its "Next" has what is unchecked). Also in: ten projections for finished maps and exports (Map tab; `docs/design/projections.md`). Also: names on finished maps moved, bent and written by hand; PDF and A4 sheets; the flat map in ten projections; **climate by hand** (Land tab), layers with months, winds and currents, layers over layers (`docs/design/layers-and-climate-by-hand.md`). Export for Godot, Unity, Unreal and Blender (Map tab, `docs/design/games-and-3d.md`; Unity, Unreal and Blender never tried). **Next:** rocks and ores (a subagent, `docs/design/rocks-and-ores.md`), cube-face tiles, clouds and night lights. The review of the day is fixed (log). Finished maps are stored in the world file now ("maps that stay", `my_maps.rs`).
+
+## Punch list: "until you're satisfied with the product" (Matt, 2026-12-25; goal cleared by Matt the same day)
+
+Use the app as Matt would; fix what is ugly or broken. Done: blocky coasts, climate zones, rock in snow, state colours, rivers that stop short of lakes.
+
+Also done: boats on the bends of their rivers (close-ups too), the planet's fjords as real water in close-ups, "Map of this view", first minute, eight close-ups at once, both reviews' findings.
+
+Imported maps tried by hand (2026-12-25): dark land on white paper was read inside out, a tint covered the finished world, JPEGs weren't taken; all fixed.
+
+**Worlds are files now (2026-12-25):** Open…, Save as…, ⌘S, ⌘O, `realmgenesis <file>`, a file dropped on the window; a new world never takes another one's file (it was `world-<seed>`, overwritten silently); a question before unsaved work by hand is lost. `rg-app/src/documents.rs`. **On the Mac** every way to quit (⌘Q, menu, Dock) asks too (`mac.rs`: winit's delegate gets `applicationShouldTerminate:`). CI uses the app on a real Mac at every push: quits it both ways, saves and opens with the dialogs (`.github/try-on-mac.sh`; pictures in the artifact `looks-on-the-mac`).
+
+**Left for Matt alone:** how it looks and feels; the SVG in Illustrator; which world the agents blend in first, and whether they ask or decide when a fact can't hold (agent-api.md §8).
+
+Tried by hand: saved and reopened with close-ups, a new climate with one shown.
+
+Also done: a new climate during a bake; sea specks at the edge of close-ups; close-ups in regional maps; rivers that cut a corner outside a close-up keep their water (they ended at its edge; close-ups made before 2026-12-25 15:30 should be made again).
+
+Borders and roads wind, and borders lie on their rivers, also in close-ups (`rg-pipeline/src/alive/winding.rs`; only drawn, `alive::as_drawn`: the world file keeps the plain lines). Provinces end on their state's border. Reviewed, four findings fixed. Mac code type-checks in the cloud: `rustup target add aarch64-apple-darwin; cargo check -p rg-app --target aarch64-apple-darwin`.
+
+Looked at and left as they are: straight stretches on flat coasts (natural at 450 km), steep one-cell islands.
+
+In the SVG a border on a river is dashed, so the river shows.
+
+**New on the roadmap (Matt, 2026-12-25):** an MCP server / API for agents that blend an existing world in (ROADMAP.md, "Agents as co-authors"). Design: `docs/design/agent-api.md`. **Stage 1 is built:** crate `rg-mcp`, `realmgenesis mcp <world file>`, read-only, reviewed. Stage 2 waits for Matt's answers (§8 there).
+
+## s11 (2026-12-24, cloud): the living world, stages 1-8
+
+Log: `docs/session-logs/2026-12-24-s11-living-world.md`. Branch `claude/determined-bell-57z80n`, **PR #3** into `claude/peaceful-brahmagupta-rkl4y0` (open; new commits join it until it is merged).
+
+- **In the app: towns, cultures, states, borders and names** (B, or "Peoples"). `rg-pipeline/src/alive.rs`, `rg-app/src/ui/people.rs`, spec and what was built: `docs/design/alive-world.md` §3.6. World files are schema 7.
+- **Stage 2 is in the app too:** click a state or town for its card (rename, new name, links; a culture's sound), section "Peoples" with technology, towns, cultures, small states and reach, ⌘Z shared with the coast edits. `rg-pipeline/src/alive/edits.rs`, `rg-app/src/people_edits.rs`, `ui/people_card.rs`; alive-world.md §6.3a.
+- **Stage 3 is built:** layers "States" and "Cultures" (`alive/map.rs`); names and cards of seas, lakes, ranges and rivers (`alive/nature.rs`, app `ui/nature.rs`); names of whatever is larger than the view; "Export maps" also writes SVG and GeoJSON with states, borders, towns and names, and images with an id per state (`alive/atlas.rs`, `vector/`). What was built: alive-world.md §6.4, §7, §8.
+- **Stage 4 is built:** paint and claim borders, found and dissolve states, place, move, keep, resize and remove towns, all with ⌘Z. `rg-settle/src/by_hand.rs`, `rg-realms/src/edits.rs`, `alive/edits.rs`, app `ui/people_tools.rs`; alive-world.md §6.3b. Reviewed, ten findings fixed (log).
+- **Stage 5 is built:** roads, trails, bridges, passes, sea routes and ferries on globe and map ("Roads and ships"); a town's card lists the nearest towns with days on foot, riding and by ship, and the way lights up under the pointer; layers "Roads", "Trails", "Sea routes" in SVG and GeoJSON; the gazetteer (whole world with "Export maps", or "Write gazetteer" on a town's or state's card). `crates/rg-routes`, `alive/ways.rs`, `alive/gazetteer.rs`, app `ui/ways.rs`; alive-world-roads-and-provinces.md §1a, alive-world.md §8.1. Roads by hand (tool "Road") came with the polish.
+- **Stage 6 is built:** provinces (`rg-realms/src/provinces.rs`) and landmarks (`alive/landmarks.rs`), both with cards, edits, layers in SVG and GeoJSON, and in the gazetteer; alive-world-roads-and-provinces.md §5, §6.
+- **Stage 7 is built:** river boats (`rg-routes/src/boats.rs`), trade (`alive/trade.rs`, switch "Trade", what a town sells and buys), religions (`alive/religion.rs`, layer "Religions", found, end, paint, rename), all in the exports and the gazetteer; same document §7, §8. The 11 findings of the stage 6 review are fixed; provinces are no longer strips along rivers. Next: fresh review of stage 7, then polish. Stage 8 (armies, diplomacy, arms) needs a design first.
+- **Seeds are portable now (Matt's decision):** sims use `rg_geo::DetMath` (`x.sin_det()`), never `x.sin()`; clippy enforces it, the workflow `same-worlds` proves it (Linux, Windows and Mac agree on `bb0a126`) (ARCHITECTURE §5). New worlds changed once.
+- The 11 findings of the stage 7 review are fixed (end of the s11 log).
+- **Stage 8 is built** (`docs/design/alive-world-powers.md`): diplomacy (`alive/relations.rs`: war to allied with reasons, on the state's card and its borders), coats of arms (crate `rg-arms`, `alive/arms.rs`, app `ui/arms.rs`: on card and map, editor, SVG/PNG), armies (`alive/armies.rs`, app `ui/armies.rs`: garrisons with reasons, field armies as flags, switch "Armies", raise, move, resize). All three are made in `alive::last_step`, 10 ms, at once after an edit. Probes: `examples/relations.rs` (`RG_LIST=1`, `RG_ARMIES=1`), `examples/arms.rs` (a sheet of all arms).
+- **Next:** what is open is at the end of the s11 log.
+- People in world files are version 9. Older ones open; the Peoples section offers "Update".
+- Tools: `resettle <world>` settles a saved world again and lists its landmarks.
+- **Waiting for Matt's look, and for a try of the SVG in Illustrator.** 
+- **Fjords (s11):** new worlds have them on cold, steep coasts, as lines of real width (`rg-erosion/src/fjords.rs`, peaks-and-glacial.md §6a), on globe, map, SVG and GeoJSON. Long ones have names and cards (people files are version 10). Probe: `examples/fjords.rs`. Next in that document: ice cutting cold mountains lower, ice sheets with a height.
+- **Glacier wear (s11): on by default** (slider "glacier wear ×", `glacier_cut`; Matt: "Keep going" after the before/after picture): cold mountains no longer stand kilometres above the snow line (six seeds and Ultra match Earth; peaks-and-glacial.md §4 "As built"). Every new world changed; saved worlds stay without it. **Ice in regional bakes** (same document §5): see the next line.
+- **Glaciers in regional bakes (s11), built:** troughs, finger lakes and fjords at 200 m cells (`rg-regional/src/ice.rs`; peaks-and-glacial.md §5 "As built", with the targets missed). `RG_ICE=0` in the example `regional_bake` leaves them out. Bakes have the planet's coast. **Next:** summit heights, ice sheets and trough lakes on the planet (same document §4, §7, §8).
+- **Close-ups (s11), all four stages built:** regional bakes in the app (sidebar "Close-ups": 150, 300 or 600 km, choose a place, about a minute; go to, export, remove). Part of the world and its file (schema 8). Spec `docs/design/close-ups.md`; code `rg-pipeline/src/{close_up,export_close_up}.rs`, `rg-terrain/src/patch.rs`, `rg-render/src/close_ups.rs`, app `close_ups.rs` + `ui/close_ups.rs`. Blender recipe: `exports-raster.md`. Reviewed, nine findings fixed. **Open:** memory and speed with eight close-ups on a real GPU.
+- **Coasts and lake shores (s11):** drawn between the cells' centres, the same line on globe, map, exports and close-ups (`rg-terrain/src/coast.rs`; raster-renderer.md, last section). Climate zones and areas of people are sharp at any zoom (`LayerLook`).
+- **Climate (s11): a warm ocean layer** thaws the Norwegian Sea (-6.5 to -0.5 °C in January, Earth +6) and brings Western Europe's winter to Earth's; the `climate-coasts` agent's other two ideas made climate zones worse and were dropped (climate-physics.md, last section). New worlds change a little.
+
+## s10 (2026-12-22, cloud): terrain verdict, import fixes, agent swarm
+
+Log: `docs/session-logs/2026-12-22-s10-swarm-and-exact-drift.md`. **Work continues on `claude/determined-bell-57z80n`.**
+
+- **Terrain foundations (Matt's question): a major revision, not a rewrite.** Three reviews agree: keep plates, solver, lakes, import and ocean floor; overhaul what drives the land. Uplift with real geology *and* land that keeps its structure close ~65% of the visible gap to Earth together, ~20% each alone. Reports: `docs/research/2026-12-22-foundations-{survey,audit}.md`, `docs/design/clean-sheet-terrain.md` (§13 is the migration path).
+- **Land with ages is the default land (s10), at every preset, also around imported heightmaps.** Code: `rg-erosion/src/transient.rs` (history + solver), `refine_aged.rs` (finer presets), `solver.rs` (`LandModel`). Score any world with `cargo run --release -p rg-pipeline --example score_land -- <res> <seeds> [out dir]` (settings by env, see the file). Results against Earth, on worlds never used for fitting: end of the s10 log; pictures: `docs/design/img/ages/`. **Waiting for Matt's look in the app.**
+- **Goal (Matt, 2026-12-24): (1) sea floor and mid-ocean ridges, (2) climate. Both built, both waiting for Matt's look.** (1) `docs/design/open-ocean-seafloor.md`, View slider "sea floor"; the creases Matt marked are fixed. (2) `docs/design/climate-physics.md`: heat, winds, currents and rain replace the rule-based tier A; Köppen class right on 45% of Earth's land (was 30), no more hard zone edges. Pictures: `docs/design/img/{seafloor-seed-1,climate-before-after}.jpg`. The app's colours are also right for the first time (were converted twice, far too dark). Both reviewed (2026-12-24): sea floor and inland-sea findings fixed; climate's findings fixed too (`53b1575`).
+- Also specced: glaciers (`docs/design/peaks-and-glacial.md`); fjords are built (s11). Questions for Matt: end of the s10 log.
+- **Known gaps:** land above 4 km 0.7-1.4% at Normal (Earth 1.9); shelves 8-9% of the sea (Earth 7); Agno and Columbia basins off with the map-rivers switch. (Taal missing on the Philippines import is the test data's fault: its lake surface is noise, -13 to 15 m, not flat.) The fresh review is done (2026-12-24, six bugs fixed; see the log).
+- **Imported rivers:** the switch "rivers follow the map's valleys" (real elevation maps, off by default) traces rivers on the map itself (`rg_tectonics::map_rivers`): Bicol, the Agus, the Lena and the Amur now reach the right sea. The checkbox was seen and ticked on screen; Generate after ticking wasn't tried by hand.
+- **Imported ranges** keep their height since `874f19a` (typical error 0%, was -11% against a perfect grid).
+- **New (2026-12-23):** great plateaus with gorge-cut edges, and most cut-off seas filled in (setting "inland seas %"; slider seen on screen, not dragged). Shelves 8-9% of the sea (Earth 7).
+- **Still off:** lowlands ~40% rougher than Earth's at Ultra; land above 4 km still a third short (1.3-1.5% at Normal, 1.1% at Ultra, Earth 1.9; was 0.6 until 2026-12-23); lakes ~1.1% (Earth ~2.5). Newest numbers: end of the s10 log.
+- **Open-ocean trenches fixed (s10), waiting for Matt's look:** coast trenches end at the coast; curved island arcs are new (`rg-tectonics/src/arcs.rs`, `probe_seafloor`). Details: end of the s10 log. New worlds change. The rest of `docs/swarm/` `seafloor` is still open.
+- **Export button (2026-12-23):** "Export maps" now writes the full Blender set in the background.
+- **Lakes fixed in the app (2026-12-23):** no lake above its way out, no water counted twice. New worlds change.
+- **Fixed:** "Exact" imports drifting on gentle maps; rivers on imports at every preset (s09's open question: `refine.rs` routed on its own network); soft import edges; square stamps at Ultra; rivers too wide when zoomed in; the macOS CI runner.
+- **Waiting for Matt:** Klerga V2 at Normal and XHigh: do the rivers look right?
+- **New, not in the app yet (2026-12-23):** cultures and states (`rg-realms`), SVG/GeoJSON export (`rg-pipeline/src/vector/`), regional bakes at 150-300 m (`rg-regional`). Results, weak spots and the questions for Matt: end of the s10 log.
+- **Terrain, 2026-12-23:** quiet land is now high but smooth, shelves slope, inland basins exist. Scores against Earth and what is still off: end of the s10 log. Check new terrain in **false colours** too (hue repeats every 200 m): scores alone missed three large flaws.
+- **Philippines test, 2026-12-23 (end of the s10 log):** with a real height map, ranges and the large river basins come out right; lakes need the new import option "flat areas are lakes" (off by default) and Ultra: Laguna de Bay and Lanao appear, Taal doesn't. **16-bit height maps now keep all their levels** (they were cut to 256). Fixed on the way: imports losing detail at fine presets, false lakes in gorges, flat islands, and the active-coast brush doing nothing on islands. Tool: `rg-pipeline/examples/import_window.rs`.
+- **Not reviewed by a fresh context yet:** the river law, `capture`, and the import changes (`valley_m`, `refine.rs`, `refine_aged.rs`).
+- **Swarm:** `docs/swarm/README.md` (at most 4–5 agents at once).
 
 ## s09 (2026-11-14, local): rivers on imports — WIP, stopped by the usage limit
 
@@ -127,7 +209,7 @@ R1 un-grid/coherence (done differently) → R2 raster renderer (done) → **R3 c
   - the plausibility pass: active vs passive coasts, boundaries + trench/arc/mountains on active coasts, shelf/rift geometry on passive ones;
   - **open question for Matt:** pick active coasts automatically (ocean-facing, a share per seed) or paint them on an imported map?
   - plate/coast alignment today: plates grown after the continents with only a soft margin wall (`plates.rs`, `crust.edge_m` cost).
-- Parked: tall flat-topped ranges (`elevation_limit_m` taper?); coast staircase (coast SDF); erosion's remaining resolution dependence (rivers ~59% overlap).
+- Parked: tall flat-topped ranges (`elevation_limit_m` taper?); erosion's remaining resolution dependence (rivers ~59% overlap).
 
 ## Previous: project-wide review brief (s02 wrap-up, 2026-11-04)
 
@@ -250,7 +332,7 @@ Matt wasn't satisfied with how terrain *detail* turned out ("the base maps plus 
 - Sphere by default (`f = 0`), with the ellipsoid in the same code path. Geodetic latitudes.
 - Cube-sphere tile quadtree with the tangent warp; 257² corner-aligned vertices per tile. Committed macro at L3 (≈4.9 km). L4 is sparse macro edits, L10 local edits, L12 (≈9.5 m) was the zoom floor; **s03 replaces it** with a coverage-based floor (one stored texel ≤ ~8 px: ~800 km unbaked, ~25 km over 150 m bakes).
 - Sims are stepped `Job`s (async web readback). High-octave noise uses integer lattice coordinates from the tile address. The world file + golden tests land at M2.
-- Climate: tier A for the reroll preview, tier B for the one-shot commit. Committed fields are stored, never re-derived.
+- Climate: one physics model for everything (s10; was tier A preview + tier B commit). Committed fields are stored, never re-derived.
 - Tectonics: a snapshot for the MVP; history mode parked.
 - Borders: procedural by default, editable.
 - Desktop/laptop only. Minimum spec: M1 Air.

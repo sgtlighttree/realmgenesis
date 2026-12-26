@@ -1,3 +1,4 @@
+use crate::det::DetMath;
 use glam::DVec3;
 
 /// An oblate ellipsoid of revolution. `flattening = 0` is a sphere.
@@ -28,8 +29,8 @@ impl Ellipsoid {
 
     /// Geodetic (lat, lon, height above the ellipsoid) → ECEF metres.
     pub fn geodetic_to_ecef(&self, lat: f64, lon: f64, h: f64) -> DVec3 {
-        let (sl, cl) = lat.sin_cos();
-        let (so, co) = lon.sin_cos();
+        let (sl, cl) = lat.sin_cos_det();
+        let (so, co) = lon.sin_cos_det();
         // Prime vertical radius of curvature.
         let n = self.a / (1.0 - self.e2() * sl * sl).sqrt();
         DVec3::new(
@@ -42,26 +43,26 @@ impl Ellipsoid {
     /// ECEF metres → geodetic (lat, lon, h). Bowring's method with three iterations,
     /// which is sub-millimetre for any height a planet generator cares about.
     pub fn ecef_to_geodetic(&self, p: DVec3) -> (f64, f64, f64) {
-        let lon = p.y.atan2(p.x);
+        let lon = p.y.atan2_det(p.x);
         let r = (p.x * p.x + p.y * p.y).sqrt();
         let e2 = self.e2();
         if e2 == 0.0 {
-            let lat = p.z.atan2(r);
+            let lat = p.z.atan2_det(r);
             return (lat, lon, p.length() - self.a);
         }
         let b = self.b();
         let ep2 = (self.a * self.a - b * b) / (b * b);
-        let mut beta = (self.a * p.z).atan2(b * r);
+        let mut beta = (self.a * p.z).atan2_det(b * r);
         let mut lat = 0.0;
         for _ in 0..3 {
-            let (sb, cb) = beta.sin_cos();
-            lat = (p.z + ep2 * b * sb * sb * sb).atan2(r - e2 * self.a * cb * cb * cb);
-            beta = ((1.0 - self.flattening) * lat.sin()).atan2(lat.cos());
+            let (sb, cb) = beta.sin_cos_det();
+            lat = (p.z + ep2 * b * sb * sb * sb).atan2_det(r - e2 * self.a * cb * cb * cb);
+            beta = ((1.0 - self.flattening) * lat.sin_det()).atan2_det(lat.cos_det());
         }
-        let sl = lat.sin();
+        let sl = lat.sin_det();
         let n = self.a / (1.0 - e2 * sl * sl).sqrt();
-        let h = if lat.cos().abs() > 1e-10 {
-            r / lat.cos() - n
+        let h = if lat.cos_det().abs() > 1e-10 {
+            r / lat.cos_det() - n
         } else {
             p.z.abs() - b
         };

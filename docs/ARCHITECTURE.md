@@ -32,12 +32,22 @@ Status: **draft, 2026-11-02, revised after the advisor-stand-in review (s01).** 
 | `rg-gpu` | Device handle, compute and readback helpers, `Job` stepping, shared WGSL (plain `include_str!` concatenation; naga_oil only if that hurts) | wgpu |
 | `rg-noise` | Deterministic integer-hashed noise sampled on the unit sphere, with a matching WGSL implementation | rg-geo |
 | `rg-tectonics` | Plate snapshot → crust, boundaries, uplift (M2) | rg-geo, rg-noise |
-| `rg-climate` | Tier A rules, tier B one-shot solver, Köppen (M3–M4) | rg-geo, wgpu |
+| `rg-climate` | Physics climate on the CPU (heat, wind, currents, water), Köppen | rg-geo |
 | `rg-terrain` | Macro height composition, fine-detail amplification, erosion, hydrology (M2+) | rg-geo, rg-noise |
+| `rg-erosion` | River erosion of whole planets: stream-power solver, land with ages, finer presets | rg-geo, rg-noise, rg-tectonics |
+| `rg-regional` | A window of 150-600 km solved on its own fine grid | rg-erosion, rg-terrain |
+| `rg-settle` | Where people live: towns, their size, ports | rg-geo, rg-tectonics, rg-climate |
+| `rg-realms` | Cultures, states, provinces, borders | rg-geo, rg-tectonics, rg-climate |
+| `rg-routes` | Roads, ships, river boats, journeys | rg-realms |
+| `rg-names` | Invented languages and names | none |
+| `rg-arms` | Coats of arms: as data, blazon, pixels, SVG. Knows no world | rg-geo |
 | `rg-world` | World document **types and serialization only**: params, committed fields, edit layers, the command/edit log (undo/redo) | rg-geo |
 | `rg-pipeline` | Orchestration: drives the sims as `Job`s, writes results into `rg-world` | sims, rg-world, rg-gpu |
 | `rg-render` | wgpu globe and flat renderers, tile quadtree, LOD, streaming. Owns offscreen colour + **reversed-Z Depth32Float** targets; takes `&Device`/`&Queue`, never sees eframe | rg-geo, rg-gpu, wgpu |
+| `rg-mcp` | The server agents talk to (`realmgenesis mcp <world file>`): questions and pictures, read-only | rg-pipeline |
 | `rg-app` | eframe app, egui UI, commands; native `main` and wasm entry point | everything |
+
+**The living world** is put together in `rg-pipeline/src/alive.rs`: towns, states, nature, roads, trade, religions, landmarks, arms, names, then `last_step` (relations, what vassals show on their arms, armies). It is made at Normal's detail and moved onto finer ground, so that every preset has the same people. Designs: `docs/design/alive-world*.md`.
 
 Split for compile time: editing UI code rebuilds `rg-app` only. **The workspace `wgpu` version is pinned to the one egui-wgpu uses; upgrade them together.**
 
@@ -60,6 +70,8 @@ Split for compile time: editing UI code rebuilds `rg-app` only. **The workspace 
 
 Learned in tcotg: locked geography has to stay byte-identical. **The world file lands at M2**, not later, so this is testable from the start: a header, a schema version, field chunks. Golden tests: CPU paths byte-exact, GPU paths checked against a CPU reference within a tolerance.
 
+**The same seed gives the same world on every computer (Matt, 2026-12-24, s11).** `sin`, `pow` and so on come from the system's maths library, and versions differ in the last digit: with glibc 2.43 instead of 2.39, seed 7 had 2022 rivers instead of 2020. So whatever makes a world calls `x.sin_det()` and so on (`rg_geo::DetMath`, the pure Rust `libm` crate; glam has its `libm` feature on). `clippy.toml` forbids the usual ones outside `rg-app` and `rg-render`, which only show things. Not affected: `+ - * /`, `sqrt`, rounding. Proof: `world_hash --same` prints a fingerprint of every part of three small worlds, their people and exports; the workflow `same-worlds` compares macOS, Windows and Linux. No loss of speed. Worlds from before this change can't be made again from their seed; saved ones are untouched.
+
 - **Stored, never re-derived:** everything **committed** (macro heights, crust/plates, climate fields, sculpt deltas, vector features). The world file holds data, not just a seed. GPU floats are not bit-reproducible across vendors, so nothing gated may depend on GPU recomputation.
 - **Re-derived:** fine procedural detail between the stored levels and the zoom floor. It's a pure function of (seed, committed coarse state, **committed vector features**, tile address, `detail_generator_version`).
   - **Detail is constrained:** amplitude is clamped near sea level using the committed coast signed-distance field, so the coastline never moves at zoom. It is carved along committed rivers, so rivers sit in their valleys.
@@ -72,16 +84,17 @@ GPU readback is async on the web: `map_async` resolves only after yielding to th
 
 ## 6. Pipeline (user flow)
 
-1. **Generate (reroll loop, seconds):** seed + params → tectonic snapshot → macro heights → tier A climate preview. Hit Generate until it looks close.
+1. **Generate (reroll loop, seconds):** seed + params → tectonic snapshot → macro heights → climate. Hit Generate until it looks close.
 2. **Shape (hybrid):** paint land/sea intent and macro-sculpt at L4. Intent biases the crust field and re-runs macro terrain (lessons: `lineage/tcotg-v2-findings.md`).
-3. **Commit:** tier B climate → hydrology/erosion → biomes → procedural borders and settlements. Committed fields are frozen into the world file. **A macro edit after commit marks climate stale**, and the UI offers a re-commit. Local (L10) sculpts never touch climate.
+3. **Commit:** climate → hydrology/erosion → biomes → procedural borders and settlements. Committed fields are frozen into the world file. **A macro edit after commit marks climate stale**, and the UI offers a re-commit. Local (L10) sculpts never touch climate.
 4. **Explore and edit:** stream tiles; local sculpt; edit borders, labels and settlements (vector layer).
 
 ## 7. Climate (see `research/2026-11-02-climate-tier-b.md`)
 
-- **Tier A** (milliseconds): rules → monthly T/P → Köppen. Drives the reroll preview.
-- **Tier B** (one-shot, target < 60 s on the M1): insolation → seasonal energy balance → pressure belts and winds → Sverdrup/Stommel gyres → moisture advection with orographic rain-out → sea ice → iterate 2–3× → Köppen. Steps 2, 4 and 5 run as compute shaders.
-- **Display-time downscaling:** 1° misses ranges narrower than about 110 km. Temperature is downscaled via lapse rate from fine heights; precipitation via an orographic term (L3 slope · wind).
+One model since s10 (`design/climate-physics.md`): heat, wind, ocean currents and water take turns three times on a 360 × 180 grid, about 1.6 s on four cores. It replaced the rule-based "tier A"; there is no separate preview.
+
+- **Input:** cell heights plus crest heights from a grid six times finer, so ranges narrower than a cell still block moist air.
+- **Display-time downscaling:** 1° misses ranges narrower than about 110 km. Temperature follows fine heights at 4.9 °C/km, rain rises 34% per km where it is dry and not at all where it is wet (both measured on WorldClim).
 
 ## 8. Layers and views
 

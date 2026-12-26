@@ -11,7 +11,14 @@
 tmp/
 .playwright-mcp/
 # Agent git worktrees (full repo checkouts nested in the repo)
-.claude/
+.claude/*
+# The design skill (https://impeccable.style, Apache 2.0), so that cloud sessions have it too.
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/impeccable/
+!.claude/agents/
+.claude/agents/*
+!.claude/agents/impeccable-*.md
 # App output: the app's folder ~/RealmGenesis IS this repo on macOS's case-insensitive
 # filesystem (s03), so saves, exports and screenshots land here.
 /shots/

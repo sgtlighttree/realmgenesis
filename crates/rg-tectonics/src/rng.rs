@@ -3,6 +3,7 @@
 //! We avoid the `rand` crate on purpose: the workspace wants no extra dependencies, and the
 //! output of this generator must never change between compiler or library versions.
 
+use rg_geo::DetMath;
 use glam::DVec3;
 
 pub struct Rng(u64);
@@ -40,7 +41,7 @@ impl Rng {
     pub fn gauss(&mut self) -> f64 {
         let u1 = self.f64().max(1e-12);
         let u2 = self.f64();
-        (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
+        (-2.0 * u1.ln_det()).sqrt() * (std::f64::consts::TAU * u2).cos_det()
     }
 
     /// A uniformly distributed unit vector.
@@ -48,7 +49,7 @@ impl Rng {
         let z = self.range(-1.0, 1.0);
         let phi = self.range(0.0, std::f64::consts::TAU);
         let r = (1.0 - z * z).sqrt();
-        DVec3::new(r * phi.cos(), r * phi.sin(), z)
+        DVec3::new(r * phi.cos_det(), r * phi.sin_det(), z)
     }
 
     /// A uniform index in 0..n.

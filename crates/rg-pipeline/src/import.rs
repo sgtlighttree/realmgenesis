@@ -23,41 +23,65 @@ pub fn png_size(bytes: &[u8]) -> Result<(u32, u32), String> {
     Ok((rd.info().width, rd.info().height))
 }
 
-/// Calls `f(y, row)` for each decoded row (8-bit samples, `samples` per pixel) until it
+/// What a PNG's rows hold.
+#[derive(Clone, Copy)]
+struct PngRows {
+    w: u32,
+    h: u32,
+    /// Samples per pixel.
+    ch: usize,
+    has_alpha: bool,
+    /// The value of white: 255, or 65,535 for 16 bits (which were cut to 8 until s10: steps of
+    /// 13 m on a 3000 m map, so plains became terraces).
+    white: f32,
+}
+
+/// Calls `f(y, row)` for each decoded row (samples from 0 to `white`) until it
 /// returns false. Rows stream one at a time, so a huge map never needs a whole-frame buffer
 /// (s07: Klerga V2 is 11200×5600 RGBA, 250 MB). Interlaced PNGs (rare) fall back to one
-/// frame. Returns (width, height, samples per pixel, has alpha).
-fn for_each_png_row(bytes: &[u8], mut f: impl FnMut(u32, &[u8]) -> bool) -> Result<(u32, u32, usize, bool), String> {
+/// frame.
+fn for_each_png_row(bytes: &[u8], mut f: impl FnMut(u32, &[f32]) -> bool) -> Result<PngRows, String> {
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
-    dec.set_transformations(png::Transformations::normalize_to_color8());
+    dec.set_transformations(png::Transformations::EXPAND);
     let mut rd = dec.read_info().map_err(|e| format!("PNG: {e}"))?;
     let (w, h) = (rd.info().width, rd.info().height);
     if w == 0 || h == 0 {
         return Err("PNG: empty image".into());
     }
-    let color = rd.output_color_type().0;
+    let (color, depth) = rd.output_color_type();
+    let wide = depth == png::BitDepth::Sixteen;
     let ch = color.samples();
     let has_alpha = matches!(color, png::ColorType::GrayscaleAlpha | png::ColorType::Rgba);
-    let line = w as usize * ch;
+    let line = w as usize * ch * if wide { 2 } else { 1 };
+    let mut samples: Vec<f32> = Vec::with_capacity(w as usize * ch);
+    let mut give = |y: u32, row: &[u8]| {
+        samples.clear();
+        if wide {
+            samples.extend(row.chunks_exact(2).map(|b| u16::from_be_bytes([b[0], b[1]]) as f32));
+        } else {
+            samples.extend(row.iter().map(|&b| b as f32));
+        }
+        f(y, &samples)
+    };
     if rd.info().interlaced {
         let mut buf = vec![0u8; rd.output_buffer_size().ok_or("PNG: image too large")?];
         let info = rd.next_frame(&mut buf).map_err(|e| format!("PNG: {e}"))?;
         for y in 0..h {
             let at = y as usize * info.line_size;
-            if !f(y, &buf[at..at + line]) {
+            if !give(y, &buf[at..at + line]) {
                 break;
             }
         }
     } else {
         let mut y = 0;
         while let Some(row) = rd.next_row().map_err(|e| format!("PNG: {e}"))? {
-            if !f(y, &row.data()[..line]) {
+            if !give(y, &row.data()[..line]) {
                 break;
             }
             y += 1;
         }
     }
-    Ok((w, h, ch, has_alpha))
+    Ok(PngRows { w, h, ch, has_alpha, white: if wide { 65535.0 } else { 255.0 } })
 }
 
 /// Decode a PNG into raw values 0..1 (see [`coverage_from_png`] for `channel`), keeping the
@@ -68,13 +92,13 @@ fn for_each_png_row(bytes: &[u8], mut f: impl FnMut(u32, &[u8]) -> bool) -> Resu
 pub fn raw_from_png(bytes: &[u8], channel: Channel, crop: Option<[u32; 4]>, step: u32) -> Result<(Vec<f32>, u32, u32, Channel), String> {
     let step = step.max(1) as usize;
     // The header pass: size and layout (the closure stops at once).
-    let (w, h, ch, has_alpha) = for_each_png_row(bytes, |_, _| false)?;
+    let PngRows { w, h, ch, has_alpha, white } = for_each_png_row(bytes, |_, _| false)?;
     let use_alpha = match channel {
         Channel::Alpha => has_alpha,
         Channel::Brightness => false,
         // Alpha only if it varies somewhere: a pass that stores nothing and stops early.
         Channel::Auto => {
-            let mut first: Option<u8> = None;
+            let mut first: Option<f32> = None;
             let mut varies = false;
             if has_alpha {
                 for_each_png_row(bytes, |_, row| {
@@ -110,11 +134,11 @@ pub fn raw_from_png(bytes: &[u8], channel: Channel, crop: Option<[u32; 4]>, step
         for rx in 0..cw {
             let p = &row[(x0 + rx) * ch..(x0 + rx + 1) * ch];
             let v = if use_alpha {
-                p[ch - 1] as f32 / 255.0
+                p[ch - 1] / white
             } else if ch >= 3 {
-                (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) / 255.0
+                (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) / white
             } else {
-                p[0] as f32 / 255.0
+                p[0] / white
             };
             acc[rx / step] += v as f64;
         }
@@ -223,6 +247,7 @@ pub fn layer_from_bytes(
         step,
         elevation,
         heights: None,
+        lakes: None,
     };
     if step > 1 {
         m.place = raster_placement(&m, m.place.clone());
@@ -299,15 +324,51 @@ pub fn raster_placement(m: &RasterMask, user: Placement) -> Placement {
     }
 }
 
-/// Load a mask file from disk; the format comes from the extension.
+/// Is this dark land drawn on light paper? The paper reaches the edge of the image nearly all the
+/// way round, and there is something on it. Taken as light = land it would be a slab of land with
+/// the drawing cut out of it.
+fn drawn_on_light_paper(m: &RasterMask) -> bool {
+    let (w, h) = (m.w as usize, m.h as usize);
+    if m.source_kind != "png" || m.channel_used != Channel::Brightness || w < 3 || h < 3 {
+        return false;
+    }
+    let light = |i: usize| m.data[i] > 0.5;
+    let edge = (0..w).flat_map(|x| [x, (h - 1) * w + x]).chain((1..h - 1).flat_map(|y| [y * w, y * w + w - 1]));
+    let light_edge = edge.filter(|&i| light(i)).count();
+    let dark = (0..w * h).filter(|&i| !light(i)).count();
+    light_edge * 10 >= 2 * (w + h - 2) * 9 && dark * 50 >= w * h
+}
+
+/// A JPEG as a grey PNG, which is then the layer's source: only its brightness is read anyway.
+fn png_from_jpeg(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+    let grey = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::Luma);
+    let mut jpeg = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), grey);
+    let pixels = jpeg.decode().map_err(|e| format!("JPEG: {e}"))?;
+    let (w, h) = jpeg.dimensions().ok_or("JPEG: no size")?;
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
+    enc.set_color(png::ColorType::Grayscale);
+    enc.set_depth(png::BitDepth::Eight);
+    let written = enc.write_header().and_then(|mut wr| wr.write_image_data(&pixels));
+    written.map_err(|e| format!("JPEG: {e}"))?;
+    Ok(out)
+}
+
+/// Load a mask file from disk; the format comes from the extension. Dark land on light paper is
+/// recognised ("invert" is set).
 pub fn load_mask(path: &std::path::Path, place: Placement) -> Result<RasterMask, String> {
     let kind = match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
         Some("png") => "png",
+        Some("jpg" | "jpeg") => "jpeg",
         Some("svg") => "svg",
-        _ => return Err("pick a .png or .svg file".into()),
+        _ => return Err("pick a .png, .jpg or .svg file".into()),
     };
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    mask_from_bytes(bytes, kind, place)
+    let (bytes, kind) = if kind == "jpeg" { (png_from_jpeg(bytes)?, "png") } else { (bytes, kind) };
+    let mut m = mask_from_bytes(bytes, kind, place)?;
+    m.adjust.invert = drawn_on_light_paper(&m);
+    Ok(m)
 }
 
 fn op_name(op: StrokeOp) -> &'static str {
@@ -428,6 +489,12 @@ fn mask_json(m: &RasterMask) -> Value {
         if e.tolerance != Elevation::default().tolerance {
             v["elevation"]["tolerance"] = json!(e.tolerance);
         }
+        if e.flat_lakes {
+            v["elevation"]["flat_lakes"] = json!(true);
+        }
+        if e.own_rivers {
+            v["elevation"]["own_rivers"] = json!(true);
+        }
     }
     v
 }
@@ -465,6 +532,8 @@ fn mask_from_json(v: &Value, bytes: Vec<u8>) -> Result<RasterMask, String> {
             freedom: f("freedom", if ev["fidelity"].as_str() == Some("exact") { 0.0 } else { 1.0 }),
             tolerance: f("tolerance", d.tolerance),
             peak_boost: f("peak_boost", d.peak_boost),
+            flat_lakes: ev["flat_lakes"].as_bool().unwrap_or(d.flat_lakes),
+            own_rivers: ev["own_rivers"].as_bool().unwrap_or(d.own_rivers),
         }
     });
     let step = ev["step"].as_u64().map(|s| s as u32);
@@ -543,6 +612,7 @@ pub fn conditioning_from_file(v: &Value, f: &WorldFile) -> Result<Conditioning, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rg_geo::DetMath;
 
     /// A tiny PNG in memory: white land square on black sea.
     pub fn test_png(w: u32, h: u32, land: impl Fn(u32, u32) -> bool) -> Vec<u8> {
@@ -559,6 +629,34 @@ mod tests {
     }
 
     #[test]
+    fn a_jpeg_becomes_a_grey_png() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/island.jpg");
+        let m = load_mask(std::path::Path::new(path), Placement::WorldEquirect).unwrap();
+        assert_eq!((m.w, m.h, m.source_kind.as_str()), (64, 48, "png"));
+        assert!(m.adjust.invert, "a dark island on light paper");
+        let land = |x: usize, y: usize| m.adjust.apply(m.data[y * 64 + x]) > 0.5;
+        assert!(land(31, 23) && !land(4, 4) && !land(60, 23));
+    }
+
+    #[test]
+    fn dark_land_on_light_paper_is_recognised() {
+        let dir = std::env::temp_dir().join(format!("rg-paper-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let load = |name: &str, land: &dyn Fn(u32, u32) -> bool| {
+            let path = dir.join(name);
+            std::fs::write(&path, test_png(64, 48, land)).unwrap();
+            load_mask(&path, Placement::WorldEquirect).unwrap().adjust.invert
+        };
+        let island = |x: u32, y: u32| (20..40).contains(&x) && (15..30).contains(&y);
+        assert!(!load("light-island.png", &island));
+        assert!(load("dark-island.png", &|x, y| !island(x, y)));
+        // Land that runs out of the image on one side, and a plain white image, stay as they are.
+        assert!(!load("continent.png", &|x, _| x > 30));
+        assert!(!load("white.png", &|_, _| true));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn png_decodes_to_coverage() {
         let bytes = test_png(8, 4, |x, _| x < 4);
         let (cov, w, h, used) = coverage_from_png(&bytes, Channel::Auto).unwrap();
@@ -566,6 +664,23 @@ mod tests {
         assert_eq!((w, h), (8, 4));
         assert_eq!(cov[0], 1.0);
         assert_eq!(cov[7], 0.0);
+    }
+
+    /// s10: 16-bit maps keep all their levels (they were cut to 256).
+    #[test]
+    fn sixteen_bit_heights_keep_their_levels() {
+        let mut bytes = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut bytes, 300, 1);
+            enc.set_color(png::ColorType::Grayscale);
+            enc.set_depth(png::BitDepth::Sixteen);
+            let data: Vec<u8> = (0..300u16).flat_map(|v| (20_000 + v).to_be_bytes()).collect();
+            enc.write_header().unwrap().write_image_data(&data).unwrap();
+        }
+        let (v, w, h, _) = raw_from_png(&bytes, Channel::Auto, None, 1).unwrap();
+        assert_eq!((w, h), (300, 1));
+        assert!(v.windows(2).all(|p| p[1] > p[0]), "neighbouring levels merged");
+        assert!((v[0] - 20_000.0 / 65_535.0).abs() < 1e-7);
     }
 
     /// An RGBA PNG with pseudo-random colours; alpha 255 except where `alpha` says.
@@ -789,6 +904,12 @@ mod tests {
 
     /// A greyscale dome island with radial ridges, sea grey 0.1 (no bathymetry).
     fn dome_png(side: u32) -> Vec<u8> {
+        dome_png_with(side, 0.65, 0)
+    }
+
+    /// The dome rising by `rise` (of the grey range), with one 3×3-pixel block in five dug `pit` greys deeper, as a drawn
+    /// map's noise is. (Smaller pits vanish in the sampling to ~100 km cells.)
+    fn dome_png_with(side: u32, rise: f32, pit: u8) -> Vec<u8> {
         let mut out = Vec::new();
         {
             let mut enc = png::Encoder::new(&mut out, side, side);
@@ -799,17 +920,65 @@ mod tests {
             let data: Vec<u8> = (0..side * side)
                 .map(|k| {
                     let (x, y) = ((k % side) as f32 - c, (k / side) as f32 - c);
-                    let r = x.hypot(y) / (0.42 * side as f32);
+                    let r = x.hypot_det(y) / (0.42 * side as f32);
                     if r >= 1.0 {
                         return 25;
                     }
-                    let ridges = 0.08 * (6.0 * y.atan2(x)).cos() * r;
-                    ((0.3 + 0.65 * (1.0 - r) + ridges).clamp(0.0, 1.0) * 255.0) as u8
+                    let ridges = 0.08 * (rise / 0.65) * (6.0 * y.atan2_det(x)).cos_det() * r;
+                    let block = (k % side) / 3 + (k / side) / 3 * 1000;
+                    let dug = if (block.wrapping_mul(2654435761) >> 16).is_multiple_of(5) { pit } else { 0 };
+                    ((0.3 + rise * (1.0 - r) + ridges).clamp(0.0, 1.0) * 255.0) as u8 - dug
                 })
                 .collect();
             wr.write_image_data(&data).unwrap();
         }
         out
+    }
+
+    /// s10: Exact land must also hold on a gentle map with small pits (most drawn lowlands).
+    /// Without `hold` in the solve, 97% of this map moves by more than 1%: a river changes
+    /// course between steps, and uplift sized for it then lifts the land it left. The steeper
+    /// dome above never showed it.
+    #[test]
+    fn exact_holds_on_a_gentle_pitted_map() {
+        let place = Placement::Patch { center_deg: [5.0, 20.0], km_per_px: 100.0, rotation_deg: 0.0, projection: Projection::Azimuthal };
+        let adjust = MaskAdjust { threshold: 0.2, invert: false };
+        let e = Elevation { max_m: 5000.0, freedom: 0.0, smooth_px: 0.0, ..Default::default() };
+        let m = layer_from_bytes(dome_png_with(96, 0.1, 4), "png", place, DecodeOpts::default(), adjust, Some(e), None).unwrap();
+        let mut params = crate::WorldParams::default();
+        params.tectonics.res = 128;
+        params.erosion.canonical_res = 0;
+        let c = &mut params.tectonics.conditioning;
+        c.strict = true;
+        c.outside_procedural = false;
+        c.islands = false;
+        c.masks = vec![Arc::new(m)];
+        let snap = rg_tectonics::generate(&params.tectonics);
+        let world = crate::generate(&params);
+        let hy = world.hydrology.as_ref().expect("eroded");
+        let pin = snap.pin.as_ref().unwrap();
+        assert!(hy.lake_depth_m.data.iter().any(|&d| d > 0.0), "the pits must make lakes");
+        let dry: Vec<usize> = (0..pin.data.len())
+            .filter(|&k| snap.height_m.data[k] > 0.0 && pin.data[k] >= 1.0 && hy.lake_depth_m.data[k] <= 0.0)
+            .collect();
+        let bad = dry.iter().filter(|&&k| (world.tectonics.height_m.data[k] - snap.height_m.data[k]).abs() > 1.0).count();
+        assert!(dry.len() > 100, "only {} pinned dry samples", dry.len());
+        assert!(bad == 0, "{bad}/{} samples off by > 1 m", dry.len());
+        // Rivers run downhill on the stored heights too, not only on the routing copy. The map's
+        // own pits are filled first: a river that crosses a dry one does climb out of it.
+        let grid = rg_tectonics::grid::Grid::new(world.tectonics.height_m.res);
+        let stored = |i: usize| world.tectonics.height_m.data[grid.node_sample[i] as usize] as f64;
+        let mut filled: Vec<f64> = (0..grid.n).map(stored).collect();
+        let ocean: Vec<bool> = filled.iter().map(|&h| h <= 0.0).collect();
+        rg_erosion::priority_flood_fill(&grid, &mut filled, &ocean);
+        let surface = |d: glam::DVec3| filled[grid.nearest_node(d)].max(0.0);
+        // Steps into or out of a lake are left out: `lakes::compute` puts some lakes above
+        // their own spill point (s10, a separate fault).
+        let dry = |d: glam::DVec3| hy.lake_depth_m.sample(d) <= 0.0;
+        let steps: Vec<_> = hy.rivers.iter().filter(|r| dry(r.from) && dry(r.to)).collect();
+        assert!(steps.len() > 100, "only {} dry river steps", steps.len());
+        let uphill = steps.iter().filter(|r| surface(r.to) - surface(r.from) > 1.0).count();
+        assert!(uphill == 0, "{uphill}/{} river steps run uphill", steps.len());
     }
 
     /// s07 gate (Exact, blank ocean, so no free land at all): after erosion, lakes and
@@ -864,6 +1033,47 @@ mod tests {
         assert!(moved * 10 > n, "Guided moved only {moved}/{n} pinned samples");
     }
 
+    /// A heightmap on part of a generated planet: the imported land is what the steady solver
+    /// makes of it, the land around it is land with ages, and rivers cross the border downhill.
+    #[test]
+    fn land_with_ages_grows_around_an_import() {
+        use rg_erosion::LandModel;
+        for (canonical, res) in [(0, 96), (96, 192)] {
+            let place = Placement::Patch { center_deg: [5.0, 20.0], km_per_px: 50.0, rotation_deg: 0.0, projection: Projection::Azimuthal };
+            let e = Elevation { max_m: 5000.0, freedom: 0.0, ..Default::default() };
+            let m = layer_from_bytes(dome_png(96), "png", place, DecodeOpts::default(), MaskAdjust { threshold: 0.2, invert: false }, Some(e), None).unwrap();
+            let mut params = crate::WorldParams::default();
+            params.tectonics.res = res;
+            params.erosion.canonical_res = canonical;
+            params.tectonics.conditioning.strict = true;
+            params.tectonics.conditioning.masks = vec![Arc::new(m)];
+            let pin = rg_tectonics::generate(&params.tectonics).pin.unwrap();
+            let ages = crate::generate(&params);
+            params.erosion.land = LandModel::Steady;
+            let steady = crate::generate(&params);
+            let (a, s) = (&ages.tectonics.height_m.data, &steady.tectonics.height_m.data);
+            let changes = |on_import: bool| -> Vec<f32> {
+                let mut v: Vec<f32> = (0..a.len()).filter(|&k| a[k] > 0.0 && if on_import { pin.data[k] >= 1.0 } else { pin.data[k] <= 0.0 }).map(|k| (a[k] - s[k]).abs()).collect();
+                v.sort_by(f32::total_cmp);
+                v
+            };
+            let (inside, outside) = (changes(true), changes(false));
+            assert!(inside.len() > 200 && outside.len() > 200, "{} / {} samples", inside.len(), outside.len());
+            let near_all = inside[inside.len() * 95 / 100];
+            println!("{res}: import moved {near_all} m (95%), {} m (most); the rest {} m (median)", inside[inside.len() - 1], outside[outside.len() / 2]);
+            assert!(near_all < 1.0, "{res}: imported land moved by {near_all} m");
+            assert!(outside[outside.len() / 2] > 50.0, "{res}: the rest is still steady land");
+            let hy = ages.hydrology.as_ref().unwrap();
+            let up = |r: &&rg_erosion::RiverSegment| {
+                let h = |d| ages.tectonics.height_m.sample(d) + hy.lake_depth_m.sample(d);
+                h(r.to) > h(r.from) + 30.0
+            };
+            let uphill = hy.rivers.iter().filter(up).count();
+            println!("  {uphill} of {} river steps climb more than 30 m", hy.rivers.len());
+            assert!(uphill * 100 <= hy.rivers.len(), "{res}: {uphill} of {} river steps climb", hy.rivers.len());
+        }
+    }
+
     /// s08: a freedom between exact and guided still holds its tolerance (the clamp's
     /// strength is the pin, not the freedom), and less freedom moves the land less.
     #[test]
@@ -911,7 +1121,7 @@ mod tests {
     fn projection_freedom_tolerance_round_trip() {
         let place = Placement::Patch { center_deg: [10.0, 5.0], km_per_px: 20.0, rotation_deg: 10.0, projection: Projection::Equirect };
         let adjust = MaskAdjust { threshold: 0.2, invert: false };
-        let e = Elevation { max_m: 3000.0, freedom: 0.4, tolerance: 0.25, ..Default::default() };
+        let e = Elevation { max_m: 3000.0, freedom: 0.4, tolerance: 0.25, flat_lakes: true, own_rivers: true, ..Default::default() };
         let m = layer_from_bytes(dome_png(32), "png", place.clone(), DecodeOpts::default(), adjust, Some(e), Some(2)).unwrap();
         assert_eq!(user_placement(&m), place, "the projection survives the step rescale");
         let j = mask_json(&m);
@@ -926,8 +1136,52 @@ mod tests {
             let m = layer_from_bytes(dome_png(32), "png", old.clone(), DecodeOpts::default(), adjust, Some(e), None).unwrap();
             let j = mask_json(&m);
             assert!(j["placement"].get("projection").is_none() && j["elevation"].get("freedom").is_none() && j["elevation"].get("tolerance").is_none());
+            assert!(j["elevation"].get("flat_lakes").is_none() && j["elevation"].get("own_rivers").is_none());
             assert_eq!(j["elevation"]["fidelity"], word);
             assert_eq!(mask_from_json(&j, (*m.source).clone()).unwrap().elevation, m.elevation);
+        }
+    }
+
+    /// s10: with "flat areas are lakes", a level hollow in the map is a lake in the world, also
+    /// after refinement; without it the hollow stays dry land.
+    #[test]
+    fn a_map_can_bring_its_own_lakes() {
+        // A dome with a flat-floored hollow, 128 pixels of 50 km: lake 800 km wide.
+        let mut png = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png, 128, 128);
+            enc.set_color(png::ColorType::Grayscale);
+            enc.set_depth(png::BitDepth::Sixteen);
+            let grey = |i: usize| {
+                let (x, y) = ((i % 128) as f64 - 63.5, (i / 128) as f64 - 63.5);
+                let r = x.hypot_det(y);
+                if r > 50.0 { 0 } else if r < 8.0 { 25_000 } else { (30_000.0 + 400.0 * (50.0 - r) + 90.0 * (x * 0.9).sin_det() * (y * 1.1).cos_det()) as u16 }
+            };
+            let data: Vec<u8> = (0..128 * 128).flat_map(|i| grey(i).to_be_bytes()).collect();
+            enc.write_header().unwrap().write_image_data(&data).unwrap();
+        }
+        let centre = rg_tectonics::mask::dir_of(5.0, 20.0);
+        for (res, canon) in [(96, 0), (96, 48)] {
+            for flat_lakes in [true, false] {
+                let place = Placement::Patch { center_deg: [5.0, 20.0], km_per_px: 50.0, rotation_deg: 0.0, projection: Projection::Azimuthal };
+                let e = Elevation { max_m: 3000.0, freedom: 0.0, flat_lakes, ..Default::default() };
+                let m = layer_from_bytes(png.clone(), "png", place, DecodeOpts::default(), MaskAdjust { threshold: 0.2, invert: false }, Some(e), None).unwrap();
+                let found = m.lakes.as_ref().map_or(0, |l| l.levels[0].0.iter().filter(|&&v| v > 0.5).count());
+                assert_eq!(found > 150, flat_lakes, "{found} lake pixels");
+                let mut params = crate::WorldParams::default();
+                (params.tectonics.res, params.erosion.canonical_res) = (res, canon);
+                let c = &mut params.tectonics.conditioning;
+                (c.strict, c.outside_procedural, c.islands) = (true, false, false);
+                c.masks = vec![Arc::new(m)];
+                let world = crate::generate(&params);
+                if flat_lakes {
+                    let depth = world.hydrology.as_ref().unwrap().lake_depth_m.sample(centre);
+                    assert!(depth > 2.0, "res {res}/{canon}: {depth} m of water");
+                    assert!(crate::layers::shown_lakes(&world).unwrap().sample(centre) > 0.0, "res {res}/{canon}: the lake is hidden");
+                } else {
+                    assert!(world.tectonics.map_lake.is_none());
+                }
+            }
         }
     }
 

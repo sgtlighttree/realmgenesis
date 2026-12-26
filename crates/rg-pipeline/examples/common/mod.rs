@@ -131,6 +131,17 @@ pub fn world(seed: u64) -> World {
                     big += 1.0;
                 }
             }
+            // s10: the feathered edge (pin 0.5..1) against the blended surface it started from.
+            let mut edge: Vec<f64> = t
+                .height_m
+                .iter_samples()
+                .filter(|&(k, _, _, _, d)| t.height_m.data[k] > 0.0 && (0.5..1.0).contains(&pin.data[k]) && lake.sample(d) <= 0.0)
+                .map(|(k, _, _, _, d)| (t.height_m.data[k] - w.tectonics.height_m.sample(d)).abs() as f64)
+                .collect();
+            edge.sort_by(f64::total_cmp);
+            if let Some(max) = edge.last() {
+                eprintln!("feathered edge: n {}, off by median {:.0} m, max {max:.0} m", edge.len(), edge[edge.len() / 2]);
+            }
             let r = (n * sxy - sx * sy) / ((n * sxx - sx * sx).sqrt() * (n * syy - sy * sy).sqrt());
             eprintln!("heightmap vs committed (pinned land, no lakes): n {n}, r {r:.4}, off >1% {:.2}%", 100.0 * big / n.max(1.0));
         }

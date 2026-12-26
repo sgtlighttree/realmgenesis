@@ -18,14 +18,18 @@
 //! maps. It uses threads only on native targets (see `util::par_map`),
 //! where they change the speed but never the result, so it runs the same on wasm.
 
+pub mod arcs;
+pub mod by_hand;
 pub mod coast;
 mod crust;
 pub mod fit;
 pub mod grid;
+pub mod map_rivers;
 pub mod mask;
 pub mod plates;
 mod relief;
 mod rng;
+pub mod seafloor;
 pub mod util;
 
 use glam::DVec3;
@@ -54,9 +58,14 @@ pub struct TectonicsParams {
     /// Target share of continental coast length that is active (trench + cordillera or arc).
     /// Earth: ~0.23 (Bradley 2008; design doc). 0 = every seaway opening ("all passive").
     pub active_share: f32,
+    /// Share of the seas cut off from the ocean that stay, 0..1. The rest fill with sediment and
+    /// become low plains (see `relief::InlandSeas`). Drawn coasts ignore it.
+    pub inland_seas: f32,
     /// Where the coasts come from (R3): procedural and emergent (default), procedural strict,
     /// or an imported mask; plus brush strokes.
     pub conditioning: mask::Conditioning,
+    /// Mountains, plateaus and basins drawn by the author.
+    pub by_hand: by_hand::ByHand,
 }
 
 impl Default for TectonicsParams {
@@ -71,7 +80,9 @@ impl Default for TectonicsParams {
             mountain_scale: 1.0,
             roughness: 1.0,
             active_share: 0.25,
+            inland_seas: 0.15,
             conditioning: mask::Conditioning::default(),
+            by_hand: Default::default(),
         }
     }
 }
@@ -133,6 +144,16 @@ pub struct TectonicSnapshot {
     pub guided: Option<CubeField<f32>>,
     /// That layer's guided tolerance (fraction of the imported height; s08). Same lifetime.
     pub guided_tolerance: Option<CubeField<f32>>,
+    /// Lowest imported land within each cell, m (NaN off the import): its rivers and lakes follow
+    /// this. Same lifetime.
+    pub valley_m: Option<CubeField<f32>>,
+    /// 1 where the import has a lake of its own. Same lifetime.
+    pub map_lake: Option<CubeField<u8>>,
+    /// The next grid node down the import's own rivers (`map_rivers`). Same lifetime.
+    pub map_downstream: Option<CubeField<u32>>,
+    /// The heights without the author's mountains and basins (`by_hand`), if there are any. Same
+    /// lifetime.
+    pub untouched_m: Option<CubeField<f32>>,
 }
 
 /// Area-weighted fraction of a height field above 0 (cube-sphere cells near face corners are
@@ -155,6 +176,32 @@ pub fn generate(p: &TectonicsParams) -> TectonicSnapshot {
 
 /// [`generate`], plus the plate model and the fit statistics (for probes and tests).
 pub fn generate_with_model(p: &TectonicsParams) -> (TectonicSnapshot, plates::PlateModel, fit::FitStats) {
+    build(p, None)
+}
+
+/// What a finer preset takes over from the same world at Normal.
+#[derive(Clone, Copy)]
+pub struct Normal<'a> {
+    /// Its inland seas stay seas.
+    pub height_m: &'a CubeField<f32>,
+    /// 1 in the seas it filled in.
+    pub filled_seas: &'a CubeField<f32>,
+    pub ridges: &'a seafloor::Ridges,
+    pub hotspots: &'a [(DVec3, u64)],
+}
+
+impl<'a> Normal<'a> {
+    pub fn of(snap: &'a TectonicSnapshot, plates: &'a plates::PlateModel) -> Self {
+        Self { height_m: snap.untouched_m.as_ref().unwrap_or(&snap.height_m), filled_seas: &plates.filled_seas, ridges: &plates.ridges, hotspots: &plates.hotspots }
+    }
+}
+
+/// [`generate`] for a finer preset of a world that exists at Normal.
+pub fn generate_finer(p: &TectonicsParams, normal: Normal) -> TectonicSnapshot {
+    build(p, Some(normal)).0
+}
+
+fn build(p: &TectonicsParams, normal: Option<Normal>) -> (TectonicSnapshot, plates::PlateModel, fit::FitStats) {
     let p = &TectonicsParams { res: p.res.max(8), ..p.clone() };
     let grid = grid::Grid::new(p.res);
     let tm = std::time::Instant::now();
@@ -172,10 +219,21 @@ pub fn generate_with_model(p: &TectonicsParams) -> (TectonicSnapshot, plates::Pl
         crust::build(&grid, p)
     };
     lap("crust");
-    let (pm, stats) = fit::build(&grid, p, &crust, &cls);
+    let (mut pm, stats) = fit::build(&grid, p, &crust, &cls);
+    pm.ridges = match normal {
+        Some(n) => n.ridges.clone(),
+        None => seafloor::Ridges::new(&grid, p, &crust, &pm),
+    };
+    pm.hotspots = match normal {
+        Some(n) => n.hotspots.to_vec(),
+        None => seafloor::hotspots(&grid, p, &crust),
+    };
+    let ridges = std::mem::take(&mut pm.ridges);
+    ridges.hush(&grid, &mut pm);
+    pm.ridges = ridges;
     lap("fit");
     crust.activity = fit::activity(&grid, &cls);
-    let composed = relief::compose(&grid, p, &crust, &pm);
+    let mut composed = relief::compose(&grid, p, &crust, &pm);
     lap("relief");
 
     // Sea level: the offset at which `land_fraction` of the area is above water.
@@ -184,11 +242,29 @@ pub fn generate_with_model(p: &TectonicsParams) -> (TectonicSnapshot, plates::Pl
         0.0
     } else {
         let target = p.land_fraction.clamp(0.0, 1.0) as f64;
-        util::solve_threshold(&composed.raw(), &grid.weight, target)
+        let mut offset = util::solve_threshold(&composed.raw(), &grid.weight, target);
+        // More land raises the sea a little, which can cut off new bays.
+        let mut seas = relief::InlandSeas::new(&composed);
+        for _ in 0..12 {
+            if !seas.fill(&grid, p, &mut composed, offset, normal) {
+                break;
+            }
+            offset = util::solve_threshold(&composed.raw(), &grid.weight, target);
+        }
+        for (s, &node) in grid.sample_node.iter().enumerate() {
+            pm.filled_seas.data[s] = seas.filled[node as usize] as u8 as f32;
+        }
+        offset
     };
     // Heightmap layers (s07): imported heights and their pin weights.
     let imported = if strict { mask::imported_heights(&grid, p) } else { None };
     let height_node = relief::finish(&grid, p, &crust, &composed, offset, strict, imported.as_ref());
+    // Mountains by hand come after the sea level, so that it doesn't move because of them.
+    let untouched = p.by_hand.any_on(p.seed).then(|| height_node.clone());
+    let height_node = match &untouched {
+        Some(h) => by_hand::rough::add_relief(&p.by_hand, p.seed, p.radius_m, strict, &grid.dir, h, imported.as_ref().map(|im| &im.pin[..])),
+        None => height_node,
+    };
     let achieved = grid.fraction(|a| height_node[a] > 0.0) as f32;
 
     // Copy node values out to every cube sample (twins on face edges get identical values).
@@ -208,6 +284,10 @@ pub fn generate_with_model(p: &TectonicsParams) -> (TectonicSnapshot, plates::Pl
         pin: imported.as_ref().map(|_| CubeField::new(p.res)),
         guided: imported.as_ref().map(|_| CubeField::new(p.res)),
         guided_tolerance: imported.as_ref().map(|_| CubeField::new(p.res)),
+        valley_m: imported.as_ref().map(|_| CubeField::new(p.res)),
+        map_lake: imported.as_ref().filter(|im| im.lake.contains(&true)).map(|_| CubeField::new(p.res)),
+        map_downstream: imported.as_ref().and_then(|im| im.downstream.as_ref()).map(|_| CubeField::new(p.res)),
+        untouched_m: untouched.as_ref().map(|h| CubeField { res: p.res, data: grid.sample_node.iter().map(|&a| h[a as usize]).collect() }),
     };
     for (s, &node) in grid.sample_node.iter().enumerate() {
         let a = node as usize;
@@ -235,6 +315,15 @@ pub fn generate_with_model(p: &TectonicsParams) -> (TectonicSnapshot, plates::Pl
         }
         if let (Some(f), Some(im)) = (snap.guided_tolerance.as_mut(), imported.as_ref()) {
             f.data[s] = im.tolerance[a];
+        }
+        if let (Some(f), Some(im)) = (snap.valley_m.as_mut(), imported.as_ref()) {
+            f.data[s] = im.valley[a];
+        }
+        if let (Some(f), Some(im)) = (snap.map_lake.as_mut(), imported.as_ref()) {
+            f.data[s] = im.lake[a] as u8;
+        }
+        if let (Some(f), Some(down)) = (snap.map_downstream.as_mut(), imported.as_ref().and_then(|im| im.downstream.as_ref())) {
+            f.data[s] = down[a];
         }
     }
     (snap, pm, stats)
@@ -278,6 +367,150 @@ mod tests {
             let m = land_fraction_of(&q.height_m);
             assert!((m - target).abs() < 0.005, "target {target} measured {m}");
         }
+    }
+
+    /// The nodes under a sea that isn't connected to the world ocean.
+    fn cut_off(s: &TectonicSnapshot) -> Vec<bool> {
+        let g = grid::Grid::new(s.height_m.res);
+        let sea: Vec<bool> = (0..g.n).map(|a| s.height_m.data[g.node_sample[a] as usize] <= 0.0).collect();
+        let mut seen: Vec<bool> = sea.iter().map(|&s| !s).collect();
+        let (mut ocean, mut largest) = (Vec::new(), 0.0);
+        for start in 0..g.n {
+            if std::mem::replace(&mut seen[start], true) {
+                continue;
+            }
+            let (mut found, mut at, mut area) = (vec![start], 0, 0.0);
+            while at < found.len() {
+                area += g.weight[found[at]] as f64;
+                for &b in g.neighbors(found[at]) {
+                    if !std::mem::replace(&mut seen[b as usize], true) {
+                        found.push(b as usize);
+                    }
+                }
+                at += 1;
+            }
+            if area > largest {
+                (ocean, largest) = (found, area);
+            }
+        }
+        let mut cut = sea;
+        ocean.into_iter().for_each(|a| cut[a] = false);
+        cut
+    }
+
+    /// Their area as a share of the sphere.
+    fn cut_off_sea(s: &TectonicSnapshot) -> f64 {
+        let g = grid::Grid::new(s.height_m.res);
+        cut_off(s).iter().zip(&g.weight).filter(|(cut, _)| **cut).map(|(_, &w)| w as f64).sum()
+    }
+
+    #[test]
+    fn ridges_are_as_long_and_as_broken_as_earths() {
+        for seed in [1, 7] {
+            let p = TectonicsParams { res: 192, seed, ..Default::default() };
+            let (s, plates, _) = generate_with_model(&p);
+            let (ridge, faults) = plates.ridges.lengths_km(p.radius_m);
+            // Earth: 62,000 km on 361 million km2 of sea, with 44,000 km of transform faults.
+            assert!((40_000.0..80_000.0).contains(&ridge), "seed {seed}: {ridge} km of ridge");
+            assert!(faults > 0.2 * ridge, "seed {seed}: {faults} km of faults on {ridge} km");
+            // The sea floor stands highest where it is made.
+            let g = grid::Grid::new(p.res);
+            let made = |a: usize| plates.bnodes.iter().any(|b| b.node as usize == a && b.kind == plates::Kind::Ridge);
+            let mean = |pick: &dyn Fn(usize) -> bool| {
+                let h: Vec<f64> = (0..g.n).filter(|&a| pick(a)).map(|a| s.height_m.data[g.node_sample[a] as usize] as f64).filter(|&h| h < -1500.0).collect();
+                h.iter().sum::<f64>() / h.len() as f64
+            };
+            assert!(mean(&made) > mean(&|_| true) + 800.0);
+        }
+    }
+
+    #[test]
+    fn a_finer_preset_keeps_the_same_ridges() {
+        let world = |res: u32| TectonicsParams { res, seed: 3, ..Default::default() };
+        let (coarse, plates, _) = generate_with_model(&world(128));
+        let fine = generate_finer(&world(256), Normal::of(&coarse, &plates));
+        let g = grid::Grid::new(256);
+        let mut off: Vec<f32> = (0..g.n)
+            .map(|a| (coarse.height_m.sample(g.dir[a]), fine.height_m.data[g.node_sample[a] as usize]))
+            .filter(|(c, _)| *c < -2500.0)
+            .map(|(c, f)| (c - f).abs())
+            .collect();
+        off.sort_by(f32::total_cmp);
+        let (typical, most) = (off[off.len() / 2], off[off.len() * 95 / 100]);
+        assert!(typical < 120.0 && most < 600.0, "off by {typical} m, 95% within {most} m");
+    }
+
+    #[test]
+    fn inland_seas_fill_as_asked() {
+        let world = |inland_seas: f32| generate(&TectonicsParams { inland_seas, ..Default::default() });
+        let (none, all) = (world(0.0), world(1.0));
+        let (dry, wet) = (cut_off_sea(&none), cut_off_sea(&all));
+        assert!(wet > 0.005, "world 1 has inland seas to fill: {wet}");
+        assert!(dry < 0.05 * wet, "left {dry} of {wet}");
+        assert!((none.land_fraction - all.land_fraction).abs() < 0.005, "the land share holds");
+    }
+
+    /// s10 review: the draw differed from grid to grid, so 26 of 41 seas at Normal were dry land
+    /// at Ultra.
+    #[test]
+    fn presets_keep_the_same_inland_seas() {
+        let (mut wet, mut lost) = (0.0, 0.0);
+        for seed in 1..=3 {
+            let world = |res: u32| TectonicsParams { res, seed, inland_seas: 0.5, ..Default::default() };
+            let (coarse, plates, _) = generate_with_model(&world(192));
+            let fine = generate_finer(&world(320), Normal::of(&coarse, &plates));
+            let grid = grid::Grid::new(192);
+            for (a, _) in cut_off(&coarse).into_iter().enumerate().filter(|(_, cut)| *cut) {
+                wet += grid.weight[a] as f64;
+                // Dry by a margin: shores move a little between grids.
+                lost += if fine.height_m.sample(grid.dir[a]) > 60.0 { grid.weight[a] as f64 } else { 0.0 };
+            }
+        }
+        assert!(wet > 0.002 && lost < 0.1 * wet, "{lost} of {wet} is dry on the finer grid");
+    }
+
+    /// s10: finer presets had open sea where Normal fills a sea in (a strait joined it to the
+    /// ocean), or a ring of sea round it (its shores rose over four nodes, whatever their size).
+    #[test]
+    fn finer_presets_fill_the_same_seas() {
+        let (mut filled, mut wet, mut ring) = (0.0, 0.0, 0.0);
+        for seed in [1, 3, 50] {
+            let world = |res: u32| TectonicsParams { res, seed, inland_seas: 0.0, ..Default::default() };
+            let (coarse, plates, _) = generate_with_model(&world(160));
+            let fine = generate_finer(&world(480), Normal::of(&coarse, &plates));
+            let grid = grid::Grid::new(480);
+            for (a, cut) in cut_off(&fine).into_iter().enumerate() {
+                let (w, h) = (grid.weight[a] as f64, fine.height_m.data[grid.node_sample[a] as usize]);
+                if plates.filled_seas.sample(grid.dir[a]) > 0.6 {
+                    filled += w;
+                    wet += if h <= 0.0 { w } else { 0.0 };
+                }
+                ring += if cut { w } else { 0.0 };
+            }
+        }
+        println!("SEAS  filled {filled:.5} wet {wet:.5} ring {ring:.5}");
+        assert!(filled > 0.002 && wet < 0.02 * filled && ring < 0.02 * filled, "of {filled}, {wet} is sea and {ring} cut off");
+    }
+
+    /// s10: with some seas kept, the draw also kept rings of sea that the rising sea level left
+    /// round filled ones (seed 3, near the south pole).
+    #[test]
+    fn no_sea_rings_a_filled_one() {
+        let (mut filled, mut ring) = (0.0, 0.0);
+        for seed in 1..=6 {
+            let p = TectonicsParams { res: 160, seed, ..Default::default() };
+            let (snap, plates, _) = generate_with_model(&p);
+            let grid = grid::Grid::new(160);
+            let of = |a: usize| plates.filled_seas.data[grid.node_sample[a] as usize] > 0.5;
+            let near = grid.nearest_source(&(0..grid.n as u32).filter(|&a| of(a as usize)).collect::<Vec<_>>(), 200e3 / 6371e3);
+            for (a, cut) in cut_off(&snap).into_iter().enumerate() {
+                let w = grid.weight[a] as f64;
+                filled += if of(a) { w } else { 0.0 };
+                ring += if cut && near.src[a] != u32::MAX { w } else { 0.0 };
+            }
+        }
+        println!("RING {ring:.5} of {filled:.5}");
+        assert!(filled > 0.01 && ring < 0.02 * filled, "{ring} of {filled}");
     }
 
     #[test]
@@ -402,6 +635,29 @@ mod tests {
         assert!((a.active_share - 0.25).abs() < 0.1, "active share {}", a.active_share);
     }
 
+    /// s10: strokes on an island the size of Luzon did nothing, because it was too small to be
+    /// classified at all.
+    #[test]
+    fn the_active_brush_works_on_an_island() {
+        let at = mask::dir_of(10.0, 40.0);
+        let active_near = |brush: bool| {
+            let mut p = TectonicsParams { res: 128, active_share: 0.0, ..Default::default() };
+            p.conditioning.strict = true;
+            p.conditioning.outside_procedural = false;
+            p.conditioning.strokes.push(mask::Stroke::new(vec![at], 180.0, mask::StrokeOp::Land));
+            if brush {
+                p.conditioning.strokes.push(mask::Stroke::new(vec![at], 400.0, mask::StrokeOp::Active));
+            }
+            let c = coast::Classification::build(&p);
+            let km2: f64 = c.landmasses.iter().map(|l| l.area_km2).sum();
+            (km2, c.margin_at(at) == coast::margin::ACTIVE)
+        };
+        assert!(!active_near(false).1);
+        let (km2, active) = active_near(true);
+        assert!((20_000.0..coast::LANDMASS_MIN_KM2).contains(&km2), "the island has {km2:.0} km²");
+        assert!(active);
+    }
+
     #[test]
     fn all_passive_has_no_active_margin() {
         let s = generate(&TectonicsParams { res: 64, active_share: 0.0, ..Default::default() });
@@ -423,6 +679,32 @@ mod tests {
             }
         }
         assert!(st.rms_residual_mm_yr.is_finite() && st.wrong_sign_share < 0.4, "{st:?}");
+    }
+
+    /// s10 (Matt: "what are these dark lines along the water?"): a trench lies along an active
+    /// coast or on the round side of an island arc, never on a bare border in the open ocean.
+    #[test]
+    fn trenches_stay_at_coasts_and_arcs() {
+        for seed in 1..=4 {
+            let p = TectonicsParams { res: 96, seed, ..Default::default() };
+            let (s, pm, _) = generate_with_model(&p);
+            let g = grid::Grid::new(96);
+            let cont: Vec<u32> = (0..g.n as u32).filter(|&a| s.crust.data[g.node_sample[a as usize] as usize] == 1).collect();
+            let near = g.nearest_source(&cont, std::f32::consts::PI);
+            let mut arc = 0;
+            for b in pm.bnodes.iter().filter(|b| b.kind == plates::Kind::Subduction) {
+                let km = near.dist_rad[b.node as usize] as f64 * p.radius_m / 1000.0;
+                match b.arc {
+                    Some(_) => arc += 1,
+                    None => assert!(b.over_cont && km < 450.0, "seed {seed}: a bare trench {km:.0} km out to sea"),
+                }
+            }
+            for (id, _) in &pm.arcs {
+                let land = (0..g.n).filter(|&a| pm.plate_of[a] == *id && s.crust.data[g.node_sample[a] as usize] == 1).count();
+                assert_eq!(land, 0, "seed {seed}: an arc on a continent");
+            }
+            assert!(arc > 10, "seed {seed}: no island arc in the open ocean");
+        }
     }
 
     /// R3.1b gate 1 (tectonic half): with strict coasts the committed height's sign is the
@@ -475,6 +757,7 @@ mod tests {
             step: 1,
             elevation: Some(e),
             heights: None,
+            lakes: None,
         };
         m.build_heights();
         let mut p = TectonicsParams { res: 64, ..Default::default() };
@@ -531,6 +814,39 @@ mod tests {
         p.conditioning.strokes.push(mask::Stroke::new(vec![g.dir[a]], 300.0, mask::StrokeOp::Sea));
         let s2 = generate(&p);
         assert!(s2.height_m.data[g.node_sample[a] as usize] < 0.0, "erased island stays sea");
+    }
+
+    /// "One great continent" means one: most of the land hangs together.
+    #[test]
+    fn a_count_of_one_makes_one_continent() {
+        for seed in 1..=8 {
+            let p = TectonicsParams { res: 96, seed, land_fraction: 0.32, continent_count_hint: 1, ..Default::default() };
+            let t = generate(&p);
+            let g = grid::Grid::new(p.res);
+            let land: Vec<bool> = (0..g.n).map(|a| t.height_m.data[g.node_sample[a] as usize] > 0.0).collect();
+            let (mut seen, mut largest, mut all) = (vec![false; g.n], 0, 0);
+            for start in 0..g.n {
+                if !land[start] || seen[start] {
+                    continue;
+                }
+                let (mut open, mut size) = (vec![start], 0);
+                seen[start] = true;
+                while let Some(a) = open.pop() {
+                    size += 1;
+                    for &b in g.neighbors(a) {
+                        let b = b as usize;
+                        if land[b] && !seen[b] {
+                            seen[b] = true;
+                            open.push(b);
+                        }
+                    }
+                }
+                all += size;
+                largest = largest.max(size);
+            }
+            println!("seed {seed}: {:.0}% of the land in one piece", 100.0 * largest as f64 / all as f64);
+            assert!(largest * 10 > all * 8, "seed {seed}: the largest piece has {largest} of {all}");
+        }
     }
 
     #[test]

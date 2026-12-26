@@ -3,6 +3,8 @@ name: build
 on:
   push:
     branches: ["**"]
+    # Notes build nothing. They would take a place in the queue for a Mac, or cancel a build.
+    paths-ignore: ["docs/**", "*.md"]
   workflow_dispatch:
 
 concurrency:
@@ -31,7 +33,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14          # Apple Silicon
+          - os: macos-15          # Apple Silicon
             name: realmgenesis-macos-arm64
             bin: realmgenesis
           - os: windows-latest
@@ -53,6 +55,16 @@ jobs:
         with:
           name: ${{ matrix.name }}
           path: target/release/${{ matrix.bin }}
+      # Nobody has a Mac at hand when this is written in the cloud: use the app there, and keep pictures.
+      - name: Try it on the Mac
+        if: runner.os == 'macOS'
+        timeout-minutes: 14
+        run: bash .github/try-on-mac.sh target/release/realmgenesis looks
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'macOS'
+        with:
+          name: looks-on-the-mac
+          path: looks
 
   web:
     runs-on: ubuntu-latest
@@ -64,7 +76,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: jetli/trunk-action@v0.5.0
         with:
-          version: latest
+          version: v0.22.3   # "latest" once resolved to v0.19.1, which rejects --release=true
       - run: trunk build --release=true --dist ../../dist --public-url ./ index.html
         working-directory: crates/rg-app
       - uses: actions/upload-artifact@v4

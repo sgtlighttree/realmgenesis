@@ -51,17 +51,22 @@
 //! comes from the physics; overall amplitude from the curve. The [`ErosionStats`] check the
 //! shape against Earth's laws before the remap.
 
+pub mod by_hand;
 pub mod condition;
+pub mod fjords;
+pub mod glacial;
 pub mod hypsometry;
 pub mod lakes;
 mod jitter;
 pub mod refine;
+pub mod refine_aged;
 mod solver;
 pub mod stats;
+pub mod transient;
 mod uplift;
 
 pub use solver::{
-    diagonal_mask, erode, erode_climate, erode_climate_with_progress, erode_with_runoff, implicit_step, implicit_step_varying, invert_uplift, priority_flood_fill, solve, solve_full, solve_full_with_progress, solve_with_k, Column, ErosionParams, ErosionResult, LakeInputs, MassBudget, Network,
+    diagonal_mask, erode, erode_climate, erode_climate_with_progress, erode_with_runoff, implicit_step, implicit_step_varying, invert_uplift, lithology, priority_flood_fill, solve, solve_full, solve_full_with_progress, solve_with_k, Column, ErosionParams, ErosionResult, LakeInputs, LandModel, MassBudget, Network,
     RiverSegment, Solved, UpliftSource,
 };
 pub use stats::ErosionStats;

@@ -7,7 +7,9 @@ publish.workspace = true
 
 [dependencies]
 rg-geo.workspace = true
+rg-noise.workspace = true
 glam.workspace = true
+serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 png.workspace = true

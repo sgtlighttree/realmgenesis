@@ -16,13 +16,14 @@
 mod common;
 #[path = "common/metrics.rs"]
 mod metrics;
+use rg_geo::DetMath;
 use common::world;
 use rg_pipeline::World;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 fn unit(lat: f64, lon: f64) -> glam::DVec3 {
-    glam::DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin())
+    glam::DVec3::new(lat.cos_det() * lon.cos_det(), lat.cos_det() * lon.sin_det(), lat.sin_det())
 }
 
 /// Box centres: the three most rugged macro spots at least 1500 km apart, then a lowland.
@@ -54,7 +55,7 @@ fn pick_boxes(w: &World) -> Vec<(&'static str, f64, f64)> {
             break;
         }
     }
-    let ll = |d: glam::DVec3| (d.z.asin(), d.y.atan2(d.x));
+    let ll = |d: glam::DVec3| (d.z.asin_det(), d.y.atan2_det(d.x));
     let names = ["mountain A", "mountain B", "mountain C"];
     let mut out: Vec<_> = picked.iter().zip(names).map(|(d, n)| (n, ll(*d).0, ll(*d).1)).collect();
     if let Some(d) = low.get(low.len() / 2) {
@@ -80,7 +81,7 @@ struct Score {
 
 fn score(w: &World, s: &rg_terrain::TerrainSampler, lat0: f64, lon0: f64, half: f64) -> Score {
     let r = w.params.tectonics.radius_m;
-    let at = |x: f64, y: f64| unit(lat0 + y / r, lon0 + x / (r * lat0.cos()));
+    let at = |x: f64, y: f64| unit(lat0 + y / r, lon0 + x / (r * lat0.cos_det()));
     let sp: f64 = std::env::var("RG_PROBE_SP").ok().and_then(|v| v.parse().ok()).unwrap_or(250.0);
     let cut: f64 = std::env::var("RG_PROBE_CUT").ok().and_then(|v| v.parse().ok()).unwrap_or(sp);
     let n = (2.0 * half / sp) as usize;
@@ -152,11 +153,11 @@ fn score(w: &World, s: &rg_terrain::TerrainSampler, lat0: f64, lon0: f64, half: 
         }
         let gx = (hh(x + d, y) - hh(x - d, y)) / (2.0 * d);
         let gy = (hh(x, y + d) - hh(x, y - d)) / (2.0 * d);
-        deg.push((gx * gx + gy * gy).sqrt().atan().to_degrees());
+        deg.push((gx * gx + gy * gy).sqrt().atan_det().to_degrees());
         let mh = |x: f64, y: f64| s.macro_height(at(x, y));
         let gx = (mh(x + d, y) - mh(x - d, y)) / (2.0 * d);
         let gy = (mh(x, y + d) - mh(x, y - d)) / (2.0 * d);
-        mdeg.push((gx * gx + gy * gy).sqrt().atan().to_degrees());
+        mdeg.push((gx * gx + gy * gy).sqrt().atan_det().to_degrees());
     }
     deg.sort_by(f64::total_cmp);
     let q = |f: f64| deg.get(((deg.len().max(1) - 1) as f64 * f) as usize).copied().unwrap_or(0.0);
