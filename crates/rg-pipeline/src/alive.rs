@@ -35,6 +35,8 @@ pub use religion::{Belief, Religion, ReligionId};
 pub use trade::{Good, Market, Trade};
 pub use ways::{rivers, routes_of};
 
+use crate::rocks::finds::{self, Deposit};
+use crate::rocks::Rocks;
 use crate::{Hydrology, Progress, Stage, World};
 use glam::DVec3;
 use rg_geo::CubeField;
@@ -70,6 +72,8 @@ pub struct Alive {
     pub nature: Vec<Place>,
     /// Which sea or lake each water cell belongs to: index into `nature`, or `NOBODY`.
     pub water: CubeField<u16>,
+    /// What can be dug out of the ground, sorted by `Deposit::key`. Empty in files up to version 10.
+    pub deposits: Vec<Deposit>,
     /// Roads and sea routes.
     pub routes: Routes,
     /// What the towns buy and sell, and how busy the routes are. Empty in files up to version 4.
@@ -358,6 +362,7 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
         return None;
     }
     let mut routes = ways::lay(w, &rivers, &society, &realms, params);
+    let deposits = finds::find(&Rocks::of(w));
     let trade = trade::trade(&trade::Input { seed, radius_km: radius_m / 1000.0, height_m, lake_depth_m: hy.map(|h| &h.lake_depth_m), climate, society: &society, routes: &routes });
     let (mut religions, religion, religion_borders) = beliefs(seed, params, &ground, &society, &realms, &routes);
     let (plate_id, crust, boundary) = match w.normal.as_ref().and_then(|n| n.plates.as_ref()) {
@@ -402,7 +407,7 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
         }
         landmarks::follow_finer(&mut landmarks, &were, &on_road(&routes), &w.tectonics.height_m, fine, radius_m / 1000.0);
     }
-    let mut a = Alive { society, realms, tongues, nature, water, routes, trade, religions, religion, religion_borders, landmarks, relations: Vec::new(), arms, armies: Vec::new(), names, behind: false };
+    let mut a = Alive { society, realms, tongues, nature, water, deposits, routes, trade, religions, religion, religion_borders, landmarks, relations: Vec::new(), arms, armies: Vec::new(), names, behind: false };
     last_step(&mut a, seed, radius_m, params);
     Some(a)
 }
@@ -788,8 +793,8 @@ pub fn climate_words(koppen: u8) -> &'static str {
 /// the file instead of dropping what it doesn't know when it saves.
 /// 2: rivers, seas, lakes and mountain ranges. 3: borders, states and towns by hand.
 /// 4: roads and sea routes. 5: provinces, landmarks, trade and religions. 6: notes and roads by hand.
-/// 7: relations. 8: arms. 9: armies. 10: fjords.
-pub(crate) const VERSION: u32 = 10;
+/// 7: relations. 8: arms. 9: armies. 10: fjords. 11: deposits.
+pub(crate) const VERSION: u32 = 11;
 
 /// The JSON in `alive.lists`. Keys and enum words are for ever (alive-world.md §2.6).
 #[derive(Serialize, Deserialize)]
@@ -809,6 +814,8 @@ struct Lists {
     tongues: Vec<Tongue>,
     #[serde(default)]
     nature: Vec<Place>,
+    #[serde(default)]
+    deposits: Vec<Deposit>,
     #[serde(default)]
     landmarks: Vec<Landmark>,
     #[serde(default)]
@@ -869,6 +876,7 @@ pub fn to_chunks(w: &World) -> Vec<Chunk> {
         natural_ground: r.natural_ground,
         tongues: a.tongues.clone(),
         nature: a.nature.clone(),
+        deposits: a.deposits.clone(),
         landmarks: a.landmarks.clone(),
         relations: a.relations.clone(),
         arms: a.arms.clone(),
@@ -915,6 +923,7 @@ fn check(l: &Lists) -> Result<(), String> {
         })),
         ("rivers, seas and mountains", l.nature.iter().all(|p| cell(p.id) && known(&p.culture) && p.into.is_none_or(|i| (i as usize) < l.nature.len()) && p.line.len() >= match p.what { What::River | What::Mountains => 2, _ => 0 })),
         ("landmarks", l.landmarks.iter().all(|m| cell(m.cell) && known(&m.culture) && (m.at.length() - 1.0).abs() < 1e-3) && l.landmarks.is_sorted_by_key(|m| m.key())),
+        ("deposits", l.deposits.iter().all(|d| cell(d.cell) && (d.at.length() - 1.0).abs() < 1e-3) && l.deposits.is_sorted_by(|a, b| a.key() < b.key())),
         ("religions", l.religions.iter().enumerate().all(|(i, r)| cell(r.id.city().or(r.id.people()).unwrap_or(u32::MAX)) && r.id.people().is_none_or(|c| known(&c)) && known(&r.culture) && r.parent.is_none_or(|p| (p as usize) < i)) && borders(&l.religion_borders, l.religions.len())),
         ("goods", l.trade.markets.is_empty() || l.trade.markets.len() == l.settlements.len() && l.trade.markets.iter().zip(&l.settlements).all(|(m, t)| m.town == t.id.0)),
         ("relations", l.relations.is_sorted_by_key(|r| r.states) && l.relations.iter().all(|r| r.states[0] < r.states[1] && r.states.iter().all(|id| l.states.iter().any(|s| s.id == *id)))),
@@ -1003,7 +1012,7 @@ pub fn from_chunks(f: &WorldFile) -> Result<Option<Alive>, String> {
     };
     let mut names = l.names.into_iter().map(named).collect::<Result<Vec<_>, _>>()?;
     names.sort_by_key(|n| (n.kind, n.id)); // the order of `Kind` may differ between builds
-    Ok(Some(Alive { society, realms, tongues: l.tongues, nature: l.nature, water, routes, trade: l.trade, religions: l.religions, religion, religion_borders: l.religion_borders, landmarks: l.landmarks, relations: l.relations, arms: l.arms, armies: l.armies, names, behind: l.behind }))
+    Ok(Some(Alive { society, realms, tongues: l.tongues, nature: l.nature, water, deposits: l.deposits, routes, trade: l.trade, religions: l.religions, religion, religion_borders: l.religion_borders, landmarks: l.landmarks, relations: l.relations, arms: l.arms, armies: l.armies, names, behind: l.behind }))
 }
 
 #[cfg(test)]
@@ -1189,6 +1198,7 @@ pub(crate) mod tests {
         let lists = Lists {
             version: VERSION,
             nature: [What::Ocean, What::Sea, What::Bay, What::Lake, What::River, What::Mountains, What::Fjord].map(|what| Place { what, id: 2, culture: 0, at, room_km: 3.0, line: vec![at, at], area_km2: 4.0, summit_m: 5.0, into: Some(0) }).into(),
+            deposits: finds::tests::one_of_each(at),
             landmarks: LandmarkKind::ALL.map(|kind| Landmark { kind, cell: 3, at, culture: 0, after: Some(if kind == LandmarkKind::Ferry { NamedAfter::Town(1) } else { NamedAfter::River(2) }), why: "A reason.".into(), note: "A note.".into(), by_hand: true, gone: true }).into(),
             behind: true,
             total_population: 9.0,
@@ -1251,7 +1261,7 @@ pub(crate) mod tests {
     /// `BLESS=1` writes the sample again: only before real files of that version exist.
     #[test]
     fn the_words_in_the_file_stay() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/alive-10.json");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/alive-11.json");
         let now = serde_json::to_string_pretty(&one_of_each()).unwrap() + "\n";
         if std::env::var_os("BLESS").is_some() {
             std::fs::create_dir_all(std::path::Path::new(path).parent().unwrap()).unwrap();
@@ -1265,7 +1275,7 @@ pub(crate) mod tests {
         ways::from_chunks(kept["routes"].to_string().as_bytes(), &[0.6, 0.8, 0.0].repeat(8)).unwrap();
 
         // Older files. Version 1 has no rivers and seas: the app offers to make the people again.
-        for (version, text) in [(1, include_str!("../tests/data/alive-1.json")), (2, include_str!("../tests/data/alive-2.json")), (3, include_str!("../tests/data/alive-3.json")), (4, include_str!("../tests/data/alive-4.json")), (5, include_str!("../tests/data/alive-5.json")), (6, include_str!("../tests/data/alive-6.json")), (7, include_str!("../tests/data/alive-7.json")), (8, include_str!("../tests/data/alive-8.json")), (9, include_str!("../tests/data/alive-9.json"))] {
+        for (version, text) in [(1, include_str!("../tests/data/alive-1.json")), (2, include_str!("../tests/data/alive-2.json")), (3, include_str!("../tests/data/alive-3.json")), (4, include_str!("../tests/data/alive-4.json")), (5, include_str!("../tests/data/alive-5.json")), (6, include_str!("../tests/data/alive-6.json")), (7, include_str!("../tests/data/alive-7.json")), (8, include_str!("../tests/data/alive-8.json")), (9, include_str!("../tests/data/alive-9.json")), (10, include_str!("../tests/data/alive-10.json"))] {
             let old: serde_json::Value = serde_json::from_str(text).unwrap();
             check_version(&old["lists"]).unwrap();
             let lists: Lists = serde_json::from_value(old["lists"].clone()).unwrap();
@@ -1291,6 +1301,8 @@ pub(crate) mod tests {
         refuse(&|l| l["states"][0]["overlord"] = 9.into(), "states");
         refuse(&|l| l["provinces"][0]["state"] = 1.into(), "provinces");
         refuse(&|l| l["tongues"][1]["Daughter"]["parent"] = 99.into(), "languages");
+        refuse(&|l| l["deposits"][1]["cell"] = 0.into(), "deposits");
+        refuse(&|l| l["deposits"][1]["why"] = "magic".into(), "unknown kind of deposit");
         refuse(&|l| l["settlements"][0]["id"] = 4_000_000.into(), "towns");
         refuse(&|_| (), "missing chunk"); // the lists are fine, the fields aren't there
     }
