@@ -31,6 +31,15 @@ The older functions (`export_vectors`, `export_region`, `export_rasters`) are un
 - **Names** are only written where the whole name is on the map: never across the edge or a gap. A range that is cut in two gets its name along the longer part.
 - **Grid**: `vector::add_grid(&mut layers, degrees)`. Only every third meridian runs on to the poles. The lines lie a centimetre beside the round numbers, because some maps end exactly at one, and a line on the edge itself is neither inside nor outside.
 
+## On screen
+
+`rg_render::FlatMap` is the flat view: a kind, its middle, the place on the paper in the middle of the window, and the width. `FlatMap::on(aspect)` gives a `FlatView` for one frame, and everything that is drawn or picked on the flat map goes through it: `at(direction)` (place to screen), `ground(share)` (screen to place, `None` beside the map), `line(points, margin)` (cut where the map is cut), `parted(a, b)` (is there a cut between two places?) and `ground_across()` (for the scale bar). Shares are 0..1 of the window, from the upper left.
+
+- **The plain grid** keeps the shader it always had, one triangle over the whole window. It runs on endlessly east and west.
+- **The other nine** are a mesh made on the CPU for every frame: a quadtree over `Projector::patches()`, one level for everything in view (no cracks), in blocks of 8 × 8 cells. Every corner has its place on the screen and its direction on the planet; the fragment shader shades from the direction, so the GPU needs no inverse formulas. Cells are 8 to 64 px: the error of a cell grows with its size squared. Close up, the two round maps use plain squares instead.
+- **Rivers** are projected on the CPU and cut at the edge. The plain grid still does that on the GPU.
+- **Moving.** Mercator, Winkel tripel, Mollweide, sinusoidal and the cone turn the planet east and west and slide north and south; the two round maps roll any way; Goode and the d20 turn while the whole map is in view and slide over the paper when zoomed in, so the cuts stay where they were put.
+
 ## Finished maps
 
 - The survey of the ground runs on under the margin: a point beside the map counts as the nearest place that is on it. Otherwise every map would get a coast along its edge.
