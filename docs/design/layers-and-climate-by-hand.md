@@ -1,6 +1,6 @@
 # Climate layers, winds and currents, climate by hand (roadmap step 6)
 
-Status: climate by hand, the climate layers and the flowing lines are in the core (2026-12-26). The app doesn't call it yet. Task and state: `docs/swarm/climate-hand.md`.
+Status: climate by hand, the climate layers, the flowing lines and several layers at once are in the core (2026-12-26). The app doesn't call it yet. Task and state: `docs/swarm/climate-hand.md`.
 
 ## 1. Climate by hand: the idea
 
@@ -79,3 +79,15 @@ What the strokes did there: wet and cooler paint over a desert, 66 -> 391 mm and
 `winds(world, when, spacing_km)` and `currents(world, spacing_km)` give lines on the sphere, about evenly apart (after Jobard & Lefer 1997). Each point has a speed and a `warmth`: by how many °C the air gets colder over the next 1,000 km along the line. Above 1.5 it counts as a warm current, below -1.5 as a cold one. `pieces()` cuts a line where that changes, `heads()` gives the arrow heads as three places each. `wind_layer` and `current_layers` make SVG layers of them, with thicker lines where it flows faster.
 
 Currents never cross the land that is drawn. No winds within 4° of a pole: a flat map would draw them out to its whole width.
+
+## 8. Several layers at once
+
+One base layer, as before, and up to three over it (`rg_render::OVERLAYS`).
+
+- **On the globe and the flat map:** `PlanetRenderer::set_overlays(device, queue, &[Overlay { image, kind }])`, from the bottom up. `image` is what `Equirect::bake` gives for a layer, or `bake_areas` for layers of people; each keeps its own size. `kind`: `Areas` where `layer.lies_as_areas()` (sharp borders; land that is nobody's stays clear), otherwise `Land` or `LandAndWater`. The strengths are in `RenderStyle::overlays`, so a slider costs nothing but a frame. An empty list gives the memory back.
+- **In pictures and for agents:** `picture::ground_with(world, view, base, &[Over { layer, strength, water }])`. Not for layers of people, which are outlines there.
+- **Same colors in both:** they mix as light (`layers::mix_over`), before the relief's shading. `rg-render/tests/overlays_gpu.rs` compares them.
+- Rivers near and far, close-ups, the coast and the grid work as before. Overlays lie over a close-up at the planet's resolution.
+- Climate zones over another layer come from the baked picture, not pixel by pixel as when they are the base, so their borders are coarser close up.
+- What it costs on a real graphics card is not measured (only software Vulkan here).
+

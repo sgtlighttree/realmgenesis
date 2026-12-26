@@ -1,6 +1,6 @@
 # Layers and climate by hand (roadmap step 6)
 
-Status: steps 1 to 4 are in the core (2026-12-26); the app has to be wired. See "State" at the end.
+Status: steps 1 to 5 are in the core (2026-12-26); the app has to be wired. See "State" at the end.
 
 ## Brief
 
@@ -23,14 +23,14 @@ How it works, what follows from a stroke, times and what an app calls: `docs/des
 - Strokes in `WorldParams::climate_by_hand`, used by the pipeline, saved (schema 10); `rg_pipeline::climate_by_hand`: `preview`, `apply`, `came_out`, `land_is_behind`. `world_hash -- --same` before and after: only the header (schema number) differs and the currents are new, so worlds without strokes are the same bit for bit. Files from before schema 10 have no currents until the climate runs again.
 - Layers for the year or a month, each with a legend.
 - `flow_lines`: winds and currents as lines, and as SVG layers.
-- Pictures of all of it: `cargo run --release -p rg-pipeline --example climate -- <seed|world.rgworld> <folder> layers`, or `hand <strokes.json>` for before and after.
+- Several layers at once: `PlanetRenderer::set_overlays` and `picture::ground_with`.
+- Pictures of all of it: `cargo run --release -p rg-pipeline --example climate -- <seed|world.rgworld> <folder> layers`, `over` for layers over layers, or `hand <strokes.json>` for before and after.
 
-**Not wired in the app:** strokes, months, lines.
+**Not wired in the app:** strokes, months, lines, overlays.
 
 **Next steps, in order:**
 1. The app calls the above.
-2. Several layers at once: keep the base texture as it is; add a texture array of up to four overlays (RGBA, alpha = where it applies) with strength and "areas or picture" in the uniforms, mixed in `albedo()` in `planet.wgsl` before the relief shading. A slider then changes one number, no new bake. The same mix in one CPU function for exports and agents.
-3. Rocks, ores and food: not begun. `alive/trade.rs` has invented ore places to replace.
-4. A rain shadow by hand. Tried as an unseen wall that holds moist air back: a wall that should stop 80% made the land behind it only 12% drier, because the ground's own moisture and storms fill it up. Simplest: paint "drier" on the lee side of a line, as the wind blows.
+2. Rocks, ores and food: not begun. `alive/trade.rs` has invented ore places to replace.
+3. A rain shadow by hand. Tried as an unseen wall that holds moist air back: a wall that should stop 80% made the land behind it only 12% drier, because the ground's own moisture and storms fill it up. Simplest: paint "drier" on the lee side of a line, as the wind blows.
 
 **Known flaws:** tiny polar islands are small wet squares on the rain layer (single climate cells). Near the poles a stroke's narrow parts are as coarse as the climate's cells (110 km).

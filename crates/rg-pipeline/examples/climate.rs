@@ -2,14 +2,16 @@
 //! (`docs/design/layers-and-climate-by-hand.md`):
 //!
 //! `cargo run -p rg-pipeline --release --example climate -- <seed | world.rgworld> <folder> layers [wide]`
+//! `... over`: layers over other layers.
 //! `... -- <seed> <folder> hand <strokes.json> [lat lon km]`: a world before and after strokes
 //! (`ClimateEdits` as JSON), how long it takes, and what came out.
 #[path = "common/mod.rs"]
 mod common;
 
 use rg_pipeline::climate_by_hand::{apply, came_out, preview, ClimateEdits, Here};
+use rg_pipeline::layers::Over;
 use rg_pipeline::legend::{legend, Legend};
-use rg_pipeline::picture::{ground, View};
+use rg_pipeline::picture::{ground, ground_with, View};
 use rg_pipeline::vector::{self, svg_out, MapLayer, RegionalMap};
 use rg_pipeline::{flow_lines, looks, Layer, When, World};
 use std::fmt::Write;
@@ -18,7 +20,7 @@ use std::time::Instant;
 fn main() -> Result<(), String> {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let [seed, folder, what, rest @ ..] = a.as_slice() else {
-        return Err("usage: climate <seed> <folder> layers [wide] | hand <strokes.json> [lat lon km]".into());
+        return Err("usage: climate <seed> <folder> layers [wide] | over [wide] | hand <strokes.json> [lat lon km]".into());
     };
     let world = match seed.parse() {
         Ok(seed) => common::world(seed),
@@ -30,8 +32,9 @@ fn main() -> Result<(), String> {
     std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     match what.as_str() {
         "layers" => layers(&world, folder, rest.first().and_then(|s| s.parse().ok()).unwrap_or(1400)),
+        "over" => over(&world, folder, rest.first().and_then(|s| s.parse().ok()).unwrap_or(1400)),
         "hand" => hand(world, folder, rest),
-        _ => Err(format!("{what}: layers or hand")),
+        _ => Err(format!("{what}: layers, over or hand")),
     }
 }
 
@@ -59,6 +62,25 @@ fn layers(world: &World, folder: &str, wide: u32) -> Result<(), String> {
         if !lines.is_empty() {
             std::fs::write(format!("{folder}/{name}.svg"), svg_out::svg(&lines, &vector::world_sheet_in(view.world), layer.label())).map_err(|e| e.to_string())?;
         }
+    }
+    Ok(())
+}
+
+fn over(world: &World, folder: &str, wide: u32) -> Result<(), String> {
+    let view = View { map: None, world: Default::default(), long_side: wide };
+    let year = When::Year;
+    let one = |layer, strength, water| vec![Over { layer, strength, water }];
+    let all = [
+        ("satellite-rain", Layer::Satellite, one(Layer::Rain(year), 0.5, false)),
+        ("satellite-temperature-water", Layer::Satellite, one(Layer::Temperature(year), 0.5, true)),
+        ("plain-koppen", Layer::Plain, one(Layer::Koppen, 0.6, false)),
+        ("elevation-snow-dryness", Layer::Elevation, [one(Layer::Snow(year), 0.5, false), one(Layer::Dryness, 0.4, false)].concat()),
+    ];
+    for (name, base, over) in all {
+        let clock = Instant::now();
+        let rgb = ground_with(world, &view, base, &over)?;
+        println!("{name}: {:.2} s", clock.elapsed().as_secs_f64());
+        save(&format!("{folder}/over-{name}.png"), &view, rgb, &[], over[0].layer)?;
     }
     Ok(())
 }
