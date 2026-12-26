@@ -1,8 +1,10 @@
-//! Which rock the ground is made of. Rules, sources and what is still open:
-//! `docs/design/rocks-and-ores.md`.
+//! Which rock the ground is made of, and what can be dug out of it ([`finds`]). Rules, sources and
+//! what is still open: `docs/design/rocks-and-ores.md`.
 //!
 //! Nothing of this is stored: it is worked out from Normal's heights, plates, rivers and climate and
 //! the seed, so a seed has the same rocks at every preset.
+
+pub mod finds;
 
 use crate::alive::society_grid;
 use crate::palette::Rgb;
@@ -85,7 +87,6 @@ const ARC_KM: f64 = 230.0;
 const BELT_KM: [f64; 2] = [350.0, 950.0];
 
 /// The ground of Normal, as the people see it.
-#[allow(dead_code)]
 struct Ground<'a> {
     height_m: &'a CubeField<f32>,
     hydrology: Option<&'a crate::Hydrology>,
@@ -110,7 +111,6 @@ impl<'a> Ground<'a> {
 }
 
 /// The rocks of a world: smooth fields from which [`Rocks::at`] reads any place.
-#[allow(dead_code)] // the deposits, the next step, read the rest
 pub struct Rocks<'a> {
     ground: Ground<'a>,
     grid: Grid,
@@ -268,7 +268,7 @@ impl<'a> Rocks<'a> {
             // Basins that sink keep more of it, and the foot of young mountains gets the most.
             let foot = smoothstep(150.0, 500.0, mean[a] - height[a].max(0.0));
             let basin = smoothstep(0.3, -1.3, cut[a]);
-            (30.0 + 110.0 * basin + 100.0 * foot) * far * (1.0 - 0.8 * belt) - 200.0 * smoothstep(250.0, 900.0, relief[a]) - 130.0 * belt - 6.0
+            (42.0 + 130.0 * basin + 100.0 * foot) * far * (1.0 - 0.8 * belt) - 200.0 * smoothstep(250.0, 900.0, relief[a]) - 80.0 * belt - 6.0
         });
 
         let field = |v: &[f64]| CubeField { res: grid.res, data: grid_to_samples(&grid, v) };
