@@ -65,5 +65,9 @@ Matt: "Go for it, your items first, then summon a bunch of subagents… And of c
 - **22:31 Manila, unattended run** (Matt asked for the timer; main agent only).
 - **Broad mountain faces, version 7** of close-ups: numbers and what is still off in `regional-bakes.md`. Fjord coast looked at in the app: fjords keep their places, walls rise from the water.
 - **Bakes 46 -> 29 s, the same land pixel for pixel.** `par_map` hands out blocks of 2,048 and runs on one core below 8,192 items: for a few long items use `par_map_heavy`. Six places had it wrong.
-- **Detail that comes by itself** (`detail.rs`, `shown.rs`): see `close-ups.md`. Decided without Matt: on by default; exports and maps leave passing ones out; three stay in memory.
+- **Detail that comes by itself** (`detail.rs`, `shown.rs`): see `close-ups.md`. Decided without Matt: on by default; exports and maps leave passing ones out; six stay in memory.
 - Bug found on the way: the app slept after a job started without any input, so a still mouse waited forever. Whoever starts a job outside a command has to ask for a repaint.
+- **The sides of a view get detail too**, after its middle. First version started and dropped the same square every 4 s without end (it was given up because the middle of the view isn't in it); now a test fills views at five zoom levels, with and without kept neighbors, and checks that it ends.
+- In the app: a new world (27 s from holding still to detail on 4 cloud cores, 25 s for the land next door), an opened one (40 s of getting ready, then 38 s per square), dragging on to a second square, dragging far away.
+- Tests: rg-pipeline 182, rg-app 37, rg-erosion 49, rg-regional 13, rg-tectonics 46; clippy of the workspace. No fresh reviewer (main agent only).
+- CI of `4eb4f88`: `compare` red because GitHub gave no Mac within 15 min; Linux and Windows made the same worlds. The comment on the PR covers it.

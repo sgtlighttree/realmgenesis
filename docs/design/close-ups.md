@@ -14,15 +14,15 @@ A **close-up** is a square window baked at 150-600 m by `rg-regional` (see `regi
 Zoom in and hold still: the land in view is worked out as a close-up that is **only to look at**. "Keep it" at the bottom of the view makes it a part of the world. Code: `rg-app/src/detail.rs` (when and where), `close_ups.rs` (the job), `shown.rs` (what is drawn of it).
 
 - **When:** the view shows less than 700 km from north to south, has been still for 0.8 s, and nothing else is going on (no tool in hand, no other job, no finished map). The preparation starts at 1,600 km already, on the way down.
-- **Where:** 150, 300 or 600 km, whichever fits the view. On fixed places a third of its size apart, so coming back shows the same mountains. Beside kept ones without touching them. Not for open sea.
-- **It stops** when the view leaves the square, or with "Stop" and Esc; then not again until the view shows another place.
-- **Room:** three of them stay for when the view comes back, the oldest goes first. They lie where a new one goes: they go. Kept and passing ones together are at most 8.
+- **Where:** 150, 300 or 600 km, whichever fits the view. On fixed places a third of its size apart, so coming back shows the same mountains. Beside kept ones without touching them. Not for open sea. First the middle of the view, then what is still bare at its sides, if that is worth it (a sixth of the view).
+- **It stops** when the square is out of the view, or with "Stop" and Esc; then not again until the view shows another place.
+- **Room:** six of them stay for when the view comes back, the oldest goes first; those at the sides never push each other out of the view. They lie where a new one goes: they go. Kept and passing ones together are at most 8.
 - **Files, exports and finished maps have only kept ones** (`CloseUp::kept`, `close_up::only_kept`), and only those count as unsaved work.
 - **Off:** Land tab, "Detail by itself when I zoom in". `RG_DETAIL=0`; also off in scripted pictures (`RG_SHOT`, `RG_CLOSE_UP`).
 - **Waiting:** a new world keeps the history of its crust (`World::history`, 70 MB, not in files), so only the bake is left. For an opened world the history is worked out first (26 s on 4 cloud cores, in many small steps).
 - **No stop when it arrives:** the job also works out all that the app draws of it (rivers, borders and roads that follow them, colors). Main thread 3.4 -> 0.5 s with the software renderer. It comes in over 0.7 s.
 
-Not yet: a coarse version first; one level deeper than 150 m; neighbors that fit together without the soft edge.
+Not yet: a coarse version first; one level deeper than 150 m; neighbors that fit together: a blurry strip of up to some 40 km stays between two squares.
 
 ## Data
 

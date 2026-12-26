@@ -29,6 +29,8 @@ pub struct Detail {
     view: Option<(View, f64)>,
     /// The user stopped one while the view showed this.
     declined: Option<View>,
+    /// The view that needs no more, with so many close-ups in the world. Finding that out takes a while.
+    enough: Option<(View, usize)>,
     /// The one that is coming in, and when it came.
     new: Option<(u32, f64)>,
 }
@@ -38,7 +40,7 @@ impl Default for Detail {
         // Pictures made by a script have to come out the same each time.
         let scripted = ["RG_SHOT", "RG_CLOSE_UP"].iter().any(|v| std::env::var_os(v).is_some());
         let on = std::env::var("RG_DETAIL").map_or(!scripted, |v| v != "0");
-        Self { on, view: None, declined: None, new: None }
+        Self { on, view: None, declined: None, enough: None, new: None }
     }
 }
 
@@ -49,10 +51,17 @@ struct View {
     km: f64,
 }
 
+impl View {
+    /// Whether some of a square shows, out to the corners.
+    fn shows(&self, w: &Window) -> bool {
+        w.distance_m(self.middle) < 0.7 * self.km * 1000.0
+    }
+}
+
 impl Detail {
     /// Another world is shown.
     pub fn forget(&mut self) {
-        (self.view, self.declined, self.new) = (None, None, None);
+        (self.view, self.declined, self.enough, self.new) = (None, None, None, None);
     }
 
     /// Not here, not now.
@@ -98,23 +107,46 @@ struct Place {
     kept: bool,
 }
 
-/// What to work out for this view. `land`: whether a place is on land.
+/// What to work out for this view: first the land in its middle, then what is still bare around it.
+/// `land`: whether a place is on land.
 fn wanted(there: &[Place], v: &View, radius_m: f64, land: &dyn Fn(DVec3) -> bool) -> Option<Window> {
-    let kept = || there.iter().filter(|p| p.kept).map(|p| &p.window);
-    if v.km > NEAR_KM || kept().count() >= close_up::MOST {
+    /// Places looked at from side to side, and how many of them a square must add to be worth it.
+    const SIDE: i32 = 7;
+    const WORTH: usize = 8;
+    if v.km > NEAR_KM || there.iter().filter(|p| p.kept).count() >= close_up::MOST {
         return None;
     }
     let km = SIZES_KM.into_iter().find(|&s| FILLS * s >= v.km).unwrap_or(SIZES_KM[2]);
-    let here = there.iter().find(|c| inside(&c.window, v.middle));
-    if here.is_some_and(|c| c.kept || c.window.size_m <= COARSER * km * 1000.0) {
+    let covers = |p: &Place, d: DVec3| inside(&p.window, d) && (p.kept || p.window.size_m <= COARSER * km * 1000.0);
+    let bare = |d: DVec3| !there.iter().any(|p| covers(p, d));
+    if bare(v.middle)
+        && let Some(w) = square_at(there, v.middle, km, radius_m, true).filter(|w| has_land(w, land))
+    {
+        return Some(w);
+    }
+    // Those at the sides never push each other out of the view: it would go on forever.
+    let full = there.len() >= close_up::MOST || there.iter().filter(|p| !p.kept).count() >= close_ups::PASSING;
+    if full && there.iter().find(|p| !p.kept).is_none_or(|oldest| v.shows(&oldest.window)) {
         return None;
     }
+    let (east, north) = Window { centre: v.middle, ..close_ups::window(0.0, 0.0, km, radius_m) }.axes();
+    let step = 0.9 * v.km * 1000.0 / radius_m / (SIDE - 1) as f64;
+    let at = |k: i32| (v.middle + ((k % SIDE - SIDE / 2) as f64 * east + (k / SIDE - SIDE / 2) as f64 * north) * step).normalize();
+    let mut empty: Vec<DVec3> = (0..SIDE * SIDE).map(at).filter(|&d| bare(d) && land(d)).collect();
+    empty.sort_by(|a, b| b.dot(v.middle).total_cmp(&a.dot(v.middle)));
+    let adds = |w: &Window| empty.iter().filter(|&&d| inside(w, d)).count();
+    empty.iter().filter_map(|&d| square_at(there, d, km, radius_m, false)).find(|w| adds(w) >= WORTH && has_land(w, land))
+}
+
+/// A square with this place in it that touches no other, as near to its middle as it goes.
+/// `instead`: else one in place of others that aren't kept.
+fn square_at(there: &[Place], middle: DVec3, km: f64, radius_m: f64, instead: bool) -> Option<Window> {
     // On fixed places a third of its size apart, so that coming back shows the same mountains. Beside
-    // one that is kept there may be room only on places in between.
-    let w = [3.0, 12.0].iter().find_map(|&parts| {
+    // another one there may be room only on places in between.
+    [(3.0, false), (12.0, false), (3.0, true), (12.0, true)].iter().filter(|t| instead || !t.1).find_map(|&(parts, over_passing)| {
         let step = km * 1000.0 / parts / radius_m;
         let around_it = (parts / 2.0) as i32;
-        let (lat, lon) = (v.middle.z.clamp(-1.0, 1.0).asin(), v.middle.y.atan2(v.middle.x));
+        let (lat, lon) = (middle.z.clamp(-1.0, 1.0).asin(), middle.y.atan2(middle.x));
         let row = (lat / step).round();
         let places = (-around_it..=around_it).flat_map(|i| {
             let lat = ((row + i as f64) * step).clamp(-FRAC_PI_2, FRAC_PI_2);
@@ -123,14 +155,17 @@ fn wanted(there: &[Place], v: &View, radius_m: f64, land: &dyn Fn(DVec3) -> bool
             let k = (lon / TAU * around).round();
             (-around_it..=around_it).map(move |j| close_ups::window(lat.to_degrees(), (k + j as f64) / around * 360.0, km, radius_m))
         });
-        let near = |w: &Window| w.centre.dot(v.middle);
-        places.filter(|w| inside(w, v.middle) && !kept().any(|k| close_up::touch(k, w))).max_by(|a, b| near(a).total_cmp(&near(b)))
-    })?;
-    // Not for open sea with a rock in it.
+        let near = |w: &Window| w.centre.dot(middle);
+        let free = |w: &Window| !there.iter().any(|p| (p.kept || !over_passing) && close_up::touch(&p.window, w));
+        places.filter(|w| inside(w, middle) && free(w)).max_by(|a, b| near(a).total_cmp(&near(b)))
+    })
+}
+
+/// Not for open sea with a rock in it.
+fn has_land(w: &Window, land: &dyn Fn(DVec3) -> bool) -> bool {
     const SIDE: usize = 12;
     let at = |k: usize| (k as f64 + 0.5) / SIDE as f64 * w.n as f64;
-    let on_land = (0..SIDE * SIDE).filter(|k| land(w.dir(at(k % SIDE), at(k / SIDE)))).count();
-    (on_land * 25 >= SIDE * SIDE).then_some(w)
+    (0..SIDE * SIDE).filter(|k| land(w.dir(at(k % SIDE), at(k / SIDE)))).count() * 25 >= SIDE * SIDE
 }
 
 /// Whether the user is at something that this would disturb.
@@ -146,7 +181,7 @@ pub fn follow(app: &mut RealmApp, ctx: &egui::Context) {
     if detail.view.map(|x| x.0) != v {
         detail.view = v.map(|v| (v, now));
     }
-    let left = |w: &Window| v.is_none_or(|v| !inside(w, v.middle) || v.km > NEAR_KM.max(2.0 * w.size_m / 1000.0));
+    let left = |w: &Window| v.is_none_or(|v| !v.shows(w) || v.km > NEAR_KM.max(2.0 * w.size_m / 1000.0));
     if !detail.on || app.generating() || app.close_ups.passing_place().is_some_and(left) {
         app.close_ups.drop_passing();
     }
@@ -165,12 +200,17 @@ pub fn follow(app: &mut RealmApp, ctx: &egui::Context) {
         return ctx.request_repaint_after(std::time::Duration::from_secs_f64((REST_S - (now - since)).max(0.05)));
     }
     let Some(world) = app.world.as_ref().filter(|w| close_up::can_have(w)) else { return };
+    let state = (v, world.close_ups.len());
+    if app.close_ups.detail.enough == Some(state) {
+        return;
+    }
     let land = |d: DVec3| app.terrain.as_ref().is_some_and(|t| t.macro_height(d) > 0.0);
     let there: Vec<Place> = world.close_ups.iter().map(|c| Place { window: c.window, kept: c.kept }).collect();
     let window = wanted(&there, &v, world.params.tectonics.radius_m, &land);
     // The preparation comes first, and already on the way down.
     let (prepared, near) = (app.close_ups.is_prepared(), v.km <= NEAR_KM);
     if window.is_none() && (prepared || near) {
+        app.close_ups.detail.enough = Some(state);
         return;
     }
     let window = window.filter(|_| prepared);
@@ -212,6 +252,33 @@ mod tests {
     }
 
     #[test]
+    fn a_view_fills_up_and_then_rests() {
+        for km in [100.0, 210.0, 380.0, 420.0, 690.0] {
+            for (aside, kept) in [(0.0, 0), (2.0, 0), (2.0, 5), (2.0, 7)] {
+                let v = view_of(53.2, 7.6, km);
+                // Kept ones elsewhere, then one that the user has moved to the edge of.
+                let elsewhere = (0..kept).map(|k| Place { window: close_ups::window(-30.0, 10.0 * k as f64, 300.0, R), kept: true });
+                let mut there: Vec<Place> = elsewhere.collect();
+                there.push(Place { window: close_ups::window(53.2, 7.6 - aside, 300.0, R), kept: false });
+                let mut made = 0;
+                while let Some(window) = choose(&there, &v) {
+                    assert!(v.shows(&window), "given up as soon as it starts");
+                    // As `close_ups::put_in` does it.
+                    there.retain(|p| p.kept || !close_up::touch(&p.window, &window));
+                    if there.len() >= close_up::MOST || there.len() - kept >= close_ups::PASSING {
+                        there.remove(kept);
+                    }
+                    there.push(Place { window, kept: false });
+                    made += 1;
+                    assert!(made < 12, "no end at {km} km beside {kept} kept ones");
+                }
+                assert!(there.iter().any(|p| inside(&p.window, v.middle)));
+                assert!(made > 0 || km < 380.0 || kept == 7 || aside == 0.0, "{km} km: the side stays bare");
+            }
+        }
+    }
+
+    #[test]
     fn coming_back_shows_the_same_land() {
         // A few km aside, and a little farther away.
         assert_eq!(choose(&[], &view_of(53.2, 7.6, 250.0)), choose(&[], &view_of(53.3, 7.7, 280.0)));
@@ -226,10 +293,16 @@ mod tests {
         let near = view_of(53.2, 7.6, 80.0);
         assert!(choose(&[place(600.0, 7.6, false)], &near).is_some());
         assert!(choose(&[place(600.0, 7.6, true)], &near).is_none());
-        // Beside a kept one, without touching it.
+        // Beside others, without touching them.
         let kept = place(300.0, 4.6, true);
         let beside = choose(std::slice::from_ref(&kept), &v).expect("there is room");
         assert!(!close_up::touch(&beside, &kept.window) && inside(&beside, v.middle));
+        let passing = Place { kept: false, ..kept };
+        assert_eq!(choose(&[passing], &v), Some(beside));
+        // No room beside them: those that aren't kept make way.
+        let ring = |kept| [3.2, 12.0].map(|lon| place(300.0, lon, kept));
+        assert!(choose(&ring(false), &v).is_some_and(|w| inside(&w, v.middle)));
+        assert!(choose(&ring(true), &v).is_none_or(|w| !inside(&w, v.middle)));
         let full: Vec<Place> = (0..close_up::MOST).map(|k| place(150.0, 60.0 + 10.0 * k as f64, true)).collect();
         assert!(choose(&full, &v).is_none(), "one more than a world can have");
     }

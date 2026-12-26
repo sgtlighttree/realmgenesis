@@ -156,11 +156,12 @@ pub fn launch(app: &mut RealmApp, window: Option<Window>, passing: bool) {
     }
 }
 
+/// So many that are only to look at stay for when the view comes back.
+pub const PASSING: usize = 6;
+
 /// Put one into the world. Those that are only to look at make room: where it lies, and the oldest
 /// when there are too many.
 fn put_in(close_ups: &mut Vec<Arc<CloseUp>>, new: CloseUp) {
-    /// So many stay for when the view comes back.
-    const PASSING: usize = 3;
     close_ups.retain(|c| c.kept || !close_up::touch(&c.window, &new.window));
     let most = if new.kept { usize::MAX } else { PASSING - 1 };
     while close_ups.len() >= close_up::MOST || close_ups.iter().filter(|c| !c.kept).count() > most {
@@ -291,14 +292,14 @@ mod tests {
     fn only_those_to_look_at_make_room() {
         let ids = |all: &[Arc<CloseUp>]| all.iter().map(|c| c.id).collect::<Vec<_>>();
         let mut all = Vec::new();
-        for (id, lon, kept) in [(0, 0.0, true), (1, 10.0, false), (2, 20.0, false), (3, 30.0, false)] {
+        for (id, lon, kept) in [(0, 0.0, true), (1, 10.0, false), (2, 20.0, false), (3, 30.0, false), (12, 130.0, false), (13, 140.0, false), (14, 150.0, false)] {
             put_in(&mut all, empty(id, lon, kept));
         }
-        assert_eq!(ids(&all), [0, 1, 2, 3]);
+        assert_eq!(ids(&all), [0, 1, 2, 3, 12, 13, 14]);
         put_in(&mut all, empty(4, 40.0, false));
-        assert_eq!(ids(&all), [0, 2, 3, 4], "the oldest goes");
+        assert_eq!(ids(&all), [0, 2, 3, 12, 13, 14, 4], "the oldest goes");
         put_in(&mut all, empty(5, 31.0, true));
-        assert_eq!(ids(&all), [0, 2, 4, 5], "the one that it lies on goes");
+        assert_eq!(ids(&all), [0, 2, 12, 13, 14, 4, 5], "the one that it lies on goes");
         for id in 6..12 {
             put_in(&mut all, empty(id, 10.0 * id as f64, true));
         }
