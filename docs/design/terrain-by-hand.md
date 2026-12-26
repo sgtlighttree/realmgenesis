@@ -2,7 +2,7 @@
 
 Status: **reviewed (`terrain-by-hand-review.md`), being built** (progress at the end). Brief: `docs/swarm/hand-terrain.md`.
 
-**State (2026-12-26): parts 1 and 2, ranges, plateaus, lowlands and rivers, are in the app.** Lakes are next.
+**State (2026-12-26): all three parts, mountains, rivers and lakes, are in the app.** "Next" at the end has what is unchecked.
 
 **Order after the review:** (1) ranges, plateaus, basins; (2) one river from source to sea; (3) lakes. Not in the first version and not in the file format: moving landmasses, hills, "large" rivers, rivers that join drawn lakes. Sections 4 and 5 change with parts 2 and 3 (review points 1-3, 5, 11-13, 16, 17); section 6 needs a design of its own.
 
@@ -140,9 +140,19 @@ Measured (seed 1, a range and three rivers): all run along their lines, at Norma
 
 Known limits: a close-up around the source doesn't know of the spring (review point 1). The slider for the smallest river shown can hide a drawn one that is small.
 
+## 15. Lakes as built (2026-12-26)
+
+- `rg_tectonics::by_hand::lake::fill` finds a lake's cells: on land, not at the coast, with a wandering shore and a shore between two lakes. At least 80 km wide, because maps leave out lakes under 3,900 km².
+- For the routing, `rg_erosion::by_hand::sink_lakes` lowers the ground under it to a pit. The solver's own filling then finds the lowest place of the shore, and all its water leaves there. A drawn river in it takes that part instead.
+- No fall and no travel time from lake cell to lake cell, so its surface is level and the valleys around it grade to it.
+- At the very end (`LakeCells::dig`) the bed is dug below the water. It can't lie below the sea (heights under 0 are sea here), so a lake in low land is shallow; the list says how deep.
+- On a closed plateau or in an inland sea the solver changes nothing; the water is only added at the end.
+
+Measured (seed 1): level to within 0.1 m, no new pits. Along the edge of the touched basins the ground can end in a step (197 cells over 50 m, most 401 m, where an inland basin got a way out): the other side is held as it was.
+
 ## Next
 
 1. A plateau 700 km wide near 14° S 38° E on seed 1, where it may close like Tibet; a close-up across the edge of a touched basin.
 2. A close-up around a drawn source, and across a gorge (review point 1).
-3. Part 3, lakes, with review point 17. A draft that was never compiled: `lake()` in `docs/swarm/drafts/rivers_by_hand_shapes.rs.txt`.
+3. The step along the edge of a basin that sinks: let the held side wear back to a slope (as `wear_rims` does for provinces).
 4. A lowland that is dry and closed (Death Valley) could lie below its surroundings' rivers.
