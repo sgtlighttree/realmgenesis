@@ -51,6 +51,7 @@
 //! comes from the physics; overall amplitude from the curve. The [`ErosionStats`] check the
 //! shape against Earth's laws before the remap.
 
+pub mod by_hand;
 pub mod condition;
 pub mod fjords;
 pub mod glacial;

@@ -2,7 +2,7 @@
 //! `pub fn section(app, ui)` and one line here.**
 
 use super::widgets::{group, note};
-use super::{close_ups, coasts, export_tab, people_card, theme, world_tab};
+use super::{close_ups, coasts, export_tab, mountains, people_card, theme, world_tab};
 use crate::app::RealmApp;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -93,6 +93,7 @@ pub fn panel(app: &mut RealmApp, ui: &mut egui::Ui) {
             Tab::World => world_tab::section(app, ui),
             Tab::Land => {
                 group(ui, "Coasts", |ui| coasts(app, ui));
+                group(ui, "Mountains", |ui| mountains::section(app, ui));
                 close_ups::section(app, ui);
             }
             Tab::Peoples => people_card::section(app, ui),

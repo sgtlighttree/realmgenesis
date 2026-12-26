@@ -118,12 +118,12 @@ impl Default for CoastUi {
 impl CoastUi {
     /// Another world was opened: its coasts are in it already, and those of the last one can't be
     /// brought back into it.
-    pub fn opened(&mut self, c: &Conditioning) {
+    pub fn opened(&mut self, t: &rg_pipeline::TectonicsParams) {
         self.history = EditHistory::default();
-        self.history.generated = Some(c.clone());
+        self.history.generated = Some(t.clone());
         (self.show_mask, self.placing, self.brush) = (false, false, None);
         self.drawing.clear();
-        self.sync_from_mask(c);
+        self.sync_from_mask(&t.conditioning);
     }
 
     /// The panel's placement fields and caches, read back from the mask after the edits
@@ -147,10 +147,6 @@ impl CoastUi {
                 self.move_mark = None;
             }
         }
-    }
-
-    fn current(&self, c: &Conditioning) -> Snapshot {
-        Snapshot { cond: c.clone(), file_name: self.file_name.clone() }
     }
 
     fn placement(&self) -> Placement {
@@ -827,7 +823,7 @@ pub fn handle_keys(app: &mut RealmApp, ctx: &egui::Context) {
     if app.coasts.placing {
         if esc {
             if let Some(mark) = app.coasts.move_mark.take() {
-                let mut cur = app.coasts.current(&app.params.tectonics.conditioning);
+                let mut cur = Snapshot::of(&app.params.tectonics, &app.coasts.file_name);
                 app.coasts.history.cancel_to(mark, &mut cur);
                 apply_snapshot(app, cur);
             }
@@ -844,6 +840,8 @@ pub fn handle_keys(app: &mut RealmApp, ctx: &egui::Context) {
     } else if esc && app.coasts.brush.is_some() {
         app.coasts.brush = None;
         app.coasts.drawing.clear();
+    } else if esc && super::mountains::wants_escape(app) {
+        super::mountains::escape(app);
     } else if esc && app.shell.measure.is_some() {
         super::measure::escape(app);
     } else if app.people.tool.is_some() {
@@ -856,10 +854,10 @@ pub fn handle_keys(app: &mut RealmApp, ctx: &egui::Context) {
 /// One undo (or redo) step of the coast edits.
 pub fn history_step(app: &mut RealmApp, redo: bool) {
     let in_sync = |app: &RealmApp| {
-        app.coasts.history.generated.as_ref().is_some_and(|g| crate::history::same_edits(g, &app.params.tectonics.conditioning))
+        app.coasts.history.generated.as_ref().is_some_and(|g| crate::history::same_drawing(g, &app.params.tectonics))
     };
     let was_in_sync = in_sync(app);
-    let mut cur = app.coasts.current(&app.params.tectonics.conditioning);
+    let mut cur = Snapshot::of(&app.params.tectonics, &app.coasts.file_name);
     let moved = if redo { app.coasts.history.redo(&mut cur) } else { app.coasts.history.undo(&mut cur) };
     if moved {
         apply_snapshot(app, cur);
@@ -880,6 +878,7 @@ pub fn history_step(app: &mut RealmApp, redo: bool) {
 /// Put a snapshot's edits in place and bring the panel in step with them.
 fn apply_snapshot(app: &mut RealmApp, snap: Snapshot) {
     app.params.tectonics.conditioning = snap.cond;
+    app.params.tectonics.by_hand = snap.by_hand;
     app.coasts.file_name = snap.file_name;
     app.coasts.sync_from_mask(&app.params.tectonics.conditioning);
 }

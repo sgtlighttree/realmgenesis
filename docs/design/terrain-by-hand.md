@@ -2,6 +2,8 @@
 
 Status: **reviewed (`terrain-by-hand-review.md`), being built** (progress at the end). Brief: `docs/swarm/hand-terrain.md`.
 
+**State (2026-12-26): part 1, ranges, plateaus and lowlands, is in the app.** Rivers and lakes are next.
+
 **Order after the review:** (1) ranges, plateaus, basins; (2) one river from source to sea; (3) lakes. Not in the first version and not in the file format: moving landmasses, hills, "large" rivers, rivers that join drawn lakes. Sections 4 and 5 change with parts 2 and 3 (review points 1-3, 5, 11-13, 16, 17); section 6 needs a design of its own.
 
 **Goal:** the author paints a mountain range, a plateau, a basin or hills, lowers land, draws a river, puts a lake somewhere, moves a landmass. It is stored, goes through ⌘Z, survives "Generate" and every detail preset, shows in close-ups, and an agent can do it too.
@@ -102,35 +104,25 @@ The final climate is worked out honestly for the whole planet, so rain and tempe
 - `LandModel::Steady` knows no edits (only used by tests and imports).
 - Edits belong to a seed, as coast strokes do.
 
-## 11. For the window (when the new shell is in)
+## 11. In the window (2026-12-26)
 
-- `Work::of`, `same_edits` and `not_in_world` in `rg-app/src/documents.rs` must know `tectonics.by_hand`, or an edit made since the last Generate doesn't count as unsaved (review point 9).
-- Undo: `ByHand` belongs in the same snapshot as `Conditioning`.
-- Say it when `by_hand::reached` is far from what was asked, and that the height is an average.
+`rg-app/src/ui/mountains.rs`, the group "Mountains" of the Land tab: Mountains (young or old), Plateau, Lowland. Draw a line or click; height and width; a list with on/off, choose, delete. Until "Apply changes" a sketch lies on the planet (`by_hand::preview`, coloured and lit). Undo and "unsaved work" know the strokes (`history::same_drawing`, `documents::Work`). When a stroke came out more than 15% + 50 m off, the list says so and why.
 
-## Progress and next steps
+## 12. Only the river basins it touches
 
-**State, 2026-12-25 22:55 UTC (paused).** No code has landed. Part 1 is in `docs/swarm/hand-terrain-wip.patch`, two commits on 7c53be3: `git am docs/swarm/hand-terrain-wip.patch`. The first is part 1; the second only keeps the unfinished, never compiled drafts for rivers and lakes (`water.rs`, `by_hand_rivers_draft.rs`; neither is in a `mod` line).
+How rivers share out a continent hangs on every metre, so one stroke used to change single places on every continent, by up to 2.5 km. Now `solver.rs` solves twice: first the world without strokes; then, with them, only the river basins that a stroke touches (`Raised::touched`). All others are held at the first result (`Given::walls`): no river crosses into them, and their every number is taken from the first solve. Outside the touched basins the difference is exactly 0. It costs one more solve: at Normal 34 s in place of 25.
 
-What part 1 has: `rg_tectonics::by_hand` (data, lines, shapes, rough heights), `rg_erosion::by_hand::Raised` (uplift, steering), hooks in `history`, `solve_history`, `solver.rs`, `erode_canonical` and `file.rs` (`by_hand` in the header), `rg_pipeline::by_hand::{preview, reached}`, and the example `by_hand` (three pictures side by side: without, simple way, built in; plus numbers).
+## 13. What was measured (seed 1, Normal, four cores)
 
-Review points checked against the code: 4, 6, 7, 8, 10 and 15 are right. Taken care of in the patch, but only 4 and 6 have been seen working.
+- Young range of 4,500 m: stands at 4,582. Old range of 1,800 m: 1,734. Without pits.
+- **The old range used to overshoot** (3,336 m): all its uplift lay 90-40 million years back, so a correction showed only many rounds later, and by then the steering had asked for ten times too much. Now half of it goes on until today: old ranges do rise a little, as what wears off makes their crust lighter.
+- **A lowland of 200 m in the middle of mountains stands at 1,302 m.** That is its river's way out: it can't lie lower than that. The app says so.
+- People (seed 7, a 2,000 km range): beyond 4,000 km 2,051 of 2,054 towns stand where they did, 90% with the same name; within 1,500 km 76 of 125.
+- Without strokes, every world is bit for bit what it was (`world_hash --same` against CI's run of 8d3eb5a).
 
-Measured with the **first** version of part 1 (seed 1, Normal):
-- a world without edits: `world_hash --same` identical to before;
-- young range 4,500 m: reached 4,483. Plateaus 4,500 and 1,200 m: 4,480 and 1,209. No pits;
-- old range 1,800 m: only 487. Basin 200 m in the middle of mountains: 1,021 (probably its rivers' way out; not checked);
-- a small stroke at sea: nothing over 1 m beyond 500 km. A 3,000 km range or a plateau on a continent: medians 60-130 m up to 1,000 km, a median of 0 beyond 4,000 km, but single places there changed by over 2 km. Why isn't known;
-- preview 33-69 ms at Normal. Generating takes about 60 s instead of 45 on two shared cores.
-- **Built in or simple way?** Built in wins clearly: the simple range is a sausage on top of the rivers, the other has ridges and valleys, and the rivers go around it.
+## Next
 
-Changed after that and **not compiled or run**: outlines that wander (a round plateau looked like a button), no seam beyond the ends of a line, a harder old range that rose 90-40 Myr ago, erosion on the unedited climate only, and `outside_basins` in the example.
-
-**Next:**
-1. `git am`, build the example, run `world_hash --same` before and after.
-2. Run it on these (window `-36 17 7000`, seed 1), look at the pictures and fix the old range:
-   `[{"kind":"range","path":[[-33.75,3.11],[-38.26,13.02],[-36.67,25.83],[-39.05,40.46]],"width_km":350,"height_m":4500,"age":"young"},{"kind":"basin","path":[[-52.93,-27.16]],"width_km":900,"height_m":200},{"kind":"range","path":[[-14.99,45.57],[-8.49,38.84],[-6.94,31.13]],"width_km":300,"height_m":1800,"age":"old"}]`
-   and on a 700 km wide plateau near 14° S 38° E, where it may close like Tibet.
-3. Find out why single places beyond 4,000 km change: does the promise "only the river basins it touches" hold?
-4. Tests: height within 15%, no pits, unchanged coast with drawn coasts, an imported heightmap wins, file round trip. Raise `WORLD_SCHEMA` (8 now; check if somebody else has). Clippy. Ultra against Normal, a close-up, preview time at Ultra.
-5. Land part 1. Then part 2 (one river to the sea) with review points 1-3, 5, 11-13, 16; then part 3 (lakes) with 17.
+1. A plateau 700 km wide near 14° S 38° E on seed 1, where it may close like Tibet; Ultra against Normal; a close-up across the edge of a touched basin.
+2. Part 2, one river from source to sea, with review points 1-3, 5, 11-13, 16. Unfinished drafts, never compiled: `docs/swarm/drafts/rivers_by_hand_*.rs.txt`.
+3. Part 3, lakes, with review point 17.
+4. A lowland that is dry and closed (Death Valley) could lie below its surroundings' rivers.

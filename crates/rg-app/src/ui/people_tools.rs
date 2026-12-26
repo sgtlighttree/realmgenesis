@@ -68,6 +68,7 @@ pub fn take(app: &mut RealmApp, tool: Option<Tool>) {
     if tool.is_some() {
         // One tool at a time; and what it changes should be visible.
         app.coasts.brush = None;
+        app.mountains.tool = None;
         app.coasts.placing = false;
         app.close_up_tool.placing = false;
         app.people.shown = true;

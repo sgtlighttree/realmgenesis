@@ -1,0 +1,229 @@
+//! Drawn rivers and lakes on a grid: chains of cells, each a neighbour of the last.
+
+use super::{ByHand, Lake, Line};
+use crate::grid::Grid;
+use glam::DVec3;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Water {
+    pub courses: Vec<Course>,
+    pub lakes: Vec<LakeCells>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Course {
+    /// From the source down. The last one is a cell of the sea, a cell of an earlier course that
+    /// this one joins, or land from where the river finds its own way.
+    pub cells: Vec<u32>,
+    /// Its own water at the source, km² of average land.
+    pub water_km2: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LakeCells {
+    /// Connected, in ascending order.
+    pub cells: Vec<u32>,
+    pub depth_m: Vec<f64>,
+}
+
+/// How far a course may leave the drawn line where the sea is in its way, cells.
+const STRAY: f64 = 4.0;
+
+impl Water {
+    /// The rivers and lakes of this world on `grid`; `sea` tells its ocean cells.
+    pub fn new(grid: &Grid, by_hand: &ByHand, seed: u64, radius_m: f64, sea: &dyn Fn(usize) -> bool) -> Self {
+        let mut courses: Vec<Course> = Vec::new();
+        let mut taken: BTreeMap<u32, ()> = BTreeMap::new();
+        for r in by_hand.rivers(seed) {
+            let Some(mut cells) = course(grid, &r.path, radius_m, sea) else { continue };
+            // It ends where it meets a river that was drawn before.
+            if let Some(k) = cells.iter().position(|c| taken.contains_key(c)) {
+                cells.truncate(k + 1);
+            }
+            if cells.len() < 2 {
+                continue;
+            }
+            taken.extend(cells.iter().filter(|&&c| !sea(c as usize)).map(|&c| (c, ())));
+            courses.push(Course { cells, water_km2: r.size.water_km2() });
+        }
+        let mut lakes: Vec<LakeCells> = Vec::new();
+        for l in by_hand.lakes(seed) {
+            for new in lake(grid, l, radius_m, sea) {
+                // Where two lakes touch, the later one keeps its distance, so that each has a shore.
+                let touches = |c: u32| lakes.iter().any(|o| o.cells.binary_search(&c).is_ok() || grid.neighbors(c as usize).iter().any(|n| o.cells.binary_search(n).is_ok()));
+                let (cells, depth_m) = new.cells.iter().zip(&new.depth_m).filter(|(c, _)| !touches(**c)).map(|(&c, &d)| (c, d)).unzip();
+                lakes.extend(connected(grid, LakeCells { cells, depth_m }));
+            }
+        }
+        Self { courses, lakes }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.courses.is_empty() && self.lakes.is_empty()
+    }
+}
+
+/// The cheapest way from the source to the mouth along the line: neighbouring cells, over land.
+fn course(grid: &Grid, path: &[DVec3], radius_m: f64, sea: &dyn Fn(usize) -> bool) -> Option<Vec<u32>> {
+    let cell = grid.spacing_rad();
+    let mut line = Line::new(path, radius_m, 0.1 * cell * radius_m);
+    let at_sea = |d: DVec3| sea(grid.nearest_node(d));
+    let (first, last) = (line.points()[0], line.points()[line.points().len() - 1]);
+    // Drawn from the mouth to the source.
+    if at_sea(first) && !at_sea(last) {
+        line = line.turned_round();
+    }
+    let steps = (line.length_m() / (0.25 * cell * radius_m)).ceil().max(1.0) as usize;
+    let along: Vec<usize> = (0..=steps).map(|k| grid.nearest_node(line.at(line.length_m() * k as f64 / steps as f64))).collect();
+    // The last stretch of land is the one that counts, and the first cell of the sea after it.
+    let last_land = along.iter().rposition(|&c| !sea(c))?;
+    let mouth = *along.get(last_land + 1).unwrap_or(&along[last_land]);
+
+    // From the mouth upstream to whatever can be reached. Cells off the line cost more.
+    let far_m = STRAY * cell * radius_m;
+    let mut best: BTreeMap<u32, (u64, u32, f64)> = BTreeMap::new(); // cost, next cell down, metres along the line
+    let mut heap = BinaryHeap::from([Reverse((0u64, mouth as u32))]);
+    best.insert(mouth as u32, (0, mouth as u32, line.length_m()));
+    while let Some(Reverse((cost, c))) = heap.pop() {
+        if cost > best[&c].0 {
+            continue;
+        }
+        for &j in grid.neighbors(c as usize) {
+            if sea(j as usize) {
+                continue;
+            }
+            let Some(spot) = line.spot(grid.dir[j as usize], far_m) else { continue };
+            let off = spot.across_m / (cell * radius_m);
+            let step = (grid.dir[j as usize] - grid.dir[c as usize]).length() / cell;
+            // Whole numbers, so that ties are ties on every computer.
+            let now = cost + (1000.0 * step * (1.0 + 6.0 * off * off)) as u64;
+            if best.get(&j).is_none_or(|b| now < b.0) {
+                best.insert(j, (now, c, spot.along_m));
+                heap.push(Reverse((now, j)));
+            }
+        }
+    }
+    // The reached cell nearest to the source; of several, the one closest to the line.
+    let start = line.at(0.0);
+    let from = best.iter().min_by(|a, b| {
+        let far = |c: u32| (grid.dir[c as usize] - start).length();
+        far(*a.0).total_cmp(&far(*b.0)).then(a.0.cmp(b.0))
+    });
+    let mut at = *from?.0;
+    let mut cells = vec![at];
+    while best[&at].1 != at {
+        at = best[&at].1;
+        cells.push(at);
+    }
+    Some(cells)
+}
+
+/// The land cells under a lake, each connected part by itself.
+fn lake(grid: &Grid, l: &Lake, radius_m: f64, sea: &dyn Fn(usize) -> bool) -> Vec<LakeCells> {
+    let half = 500.0 * l.width_km;
+    let line = Line::new(&l.path, radius_m, 0.2 * half);
+    let mut cells = Vec::new();
+    let mut depth_m = Vec::new();
+    for a in 0..grid.n {
+        if let Some(s) = line.spot(grid.dir[a], half)
+            && !sea(a)
+            // Not at the coast: it would be a bay.
+            && !grid.neighbors(a).iter().any(|&b| sea(b as usize))
+        {
+            cells.push(a as u32);
+            depth_m.push((l.depth_m * (1.0 - (s.across_m / half).powi(2)).max(0.15).sqrt()).max(4.0));
+        }
+    }
+    if cells.is_empty() {
+        // Smaller than a cell: one cell shows it.
+        let a = grid.nearest_node(line.at(0.5 * line.length_m()));
+        if !sea(a) && !grid.neighbors(a).iter().any(|&b| sea(b as usize)) {
+            return vec![LakeCells { cells: vec![a as u32], depth_m: vec![l.depth_m.max(4.0)] }];
+        }
+    }
+    connected(grid, LakeCells { cells, depth_m })
+}
+
+fn connected(grid: &Grid, l: LakeCells) -> Vec<LakeCells> {
+    let mut left: BTreeMap<u32, f64> = l.cells.into_iter().zip(l.depth_m).collect();
+    let mut out = Vec::new();
+    while let Some((c, d)) = left.pop_first() {
+        let mut part = vec![(c, d)];
+        let mut at = 0;
+        while at < part.len() {
+            for j in grid.neighbors(part[at].0 as usize) {
+                if let Some(d) = left.remove(j) {
+                    part.push((*j, d));
+                }
+            }
+            at += 1;
+        }
+        part.sort_unstable_by_key(|p| p.0);
+        let (cells, depth_m) = part.into_iter().unzip();
+        out.push(LakeCells { cells, depth_m });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::by_hand::{Shape, River};
+    use crate::mask::dir_of;
+
+    const R: f64 = 6.371e6;
+
+    fn river(points: &[(f64, f64)]) -> Shape {
+        Shape::River(River { path: points.iter().map(|&(a, o)| dir_of(a, o)).collect(), size: Default::default() })
+    }
+
+    /// Land between 0 and 40° E.
+    fn sea(grid: &Grid) -> Vec<bool> {
+        grid.dir.iter().map(|d| !(0.0..40f64.to_radians()).contains(&d.y.atan2(d.x))).collect()
+    }
+
+    #[test]
+    fn a_course_is_a_chain_from_source_to_sea() {
+        let grid = Grid::new(128);
+        let sea = sea(&grid);
+        let mut hand = ByHand::default();
+        hand.add(river(&[(20.0, 30.0), (10.0, 20.0), (15.0, 8.0), (12.0, -4.0)]), 1).unwrap();
+        // The same one drawn from the sea, and one that runs into the first.
+        hand.add(river(&[(-32.0, -4.0), (-35.0, 8.0), (-30.0, 20.0), (-20.0, 30.0)]), 1).unwrap();
+        hand.add(river(&[(-5.0, 25.0), (13.0, 14.0)]), 1).unwrap();
+        let w = Water::new(&grid, &hand, 1, R, &|a| sea[a]);
+        assert_eq!(w.courses.len(), 3);
+        for c in &w.courses {
+            assert!(c.cells.windows(2).all(|p| grid.neighbors(p[0] as usize).contains(&p[1])));
+            assert!(c.cells[..c.cells.len() - 1].iter().all(|&a| !sea[a as usize]));
+        }
+        let end = |k: usize| *w.courses[k].cells.last().unwrap();
+        assert!(sea[end(0) as usize] && sea[end(1) as usize]);
+        assert!((grid.dir[w.courses[1].cells[0] as usize] - dir_of(-20.0, 30.0)).length() < 1.5 * grid.spacing_rad());
+        assert!(w.courses[0].cells.contains(&end(2)), "the third joins the first");
+        // On another seed there is nothing.
+        assert!(Water::new(&grid, &hand, 2, R, &|a| sea[a]).is_empty());
+    }
+
+    #[test]
+    fn lakes_are_whole_and_apart() {
+        let grid = Grid::new(192);
+        let sea = sea(&grid);
+        let mut hand = ByHand::default();
+        let lake = |lat: f64, lon: f64, width_km: f64| Shape::Lake(Lake { path: vec![dir_of(lat, lon)], width_km, depth_m: 100.0 });
+        hand.add(lake(0.0, 20.0, 400.0), 1).unwrap();
+        hand.add(lake(0.0, 23.0, 400.0), 1).unwrap();
+        hand.add(lake(20.0, 20.0, 5.0), 1).unwrap();
+        hand.add(lake(20.0, -20.0, 300.0), 1).unwrap();
+        let w = Water::new(&grid, &hand, 1, R, &|a| sea[a]);
+        assert_eq!(w.lakes.iter().filter(|l| l.cells.len() == 1).count(), 1, "a tiny one still shows");
+        assert!(w.lakes.iter().flat_map(|l| &l.cells).all(|&c| !sea[c as usize]));
+        for (k, a) in w.lakes.iter().enumerate() {
+            for b in &w.lakes[k + 1..] {
+                assert!(!a.cells.iter().any(|&c| b.cells.contains(&c) || grid.neighbors(c as usize).iter().any(|n| b.cells.contains(n))));
+            }
+        }
+    }
+}

@@ -141,7 +141,7 @@ fn same_ground(a: &rg_pipeline::WorldParams, b: &rg_pipeline::WorldParams) -> bo
     };
     // The pipeline sets this one from the world's own seed.
     let erosion = |p: &rg_pipeline::WorldParams| rg_pipeline::ErosionParams { seed: 0, ..p.erosion.clone() };
-    ground(a) == ground(b) && erosion(a) == erosion(b) && crate::history::same_edits(&a.tectonics.conditioning, &b.tectonics.conditioning)
+    ground(a) == ground(b) && erosion(a) == erosion(b) && crate::history::same_drawing(&a.tectonics, &b.tectonics)
 }
 
 /// The foot of the panel: make the world as the settings say, or another one.
@@ -157,7 +157,7 @@ pub fn make_buttons(app: &mut RealmApp, ui: &mut egui::Ui) {
             (_, true) => "Nothing to apply",
             (_, false) => "Apply changes",
         };
-        let tip = "Makes the world again with these settings and the coasts you drew (G). Names and edits stay where their places still exist.";
+        let tip = "Makes the world again with these settings and what you drew (G). Names and edits stay where their places still exist.";
         if main_button(ui, text, width, !busy && !current).on_hover_text(tip).clicked() {
             app.push(Command::Regenerate);
         }
@@ -167,7 +167,10 @@ pub fn make_buttons(app: &mut RealmApp, ui: &mut egui::Ui) {
         }
     });
     if app.world.is_some() && !busy && !current {
-        ui.label(note(format!("Takes {}.", in_words(estimate_generate_s(app.params.tectonics.res)))));
+        let t = &app.params.tectonics;
+        // Mountains by hand: the land is worked out without them first.
+        let twice = if t.by_hand.any_on(t.seed) { 7.0 } else { 0.0 };
+        ui.label(note(format!("Takes {}.", in_words(estimate_generate_s(t.res) + twice))));
     }
     ui.add_space(6.0);
 }
@@ -261,7 +264,7 @@ fn earlier_worlds(app: &mut RealmApp, ui: &mut egui::Ui) {
     egui::CollapsingHeader::new(egui::RichText::new("Earlier worlds").font(theme::strong(14.0))).id_salt("world-history").show_unindented(ui, |ui| {
         for (i, p) in app.world_history.iter().enumerate().rev().skip(1) {
             let c = &p.tectonics.conditioning;
-            let edits = c.strokes.iter().filter(|s| s.applies(p.tectonics.seed)).count() + c.masks.len();
+            let edits = c.strokes.iter().filter(|s| s.applies(p.tectonics.seed)).count() + c.masks.len() + p.tectonics.by_hand.on(p.tectonics.seed).count();
             let edits = match edits {
                 0 => String::new(),
                 1 => " · 1 edit".into(),

@@ -230,6 +230,8 @@ pub struct RealmApp {
     pub world_history: Vec<rg_pipeline::WorldParams>,
     /// Coast source / import / brush UI state (R3).
     pub coasts: crate::ui::coasts::CoastUi,
+    /// Mountains by hand.
+    pub mountains: crate::ui::mountains::Mountains,
     /// Borders, towns and names over the planet.
     pub people: crate::ui::people::PeopleView,
     /// Where the legend was drawn in the last frame.
@@ -322,6 +324,7 @@ impl RealmApp {
             shell: Default::default(),
             flight: None,
             coasts: Default::default(),
+            mountains: Default::default(),
             people: Default::default(),
             legend_rect: None,
             world_history: Vec::new(),
@@ -791,7 +794,7 @@ impl RealmApp {
         }
         let (seed, res) = (self.params.tectonics.seed, self.params.tectonics.res);
         // History (s06): what the world is generated from, and the list to go back to.
-        self.coasts.history.generated = Some(self.params.tectonics.conditioning.clone());
+        self.coasts.history.generated = Some(self.params.tectonics.clone());
         self.world_history.push(self.params.clone());
         if self.world_history.len() > 30 {
             self.world_history.remove(0);
@@ -1382,7 +1385,7 @@ impl eframe::App for RealmApp {
         let elevation = 40f64.to_radians();
         self.style.sun_dir = up * elevation.sin() + north_west * elevation.cos();
         // Coast edits made this frame (panel or viewport) become one undo entry per gesture.
-        let before = crate::history::Snapshot { cond: self.params.tectonics.conditioning.clone(), file_name: self.coasts.file_name.clone() };
+        let before = crate::history::Snapshot::of(&self.params.tectonics, &self.coasts.file_name);
         ui::draw(self, ui, &rs);
         #[cfg(not(target_arch = "wasm32"))]
         if !self.close_requested {
@@ -1402,7 +1405,7 @@ impl eframe::App for RealmApp {
         if !self.pending.is_empty() {
             ui.ctx().request_repaint(); // commands run at the start of a frame
         }
-        self.coasts.history.track(&before, &self.params.tectonics.conditioning, pointer_down);
+        self.coasts.history.track(&before, &self.params.tectonics, pointer_down);
         self.people_history.see_coast_edit(self.coasts.history.undo_at());
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((path, part)) = self.ui_shot_due.take() {

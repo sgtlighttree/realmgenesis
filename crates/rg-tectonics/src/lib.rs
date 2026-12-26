@@ -19,6 +19,7 @@
 //! where they change the speed but never the result, so it runs the same on wasm.
 
 pub mod arcs;
+pub mod by_hand;
 pub mod coast;
 mod crust;
 pub mod fit;
@@ -63,6 +64,8 @@ pub struct TectonicsParams {
     /// Where the coasts come from (R3): procedural and emergent (default), procedural strict,
     /// or an imported mask; plus brush strokes.
     pub conditioning: mask::Conditioning,
+    /// Mountains, plateaus and basins drawn by the author.
+    pub by_hand: by_hand::ByHand,
 }
 
 impl Default for TectonicsParams {
@@ -79,6 +82,7 @@ impl Default for TectonicsParams {
             active_share: 0.25,
             inland_seas: 0.15,
             conditioning: mask::Conditioning::default(),
+            by_hand: Default::default(),
         }
     }
 }
@@ -147,6 +151,9 @@ pub struct TectonicSnapshot {
     pub map_lake: Option<CubeField<u8>>,
     /// The next grid node down the import's own rivers (`map_rivers`). Same lifetime.
     pub map_downstream: Option<CubeField<u32>>,
+    /// The heights without the author's mountains and basins (`by_hand`), if there are any. Same
+    /// lifetime.
+    pub untouched_m: Option<CubeField<f32>>,
 }
 
 /// Area-weighted fraction of a height field above 0 (cube-sphere cells near face corners are
@@ -185,7 +192,7 @@ pub struct Normal<'a> {
 
 impl<'a> Normal<'a> {
     pub fn of(snap: &'a TectonicSnapshot, plates: &'a plates::PlateModel) -> Self {
-        Self { height_m: &snap.height_m, filled_seas: &plates.filled_seas, ridges: &plates.ridges, hotspots: &plates.hotspots }
+        Self { height_m: snap.untouched_m.as_ref().unwrap_or(&snap.height_m), filled_seas: &plates.filled_seas, ridges: &plates.ridges, hotspots: &plates.hotspots }
     }
 }
 
@@ -252,6 +259,12 @@ fn build(p: &TectonicsParams, normal: Option<Normal>) -> (TectonicSnapshot, plat
     // Heightmap layers (s07): imported heights and their pin weights.
     let imported = if strict { mask::imported_heights(&grid, p) } else { None };
     let height_node = relief::finish(&grid, p, &crust, &composed, offset, strict, imported.as_ref());
+    // Mountains by hand come after the sea level, so that it doesn't move because of them.
+    let untouched = p.by_hand.any_on(p.seed).then(|| height_node.clone());
+    let height_node = match &untouched {
+        Some(h) => by_hand::rough::add_relief(&p.by_hand, p.seed, p.radius_m, strict, &grid.dir, h, imported.as_ref().map(|im| &im.pin[..])),
+        None => height_node,
+    };
     let achieved = grid.fraction(|a| height_node[a] > 0.0) as f32;
 
     // Copy node values out to every cube sample (twins on face edges get identical values).
@@ -274,6 +287,7 @@ fn build(p: &TectonicsParams, normal: Option<Normal>) -> (TectonicSnapshot, plat
         valley_m: imported.as_ref().map(|_| CubeField::new(p.res)),
         map_lake: imported.as_ref().filter(|im| im.lake.contains(&true)).map(|_| CubeField::new(p.res)),
         map_downstream: imported.as_ref().and_then(|im| im.downstream.as_ref()).map(|_| CubeField::new(p.res)),
+        untouched_m: untouched.as_ref().map(|h| CubeField { res: p.res, data: grid.sample_node.iter().map(|&a| h[a as usize]).collect() }),
     };
     for (s, &node) in grid.sample_node.iter().enumerate() {
         let a = node as usize;

@@ -8,6 +8,7 @@ pub mod close_ups;
 pub mod coasts;
 mod developer;
 mod export_tab;
+pub mod mountains;
 mod finished_map;
 pub mod icons;
 pub mod measure;
@@ -105,7 +106,7 @@ fn shortcuts(app: &mut RealmApp, ui: &mut egui::Ui) {
     if ui.ctx().egui_wants_keyboard_input() {
         return;
     }
-    let (view, selected, tool) = (app.view, app.people.selected.is_some(), app.people.tool.is_some() || app.close_up_tool.placing || app.coasts.brush.is_some() || app.shell.measure.is_some());
+    let (view, selected, tool) = (app.view, app.people.selected.is_some(), app.people.tool.is_some() || app.close_up_tool.placing || app.coasts.brush.is_some() || app.mountains.tool.is_some() || app.shell.measure.is_some());
     // The / itself must not end up in the field.
     let slash = |e: &egui::Event| matches!(e, egui::Event::Text(t) if t == "/");
     if ui.input_mut(|i| { let there = i.events.iter().any(slash); i.events.retain(|e| !slash(e)); there }) {
@@ -215,8 +216,13 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
         app.people.tool = None; // one tool at a time
         app.close_up_tool.placing = false;
         app.shell.measure = None;
+        app.mountains.tool = None;
     }
+    // A drag is one only after a few points of way: where the button went down.
+    let press_at = ui.input(|i| i.pointer.press_origin()).filter(|p| rect.contains(*p)).and_then(|p| lat_lon_at(app, p));
+    let clicked = response.clicked_by(egui::PointerButton::Primary);
     let painting = placing
+        || mountains::paint(app, primary, response.drag_stopped() || clicked, press_at, brush_at)
         || coasts::paint(app, primary, response.drag_stopped(), brush_at)
         || people_tools::drag(app, primary, response.drag_stopped(), brush_at);
     if painting {
@@ -292,6 +298,7 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
     if response.clicked()
         && app.coasts.brush.is_none()
         && !app.coasts.placing
+        && app.mountains.tool.is_none()
         && let Some((lat, lon)) = brush_at
     {
         if app.shell.measure.is_some() {
@@ -303,6 +310,11 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
         } else {
             people::click(app, response.interact_pointer_pos(), lat, lon);
         }
+    }
+    let hover_ll = response.hover_pos().or(response.interact_pointer_pos()).and_then(|p| lat_lon_at(app, p));
+    // Ground, so borders and names lie on it.
+    if app.shell.tab == tabs::Tab::Land || app.mountains.tool.is_some() {
+        mountains::overlay(app, ui, rect, aspect, hover_ll);
     }
     people::draw(app, ui, rect, aspect, covered);
     let painter = ui.painter().with_clip_rect(rect);
@@ -317,8 +329,7 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
         coasts::place_cursor(app, ui, rect, aspect, response.hover_pos(), response.dragged());
     }
     // R3.3: strokes, the stroke in progress and the circle cursor while a brush is active.
-    let hover_ll = response.hover_pos().or(response.interact_pointer_pos()).and_then(|p| lat_lon_at(app, p));
-    if hover_ll.is_some() && (app.coasts.brush.is_some() || app.people.tool.is_some() || app.close_up_tool.placing || app.shell.measure.is_some()) {
+    if hover_ll.is_some() && (app.coasts.brush.is_some() || app.mountains.tool.is_some() || app.people.tool.is_some() || app.close_up_tool.placing || app.shell.measure.is_some()) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
     }
     people_tools::overlay(app, ui, rect, aspect, hover_ll);

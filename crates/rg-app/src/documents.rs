@@ -16,6 +16,7 @@ pub const EXTENSION: &str = "rgworld";
 #[derive(Clone)]
 pub struct Work {
     coasts: rg_pipeline::mask::Conditioning,
+    mountains: rg_pipeline::by_hand::ByHand,
     planet: rg_pipeline::PlanetParams,
     people: rg_pipeline::alive::AliveParams,
     /// What the shown world was made with, without its seed, size and coasts. (Sliders that no
@@ -26,7 +27,7 @@ pub struct Work {
 
 impl PartialEq for Work {
     fn eq(&self, o: &Work) -> bool {
-        same_edits(&self.coasts, &o.coasts) && self.planet == o.planet && self.people == o.people && self.land == o.land && self.close_ups == o.close_ups
+        same_edits(&self.coasts, &o.coasts) && self.mountains == o.mountains && self.planet == o.planet && self.people == o.people && self.land == o.land && self.close_ups == o.close_ups
     }
 }
 
@@ -34,9 +35,10 @@ impl Work {
     fn of(params: &rg_pipeline::WorldParams, world: Option<&World>) -> Self {
         let made = world.map_or(rg_pipeline::WorldParams::default(), |w| w.params.clone());
         let (mut ground, mut erosion) = (made.tectonics, made.erosion);
-        (ground.seed, ground.res, ground.conditioning, erosion.seed) = (0, 0, Default::default(), 0);
+        (ground.seed, ground.res, ground.conditioning, ground.by_hand, erosion.seed) = (0, 0, Default::default(), Default::default(), 0);
         Work {
             coasts: params.tectonics.conditioning.clone(),
+            mountains: params.tectonics.by_hand.clone(),
             planet: planet(params),
             people: params.alive.clone(),
             land: (ground, erosion),
@@ -295,7 +297,7 @@ fn open_now(app: &mut RealmApp, which: Open, rs: &egui_wgpu::RenderState) -> Res
         remember(app, &path);
     }
     app.people_history.clear();
-    app.coasts.opened(&app.params.tectonics.conditioning);
+    app.coasts.opened(&app.params.tectonics);
     app.after_world_changed(rs, true);
     // Saved before the people had followed the last edits.
     let edits = &app.params.alive.edits;
@@ -316,7 +318,7 @@ pub fn ask(app: &mut RealmApp, ctx: &egui::Context, rs: &egui_wgpu::RenderState)
         app.document.asking = Some(Next::Quit);
     }
     let Some(next) = app.document.asking.clone() else { return };
-    let not_in_world = app.world.as_ref().is_none_or(|w| !same_edits(&w.params.tectonics.conditioning, &app.params.tectonics.conditioning));
+    let not_in_world = app.world.as_ref().is_none_or(|w| !crate::history::same_drawing(&w.params.tectonics, &app.params.tectonics));
     let not_followed = app.world.as_ref().is_some_and(|w| {
         let (made, set) = (&w.params, &app.params);
         made.alive.settle != set.alive.settle || made.alive.realms != set.alive.realms || planet(made) != rg_pipeline::PlanetParams { radius_m: made.tectonics.radius_m, ..set.planet }
@@ -341,7 +343,7 @@ pub fn ask(app: &mut RealmApp, ctx: &egui::Context, rs: &egui_wgpu::RenderState)
             ui.label("A close-up is still being made. It can only be saved once it's done: to keep it, stay until then.");
         }
         if can_save && not_in_world {
-            ui.label("Coasts changed since the world was made aren't part of it yet, and can't be saved. To keep them, stay and choose \"Apply changes\" first.");
+            ui.label("Coasts and mountains drawn since the world was made aren't part of it yet, and can't be saved. To keep them, stay and choose \"Apply changes\" first.");
         }
         if can_save && not_followed {
             ui.label("Its climate or people don't follow the sliders yet. It is saved as it is shown.");

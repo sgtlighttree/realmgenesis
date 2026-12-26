@@ -5,6 +5,7 @@
 //! run between frames.
 
 pub mod alive;
+pub mod by_hand;
 pub mod close_up;
 pub mod export_close_up;
 pub mod export_raster;
@@ -297,8 +298,11 @@ fn erode_canonical(params: &WorldParams, tectonics: &TectonicSnapshot, plates: &
     if !stage(Stage::ClimatePre) {
         return None;
     }
-    let (heights0, climate0, _) = run_climate(&params.planet, &tectonics.height_m);
-    let wb = water_balance(&params.planet, &climate0, &tectonics.height_m);
+    // Mountains by hand: rivers get the rain of the planet without them. One range changes rain and
+    // the planet's average, and with them rivers on every continent.
+    let ground = tectonics.untouched_m.as_ref().unwrap_or(&tectonics.height_m);
+    let (heights0, climate0, _) = run_climate(&params.planet, ground);
+    let wb = water_balance(&params.planet, &climate0, ground);
     let mean = wb.mean_land_runoff_mm.max(1.0) as f32;
     let runoff = CubeField { res: wb.runoff_mm.res, data: wb.runoff_mm.data.iter().map(|v| v / mean).collect() };
     // Lakes and closed basins from the water balance: open-water net evaporation ≈ PET − P.

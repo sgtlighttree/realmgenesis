@@ -35,6 +35,7 @@
 //! of the river network over time (today's network is used for the whole history).
 
 use rg_geo::DetMath;
+use crate::by_hand::Raised;
 use crate::solver::{lithology, priority_flood_fill_to, ErosionParams, Network};
 use crate::uplift::smooth_on_sphere;
 use glam::DVec3;
@@ -162,6 +163,7 @@ impl Default for AgeParams {
 }
 
 /// Uplift through time, per node.
+#[derive(Clone)]
 pub struct History {
     /// Epoch edges, years ago, ascending from 0.
     pub edges_yr: Vec<f64>,
@@ -209,6 +211,11 @@ pub struct Provinces {
 pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &PlateModel, ocean: &[bool], p: &AgeParams) -> (History, Provinces) {
     let n = grid.n;
     let r = tp.radius_m;
+    // The author's mountains (`by_hand`) come on top later. Nature's crust doesn't know them: their
+    // heights must not count as its uplift, nor new land turn an island into a continent.
+    let untouched: Option<Vec<bool>> = snap.untouched_m.as_ref().map(|f| grid.node_sample.iter().map(|&s| f.data[s as usize] <= 0.0).collect());
+    let ocean = untouched.as_deref().unwrap_or(ocean);
+    let height_m = snap.untouched_m.as_ref().unwrap_or(&snap.height_m);
     let (mscale, rough) = (tp.mountain_scale as f64, tp.roughness as f64);
     let cont: Vec<bool> = par_map(n, |a| snap.crust.data[grid.node_sample[a] as usize] == 1);
 
@@ -317,7 +324,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
         };
         if !cont[a] {
             // Island arcs and hot-spot volcanoes: their tectonic height is their total.
-            o.island = (snap.height_m.data[grid.node_sample[a] as usize] as f64).max(1.0);
+            o.island = (height_m.data[grid.node_sample[a] as usize] as f64).max(1.0);
             return o;
         }
         let e = inland(a);
@@ -471,6 +478,26 @@ pub struct Transient {
     pub ice_speed: Vec<f64>,
 }
 
+impl Transient {
+    /// Take everything at the nodes `which` from `other`.
+    pub(crate) fn keep(&mut self, other: &Transient, which: &dyn Fn(usize) -> bool) {
+        for i in (0..self.height_m.len()).filter(|&i| which(i)) {
+            self.height_m[i] = other.height_m[i];
+            self.bed_m[i] = other.bed_m[i];
+            self.response_myr[i] = other.response_myr[i];
+            self.area_m2[i] = other.area_m2[i];
+            self.plain[i] = other.plain[i];
+            self.closed[i] = other.closed[i];
+            self.receiver[i] = other.receiver[i];
+            self.uplift.iter_mut().zip(&other.uplift).for_each(|(u, o)| u[i] = o[i]);
+            self.inland_sea_m[i] = other.inland_sea_m[i];
+            self.bare_m[i] = other.bare_m[i];
+            self.late_yr[i] = other.late_yr[i];
+            self.ice_speed[i] = other.ice_speed[i];
+        }
+    }
+}
+
 /// Old bars, dunes and moraines, m: too low to see, but on a plain they decide where a river
 /// goes. Without them rivers cross plains along the grid's eight directions.
 pub fn uneven_ground(dir: DVec3, radius_m: f64, cell_m: f64, seed: u64) -> f64 {
@@ -568,6 +595,8 @@ pub struct Given<'a> {
     pub height_m: &'a [f64],
     /// 1 = the import decides, 0 = the solver does, between = the import's soft edge.
     pub weight: &'a [f64],
+    /// Held ground that no river crosses: other river basins, solved before. Empty = none.
+    pub walls: &'a [bool],
 }
 
 impl Given<'_> {
@@ -581,20 +610,30 @@ impl Given<'_> {
 /// `net_evap` is open-water evaporation minus rain in the same unit; without it no basin can
 /// close. `ep` gives the rock-strength pattern and the Rho8 seed, so both match today's solver.
 /// `ice_line_m`: the snow line of an average ice age (see [`glacier_speed`]); None = no glaciers.
+/// `raised`: the author's own mountains; `hist` is the crust without them.
 /// `on_round(k, of)` is called as each round starts; `false` cancels (`None`).
 #[allow(clippy::too_many_arguments)]
-pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bool], hist: &History, runoff: Option<&[f64]>, net_evap: Option<&[f64]>, ice_line_m: Option<&[f64]>, ep: &ErosionParams, p: &AgeParams, given: Option<Given>, on_round: &dyn Fn(u32, u32) -> bool) -> Option<Transient> {
+pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bool], hist: &History, runoff: Option<&[f64]>, net_evap: Option<&[f64]>, ice_line_m: Option<&[f64]>, ep: &ErosionParams, p: &AgeParams, given: Option<Given>, mut raised: Option<Raised>, on_round: &dyn Fn(u32, u32) -> bool) -> Option<Transient> {
     let n = grid.n;
     let held: Vec<bool> = (0..n).map(|i| !ocean[i] && given.is_some_and(|g| g.holds(i))).collect();
+    let wall = |i: usize| !ocean[i] && given.is_some_and(|g| g.walls.get(i) == Some(&true));
     let (rock_k, m): (Vec<f64>, Vec<f64>) = lithology(grid, radius_m, &ErosionParams { k: p.k, ..ep.clone() }).iter().zip(&hist.softness).map(|(k, &s)| river_law(k * s, s, p)).unzip();
     let area: Vec<f64> = grid.weight.iter().map(|&w| w as f64 * 4.0 * std::f64::consts::PI * radius_m * radius_m).collect();
     let wet: Vec<f64> = (0..n).map(|i| area[i] * runoff.map_or(1.0, |r| r[i])).collect();
     let epochs = hist.uplift.len();
     let dt: Vec<f64> = hist.edges_yr.windows(2).map(|w| w[1] - w[0]).collect();
+    // The crust with the author's mountains in it. `hist` stays the one without: what is drawn rises
+    // as it was asked to, and doesn't spread into the land around.
+    let with_drawn: Option<History> = raised.as_ref().map(|r| {
+        let mut h = hist.clone();
+        r.add_to(&mut h.uplift, 1.0);
+        h
+    });
+    let crust = with_drawn.as_ref().unwrap_or(hist);
 
     // First guess: everything the history ever raised, with no erosion.
     let mut h: Vec<f64> = (0..n)
-        .map(|i| if ocean[i] { tectonic_h[i].min(-1.0) } else { (hist.start_m[i] + (0..epochs).map(|e| hist.uplift[e][i] as f64 * dt[e]).sum::<f64>()).max(1.0) })
+        .map(|i| if ocean[i] { tectonic_h[i].min(-1.0) } else { (hist.start_m[i] + (0..epochs).map(|e| crust.uplift[e][i] as f64 * dt[e]).sum::<f64>()).max(1.0) })
         .collect();
     if let Some(g) = &given {
         for i in (0..n).filter(|&i| held[i]) {
@@ -604,7 +643,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
     let mut net = Network::new(n);
     net.rho8_seed = ep.rho8.then_some(ep.seed);
     net.steer = Some(bends(grid, ocean, radius_m, std::f64::consts::FRAC_PI_2 * radius_m / grid.res as f64, ep.seed));
-    let mut total = hist.uplift.clone(); // tectonic uplift + rebound
+    let mut total = crust.uplift.clone(); // tectonic uplift + rebound
     let mut rebound = vec![vec![0.0f32; n]; epochs];
     let bend = (p.rebound > 0.0).then(|| Bend::new(grid, p.flexure_km * 1.0e3, radius_m));
     let spread = (p.crust_limit_m > 0.0).then(|| Bend::new(grid, p.spread_km * 1.0e3, radius_m));
@@ -627,7 +666,14 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         let cell = 2.0 * crate::jitter::unit_hash(salt(ep.seed, 87) as u64, i as u64) - 1.0;
         (UNEVEN_ROCK * patches + UNEVEN_CELLS * cell) as f32
     });
-    let provinces = (net_evap.is_some() && p.closed_above_m > 0.0 && p.plateaus > 0.0).then(|| Provinced::new(grid, ocean, hist, &dt, p, radius_m, &front));
+    let provinces = (net_evap.is_some() && p.closed_above_m > 0.0 && p.plateaus > 0.0).then(|| {
+        let Some(r) = &raised else { return Provinced::new(grid, ocean, hist, &dt, p, radius_m, &front) };
+        let mut h = hist.clone();
+        r.add_plateaus_to(&mut h.uplift);
+        let mut provinces = Provinced::new(grid, ocean, &h, &dt, p, radius_m, &front);
+        r.drains().for_each(|i| provinces.inside[i] = false);
+        provinces
+    });
     let mut wet_out = vec![false; n]; // left a province because it was too wet to stay closed
     let mut iced = vec![false; n]; // left a province because ice flows out of it
     let mut to_sea = vec![false; n]; // its river ended in the sea in the last round
@@ -690,10 +736,10 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             let before = closed.clone();
             let patch = patches(grid, &mut closed, SMALLEST_PATCH);
             cut_like_around(grid, &(0..n).map(|i| before[i] && !closed[i]).collect::<Vec<_>>(), &mut newly_cut);
-            let ends = |i: usize| closed[i] || inland_sea[i].is_finite();
+            let ends = |i: usize| closed[i] || inland_sea[i].is_finite() || wall(i);
             let base: Vec<bool> = (0..n).map(|i| ocean[i] || ends(i)).collect();
-            let base_h: Vec<f64> = (0..n).map(|i| if ends(i) { h[i] } else { 0.0 }).collect();
-            let mut ground: Vec<f64> = (0..n).map(|i| if ocean[i] { h[i].max(0.0) } else { h[i] }).collect();
+            let base_h: Vec<f64> = (0..n).map(|i| if wall(i) { WALL_M } else if ends(i) { h[i] } else { 0.0 }).collect();
+            let mut ground: Vec<f64> = (0..n).map(|i| if ocean[i] { h[i].max(0.0) } else if wall(i) { WALL_M } else { h[i] }).collect();
             if round > 0 {
                 capture(grid, radius_m, &mut ground, &river_yr, &|i| base[i] || held[i] || fresh[i], &own_yr, &most_rise);
             }
@@ -738,6 +784,10 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             let i = i as usize;
             let rcv = net.receiver[i] as usize;
             to_sea[i] = ocean[i] || (rcv != i && to_sea[rcv]);
+            if wall(i) {
+                river_yr[i] = NEVER_YR;
+                continue;
+            }
             if ocean[i] || closed[i] || inland_sea[i].is_finite() {
                 river_yr[i] = 0.0;
                 // Finer presets open some of this ground: rivers would have come later than anywhere.
@@ -797,9 +847,12 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         for i in (0..n).filter(|&i| held[i]) {
             (z[i], mean[i]) = (floors[i][0], floors[i][0]);
             if let Some(past) = &mut past {
-                for (e, dt) in dt.iter().enumerate() {
+                let raised = |e: usize| (crust.uplift[e][i] as f64 * dt[e]).max(0.0);
+                // Another river basin lost only what doesn't stand there today.
+                let lost = if wall(i) { (1.0 - z[i] / (0..epochs).map(raised).sum::<f64>().max(z[i]).max(1.0)).max(0.0) } else { 1.0 };
+                for e in 0..epochs {
                     past.height[e][i] = floors[i][0] as f32;
-                    past.eroded[e][i] = (hist.uplift[e][i] as f64 * dt).max(0.0) as f32;
+                    past.eroded[e][i] = (raised(e) * lost) as f32;
                 }
             }
         }
@@ -900,7 +953,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             for i in (0..n).filter(|&i| lakes.end[i] != u32::MAX) {
                 catchment[lakes.end[i] as usize] += 1;
             }
-            let recent_rise = |i: usize| (0..epochs).filter(|&e| hist.edges_yr[e] < 40.0e6).map(|e| hist.uplift[e][i] as f64 * dt[e]).sum::<f64>();
+            let recent_rise = |i: usize| (0..epochs).filter(|&e| hist.edges_yr[e] < 40.0e6).map(|e| crust.uplift[e][i] as f64 * dt[e]).sum::<f64>();
             // A lake that covers much of its basin fills with sediment and spills over, and then its
             // outlet cuts down.
             let mut water = vec![0u32; n];
@@ -934,6 +987,9 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
                 inland_sea[i] = lakes.level[i].max(BASIN_FLOOR * drained[b] / cells[b]).max(5.0);
                 sea_bed[i] = inland_sea[i] - BASIN_LAKE_DEPTH * (lakes.level[i] - even[i]).max(0.0);
             }
+        }
+        if let Some(r) = &mut raised {
+            r.steer(&mean_h, &plain, round + 1 < p.iterations / 2);
         }
         let Some(past) = past else { continue };
         // Per epoch, for each land node: the new rebound, then the new total uplift.
@@ -969,6 +1025,10 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
                 total[e][i as usize] = sum[k];
             }
         }
+        if let Some(r) = &raised {
+            // Half of what it was last round is in there already.
+            r.add_to(&mut total, if given_to.is_some() { 0.5 } else { 1.0 });
+        }
     }
     landslides(grid, &mut mean_h, &held, radius_m, STEEPEST_M);
     if let Some(g) = &given {
@@ -999,6 +1059,10 @@ struct Provinced {
     /// Wider than a range, narrower than a province.
     ranges: Bend,
 }
+
+/// As high as [`Given::walls`] stand in the rivers' way, m, and when a river gets there, years.
+const WALL_M: f64 = 1.0e5;
+const NEVER_YR: f64 = 1.0e10;
 
 /// Ranges and basins are what differs from the mean height over this distance (Gaussian σ), m.
 const RANGE_MEAN_M: f64 = 90_000.0;
@@ -1721,7 +1785,7 @@ mod tests {
         let ep = ErosionParams::default();
         let solve = |cut: f64, line: Option<f64>| {
             let line = line.map(|m| vec![m; g.n]);
-            solve_history(&g, radius, &start, &ocean, &hist, None, None, line.as_deref(), &ep, &AgeParams { glacier_cut: cut, ..ep.ages.clone() }, None, &|_, _| true).unwrap().height_m
+            solve_history(&g, radius, &start, &ocean, &hist, None, None, line.as_deref(), &ep, &AgeParams { glacier_cut: cut, ..ep.ages.clone() }, None, None, &|_, _| true).unwrap().height_m
         };
         let highest = |h: &[f64]| h.iter().copied().fold(0.0, f64::max);
         let rivers = solve(1.0, None);

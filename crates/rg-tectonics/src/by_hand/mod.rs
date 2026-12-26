@@ -1,0 +1,146 @@
+//! Mountains, plateaus and basins by hand (`docs/design/terrain-by-hand.md`).
+//!
+//! What the author wants, as lines on the globe. No cells and no pixels in here, so every detail
+//! preset reads the same line. `rg-erosion` turns it into uplift (`rg_erosion::by_hand`); this
+//! crate only knows the shapes and a rough version of the result, for the first climate, for Draft
+//! and for the preview while drawing.
+
+pub mod line;
+pub mod relief;
+pub mod rough;
+
+use glam::DVec3;
+pub use line::Line;
+use serde::{Deserialize, Serialize};
+
+/// All edits of a world, in the order they were made. Where two overlap, the later one decides.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ByHand {
+    pub edits: Vec<Edit>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Edit {
+    /// Its number in this world; never used twice.
+    pub id: u32,
+    /// The seed it was made on: it applies only there, as coast strokes do. None = on every seed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+    /// Switched off in the list: kept but not applied.
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    pub shape: Shape,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shape {
+    Relief(Relief),
+}
+
+/// Ground raised or lowered along a line.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Relief {
+    pub kind: ReliefKind,
+    /// Places on the globe (unit vectors); one alone makes a round patch.
+    pub path: Vec<DVec3>,
+    /// From one side to the other, km.
+    pub width_km: f64,
+    /// Metres above the sea: of a range's tops along its crest, or of the middle of a plateau or
+    /// basin. As an average over ~30 km; single peaks stand higher.
+    pub height_m: f64,
+    #[serde(default)]
+    pub age: Age,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReliefKind {
+    Range,
+    Plateau,
+    /// Low land. It never becomes sea.
+    Basin,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Age {
+    /// Still rising: sharp, with deep valleys (the Alps, the Himalaya).
+    #[default]
+    Young,
+    /// Long at rest: worn and rounded (the Urals, the Appalachians).
+    Old,
+}
+
+/// The highest a range or plateau can be asked to stand, m. As an average over a whole cell the
+/// crust model holds no more (`rg_erosion::transient::crust_holds`).
+pub const HIGHEST_M: f64 = 6000.0;
+/// The narrowest a stroke can be, km: the crust is worked out on cells of 31 km at every preset.
+pub const NARROWEST_KM: f64 = 60.0;
+pub const WIDEST_KM: f64 = 3000.0;
+
+impl Edit {
+    /// Does it apply to a world with this seed?
+    pub fn applies(&self, seed: u64) -> bool {
+        self.enabled && self.seed.is_none_or(|s| s == seed)
+    }
+
+    /// What is wrong with it, in words for the author. Damaged files and agents can bring anything.
+    pub fn check(&self) -> Result<(), String> {
+        let Shape::Relief(r) = &self.shape;
+        if r.path.is_empty() || r.path.len() > 20_000 {
+            return Err("The stroke needs between 1 and 20,000 points.".into());
+        }
+        if r.path.iter().any(|p| !p.is_finite() || (p.length() - 1.0).abs() > 1e-3) {
+            return Err("The stroke has a point that isn't on the globe.".into());
+        }
+        if !(NARROWEST_KM..=WIDEST_KM).contains(&r.width_km) {
+            return Err(format!("The width has to be between {NARROWEST_KM} and {WIDEST_KM} km."));
+        }
+        if !(0.0..=HIGHEST_M).contains(&r.height_m) {
+            return Err(format!("The height has to be between 0 and {HIGHEST_M} m."));
+        }
+        Ok(())
+    }
+}
+
+impl ByHand {
+    pub fn is_empty(&self) -> bool {
+        self.edits.is_empty()
+    }
+
+    /// The edits that count on this world. Broken ones are left out.
+    pub fn on(&self, seed: u64) -> impl Iterator<Item = &Edit> {
+        self.edits.iter().filter(move |e| e.applies(seed) && e.check().is_ok())
+    }
+
+    /// Whether anything is different on this world because of them.
+    pub fn any_on(&self, seed: u64) -> bool {
+        self.on(seed).next().is_some()
+    }
+
+    /// Adds a shape for this seed and returns its number.
+    pub fn add(&mut self, shape: Shape, seed: u64) -> Result<u32, String> {
+        let edit = Edit { id: self.edits.iter().map(|e| e.id).max().unwrap_or(0) + 1, seed: Some(seed), enabled: true, shape };
+        edit.check()?;
+        let id = edit.id;
+        self.edits.push(edit);
+        Ok(id)
+    }
+
+    pub fn remove(&mut self, id: u32) {
+        self.edits.retain(|e| e.id != id);
+    }
+
+    /// Relief on this world, each with its number (for the noise in it).
+    pub fn reliefs(&self, seed: u64) -> impl Iterator<Item = (u32, &Relief)> {
+        self.on(seed).map(|e| {
+            let Shape::Relief(r) = &e.shape;
+            (e.id, r)
+        })
+    }
+}

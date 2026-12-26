@@ -20,3 +20,8 @@ Matt: "Go for it, your items first, then summon a bunch of subagents… And of c
 - **Map looks are in the app** (Map tab, "Finished map"): Parchment, Atlas, Ink; this view or the whole world; screen, A4, A3, A2. Drawn in about 10 s, shown in place of the planet, saved when liked. `docs/design/map-looks.md`.
 - "same worlds" on `fcba324` was red only because GitHub had no free Mac within 15 minutes (no step ran). `8d3eb5a`, with the new continent recipe, compared the same on all three.
 - What is typed in the same frame as "/" no longer counts as keys ("r" made a new world).
+- Matt: "Go for it, start mountains by hand. Also take a look at mediasheet's general styling and take inspiration from here in the UI (don't take exact brand colors…)".
+- **House style** (`docs/design/ui.md` "House style"): Atkinson Hyperlegible Next, JetBrains Mono for live numbers, small corners, hairlines, tabs on their panel, gold only for what comes next. Inter stays for names on the planet and for letters Atkinson doesn't have.
+- **Mountains by hand are in the app** (Land tab): ranges (young, old), plateaus, lowlands. `docs/design/terrain-by-hand.md` 11-13 has how and the measurements. What was wrong in the paused patch: the old range's steering answered too late (now half its uplift goes on until today), and every stroke changed all continents a little (now solved twice, and only the touched river basins move). Lowlands in the middle of mountains can't lie lower than their river's way out; the list says so.
+- World file schema 9 (`by_hand` in the header).
+- Trying the app here with xdotool: a click held for more than 0.8 s isn't one to egui. With slow frames, and with a screenshot just before, that happens easily.

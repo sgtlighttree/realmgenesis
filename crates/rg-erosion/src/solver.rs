@@ -835,7 +835,9 @@ pub fn erode_climate_with_progress(
     // Land with ages, where it can be used (see `LandModel::Ages`).
     let mut aged: Option<(crate::transient::Transient, crate::transient::History)> = None;
     if let Some((tp, plates)) = plates.filter(|_| ages && (pin.is_none() || imported.is_some())) {
-        let (hist, _) = crate::transient::history(tp, &grid, tectonic, plates, &ocean, &p.ages);
+        let (mut hist, _) = crate::transient::history(tp, &grid, tectonic, plates, &ocean, &p.ages);
+        let natural = (!tp.by_hand.is_empty()).then(|| hist.clone());
+        let raised = crate::by_hand::Raised::new(&grid, &tp.by_hand, tp.seed, radius_m, &ocean, pin.as_deref(), p.ages.craton_k, &mut hist);
         // Evaporation in the unit of `runoff`: 1 = the land's mean runoff.
         let sum = |f: &CubeField<f32>| f.data.iter().map(|&v| v as f64).sum::<f64>();
         let net_evap: Option<Vec<f64>> = match (lakes, runoff) {
@@ -845,10 +847,31 @@ pub fn erode_climate_with_progress(
             }
             _ => None,
         };
-        let given = imported.as_ref().zip(pin.as_ref()).map(|((height_m, _), weight)| crate::transient::Given { height_m, weight });
-        let rounds = |k, of| if imported.is_some() { on_step(of + k, 2 * of) } else { on_step(k, of) };
+        let given = imported.as_ref().zip(pin.as_ref()).map(|((height_m, _), weight)| crate::transient::Given { height_m, weight, walls: &[] });
+        // An import and a drawing each take one solve more before the last.
+        let solves = 1 + imported.is_some() as u32 + raised.is_some() as u32;
+        let rounds = |solve: u32| move |k, of| on_step(solve * of + k, solves * of);
         let ice_line: Option<Vec<f64>> = ice_line_m.map(|f| par_map(n, |i| f.sample(grid.dir[i]) as f64));
-        let t = crate::transient::solve_history(&grid, radius_m, &h0, &ocean, &hist, runoff_w.as_deref(), net_evap.as_deref(), ice_line.as_deref(), p, &p.ages, given, &rounds)?;
+        let solve = |h0: &[f64], ocean: &[bool], hist: &crate::transient::History, given, raised, k: u32| {
+            crate::transient::solve_history(&grid, radius_m, h0, ocean, hist, runoff_w.as_deref(), net_evap.as_deref(), ice_line.as_deref(), p, &p.ages, given, raised, &rounds(k))
+        };
+        let t = match (raised, natural) {
+            // First the world without the drawing. Then only the river basins it touches move: how
+            // rivers share out a continent hangs on every metre, so all of it would change a little.
+            (Some(raised), Some(natural)) => {
+                let nature: Vec<f64> = tectonic.untouched_m.as_ref().map_or_else(|| h0.clone(), |f| grid.node_sample.iter().map(|&s| f.data[s as usize] as f64).collect());
+                let sea: Vec<bool> = (0..n).map(|i| ocean[i] || nature[i] <= 0.0).collect();
+                let before = solve(&nature, &sea, &natural, given, None, solves - 2)?;
+                let touched = raised.touched(&before.receiver);
+                let apart: Vec<bool> = touched.iter().map(|t| !t).collect();
+                let height_m: Vec<f64> = (0..n).map(|i| if touched[i] { given.map_or(0.0, |g| g.height_m[i]) } else { before.height_m[i] }).collect();
+                let weight: Vec<f64> = (0..n).map(|i| if touched[i] { given.map_or(0.0, |g| g.weight[i]) } else { 1.0 }).collect();
+                let mut t = solve(&h0, &ocean, &hist, Some(crate::transient::Given { height_m: &height_m, weight: &weight, walls: &apart }), Some(raised), solves - 1)?;
+                t.keep(&before, &|i| apart[i]);
+                t
+            }
+            _ => solve(&h0, &ocean, &hist, given, None, solves - 1)?,
+        };
         for i in (0..n).filter(|&i| !ocean[i]) {
             h[i] = t.height_m[i];
             uplift[i] = t.uplift[0][i] as f64;

@@ -1,11 +1,13 @@
 //! Edit history (s06, Matt: "edits need to be reversible and non-destructive"): undo/redo of
-//! the coast edits (strokes, imports, placement, the land test), one entry per gesture.
+//! the edits of the land (coasts, imports, placement, the land test, mountains), one entry per gesture.
 //!
-//! An entry is a snapshot of the whole `Conditioning`. That's cheap: the rasters sit behind
+//! An entry is a snapshot of the whole `Conditioning` and `ByHand`. That's cheap: the rasters sit behind
 //! `Arc`s, so a snapshot shares them. What can grow is the set of *distinct* rasters (each
 //! crop or channel change decodes a new one, ~250 MB for an 11200×5600 PNG), so the history
 //! is capped by those bytes as well as by count.
 
+use rg_pipeline::TectonicsParams;
+use rg_pipeline::by_hand::ByHand;
 use rg_pipeline::mask::{Conditioning, RasterMask};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,7 +19,15 @@ const MAX_RASTER_BYTES: usize = 1 << 30; // 1 GiB of distinct rasters held only 
 #[derive(Clone)]
 pub struct Snapshot {
     pub cond: Conditioning,
+    /// Mountains, plateaus and lowlands.
+    pub by_hand: ByHand,
     pub file_name: String,
+}
+
+impl Snapshot {
+    pub fn of(t: &TectonicsParams, file_name: &str) -> Self {
+        Self { cond: t.conditioning.clone(), by_hand: t.by_hand.clone(), file_name: file_name.to_string() }
+    }
 }
 
 /// The next number for an edit, counting coast and people edits together (`people_edits.rs`).
@@ -38,7 +48,15 @@ pub struct EditHistory {
     /// the end-of-frame tracker doesn't record that as a new edit.
     skip_track: bool,
     /// The edits the shown world was generated from, to tell when it's out of date.
-    pub generated: Option<Conditioning>,
+    pub generated: Option<TectonicsParams>,
+    /// The mountains as they were at the end of the last frame, for [`Self::checkpoint`]: it is
+    /// called by the tools for coasts, which don't change them.
+    by_hand: ByHand,
+}
+
+/// The same coasts and mountains by hand.
+pub fn same_drawing(a: &TectonicsParams, b: &TectonicsParams) -> bool {
+    same_edits(&a.conditioning, &b.conditioning) && a.by_hand == b.by_hand
 }
 
 /// Same edits, compared cheaply: rasters by pointer, never by content (a full compare of a
@@ -69,7 +87,7 @@ impl EditHistory {
     /// Record `cur` as an undo point now (before an import, or entering "Move patch").
     /// Returns the entry's index, for [`Self::cancel_to`].
     pub fn checkpoint(&mut self, cur: &Conditioning, file_name: &str) -> usize {
-        self.undo.push((next_edit(), Snapshot { cond: cur.clone(), file_name: file_name.to_string() }));
+        self.undo.push((next_edit(), Snapshot { cond: cur.clone(), by_hand: self.by_hand.clone(), file_name: file_name.to_string() }));
         self.redo.clear();
         self.skip_track = true;
         self.gesture_open = false;
@@ -79,12 +97,15 @@ impl EditHistory {
 
     /// End-of-frame tracking: if the edits changed this frame, the state before the change
     /// becomes an undo entry (once per gesture).
-    pub fn track(&mut self, before: &Snapshot, after: &Conditioning, pointer_down: bool) {
+    pub fn track(&mut self, before: &Snapshot, after: &TectonicsParams, pointer_down: bool) {
+        if self.by_hand != after.by_hand {
+            self.by_hand = after.by_hand.clone();
+        }
         if std::mem::take(&mut self.skip_track) {
             self.gesture_open = false;
             return;
         }
-        if !same_edits(&before.cond, after) {
+        if !same_edits(&before.cond, &after.conditioning) || before.by_hand != after.by_hand {
             if !self.gesture_open {
                 self.undo.push((next_edit(), before.clone()));
                 self.redo.clear();
@@ -165,7 +186,11 @@ mod tests {
     use rg_pipeline::mask::{Stroke, StrokeOp};
 
     fn snap(c: &Conditioning) -> Snapshot {
-        Snapshot { cond: c.clone(), file_name: String::new() }
+        Snapshot::of(&params(c), "")
+    }
+
+    fn params(c: &Conditioning) -> TectonicsParams {
+        TectonicsParams { conditioning: c.clone(), ..Default::default() }
     }
 
     fn stroke() -> Stroke {
@@ -179,25 +204,42 @@ mod tests {
         // A click (pointer up) that adds a stroke: one entry.
         let before = snap(&c);
         c.strokes.push(stroke());
-        h.track(&before, &c, false);
+        h.track(&before, &params(&c), false);
         // A drag over three frames that changes the guard each frame: one entry.
         for k in 0..3 {
             let before = snap(&c);
             c.guard_km = 900.0 + k as f64;
-            h.track(&before, &c, true);
+            h.track(&before, &params(&c), true);
         }
-        h.track(&snap(&c), &c, false); // release
+        h.track(&snap(&c), &params(&c), false); // release
         assert_eq!(h.undo.len(), 2);
         let mut cur = snap(&c);
         assert!(h.undo(&mut cur));
         assert_eq!(cur.cond.guard_km, 800.0);
         assert_eq!(cur.cond.strokes.len(), 1);
-        h.track(&snap(&cur.cond), &cur.cond, false); // the undo frame isn't a new edit
+        h.track(&snap(&cur.cond), &params(&cur.cond), false); // the undo frame isn't a new edit
         assert!(h.undo(&mut cur));
         assert!(cur.cond.strokes.is_empty());
         assert!(h.redo(&mut cur) && h.redo(&mut cur));
         assert_eq!(cur.cond.guard_km, 902.0);
         assert!(h.redo_at().is_none());
+    }
+
+    #[test]
+    fn mountains_are_undone_too_and_outlive_a_cancelled_import() {
+        use rg_pipeline::by_hand::{Age, Relief, ReliefKind, Shape};
+        let mut h = EditHistory::default();
+        let before = TectonicsParams::default();
+        let mut after = before.clone();
+        let range = Relief { kind: ReliefKind::Range, path: vec![glam::DVec3::X], width_km: 300.0, height_m: 4000.0, age: Age::Young };
+        after.by_hand.add(Shape::Relief(range), 1).unwrap();
+        h.track(&Snapshot::of(&before, ""), &after, false);
+        let mark = h.checkpoint(&after.conditioning, "");
+        let mut cur = Snapshot::of(&after, "");
+        h.cancel_to(mark, &mut cur);
+        assert_eq!(cur.by_hand.edits.len(), 1);
+        assert!(h.undo(&mut cur) && cur.by_hand.is_empty());
+        assert!(h.redo(&mut cur) && cur.by_hand == after.by_hand);
     }
 
     #[test]
@@ -207,7 +249,7 @@ mod tests {
         let mark = h.checkpoint(&c0, "");
         let mut cur = snap(&c0);
         cur.cond.guard_km = 1234.0;
-        h.track(&snap(&c0), &cur.cond, false);
+        h.track(&snap(&c0), &params(&cur.cond), false);
         h.cancel_to(mark, &mut cur);
         assert_eq!(cur.cond.guard_km, 800.0);
         assert!(h.undo_at().is_none());

@@ -13,6 +13,14 @@ pub fn extend(path: &mut Vec<DVec3>, d: DVec3, radius_rad: f64) {
     }
 }
 
+/// Ground to draw over the planet: places, their colours, and the cells between them.
+#[derive(Default)]
+pub struct Patchwork {
+    pub dirs: Vec<DVec3>,
+    pub colours: Vec<Color32>,
+    pub cells: Vec<[u32; 4]>,
+}
+
 /// Draws shapes of the sphere over the view.
 pub struct Canvas<'a> {
     painter: Painter,
@@ -79,6 +87,25 @@ impl<'a> Canvas<'a> {
         if let Some(p) = (self.project)(at) {
             self.painter.circle_filled(p, radius, colour);
         }
+    }
+
+    /// Coloured cells of ground.
+    pub fn patchwork(&self, p: &Patchwork) {
+        let at: Vec<Option<Pos2>> = p.dirs.iter().map(|&d| (self.project)(d)).collect();
+        let mut mesh = egui::Mesh::default();
+        for cell in &p.cells {
+            let [Some(a), Some(b), Some(c), Some(d)] = cell.map(|k| at[k as usize]) else { continue };
+            if !(self.ok(a, c) && self.ok(b, d)) {
+                continue;
+            }
+            let i = mesh.vertices.len() as u32;
+            for (corner, k) in [a, b, c, d].into_iter().zip(cell) {
+                mesh.colored_vertex(corner, p.colours[*k as usize]);
+            }
+            mesh.add_triangle(i, i + 1, i + 2);
+            mesh.add_triangle(i, i + 2, i + 3);
+        }
+        self.painter.add(egui::Shape::mesh(mesh));
     }
 
     /// The circle under the pointer.

@@ -24,7 +24,8 @@ use serde_json::json;
 /// 7: `alive.*` chunks (towns, cultures, states, names; alive-world.md §2.5), and `normal.*`
 /// (`World::normal`). Both optional.
 /// 8: `eroded_under` and `close_ups` in the header, `close_up.*` chunks. Both optional.
-pub const WORLD_SCHEMA: u32 = 8;
+/// 9: `by_hand` in the header (mountains drawn by the author). Optional.
+pub const WORLD_SCHEMA: u32 = 9;
 
 pub fn to_file(w: &World) -> WorldFile {
     let t = &w.params.tectonics;
@@ -64,6 +65,10 @@ pub fn to_file(w: &World) -> WorldFile {
     });
     // R3: how the coasts were made (R3.2 adds imports; absent in older files = procedural).
     header["conditioning"] = crate::import::conditioning_header(&t.conditioning);
+    // Only written if there is something, so other worlds' files stay as they are.
+    if !t.by_hand.is_empty() {
+        header["by_hand"] = serde_json::to_value(&t.by_hand).expect("plain numbers");
+    }
     header["alive"] = serde_json::to_value(&w.params.alive).expect("plain numbers");
     // A file without people has settings and edits too, so they carry the version themselves.
     header["alive"]["version"] = crate::alive::VERSION.into();
@@ -174,6 +179,10 @@ pub fn from_file(f: &WorldFile) -> Result<World, String> {
         active_share: th["active_share"].as_f64().unwrap_or(0.25) as f32,
         inland_seas: th["inland_seas"].as_f64().unwrap_or(0.15) as f32,
         conditioning: crate::import::conditioning_from_file(&h["conditioning"], f)?,
+        by_hand: match h.get("by_hand") {
+            Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("mountains by hand: {e}"))?,
+            None => Default::default(),
+        },
     };
     let planet = read_planet(&h["planet"], tectonics.radius_m)?;
     // Not written before schema 8: then the climate wasn't changed later, most likely.
@@ -230,6 +239,7 @@ pub fn from_file(f: &WorldFile) -> Result<World, String> {
         valley_m: None,
         map_lake: None,
         map_downstream: None,
+        untouched_m: None,
     };
     let ch = &h["climate"];
     let (cw, chh) = (num(ch, "width")? as u32, num(ch, "height")? as u32);

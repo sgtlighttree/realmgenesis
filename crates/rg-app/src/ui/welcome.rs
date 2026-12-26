@@ -93,7 +93,7 @@ pub fn begin(app: &mut RealmApp, kind: Kind) {
     kind.set(&mut p);
     app.params = p;
     app.people_history.clear();
-    app.coasts.opened(&app.params.tectonics.conditioning);
+    app.coasts.opened(&app.params.tectonics);
     app.show_panel = Some(true);
     app.shell.tab = if matches!(kind, Kind::Blank | Kind::MyMap) { Tab::Land } else { Tab::World };
     if kind == Kind::Blank {
