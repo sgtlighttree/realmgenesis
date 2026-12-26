@@ -1,6 +1,6 @@
 # RealmGenesis v2: roadmap
 
-Checked against the code on 2026-12-25. Current state and evidence: `HANDOFF.md`. History: `docs/session-logs/`. The older roadmap, with its reasoning, is in git (`git show 501f407:ROADMAP.md`).
+Checked against the code on 2026-12-25; the seven steps on 2026-12-26. Current state and evidence: `HANDOFF.md`. History: `docs/session-logs/`. The older roadmap, with its reasoning, is in git (`git show 501f407:ROADMAP.md`).
 
 **The product (s03):** a fantasy-oriented, user-friendly FOSS alternative to Gaea; native-first; Rust.
 
@@ -27,19 +27,21 @@ Checked against the code on 2026-12-25. Current state and evidence: `HANDOFF.md`
 - The SVG in Illustrator: names editable, layers useful?
 - Agents: which world first (Klerga?), and may the agent settle small misfits itself and list them (`agent-api.md` §8)? This decides stages 2-5.
 - Coats of arms for provinces too? Would Matt draw a lion or an eagle?
-- Should a culture keep its language when its starting place shifts a little in a new climate?
+- Should painted rain also reshape the rivers (off now)?
 
 ## Next: on a par with other map creators (Matt, 2026-12-25)
 
 Who can do what, with sources: `docs/research/2026-12-25-other-map-creators.md`. We lead in the planet itself and in going from the globe down to a valley. We trail in shaping it by hand and in finishing a map. In this order; each step is of use alone.
 
-1. **Everyday things.** Find any name and fly there; measure along a line (km, and days on foot, riding, by ship) and an area; a scale bar; autosave, with the last few copies kept.
-2. **Mountains and rivers by hand.** Paint a range, a plateau, a basin; draw a river and the ground gives way to it; a lake where I want one. Move, turn or resize a landmass. All with ⌘Z, and it survives "Generate". The largest gap, and also stage 4 of the agents. Design and review first (brief: `docs/swarm/spec-vector-sculpt.md`).
-3. **Map looks.** Atlas, parchment and ink to begin with, on screen and in exports; symbols for mountains, hills and forests, placed by the real terrain and climate; one's own colours, fonts and symbols.
-4. **A finished map.** Labels moved, sized, bent, hidden, and free text; title, frame, compass, scale bar, legend; PNG at a chosen size, SVG and PDF.
-5. **Projections.** About six (Mercator, Mollweide, Robinson or Winkel Tripel, orthographic, conic, icosahedral), turned to any middle, on screen and in every export.
-6. **Layers and climate.** Several layers at once with their own strength; winds, currents and single months (already computed, never shown); a place made warmer, colder, wetter or drier by hand.
-7. **For games.** Tiles for engines, with recipes for Unreal, Unity and Godot (notes: end of `exports-raster.md`); masks for forest, grass, rock and snow; a hex or square grid over a regional map.
+Where they stand (2026-12-26):
+
+1. **Everyday things: done.** Search, measuring, scale bar, autosave.
+2. **Mountains and rivers by hand: built.** Mountains, plateaus, lowlands, rivers, lakes; ⌘Z; it survives "Generate" (`terrain-by-hand.md`). **Open:** move, turn or resize a landmass.
+3. **Map looks: built.** Parchment, atlas, ink; symbols follow the real terrain and climate (`map-looks.md`). **Open:** one's own colors, fonts and symbols; more looks.
+4. **A finished map: done.** Names moved, sized, bent, hidden; free text; title, frame, compass, scale, legend; PNG, PDF, SVG; maps stay with the world.
+5. **Projections: done.** Ten, on screen and in exports (`projections.md`). **Open:** the d20 is slow at middle zoom.
+6. **Layers and climate: done.** Months, winds, currents, up to three layers over the first, climate by hand (`layers-and-climate-by-hand.md`).
+7. **For games: built.** Landscapes for Godot, Unity, Unreal and Blender, masks, hexes and squares (`games-and-3d.md`). **Open:** Unity, Unreal and Blender never tried; the planet as six cube faces; clouds and night lights.
 
 **Beside it: agents as co-authors, stages 2-5** (`agent-api.md` §6). 2: old maps laid on the planet, facts with their source. 3: changes, on a copy, one step = one undo. 4: with step 2 above. 5: beside the open app. Starts when Matt has answered.
 
@@ -58,7 +60,7 @@ None of these blocks anything. Each makes the land more correct.
 ## Later: small things
 
 - GeoJSON import.
-- Rocks, ores and what the land could feed, from the plates, ages and climate we have (World Orogen shows how useful that is; its code is GPL, so ideas only).
+- Rocks, ores and what the land could feed (begun 2026-12-26, `rocks-and-ores.md`), from the plates, ages and climate we have (World Orogen shows how useful that is; its code is GPL, so ideas only).
 - Clouds and a sky for pictures of the planet.
 - Harbours that prefer fjords; two oceans with nearly the same name; notes on armies.
 - Sea floor speed at Ultra.

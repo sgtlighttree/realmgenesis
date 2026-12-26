@@ -14,6 +14,8 @@
 
 ## Side by side
 
+(As of 2026-12-25, before the seven steps. Where we are now: `ROADMAP.md`.)
+
 | | Others | RealmGenesis |
 |---|---|---|
 | Whole planet, no seams, physics behind it | Orogen, Planet Painter | yes |
