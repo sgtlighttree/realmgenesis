@@ -76,7 +76,7 @@ pub fn legend(layer: Layer) -> Legend {
                 ],
             }
         }
-        Layer::Plain => Legend::Caption("Land and water without colours, for other things on top."),
+        Layer::Plain => Legend::Caption("Land and water without colors, for other things on top."),
         Layer::Koppen => {
             let mut items: Vec<(Rgb, String)> =
                 Koppen::ALL.iter().map(|k| (k.color(), format!("{} {}", k.code(), koppen_name(*k)))).collect();

@@ -47,7 +47,7 @@ fn overlays_mix_as_in_files() {
     let cam = EarthCamera::new(6_371_000.0);
     let map = MapView { center_lon: 0.0, center_lat: 0.0, width_rad: std::f64::consts::TAU };
     // The colours a quarter of the way in from the west and from the east.
-    let mut look = |r: &mut PlanetRenderer, all_land: bool, overlays: &[Overlay], strength: f32| -> [[u8; 3]; 2] {
+    let look = |r: &mut PlanetRenderer, all_land: bool, overlays: &[Overlay], strength: f32| -> [[u8; 3]; 2] {
         r.set_coast(&device, &queue, &CoastImage { res: 1, field: [if all_land { 255 } else { 0 }, 0].repeat(6 * 4) });
         r.set_overlays(&device, &queue, overlays);
         let style = RenderStyle { relief_shading: 0.0, graticule: false, sea_floor: 0.0, overlays: [strength; OVERLAYS], ..Default::default() };
