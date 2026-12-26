@@ -277,7 +277,56 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         }
     }
 
-    if p.fabric > 0.0 {
+    let ev = |k: &str, d: f64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let evo = ev("RG_EVO", 0.0) > 0.0;
+    let mut risen: Vec<f64> = Vec::new();
+    if evo {
+        use crate::evolve::{coarser, evolve, finer, Rules};
+        let t0 = std::time::Instant::now();
+        let lift: Vec<f64> = (0..n).map(|i| fabric[i][1] as f64).collect();
+        let soft = ev("RG_SOFT", 1.0);
+        let k: Vec<f64> = (0..n).map(|i| k[i] * ((soft - 1.0) * fabric[i][0] as f64).exp_det()).collect();
+        let steep: Vec<f64> = (0..n).map(|i| ev("RG_STEEP", 0.7) * (-0.1 * fabric[i][0] as f64).exp_det()).collect();
+        let hd = ev("RG_HEAD", 0.5) * 1.0e6;
+        let law = |a: f64, m: f64| cutting(a.max(hd), m, true);
+        for (b, steps) in [(4usize, ev("RG_S4", 100.0) as usize), (2, ev("RG_S2", 60.0) as usize), (1, ev("RG_S1", 30.0) as usize)] {
+            let c = w.n / b;
+            let f = |v: &[f64]| coarser(w.n, b, v);
+            let is: Vec<f64> = given.iter().map(|&g| g as u8 as f64).collect();
+            let stand: Vec<f64> = (0..n).map(|i| if given[i] { stands[i] } else { 0.0 }).collect();
+            let (is, stand) = (f(&is), f(&stand));
+            let fixed: Vec<bool> = is.iter().map(|&g| g > 0.0).collect();
+            let mut now = f(&h);
+            for i in 0..c * c {
+                if fixed[i] {
+                    now[i] = stand[i] / is[i];
+                }
+            }
+            let wet: Vec<f64> = f(&wet).iter().map(|v| v * (b * b) as f64).collect();
+            let (surf, k, m, lift, steep) = (f(&surface), f(&k), f(&m), f(&lift), f(&steep));
+            let r = Rules { n: c, cell: cell * b as f64, given: &fixed, surface: &surf, agree: agree / b as f64, lift: &lift, k: &k, m: &m, wet: &wet, steepest: &steep, river_law: &law };
+            let start = now.clone();
+            let rise = evolve(&r, &mut now, steps, seed ^ b as u64);
+            if b == 1 {
+                risen = rise;
+            }
+            // What changed goes onto the finer land; at the start the finer land has nothing of its own.
+            let up = finer(c, &now, w.n);
+            let _ = start;
+            for i in (0..n).filter(|&i| !given[i]) {
+                h[i] = up[i].max(0.5) + if b > 1 { 0.3 * uneven[i] as f64 } else { 0.0 };
+            }
+            eprintln!("evolve {b}: {:.1} s", t0.elapsed().as_secs_f64());
+        }
+        let mut ground = h.clone();
+        find_way(&mut net, &mut ground);
+        for i in (0..n).filter(|&i| !given[i]) {
+            h[i] = ground[i];
+            river_m_yr[i] = k[i] * law(net.area[i], m[i]);
+        }
+    }
+
+    if p.fabric > 0.0 && !evo {
         // Mountains have deeper valleys than these already.
         let middle = averaged(&|i| h[i]);
         let hilly = averaged(&|i| (h[i] - middle[i]).abs());
@@ -318,12 +367,16 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
             ice_in[c.at] += planet.ice_m2(c.from, grid.dir[c.at], age);
         }
         let now = |i: usize| {
+            if evo {
+                return risen[i] / planet.ice_speed(under[i]);
+            }
             let mut u = vec![0.0; epochs];
             planet.uplift(under[i], band[i] as f64, surface[i], &mut u);
             u[0] * scale[i] * fabric[i][1] as f64 / planet.ice_speed(under[i])
         };
         let rises = par_map(n, now);
         let ground = Ground {
+            side: w.n,
             grid: &grid,
             net: &net,
             height_m: &h,
@@ -337,7 +390,8 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
             rain: &par_map(n, |i| planet.runoff(grid.dir[i])),
             ice_in_m2: &ice_in,
         };
-        carve(planet, w, &ground, age).map(|by| (by, rises, age.fjords))
+        let by = if evo { crate::ice::thickness(planet, w, &ground, age).map(|t| (0..n).map(|i| t[i].min(h[i] + 0.89 * t[i])).collect()) } else { carve(planet, w, &ground, age) };
+        by.map(|by| (by, rises, age.fjords))
     });
     if let Some((by, rises, fjords)) = ice {
         let mut bed: Vec<f64> = (0..n).map(|i| h[i] - by[i]).collect();
@@ -389,8 +443,13 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         }
     }
 
-    if p.fabric > 0.0 {
-        floors::widen(&grid, &net, &given, &half_widths(&net), radius, &mut h);
+    if p.fabric > 0.0 && ev("RG_WIDEN", 1.0) > 0.0 {
+        if evo {
+            let wet: Vec<bool> = (0..n).map(|i| given[i] || fjord[i] || level[i].is_finite()).collect();
+            floors::fill(&grid, w.n, cell, &net, &wet, &half_widths(&net), &mut h);
+        } else {
+            floors::widen(&grid, &net, &given, &half_widths(&net), radius, &mut h);
+        }
         // Undercut walls slide. Side rivers come down to the new floor.
         let lakes: Vec<bool> = (0..n).map(|i| given[i] || fjord[i] || level[i].is_finite()).collect();
         landslides_by(&grid, &mut h, &lakes, radius, &steepest);

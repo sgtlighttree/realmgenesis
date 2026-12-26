@@ -10,7 +10,7 @@ use rg_erosion::glacial::{cut_at, ice_flux, ice_share, pace, widen, CutLaw, IceS
 use rg_erosion::Network;
 use rg_geo::{CubeField, DetMath};
 use rg_tectonics::grid::Grid;
-use rg_tectonics::util::par_map;
+use rg_tectonics::util::{par_map, smoothstep};
 
 /// The climate of the ice ages, for a bake.
 #[derive(Clone, Copy)]
@@ -34,6 +34,8 @@ const THICKEST_M: f64 = 1500.0;
 
 /// The window's rivers and ground, as the solve left them.
 pub struct Ground<'a> {
+    /// Cells a side.
+    pub side: usize,
     pub grid: &'a Grid,
     pub net: &'a Network,
     pub height_m: &'a [f64],
@@ -48,6 +50,57 @@ pub struct Ground<'a> {
     /// Rain relative to the land mean, and ice that comes in across the edge, m².
     pub rain: &'a [f64],
     pub ice_in_m2: &'a [f64],
+}
+
+/// How deep the ice stood in its valleys, m. None if there never was any.
+///
+/// Ground that wore down under ice is the ice's own surface: the same law, only faster. The rock lies
+/// deeper by the thickness of the ice, which fades to nothing at the divides.
+pub fn thickness(planet: &Planet, w: &Window, g: &Ground, age: &IceAge) -> Option<Vec<f64>> {
+    let n = g.grid.n;
+    let line: Vec<f64> = par_map(n, |i| age.snow_line_m.sample(g.grid.dir[i]) as f64);
+    if !(0..n).any(|i| !g.sea[i] && g.height_m[i] > line[i]) && g.ice_in_m2.iter().all(|&f| f <= 0.0) {
+        return None;
+    }
+    let radius = planet.input.radius_m;
+    let ev = |k: &str, d: f64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    let (wide, deep) = (ev("RG_ICEW", 2.2), ev("RG_ICED", 0.8));
+    let shape = IceShape::default();
+    let apart = |a: usize, b: usize| (g.grid.dir[a] - g.grid.dir[b]).length() * radius;
+    let receiver = &g.net.receiver;
+    let length: Vec<f64> = par_map(n, |i| apart(i, receiver[i] as usize).max(1.0));
+    let mut share: Vec<f64> = (0..n).map(|i| if g.sea[i] { 0.0 } else { ice_share(g.height_m[i], line[i], FULL_ICE_M) }).collect();
+    let cell_m2 = w.cell_m() * w.cell_m();
+    let mut area = vec![cell_m2; n];
+    for i in (0..n).filter(|&i| g.ice_in_m2[i] > 0.0) {
+        let all = g.ice_in_m2[i] + cell_m2 * g.rain[i] * share[i].max(0.0);
+        (area[i], share[i]) = (all / g.rain[i], 1.0);
+    }
+    let ice = ice_flux(&Snowfall { receiver, order: &g.net.stack, length_m: &length, cell_m2: &area, rain: g.rain, share: &share, melt_ratio: MELT_RATIO }, &shape);
+    // Across the whole trough, whichever way the ground there drains: only then is the trough smooth.
+    let mut thick = vec![0.0f64; n];
+    let side = g.side;
+    for c in (0..n).filter(|&c| ice[c] > 1.0e6 && !g.sea[c]) {
+        let (reach, most) = (wide * shape.width_m(ice[c]) / 2.0, deep * shape.thickness_m(ice[c]).min(THICKEST_M));
+        // Smaller glaciers than the cells can show leave no mark.
+        let most = most * smoothstep(2.0, 4.0, reach / w.cell_m());
+        // Ice fills a valley, it doesn't stand above it.
+        let most = most.min(ev("RG_ICEV", 0.7) * crate::floors::walls_m(side, g.height_m, c, reach / w.cell_m()));
+        let r = (reach / w.cell_m()) as i64;
+        let (x, y) = ((c % side) as i64, (c / side) as i64);
+        for v in (y - r).max(0)..=(y + r).min(side as i64 - 1) {
+            for u in (x - r).max(0)..=(x + r).min(side as i64 - 1) {
+                let i = v as usize * side + u as usize;
+                let out = apart(c, i) / reach;
+                // Its surface is level across, so ground that stands higher has less ice, or none.
+                let under = (1.0 - out * out).max(0.0);
+                let t = most * under * under.sqrt();
+                thick[i] = thick[i].max(t);
+            }
+        }
+    }
+    (0..n).filter(|&i| g.given[i] && !g.leaves[i]).for_each(|i| thick[i] = 0.0);
+    Some(thick)
 }
 
 /// How much lower the ground is because of glaciers, m. None if there never were any.

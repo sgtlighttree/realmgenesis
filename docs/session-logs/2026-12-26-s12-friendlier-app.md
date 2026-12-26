@@ -74,3 +74,14 @@ Matt: "Go for it, your items first, then summon a bunch of subagents… And of c
 - Detail by itself on the flat map: comes, "Esc" stops it, moving well away starts it again. The switch in the Land tab wasn't clicked.
 - **Questions for Matt:** on by default on the fanless Mac (every core for about half a minute per place)? Passing detail left out of exports and maps until kept? Older ones stand in HANDOFF.
 - **"Maybe it's the shading, but it looks the same to me" (Matt):** right on both counts. Land and light changed (`MADE_BY` 8); causes, numbers and what is still off in `regional-bakes.md`. Lesson: compare in plain gray first, side by side, before trusting numbers. Tests: rg-regional 13, rg-render with its GPU tests, rg-app 37, rg-pipeline `close_up` 14 and `layers` 4; clippy. Flat map and fjord coasts not looked at with version 8.
+
+## Natural land: valleys that compete (prototype, behind `RG_EVO=1`)
+
+Goal set by Matt: natural, Earth-like terrain without an artificial look.
+
+- **Root cause of the fake look:** the bake drew its river tree in 8 rounds and then set all heights from it. Streams never competed for land, so long thin catchments ran side by side (length/sqrt(area) p90 5-7 at 3-10 km2, Earth 2.3).
+- **`crates/rg-regional/src/evolve.rs`:** the land wears down step by step (100 steps at 1/4 of the detail, 60 at 1/2, 30 in full): uplift = what was lost, flood, flow split over all lower neighbours, implicit cutting, landslides. The points stand unevenly (0.35 cell), or valleys follow the grid. Numbers now match the Rockies: bed slope % 28/22/15/11/6/3 against 24/18/14/9/6/3, catchment shape p90 1.9-2.0.
+- **Glaciers made cliffs at divides:** `ice::carve` lowered whole catchments by 400 m and the rebound lifted their neighbours. Now `ice::thickness`: ground worn under ice is the ice's surface, the bed is that minus the ice (at most 0.7 of the valley's depth).
+- **Floors:** `floors::fill` fills valleys with gravel, so the edge follows the hillsides; `widen` cut ragged ones.
+- Good settings: `RG_ROUNDS=2 RG_CREEP=0.02 RG_STEEP=1.0`. About 100 s with four at once; has to get faster.
+- **Next:** look in the app, make it the only way (remove switches and the old solver), speed, `MADE_BY` 9, tests, docs.
