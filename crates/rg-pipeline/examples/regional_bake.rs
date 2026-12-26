@@ -10,7 +10,7 @@
 //!
 //! Options (environment): `RG_RES` and the other world overrides (`common/mod.rs`; 896 = Ultra),
 //! `RG_WORLD=<file.rgworld>` bakes a saved world instead of a seed, `RG_ROUNDS`, `RG_RIVERS=0`
-//! hides rivers, `RG_ICE=0` leaves out the glaciers, `RG_CACHE=<dir>` keeps the generated world and its history between runs
+//! hides rivers, `RG_FABRIC=0` gives even rock without layers and faults, `RG_ICE=0` leaves out the glaciers, `RG_CACHE=<dir>` keeps the generated world and its history between runs
 //! (delete it after changing the generator).
 #[path = "common/mod.rs"]
 mod common;
@@ -42,6 +42,9 @@ fn main() {
     eprintln!("planet prepared in {:.1} s", t0.elapsed().as_secs_f64());
     let t1 = Instant::now();
     let mut p = BakeParams::default();
+    if let Some(f) = env("RG_FABRIC") {
+        p.fabric = f;
+    }
     if let Some(r) = env("RG_ROUNDS") {
         p.rounds = r;
     }

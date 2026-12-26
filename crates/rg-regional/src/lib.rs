@@ -8,10 +8,14 @@
 //!
 //! - [`window`]: the window's projection and its grid.
 //! - [`planet`]: the committed planet as the window sees it: heights, river tree, rock, uplift.
+//! - [`fabric`]: rock layers, faults and blocks finer than the planet knows them.
 //! - [`bake`]: the solve.
+//! - [`floors`]: the flat floors of larger valleys.
 //! - [`ice`]: what the glaciers of the ice ages did to it.
 
 pub mod bake;
+pub mod fabric;
+pub mod floors;
 pub mod ice;
 pub mod planet;
 pub mod window;

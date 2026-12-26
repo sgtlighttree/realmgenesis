@@ -129,9 +129,14 @@ impl<'a> Planet<'a> {
 
     /// Hard (+) and soft (−) rock bands along mountain belts, −1..1. The same bands as
     /// `refine_aged` draws at the fine presets.
+    /// `[strength, place]` in young mountain belts, then in old ones (`History::grain`).
+    pub fn grain(&self, dir: DVec3) -> [f64; 4] {
+        std::array::from_fn(|k| self.read(dir, |a| self.input.history.grain[a][k] as f64))
+    }
+
     pub fn band(&self, dir: DVec3) -> f64 {
-        let (h, r) = (self.input.history, self.input.radius_m);
-        let g: [f64; 4] = std::array::from_fn(|k| self.read(dir, |a| h.grain[a][k] as f64));
+        let r = self.input.radius_m;
+        let g = self.grain(dir);
         let one = |place: f64, k: u32| {
             let s = salt(self.input.erosion.seed, 74).wrapping_add(k);
             let wander = 90_000.0 * fbm(dir, s.wrapping_add(50), r / 260_000.0, 3, 0.55);

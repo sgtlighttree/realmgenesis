@@ -2,6 +2,8 @@
 //! its river, repeat until the rivers settle (`refine_aged` one level further down).
 
 use rg_geo::DetMath;
+use crate::fabric::Fabric;
+use crate::floors;
 use crate::ice::{carve, hollows, Ground};
 use crate::planet::{roughness, Crossing, Planet};
 use rg_geo::Window;
@@ -23,11 +25,13 @@ pub struct BakeParams {
     pub band_cells: f64,
     /// Heights averaged over this many planet cells (Gaussian σ) agree with the planet's.
     pub agree_cells: f64,
+    /// How strongly rock layers, faults and blocks shape the land; 0 = even ground.
+    pub fabric: f64,
 }
 
 impl Default for BakeParams {
     fn default() -> Self {
-        Self { rounds: 8, band_cells: 1.0, agree_cells: 1.0 }
+        Self { rounds: 8, band_cells: 1.0, agree_cells: 1.0, fabric: 1.0 }
     }
 }
 
@@ -137,6 +141,11 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
     });
     let band: Vec<f32> = par_map(n, |i| if sea[i] { 0.0 } else { planet.band(under[i]) as f32 });
     let (k, m): (Vec<f64>, Vec<f64>) = par_map(n, |i| planet.erodibility(under[i], band[i] as f64, 2.0 * cell)).into_iter().unzip();
+    let fabric: Vec<[f32; 2]> = par_map(n, |i| {
+        let f = Fabric::at(planet, grid.dir[i], cell);
+        [(p.fabric * f.soft) as f32, (p.fabric * f.lift).exp_det() as f32]
+    });
+    let k: Vec<f64> = par_map(n, |i| k[i] * (fabric[i][0] as f64).exp_det());
     let start_m: Vec<f32> = par_map(n, |i| planet.start_m(under[i]) as f32);
     let late: Vec<f32> = par_map(n, |i| planet.late_yr(under[i]) as f32);
     let uneven: Vec<f32> = par_map(n, |i| uneven_ground(grid.dir[i], radius, cell, seed) as f32);
@@ -145,10 +154,10 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
 
     // --- Rounds ---
     // How hard flat ground is to cross, 1/8 to 8: rivers wind through the easy parts.
-    let rough: Vec<f32> = par_map(n, |i| 8f64.powf_det(2.0 * roughness(grid.dir[i], radius, 12_000.0, 2.0 * cell, salt(seed, 79))) as f32);
+    let rough: Vec<f32> = par_map(n, |i| 8f64.powf_det(2.0 * roughness(grid.dir[i], radius, 12_000.0, 2.0 * cell, salt(seed, 79)) - fabric[i][0] as f64) as f32);
     // Small unevenness, −1..1. On an even slope water would run in parallel threads that never
     // meet, and the slope would stay a smooth plane; real slopes gather it into valleys.
-    let uneven_slope: Vec<f32> = par_map(n, |i| roughness(grid.dir[i], radius, GATHER_M, 2.0 * cell, salt(seed, 81)) as f32);
+    let uneven_slope: Vec<f32> = par_map(n, |i| roughness(grid.dir[i], radius, GATHER_M, 2.0 * cell, salt(seed, 81)) as f32 - 0.6 * fabric[i][0]);
     let guided = guide(planet, w, &near, &surface);
     let mut h: Vec<f64> = (0..n).map(|i| if given[i] { stands[i] } else { guided[i].max(0.5) }).collect();
     drop(guided);
@@ -214,9 +223,9 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         };
         let uplift = |i: usize, out: &mut [f64]| {
             planet.uplift(under[i], band[i] as f64, surface[i], out);
-            out.iter_mut().for_each(|u| *u *= scale[i]);
+            out.iter_mut().for_each(|u| *u *= scale[i] * fabric[i][1] as f64);
         };
-        let start: Vec<f64> = (0..n).map(|i| start_m[i] as f64 * scale[i]).collect();
+        let start: Vec<f64> = (0..n).map(|i| start_m[i] as f64 * scale[i] * fabric[i][1] as f64).collect();
         let nothing = vec![0.0; n]; // a cell this small has no hilltops of its own
         let (bed, _, _) = Walk { receiver: &net.receiver, base: &given, floor: &floor, link_yr: &link, inside_yr: &nothing, edges_yr: edges, uplift: &uplift, start_m: &start }.heights(false);
         let before = h.clone();
@@ -273,7 +282,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         let now = |i: usize| {
             let mut u = vec![0.0; epochs];
             planet.uplift(under[i], band[i] as f64, surface[i], &mut u);
-            u[0] * scale[i] / planet.ice_speed(under[i])
+            u[0] * scale[i] * fabric[i][1] as f64 / planet.ice_speed(under[i])
         };
         let rises = par_map(n, now);
         let ground = Ground {
@@ -340,6 +349,15 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
                 level[i] = top[sill(i)] as f32;
             }
         }
+    }
+
+    if p.fabric > 0.0 {
+        let half_m = par_map(n, |i| if sea[i] { 0.0 } else { floors::half_width_m(net.area[i] * 1.0e-6, fabric[i][0] as f64) });
+        floors::widen(&grid, &net, &given, &half_m, radius, &mut h);
+        // Undercut walls slide. Side rivers come down to the new floor.
+        let lakes: Vec<bool> = (0..n).map(|i| given[i] || fjord[i] || level[i].is_finite()).collect();
+        landslides(&grid, &mut h, &lakes, radius, STEEPEST_M);
+        keep_falling(&net, &lakes, &lowest, None, &mut h);
     }
 
     // Edge band, and beds under water: the planet's surface. Land stays land.
