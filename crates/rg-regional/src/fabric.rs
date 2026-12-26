@@ -37,7 +37,7 @@ fn layers(d: DVec3, radius: f64, (place, squeezed): (f64, f64), finest_m: f64, s
     for (k, (thick, share)) in LAYERS.into_iter().enumerate().filter(|(_, l)| l.0 > 3.0 * finest_m) {
         let q = d * (radius / ALONG_M) + DVec3::splat(bent / thick / 3f64.sqrt());
         // Where the strike's lines lie close together thin layers would be a bundle of stripes.
-        let share = share * smoothstep(2_000.0, 5_000.0, thick / squeezed);
+        let share = share * smoothstep(3_000.0, 6_000.0, thick / squeezed);
         sum += share * 2.0 * rg_noise::gradient3(q, s.wrapping_add(10 + k as u32));
         all += share;
     }
@@ -79,7 +79,10 @@ impl Fabric {
         for (k, (share, place, squeezed)) in kinds.into_iter().enumerate().filter(|(_, x)| x.0 > 0.0) {
             let k = k as u32;
             let long = d * (r / ALONG_M) + DVec3::splat((place + 14_000.0 * roughness(d, r, 90_000.0, 20_000.0, s(20 + k))) / 34_000.0 / 3f64.sqrt());
+            // Where the strike's lines lie close together these too would be a bundle of stripes.
+            let apart = smoothstep(9_000.0, 18_000.0, 34_000.0 / squeezed);
             let (broken, side) = faults(d, r, long, 34_000.0, s(10 + k));
+            let (broken, side) = (apart * broken, apart * side);
             out.soft += share * (0.8 * layers(d, r, (place, squeezed), finest_m, s(2 + k)) + 2.0 * broken);
             out.lift += share * 0.7 * side;
         }

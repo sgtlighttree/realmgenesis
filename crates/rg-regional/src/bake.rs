@@ -441,22 +441,6 @@ const FLOATS: f64 = 0.89;
 /// How far aside rock and uplift are read, m, at most.
 const ASIDE_M: f64 = 25_000.0;
 
-/// How fast water cuts per slope, for an upstream area in m². Rivers follow a power law. The steep
-/// valleys above them are scoured by debris flows, and their slope depends far less on how much land
-/// they drain (Stock & Dietrich 2003, 2006). With the rivers' law all the way up, side valleys were half
-/// as steep as real ones and the height was all in the last kilometre below the crest: the same small
-/// ridge everywhere, standing on flat valleys.
-pub(crate) fn cutting(area: f64, m: f64) -> f64 {
-    /// From here on it is a river, m².
-    const RIVER: f64 = 200.0e6;
-    const DEBRIS: f64 = 0.25;
-    if area < RIVER && DEBRIS < m {
-        RIVER.powf_det(m) * (area / RIVER).powf_det(DEBRIS)
-    } else {
-        area.powf_det(m)
-    }
-}
-
 fn length_m(grid: &Grid, net: &Network, i: usize, radius: f64) -> f64 {
     ((grid.dir[i] - grid.dir[net.receiver[i] as usize]).length() * radius).max(1.0)
 }

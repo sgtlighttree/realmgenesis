@@ -8,7 +8,7 @@ use crate::planet::{Planet, FULL_ICE_M, MELT_RATIO};
 use rg_geo::Window;
 use rg_erosion::glacial::{ice_flux, ice_share, IceShape, Snowfall};
 use rg_erosion::Network;
-use rg_geo::CubeField;
+use rg_geo::{CubeField, DetMath};
 use rg_tectonics::grid::Grid;
 use rg_tectonics::util::{par_map, smoothstep};
 
@@ -21,11 +21,15 @@ pub struct IceAge<'a> {
     pub fjords: bool,
 }
 
-/// Troughs are this much wider than the ice that flows fast in them, and their middle is less deep.
+/// Troughs are this much wider than [`IceShape`] says, and deeper in the middle: their sides are flat.
 const WIDER: f64 = 2.2;
-const THINNER: f64 = 0.8;
-/// Ice fills at most this share of its valley's depth.
-const OF_VALLEY: f64 = 0.7;
+const DEEPER: f64 = 1.2;
+/// Along a valley that falls this much per metre, measured over so many metres, ice is as thick as
+/// [`IceShape`] says.
+const USUAL_FALL: f64 = 0.04;
+const FALL_OVER_M: f64 = 5_000.0;
+/// Ice is at most this much thicker than its valley is deep: small valleys have small glaciers.
+const OF_VALLEY: f64 = 1.2;
 
 /// The formula for thickness makes glaciers as big as river basins too thick, m.
 const THICKEST_M: f64 = 1500.0;
@@ -74,9 +78,17 @@ pub fn thickness(planet: &Planet, w: &Window, g: &Ground, age: &IceAge) -> Optio
     let mut thick = vec![0.0f64; n];
     let side = g.side;
     for c in (0..n).filter(|&c| ice[c] > 1.0e6 && !g.sea[c]) {
-        let (reach, most) = (WIDER * shape.width_m(ice[c]) / 2.0, THINNER * shape.thickness_m(ice[c]).min(THICKEST_M));
+        let (reach, most) = (WIDER * shape.width_m(ice[c]) / 2.0, DEEPER * shape.thickness_m(ice[c]).min(THICKEST_M));
+        // The flatter its valley, the thicker the ice has to stand to flow.
+        let (mut at, mut far) = (c, 0.0);
+        while far < FALL_OVER_M && receiver[at] as usize != at {
+            far += length[at];
+            at = receiver[at] as usize;
+        }
+        let fall = (g.height_m[c] - g.height_m[at].max(0.0)).max(0.0) / far.max(1.0);
+        let most = most * (USUAL_FALL / fall.max(1e-4)).powf_det(0.5).clamp(0.4, 2.5);
         // Smaller glaciers than the cells can show leave no mark.
-        let most = most * smoothstep(2.0, 4.0, reach / w.cell_m());
+        let most = most * smoothstep(1.0, 2.5, reach / w.cell_m());
         // Ice fills a valley, it doesn't stand above it.
         let most = most.min(OF_VALLEY * crate::floors::walls_m(side, g.height_m, c, reach / w.cell_m()));
         let r = (reach / w.cell_m()) as i64;

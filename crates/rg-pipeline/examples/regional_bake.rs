@@ -51,6 +51,8 @@ fn main() {
     let n = window.n;
     let flat: Vec<f32> = (0..n * n).map(|i| planet.surface.macro_height(window.dir((i % n) as f64, (i / n) as f64)) as f32).collect();
     let s = stats(&b, &flat);
+    let lakes = b.lake_level_m.iter().zip(&b.height_m).filter(|(l, h)| **l > **h).map(|(l, h)| l - h);
+    eprintln!("{} lake samples, deepest {:.0} m; {} of fjord", lakes.clone().count(), lakes.fold(0.0, f32::max), b.fjord.iter().filter(|f| **f).count());
     eprintln!("baked in {seconds:.1} s, corrected {:.0} m\n{s:#}", b.corrected_m);
     let rivers = env::<u8>("RG_RIVERS").is_none_or(|v| v != 0);
     write_shade(&format!("{out}.png"), &b, &b.height_m, rivers);

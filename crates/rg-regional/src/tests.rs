@@ -106,7 +106,7 @@ fn coast() -> Window {
     Window::new(0.0, 40.0, 120_000.0, 161, RADIUS_M)
 }
 
-/// Between the high middle and the coast: glaciers with a snow line at 700 m end here.
+/// Between the high middle and the coast: glaciers with a snow line at 300 m end here.
 fn valleys() -> Window {
     Window::new(0.0, 25.0, 120_000.0, 241, RADIUS_M)
 }
@@ -299,7 +299,9 @@ fn without_glaciers_the_ground_is_the_same() {
 #[test]
 fn glaciers_leave_lakes_and_fjords() {
     let world = world();
-    let (low, high) = (snow_line(300.0), snow_line(700.0));
+    // The valleys are shallow here, so it takes a low snow line for ice that digs: on the coast one
+    // below the sea, as in Antarctica.
+    let (low, high) = (snow_line(-300.0), snow_line(300.0));
     let (rivers, ice) = (baked(&planet(&world), valleys()), baked(&with_ice(&world, Some(IceAge { snow_line_m: &high, fjords: true })), valleys()));
     let lakes = |b: &Bake| b.lake_level_m.iter().filter(|l| l.is_finite()).count();
     assert_eq!(lakes(&rivers), 0);

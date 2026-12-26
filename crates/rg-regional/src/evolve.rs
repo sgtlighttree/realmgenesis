@@ -7,7 +7,7 @@
 //!
 //! Heights stay the planet's: what the average over about one of its cells loses comes back as uplift.
 
-use crate::bake::{cutting, smooth};
+use crate::bake::smooth;
 use rg_geo::DetMath;
 use rg_tectonics::util::{par_map, par_map_heavy};
 use std::cmp::Reverse;
@@ -36,13 +36,15 @@ pub struct Rules<'a> {
 
 /// The ground loses about this share of its relief in a step.
 const SHARE: f64 = 0.05;
+/// From this area on a valley is a river's, m².
+const RIVER_M2: f64 = 200.0e6;
 /// How far a cell's point stands from its middle, in cells. On an even grid valleys run in its eight
 /// directions.
 const ASIDE: f64 = 0.35;
 /// How differently passable the ways down from a cell are; they change every few steps.
 const WANDER: f64 = 0.5;
 /// Share of the height difference to its neighbours that a hilltop loses to creeping soil in a pass.
-const CREEP: f64 = 0.002;
+const CREEP: f64 = 0.004;
 /// Share of what is too steep that slides in a pass, and passes in a step.
 const SLIDES: f64 = 0.12;
 const PASSES: u32 = 3;
@@ -96,7 +98,17 @@ pub fn evolve(r: &Rules, h: &mut Vec<f64>, steps: u32, seed: u64, go_on: &mut dy
             })
         })
     });
-    let speed = |i: usize, area: f64| r.k[i] * cutting(area.max(r.head_m2[i]), r.m[i]);
+    // How fast water cuts per slope, m/yr. Rivers follow a power law. The steep valleys above them are
+    // scoured by debris flows, and their slope depends far less on how much land they drain (Stock &
+    // Dietrich 2003, 2006): area^0.25. With the rivers' law all the way up side valleys were half as
+    // steep as real ones, and all the height was in the last kilometre below the crest.
+    let largest: Vec<f64> = par_map(all, |i| r.k[i] * RIVER_M2.powf_det(r.m[i]));
+    let speed = |i: usize, area: f64| {
+        let share = area.max(r.head_m2[i]) / RIVER_M2;
+        largest[i] * if share < 1.0 { share.sqrt().sqrt() } else { share.powf_det(r.m[i]) }
+    };
+    // The neighbour on a side that water flows to: always one on the grid.
+    let to = |i: usize, s: usize| (i as i64 + AROUND[s].1 as i64 * n as i64 + AROUND[s].0 as i64) as usize;
     // Years in a step; it soon finds its own length.
     let mut dt = free.first().map_or(1.0, |&i| r.cell_m / speed(i, 1.0e7));
     let mut lost = vec![0.0f64; all];
@@ -105,7 +117,7 @@ pub fn evolve(r: &Rules, h: &mut Vec<f64>, steps: u32, seed: u64, go_on: &mut dy
             return None;
         }
         free.iter().for_each(|&i| h[i] += lost[i] * lift[i]);
-        let mut order = flood(n, h, r.given, seed ^ step as u64);
+        let order = flood(n, h, r.given, seed ^ step as u64);
         // Where water goes: most of it the steepest way, the rest to the other lower neighbours.
         // With all of it going one way valleys were straight and hillsides ribbed.
         let ways: Vec<[f32; 8]> = par_map(all, |i| {
@@ -134,17 +146,16 @@ pub fn evolve(r: &Rules, h: &mut Vec<f64>, steps: u32, seed: u64, go_on: &mut dy
         for &i in order.iter().rev() {
             let i = i as usize;
             for s in (0..8).filter(|&s| ways[i][s] > 0.0) {
-                let j = next(n, i, s).expect("water stays on the grid");
-                area[j] += area[i] * ways[i][s] as f64;
+                area[to(i, s)] += area[i] * ways[i][s] as f64;
             }
         }
         // Downstream first, so each cell sees its neighbours' new heights: stable however long a step.
         let cut = par_map(all, |i| if r.given[i] { 0.0 } else { speed(i, area[i]) * dt });
-        for i in order.drain(..) {
+        for i in order {
             let i = i as usize;
             let (mut a, mut b) = (h[i], 1.0);
             for s in (0..8).filter(|&s| ways[i][s] > 0.0) {
-                let j = next(n, i, s).expect("water stays on the grid");
+                let j = to(i, s);
                 let c = cut[i] * ways[i][s] as f64 / long[i][s] as f64;
                 a += c * h[j].max(0.0).min(h[i]);
                 b += c;
@@ -200,36 +211,89 @@ pub fn evolve(r: &Rules, h: &mut Vec<f64>, steps: u32, seed: u64, go_on: &mut dy
     Some(par_map(all, |i| (lost[i] * lift[i]).max(0.0) / dt))
 }
 
-/// Fill hollows, so that all water runs to a given cell (Priority-Flood, Barnes et al. 2014).
-/// Returns the free cells, every one after those it can drain to.
+/// Fill hollows, so that all water runs to a given cell. Returns the free cells, every one after those
+/// it can drain to.
+///
+/// Hollows are few and small here, so each is filled from its own lowest cell up to where it spills;
+/// a flood from the edge over the whole ground (Barnes et al. 2014) took most of the solve's time.
 fn flood(n: usize, h: &mut [f64], given: &[bool], seed: u64) -> Vec<u32> {
     // Whole micrometres: a heap needs an exact order.
     let key = |h: f64| (h * 1.0e6) as i64;
-    let mut done = given.to_vec();
+    let level = |h: &[f64], i: usize| if given[i] { h[i].max(0.0) } else { h[i] };
+    let is_pit = |h: &[f64], i: usize| !given[i] && !(0..8).filter_map(|s| next(n, i, s)).any(|j| level(h, j) < h[i]);
+    let pits = par_map(h.len(), |i| is_pit(h, i));
+    let mut todo: VecDeque<u32> = (0..h.len() as u32).filter(|&i| pits[i as usize]).collect();
+    // Which pit saw a cell last, and whether it is under its water (then twice the number, plus one).
+    let mut seen = vec![0u32; h.len()];
+    let mut turn = 0;
     let mut heap: BinaryHeap<Reverse<(i64, u32)>> = BinaryHeap::new();
-    let mut hollow: VecDeque<u32> = VecDeque::new();
-    for i in (0..h.len()).filter(|&i| given[i] && (0..8).any(|s| next(n, i, s).is_some_and(|j| !given[j]))) {
-        heap.push(Reverse((key(h[i].max(0.0)), i as u32)));
-    }
-    while let Some(c) = hollow.pop_front().or_else(|| heap.pop().map(|Reverse((_, c))| c)) {
-        let c = c as usize;
-        for j in (0..8).filter_map(|s| next(n, c, s)) {
-            if std::mem::replace(&mut done[j], true) {
-                continue;
+    let (mut under, mut wet) = (Vec::new(), VecDeque::new());
+    while let Some(pit) = todo.pop_front() {
+        if !is_pit(h, pit as usize) {
+            continue; // filled along with another one
+        }
+        turn += 2;
+        heap.clear();
+        under.clear();
+        heap.push(Reverse((key(h[pit as usize]), pit)));
+        seen[pit as usize] = turn;
+        let mut spill = None;
+        while let Some(Reverse((_, c))) = heap.pop() {
+            let c = c as usize;
+            let lower = |j: usize| seen[j] < turn && level(h, j) < h[c];
+            if given[c] || (0..8).filter_map(|s| next(n, c, s)).any(lower) {
+                spill = Some(c);
+                break;
             }
-            let least = h[c].max(0.0) + 1.0e-3 * (0.5 + random(seed, j as u64));
-            if h[j] <= least {
-                h[j] = least;
-                hollow.push_back(j as u32);
-            } else {
-                heap.push(Reverse((key(h[j]), j as u32)));
+            seen[c] = turn + 1;
+            under.push(c as u32);
+            for j in (0..8).filter_map(|s| next(n, c, s)) {
+                if seen[j] < turn {
+                    seen[j] = turn;
+                    heap.push(Reverse((key(level(h, j)), j as u32)));
+                }
             }
         }
+        // Without a given cell anywhere there is no way out.
+        let Some(spill) = spill else { break };
+        wet.push_back(spill);
+        while let Some(c) = wet.pop_front() {
+            for j in (0..8).filter_map(|s| next(n, c, s)) {
+                if seen[j] == turn + 1 {
+                    seen[j] = turn;
+                    h[j] = h[j].max(level(h, c) + 1.0e-3 * (0.5 + random(seed, j as u64)));
+                    wet.push_back(j);
+                }
+            }
+        }
+        // A cell on the shore may have lost its only way down.
+        for &c in &under {
+            todo.extend((0..8).filter_map(|s| next(n, c as usize, s)).filter(|&j| is_pit(h, j)).map(|j| j as u32));
+        }
     }
-    let mut order: Vec<(i64, u32)> = (0..h.len()).filter(|&i| !given[i]).map(|i| (key(h[i]), i as u32)).collect();
-    // Two cells within a micrometre: the exact height decides.
-    order.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| h[a.1 as usize].total_cmp(&h[b.1 as usize])).then(a.1.cmp(&b.1)));
-    order.into_iter().map(|o| o.1).collect()
+    sorted(h, given)
+}
+
+/// The cells that aren't `given` by height, lowest first. Shelves of a few cells each, then every
+/// shelf on its own: several times as fast as sorting them all.
+fn sorted(h: &[f64], given: &[bool]) -> Vec<u32> {
+    let (low, high) = h.iter().zip(given).filter(|(_, g)| !**g).fold((f64::MAX, f64::MIN), |r, (&h, _)| (r.0.min(h), r.1.max(h)));
+    let shelves = h.len() / 4 + 1;
+    let per_m = (shelves - 1) as f64 / (high - low).max(1e-9);
+    let shelf: Vec<u32> = par_map(h.len(), |i| if given[i] { u32::MAX } else { ((h[i] - low) * per_m) as u32 });
+    let mut start = vec![0u32; shelves + 1];
+    shelf.iter().filter(|&&s| s != u32::MAX).for_each(|&s| start[s as usize + 1] += 1);
+    (0..shelves).for_each(|s| start[s + 1] += start[s]);
+    let mut at = start.clone();
+    let mut cells = vec![(0.0f64, 0u32); start[shelves] as usize];
+    for (i, &s) in shelf.iter().enumerate().filter(|(_, s)| **s != u32::MAX) {
+        cells[at[s as usize] as usize] = (h[i], i as u32);
+        at[s as usize] += 1;
+    }
+    for s in start.windows(2).filter(|s| s[1] - s[0] > 1) {
+        cells[s[0] as usize..s[1] as usize].sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    }
+    cells.into_iter().map(|c| c.1).collect()
 }
 
 /// Blocks of `b × b` cells: their averages, or their sums.
