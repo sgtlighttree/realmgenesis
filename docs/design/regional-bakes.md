@@ -119,4 +119,21 @@ Built (`MADE_BY` 5; `BakeParams::fabric`, 0 = off, `RG_FABRIC` in the example):
 
 After (seed 1, 53° N 8° E): relief 610 / 941 / 1415, slope p50 / p95 11.2 / 20.8° (Rockies 8.2 / 19.0), 7% of the ground flat (was 1%, Alps 11%). Plains: relief of 10 km squares 22 -> 32-35 m (Kansas 54).
 
+### "Still a bit uncanny and fractal like" (Matt, same day; `MADE_BY` 6)
+
+The real Alps, put into our own app beside our close-up, looked fine: the drawing isn't at fault, the shape is. Valleys faded out gradually uphill like the veins of a fern. Picture: `img/regional/fern.jpg` (before, after, Alps).
+
+- Slopes stopped steepening above the first stream. Now they are nearly even over a whole hillside, so there are broad faces (`fed` in `bake.rs`).
+- Walls stood at one angle at most. Now the limit follows the rock (`steepest`, `landslides_by`).
+- Side valleys joined at one lazy angle. Now the first rivers are laid over land where hard rock stands up to 150 m higher, so they follow soft rock and faults from the start. (Lowering soft rock instead pulled the planet's own rivers off course: a test caught it.)
+- Rock layers and faults are stronger, valley floors wider. Thin layers are left out where the strike's lines bunch up, else they made stripes and rings like a target.
+
+Median slope from the crest down to the first streams: 19.9, 17.6, 12.4, 8.5°. Relief p10/50/90 there 721 / 1067 / 1574 m, slope p50 / p95 14.7 / 27.4° (Alps 20.3 / 34.1°, Rockies 8.2 / 19.0°).
+
+Tried and dropped: no widening of floors after the last round (one-cell slots went from 2,378 to 3,981 in one window). The shaded pictures of the example draw lake beds without their water; a comb-like pattern there is under a lake.
+
+**Still off, next:** small gullies are finer and more crowded than the Alps', so slopes look furry from afar; the Alps have fewer, larger faces between big valleys. Try: streams that start with more land on hard rock, and fewer first valleys.
+
+**Not checked:** windows of 150 and 600 km and fjord coasts with this version; the time a bake takes on the M1 (76 s here on a busy machine).
+
 **Open:** variety is still less than the Alps' (the planet's own heights set the frame); steps along divides on plains; long parallel ridges like the Zagros' rarely show; the rocks layer (`rg-pipeline/src/rocks.rs`) doesn't know this fabric; bakes take about a fifth longer; dark specks beside a few of the highest peaks.

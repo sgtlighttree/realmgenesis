@@ -53,6 +53,7 @@ Where they stand (2026-12-26):
 
 None of these blocks anything. Each makes the land more correct.
 
+- **Terrain controllers, an advanced feature (Matt, 2026-12-26):** in the spirit of Gaea, turn single traits of the land up or down: rock layers, faults, uplifted blocks, valley floors, steepness, ice. The knobs exist inside (`Fabric`, `BakeParams`). Out of sight for everyone who doesn't look for them, and not a node graph.
 - **Sediment that travels:** deltas, fans and margins fed by their rivers. Today basins and river plains fill, but nothing is carried from one place to another. Several sessions; no design yet (`docs/swarm/spec-sediment.md`).
 - **Crustal isostasy:** mountain heights that follow from crustal thickness, in place of a limit set by hand (`crust_limit_m`, 7 km). Several sessions; no design yet (`docs/swarm/spec-isostasy.md`).
 - **Summit heights** per cell (an 8 km peak hides in a 6 km cell), **trough lakes** on the planet, and **ice sheets** with a shape (`peaks-and-glacial.md` §7, §8). Glaciers that wear down cold mountains are built.

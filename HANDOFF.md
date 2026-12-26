@@ -3,7 +3,7 @@
 The current state, for the next session. History lives in `docs/session-logs/`. The newest log is the detail behind this file. **What to do next: `ROADMAP.md`.**
 
 
-**Newest (2026-12-26 evening):** close-ups got rock layers, faults, uneven blocks and flat valley floors ("Sameness" in `docs/design/regional-bakes.md`). Next: work the view out by itself when the user zooms in and rests (ROADMAP, "the feature to perfect"), and the open points listed there.
+**Newest (2026-12-26 evening):** close-ups got rock layers, faults, uneven blocks and flat valley floors ("Sameness" in `docs/design/regional-bakes.md`), then steeper crests and valleys that follow the rock ("Still a bit uncanny", same file; it says what is still off and unchecked). Next: fewer, larger faces on slopes; work the view out by itself when the user zooms in and rests (ROADMAP, "the feature to perfect"), and the open points listed there.
 
 ## Roadmap at a glance
 
