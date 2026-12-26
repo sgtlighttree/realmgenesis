@@ -17,19 +17,23 @@ use std::sync::Arc;
 /// A finished close-up, and what the next one of the same world can start from.
 pub struct Made {
     prepared: Arc<Preparation>,
-    close_up: CloseUp,
+    /// None: only the preparation was wanted.
+    close_up: Option<CloseUp>,
 }
 
 pub type CloseUpJob = Job<Made>;
 
 impl CloseUpJob {
-    fn make(world: Arc<World>, prepared: Option<Arc<Preparation>>, window: Window) -> Result<Self, String> {
+    fn make(world: Arc<World>, prepared: Option<Arc<Preparation>>, window: Option<Window>) -> Result<Self, String> {
         Self::spawn("close-up", now_s(), move |report| {
             let prepared = match prepared {
                 Some(p) => p,
                 None => Arc::new(close_up::prepare(&world, report)?),
             };
-            let close_up = close_up::make(&world, &prepared, window, report)?;
+            let close_up = match window {
+                Some(w) => Some(close_up::make(&world, &prepared, w, report)?),
+                None => None,
+            };
             Some(Made { prepared, close_up })
         })
     }
@@ -46,13 +50,28 @@ pub struct CloseUps {
     pub at_start: Option<Window>,
     /// Pictures of the close-ups (by id) on the layers that take long to paint: Satellite, 0.2 s each.
     painted: BTreeMap<u32, Vec<u8>>,
+    /// The job is one that nobody asked for (`detail.rs`), only to look at.
+    pub passing: bool,
+    pub detail: crate::detail::Detail,
 }
 
 impl CloseUps {
     /// The ground is another one now. Returns whether a close-up was in the making.
     pub fn new_world(&mut self) -> bool {
         self.prepared = None;
-        self.job.take().is_some()
+        self.detail.forget();
+        self.job.take().is_some() && !self.passing
+    }
+
+    pub fn is_prepared(&self) -> bool {
+        self.prepared.is_some()
+    }
+
+    /// Give up the job, if nobody asked for it. Its thread ends at its next step.
+    pub fn drop_passing(&mut self) {
+        if self.passing && let Some(job) = self.job.take() {
+            job.cancel();
+        }
     }
 
     /// The climate or the ground has changed, and with it the colours.
@@ -68,8 +87,14 @@ impl CloseUps {
         self.painted.entry(c.id).or_insert_with(|| c.paint(world, layer, None)).clone()
     }
 
+    /// The place of the one that the user asked for.
     pub fn making(&self) -> Option<&Window> {
-        self.place.as_ref().filter(|_| self.job.is_some())
+        self.place.as_ref().filter(|_| self.job.is_some() && !self.passing)
+    }
+
+    /// The place of the one that nobody asked for.
+    pub fn passing_place(&self) -> Option<&Window> {
+        self.place.as_ref().filter(|_| self.job.is_some() && self.passing)
     }
 
     pub fn busy(&self) -> bool {
@@ -88,11 +113,11 @@ pub fn why_not(app: &RealmApp, world: &World) -> Option<&'static str> {
         Some("Close-ups can only be made in the app for Mac, Windows and Linux.")
     } else if app.generating() {
         Some("The next world is on its way.")
-    } else if app.close_ups.job.is_some() {
+    } else if app.close_ups.job.is_some() && !app.close_ups.passing {
         Some("One close-up at a time.")
     } else if !close_up::can_have(world) {
         Some("This world can't have close-ups: it was made without rivers or in the quick way. World, Detail, More has both.")
-    } else if world.close_ups.len() >= close_up::MOST {
+    } else if close_up::kept(world).count() >= close_up::MOST {
         Some("This world has as many close-ups as it can hold. Remove one first.")
     } else {
         None
@@ -106,9 +131,40 @@ pub fn start(app: &mut RealmApp, window: Window) {
     if let Some(why) = refused {
         return app.log(why);
     }
+    app.close_ups.drop_passing();
+    launch(app, Some(window), false);
+}
+
+/// `window`: None for the preparation alone. `passing`: nobody asked for it.
+pub fn launch(app: &mut RealmApp, window: Option<Window>, passing: bool) {
+    let Some(world) = &app.world else { return };
     match CloseUpJob::make(Arc::clone(world), app.close_ups.prepared.clone(), window) {
-        Ok(job) => (app.close_ups.job, app.close_ups.place) = (Some(job), Some(window)),
+        Ok(job) => (app.close_ups.job, app.close_ups.place, app.close_ups.passing) = (Some(job), window, passing),
         Err(e) => app.log(format!("⚠ Couldn't start the close-up: {e}")),
+    }
+}
+
+/// Put one into the world. Those that are only to look at make room: where it lies, and the oldest
+/// when there are too many.
+fn put_in(close_ups: &mut Vec<Arc<CloseUp>>, new: CloseUp) {
+    /// So many stay for when the view comes back.
+    const PASSING: usize = 3;
+    close_ups.retain(|c| c.kept || !close_up::touch(&c.window, &new.window));
+    let most = if new.kept { usize::MAX } else { PASSING - 1 };
+    while close_ups.len() >= close_up::MOST || close_ups.iter().filter(|c| !c.kept).count() > most {
+        let Some(oldest) = close_ups.iter().position(|c| !c.kept) else { break };
+        close_ups.remove(oldest);
+    }
+    close_ups.push(Arc::new(new));
+}
+
+/// One that was only to look at now belongs to the world.
+pub fn keep(app: &mut RealmApp, id: u32) {
+    let Some(world) = &mut app.world else { return };
+    if let Some(c) = Arc::make_mut(world).close_ups.iter_mut().find(|c| c.id == id) {
+        Arc::make_mut(c).kept = true;
+        app.finished_maps.forget_ground();
+        app.log("The close-up is part of the world now. Save the world to keep it.");
     }
 }
 
@@ -133,7 +189,7 @@ pub fn progress(job: &CloseUpJob) -> (&'static str, f32) {
 /// Take a finished one over.
 pub fn poll(app: &mut RealmApp, rs: &egui_wgpu::RenderState, ctx: &egui::Context) {
     let Some(job) = &mut app.close_ups.job else { return };
-    let (started, cancelled) = (job.started_s, job.cancelling());
+    let (started, cancelled, passing) = (job.started_s, job.cancelling(), app.close_ups.passing);
     let mut why = String::new();
     let made = match job.poll().1 {
         Poll::Working => return ctx.request_repaint_after(std::time::Duration::from_millis(100)),
@@ -145,14 +201,26 @@ pub fn poll(app: &mut RealmApp, rs: &egui_wgpu::RenderState, ctx: &egui::Context
         }
     };
     app.close_ups.job = None;
+    if passing && made.is_none() {
+        app.close_ups.detail.decline();
+        if cancelled {
+            return;
+        }
+    }
     let (Some(made), Some(world)) = (made, &mut app.world) else {
         return app.log(if cancelled { "Close-up stopped.".into() } else { format!("⚠ The close-up couldn't be made ({why}).") });
     };
     app.close_ups.prepared = Some(made.prepared);
+    let Some(new) = made.close_up else { return };
+    let t0 = web_time::Instant::now();
+    let id = new.id;
+    put_in(&mut Arc::make_mut(world).close_ups, CloseUp { kept: !passing, ..new });
+    let there: Vec<u32> = world.close_ups.iter().map(|c| c.id).collect();
+    app.close_ups.painted.retain(|k, _| *k != id && there.contains(k));
     app.finished_maps.forget_ground();
-    Arc::make_mut(world).close_ups.push(Arc::new(made.close_up));
-    app.log(format!("Close-up ready in {:.0} s", now_s() - started));
     app.after_close_ups_changed(rs);
+    app.close_ups.detail.arrived(id);
+    app.log(format!("Close-up ready in {:.0} s, shown in {:.0} ms", now_s() - started, t0.elapsed().as_secs_f64() * 1000.0));
 }
 
 /// What the renderer needs besides the colours, which follow the layer.

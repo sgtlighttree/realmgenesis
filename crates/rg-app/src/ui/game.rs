@@ -6,6 +6,7 @@ use crate::app::RealmApp;
 use crate::commands::Command;
 use rg_geo::Window;
 use rg_pipeline::export_game::{Engine, USUAL_TALLER, USUAL_WIDTH_M};
+use rg_pipeline::close_up::kept;
 use rg_pipeline::World;
 
 pub struct Game {
@@ -51,15 +52,15 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
     g.view &= seen.is_some();
     if g.view {
         g.close_up = None;
-    } else if !world.close_ups.iter().any(|c| Some(c.id) == g.close_up) {
-        g.close_up = world.close_ups.last().map(|c| c.id);
+    } else if !kept(&world).any(|c| Some(c.id) == g.close_up) {
+        g.close_up = kept(&world).last().map(|c| c.id);
     }
-    let chosen = world.close_ups.iter().find(|c| Some(c.id) == g.close_up).map(|c| c.window);
+    let chosen = kept(&world).find(|c| Some(c.id) == g.close_up).map(|c| c.window);
     let wide = ui.available_width();
     let view = "What you see now";
     let words = chosen.map_or(view.into(), |w| close_up_name(&world, &w));
     egui::ComboBox::from_id_salt("game place").width(wide).selected_text(words).show_ui(ui, |ui| {
-        for c in &world.close_ups {
+        for c in kept(&world) {
             if ui.selectable_value(&mut g.close_up, Some(c.id), close_up_name(&world, &c.window)).clicked() {
                 g.view = false;
             }

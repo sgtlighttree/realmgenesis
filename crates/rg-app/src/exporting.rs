@@ -3,6 +3,7 @@
 
 use rg_geo::{MapProjection, Window};
 use rg_pipeline::World;
+use rg_pipeline::close_up::only_kept;
 use rg_pipeline::export_close_up::export_close_up;
 use rg_pipeline::export_game::{self, Engine, Source, What};
 use rg_pipeline::export_raster::{export_projected, export_rasters};
@@ -37,7 +38,7 @@ impl ExportJob {
     /// Write the maps of `world` (its own copy, so the app can go on to another world) into
     /// `folder` as `<name>_height.png` and so on.
     pub fn spawn(world: Arc<World>, width: u32, folder: PathBuf, name: String, vector: VectorOptions) -> Result<Self, String> {
-        let dir = folder.clone();
+        let (world, dir) = (only_kept(world), folder.clone());
         Self::run(folder, move |report| {
             let images = export_rasters(&world, width, &dir, &name, &|share| report(share * 0.75))?;
             let vectors = export_vectors(&world, &vector, &[], &dir, &name, &|share| report(0.75 + share * 0.25))?;
@@ -47,7 +48,7 @@ impl ExportJob {
 
     /// Write the whole world, flattened as `what` says: a vector map and pictures.
     pub fn flat(world: Arc<World>, what: MapProjection, folder: PathBuf, name: String) -> Result<Self, String> {
-        let dir = folder.clone();
+        let (world, dir) = (only_kept(world), folder.clone());
         Self::run(folder, move |report| {
             export_world_map(&world, what, Some(15.0), &dir, &name, &|share| report(share * 0.5))?;
             Ok(1 + export_projected(&world, what, WIDTH, &dir, &name, &|share| report(0.5 + share * 0.5))?.len())
@@ -56,13 +57,13 @@ impl ExportJob {
 
     /// Write a map of a part of `world` into `folder`.
     pub fn region(world: Arc<World>, region: RegionalMap, folder: PathBuf, name: String) -> Result<Self, String> {
-        let dir = folder.clone();
+        let (world, dir) = (only_kept(world), folder.clone());
         Self::run(folder, move |report| export_region(&world, region, &dir, &name, report).map(|_| 1))
     }
 
     /// Write one close-up of `world` into `folder`.
     pub fn close_up(world: Arc<World>, id: u32, folder: PathBuf, name: String) -> Result<Self, String> {
-        let dir = folder.clone();
+        let (world, dir) = (only_kept(world), folder.clone());
         Self::run(folder, move |_| {
             let close_up = world.close_ups.iter().find(|c| c.id == id).ok_or("this close-up is gone")?;
             Ok(export_close_up(&world, close_up, &dir, &name)?.len())
@@ -71,7 +72,7 @@ impl ExportJob {
 
     /// Write a landscape for a game engine into a folder of its own in `folder`.
     pub fn game(world: Arc<World>, g: GameExport, folder: PathBuf, name: String) -> Result<Self, String> {
-        let dir = folder.clone();
+        let (world, dir) = (only_kept(world), folder.clone());
         Self::run(folder.join(format!("{name}_{}", g.engine.word())), move |report| {
             let from = match (g.close_up, g.window) {
                 (Some(id), _) => Source::CloseUp(world.close_ups.iter().find(|c| c.id == id).ok_or("this close-up is gone")?),
@@ -86,7 +87,7 @@ impl ExportJob {
 
     /// Write a finished map. `drawn`: it is ready, as in `plan`. With a picture `pixels` along its longer side.
     pub fn finished_map(world: Arc<World>, plan: MapPlan, drawn: Option<Arc<Sheet>>, pixels: u32, folder: PathBuf, name: String) -> Result<Self, String> {
-        let dir = folder.clone();
+        let (world, dir) = (only_kept(world), folder.clone());
         Self::run(folder, move |_| {
             let sheet = drawn.map_or_else(|| looks::sheet(&world, &plan).map(Arc::new), Ok)?;
             Ok(looks::write(&sheet.svg, &plan, Some(pixels), &dir, &name)?.len())

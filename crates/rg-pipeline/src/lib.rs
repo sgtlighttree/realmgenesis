@@ -128,6 +128,9 @@ pub struct World {
     pub eroded_by_hand: ClimateEdits,
     /// Shared, because editing the people copies the world.
     pub close_ups: Vec<std::sync::Arc<close_up::CloseUp>>,
+    /// How the crust came to be, for close-ups (about 70 MB). Files don't have it; without it the
+    /// first close-up works it out again, which takes half a minute.
+    pub history: Option<std::sync::Arc<regional::CrustHistory>>,
     pub timings: Timings,
 }
 
@@ -236,10 +239,12 @@ pub fn generate_with_progress(params: &WorldParams, on: &dyn Fn(Progress) -> boo
 
     let t1 = web_time::Instant::now();
     let mut bed_m = None;
+    let mut history = None;
     let mut hydrology = if erode_now {
-        let (r, _, _) = erode_canonical(&params, &tectonics, &plates, on)?;
+        let (r, runoff, _) = erode_canonical(&params, &tectonics, &plates, on)?;
         tectonics.height_m = r.height_m;
         bed_m = r.bed_m;
+        history = regional::CrustHistory::of(r.aged, runoff);
         Some(Hydrology {
             drainage_km2: r.drainage_km2,
             flow_dir: r.flow_dir,
@@ -267,6 +272,7 @@ pub fn generate_with_progress(params: &WorldParams, on: &dyn Fn(Progress) -> boo
         eroded_under: params.planet,
         eroded_by_hand: params.climate_by_hand.for_land(),
         close_ups: Vec::new(),
+        history,
         params,
         tectonics,
         hydrology,
@@ -424,7 +430,7 @@ fn generate_refined(params: WorldParams, canon: u32, on: &dyn Fn(Progress) -> bo
         climate: normal_climate,
         plates: Some(PlateMap { plate_id: canon_tect.plate_id.clone(), crust: canon_tect.crust.clone(), boundary: canon_tect.boundary.clone() }),
     };
-    Some(World { eroded_under: params.planet, eroded_by_hand: params.climate_by_hand.for_land(), close_ups: Vec::new(), params, tectonics: fine, hydrology: Some(hydrology), climate_heights, climate, normal: Some(Box::new(normal)), alive: None, timings: Timings { tectonics_ms, erosion_ms, climate_ms } })
+    Some(World { eroded_under: params.planet, eroded_by_hand: params.climate_by_hand.for_land(), close_ups: Vec::new(), history: regional::CrustHistory::of(r.aged, runoff), params, tectonics: fine, hydrology: Some(hydrology), climate_heights, climate, normal: Some(Box::new(normal)), alive: None, timings: Timings { tectonics_ms, erosion_ms, climate_ms } })
 }
 
 /// The displayed terrain surface of a world (the committed macro heights, smoothly

@@ -666,6 +666,11 @@ impl PlanetRenderer {
         self.rebind(device);
     }
 
+    /// How much close-up `k` shows, 0..1, for one that comes in softly. [`Self::set_close_ups`] shows all.
+    pub fn fade_close_up(&self, queue: &wgpu::Queue, k: usize, share: f32) {
+        self.close_ups.fade(queue, k, share);
+    }
+
     /// The layer's colours (RGBA8 sRGB) for close-up `k`.
     pub fn set_close_up_colours(&mut self, queue: &wgpu::Queue, k: usize, rgba: &[u8]) {
         self.close_ups.set_colours(queue, k, rgba);

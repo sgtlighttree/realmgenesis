@@ -4,7 +4,7 @@
 use crate::app::RealmApp;
 use crate::commands::{Command, Open};
 use crate::history::same_edits;
-use rg_pipeline::World;
+use rg_pipeline::{close_up, World};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -45,7 +45,7 @@ impl Work {
             planet: planet(params),
             people: params.alive.clone(),
             land: (ground, erosion),
-            close_ups: world.map_or(Vec::new(), |w| w.close_ups.iter().map(|c| c.window).collect()),
+            close_ups: world.map_or(Vec::new(), |w| close_up::kept(w).map(|c| c.window).collect()),
             maps: params.maps.clone(),
         }
     }
@@ -113,7 +113,7 @@ fn unsaved(app: &RealmApp) -> bool {
 
 /// Are there close-ups that no file has?
 fn unsaved_close_ups(app: &RealmApp) -> bool {
-    app.world.as_ref().is_some_and(|w| w.close_ups.iter().any(|c| !app.document.saved.close_ups.contains(&c.window)))
+    app.world.as_ref().is_some_and(|w| close_up::kept(w).any(|c| !app.document.saved.close_ups.contains(&c.window)))
 }
 
 /// Ask before another world takes the place of one with close-ups that no file has, or with one in

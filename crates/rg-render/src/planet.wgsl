@@ -94,7 +94,7 @@ fn inside_of(k: i32, flat_at: vec2<f32>, m_per_px: f32) -> Inside {
     var o: Inside;
     o.k = k;
     o.uv = (at + 0.5) / n;
-    o.weight = smoothstep(0.0, 0.02 * n, edge);
+    o.weight = smoothstep(0.0, 0.02 * n, edge) * close_ups.items[k].place.w;
     o.lod = max(log2(m_per_px / close_ups.items[k].place.z), 0.0);
     return o;
 }

@@ -24,7 +24,7 @@ struct Item {
     /// The window's axes; w: sine (east) and cosine (north) of the centre's latitude.
     east: [f32; 4],
     north: [f32; 4],
-    /// Latitude and longitude of the centre, metres between samples.
+    /// Latitude and longitude of the centre, metres between samples, and how much it shows, 0..1.
     place: [f32; 4],
 }
 
@@ -109,7 +109,7 @@ impl CloseUps {
                 east: east.extend(lat.sin()).as_vec4().to_array(),
                 north: north.extend(lat.cos()).as_vec4().to_array(),
                 // From the axes, because longitude means nothing at a pole.
-                place: [lat as f32, (-east.x).atan2(east.y) as f32, w.cell_m() as f32, 0.0],
+                place: [lat as f32, (-east.x).atan2(east.y) as f32, w.cell_m() as f32, 1.0],
             };
             for (level, (size, texels)) in mips(n, &image.ground, mean).iter().enumerate() {
                 let halves: Vec<u16> = texels.iter().flatten().map(|&v| half::f16::from_f32(v).to_bits()).collect();
@@ -117,6 +117,12 @@ impl CloseUps {
             }
         }
         queue.write_buffer(&self.table, 0, bytemuck::bytes_of(&table));
+    }
+
+    /// How much window `k` covers the planet, 0..1.
+    pub fn fade(&self, queue: &wgpu::Queue, k: usize, share: f32) {
+        let at = std::mem::offset_of!(Table, items) + k * size_of::<Item>() + std::mem::offset_of!(Item, place) + 3 * size_of::<f32>();
+        queue.write_buffer(&self.table, at as u64, bytemuck::bytes_of(&share));
     }
 
     /// The layer's colours (RGBA8, sRGB) for window `k`.

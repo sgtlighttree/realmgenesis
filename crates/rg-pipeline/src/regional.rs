@@ -17,6 +17,12 @@ pub struct CrustHistory {
     pub runoff: CubeField<f32>,
 }
 
+impl CrustHistory {
+    pub(crate) fn of(aged: Option<AgedLand>, runoff: CubeField<f32>) -> Option<std::sync::Arc<Self>> {
+        Some(std::sync::Arc::new(Self { aged: aged?, runoff }))
+    }
+}
+
 /// Run the Normal stage of a world again. None if stopped, or if the world isn't made of land
 /// with ages (`LandModel::Ages`).
 pub fn crust_history(world: &World, on: &dyn Fn(Progress) -> bool) -> Option<CrustHistory> {

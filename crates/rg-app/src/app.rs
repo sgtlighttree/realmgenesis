@@ -684,6 +684,10 @@ impl RealmApp {
         }
         if let Some(job) = &self.close_ups.job {
             let (what, share) = crate::close_ups::progress(job);
+            if self.close_ups.passing {
+                let what = if self.close_ups.passing_place().is_some() { "Adding detail here" } else { "Getting ready for detail" };
+                return Some(Work { what: what.into(), share: Some(share), stops: true });
+            }
             return Some(Work { what: format!("Close-up: {what} · {:.0} s", now_s - job.started_s), share: Some(share), stops: true });
         }
         if self.finished_maps.drawing() {
@@ -769,6 +773,7 @@ impl RealmApp {
             Command::UpdatePeople if self.generating() => {}
             Command::UpdatePeople => self.update_people(rs),
             Command::MakeCloseUp(window) => crate::close_ups::start(self, window),
+            Command::KeepCloseUp(id) => crate::close_ups::keep(self, id),
             Command::StopCloseUp => {
                 if let Some(job) = &self.close_ups.job {
                     job.cancel();
@@ -1357,6 +1362,12 @@ impl RealmApp {
         } else {
             self.streaming = false;
         }
+        if let (Some(world), Some((id, share))) = (&self.world, self.close_ups.detail.fading(now)) {
+            if let Some(k) = world.close_ups.iter().position(|c| c.id == id) {
+                r.fade_close_up(&rs.queue, k, share);
+            }
+            self.settling = true; // the next frame
+        }
         r.render(&rs.device, &rs.queue, self.view, &self.camera, clearance, exag, &self.map, &self.style);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((path, wait)) = self.pending_shot.clone() {
@@ -1438,6 +1449,7 @@ impl eframe::App for RealmApp {
         crate::finished_maps::poll(self, ui.ctx());
         self.poll_people(&rs, ui.ctx());
         crate::close_ups::poll(self, &rs, ui.ctx());
+        crate::detail::follow(self, ui.ctx());
         if self.world.is_some() && let Some(window) = self.close_ups.at_start.take() {
             self.push(Command::MakeCloseUp(window));
         }

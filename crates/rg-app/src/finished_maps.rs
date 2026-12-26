@@ -375,6 +375,7 @@ pub(crate) fn start(app: &mut RealmApp, world: Arc<World>, plan: MapPlan, known:
     let quiet = known.is_some();
     let work = move || {
         let address = Arc::as_ptr(&world) as usize;
+        let world = rg_pipeline::close_up::only_kept(world);
         let (ground, layout) = match known.filter(|k| k.0 == address) {
             Some((_, ground, layout)) => (ground, Some(layout)),
             None => (Arc::new(Ground::new(&world, &plan)?), None),

@@ -38,6 +38,8 @@ pub enum Water {
 #[derive(Clone, Debug)]
 pub struct CloseUp {
     pub id: u32,
+    /// It belongs to the world: files and exports have it. The app also makes some only to look at.
+    pub kept: bool,
     pub window: Window,
     /// Width of the edge in which it fades into the planet, m.
     pub band_m: f64,
@@ -57,13 +59,17 @@ pub struct CloseUp {
 /// What a bake needs besides the world. Making it takes longer than a bake, so the app keeps it
 /// between close-ups. It fits only the world it was made from.
 pub struct Preparation {
-    history: CrustHistory,
+    history: Arc<CrustHistory>,
     ice_line_m: Option<CubeField<f32>>,
 }
 
 /// None if stopped, or if the world has no crust history (see [`can_have`]).
 pub fn prepare(world: &World, on: &dyn Fn(Progress) -> bool) -> Option<Preparation> {
-    Some(Preparation { history: crust_history(world, on)?, ice_line_m: ice_line(world) })
+    let history = match &world.history {
+        Some(h) => Arc::clone(h),
+        None => Arc::new(crust_history(world, on)?),
+    };
+    Some(Preparation { history, ice_line_m: ice_line(world) })
 }
 
 /// Whether close-ups of this world can be made: it needs rivers and land with ages.
@@ -71,14 +77,27 @@ pub fn can_have(world: &World) -> bool {
     world.hydrology.is_some() && world.params.erosion.land == rg_erosion::LandModel::Ages
 }
 
-/// Whether a new one here would touch another one.
+/// The ones that belong to the world.
+pub fn kept(world: &World) -> impl Iterator<Item = &Arc<CloseUp>> {
+    world.close_ups.iter().filter(|c| c.kept)
+}
+
+/// The world as files and exports have it.
+pub fn only_kept(world: Arc<World>) -> Arc<World> {
+    if world.close_ups.iter().all(|c| c.kept) {
+        return world;
+    }
+    Arc::new(World { close_ups: kept(&world).cloned().collect(), ..World::clone(&world) })
+}
+
+/// Whether a new one here would touch one that is kept.
 pub fn overlaps(world: &World, w: &Window) -> bool {
-    world.close_ups.iter().any(|c| touch(&c.window, w))
+    kept(world).any(|c| touch(&c.window, w))
 }
 
 /// Straight lines on one window are straight on the other, so two squares are apart exactly when
 /// one side of either of them has the other square wholly beyond it.
-fn touch(a: &Window, b: &Window) -> bool {
+pub fn touch(a: &Window, b: &Window) -> bool {
     if a.centre.dot(b.centre) < 0.5 {
         return false;
     }
@@ -204,6 +223,7 @@ impl CloseUp {
         let mut c = Self {
             water: (0..b.height_m.len()).map(water).collect(),
             id,
+            kept: true,
             window: b.window,
             band_m: b.band_m,
             made_by: MADE_BY,
@@ -565,12 +585,12 @@ pub(crate) fn header(world: &World) -> serde_json::Value {
         band_m: c.band_m,
         steps: Steps::of(c),
     };
-    serde_json::to_value(world.close_ups.iter().map(entry).collect::<Vec<_>>()).expect("plain numbers")
+    serde_json::to_value(kept(world).map(entry).collect::<Vec<_>>()).expect("plain numbers")
 }
 
 pub(crate) fn to_chunks(world: &World) -> Vec<Chunk> {
     let mut out = Vec::new();
-    for c in &world.close_ups {
+    for c in kept(world) {
         let name = |part: &str| format!("close_up.{}.{part}", c.id);
         let steps = Steps::of(c);
         out.push(Chunk::u16s(&name("height"), &c.height_m.iter().map(|&h| steps.code(h)).collect::<Vec<_>>()));
@@ -620,6 +640,7 @@ fn read(f: &WorldFile, e: Entry, radius_m: f64) -> Result<CloseUp, String> {
         .ok_or_else(|| wrong("a river leaves the window"))?;
     Ok(CloseUp {
         id: e.id,
+        kept: true,
         window: Window { centre, size_m: e.size_m, n, radius_m },
         band_m: e.band_m,
         made_by: e.made_by,

@@ -12,7 +12,7 @@ use glam::DVec3;
 use rg_geo::Window;
 use rg_pipeline::World;
 use rg_pipeline::alive::rg_names::Kind;
-use rg_pipeline::close_up::{overlaps, SAMPLES, SIZES_KM};
+use rg_pipeline::close_up::{kept, overlaps, SAMPLES, SIZES_KM};
 use rg_render::ViewMode;
 
 /// What the hand and the list are doing.
@@ -76,7 +76,7 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
         }
     });
     let refused = close_ups::why_not(app, &world);
-    if let Some(job) = &app.close_ups.job {
+    if let Some(job) = app.close_ups.job.as_ref().filter(|_| !app.close_ups.passing) {
         let (stage, share) = close_ups::progress(job);
         ui.horizontal(|ui| {
             if ui.button("Stop").clicked() {
@@ -96,7 +96,9 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
             ui.label(note(why));
         }
     }
-    for c in &world.close_ups {
+    let hint = "Works out the land in view when you have zoomed in and hold still, half a minute or so. It is only to look at until you keep it.";
+    ui.checkbox(&mut app.close_ups.detail.on, "Detail by itself when I zoom in").on_hover_text(hint);
+    for c in kept(&world) {
         let name = format!("{} · {:.0} km", place_name(&world, &c.window), c.window.size_m / 1000.0);
         // From the right, so that the name gets what is left.
         let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
@@ -183,7 +185,7 @@ pub fn overlay(app: &RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, hover: Op
         canvas.line(&ring, true, 1.8, colour);
     };
     if let Some(world) = &app.world {
-        for c in world.close_ups.iter().filter(|c| tool.placing || tool.pointed == Some(c.id)) {
+        for c in kept(world).filter(|c| tool.placing || tool.pointed == Some(c.id)) {
             square(&c.window, Color32::from_white_alpha(if tool.placing { 130 } else { 230 }));
         }
     }
@@ -200,9 +202,28 @@ pub fn overlay(app: &RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, hover: Op
     }
 }
 
+/// The offer to keep detail that came by itself, at the bottom of the view.
+fn offer(app: &mut RealmApp, ui: &egui::Ui, view: Rect) {
+    let Some(c) = crate::detail::shown(app) else { return };
+    let (id, km) = (c.id, c.window.size_m / 1000.0);
+    let at = view.center_bottom() - egui::vec2(0.0, 10.0);
+    egui::Area::new(egui::Id::unique("keep-detail")).pivot(egui::Align2::CENTER_BOTTOM).fixed_pos(at).constrain_to(view).show(ui.ctx(), |ui| {
+        super::widgets::glass().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(note("This detail is only to look at"));
+                let hint = format!("Makes this square of {km:.0} km a part of the world: saved with it, and there on maps and in exports.");
+                if ui.button("Keep it").on_hover_text(hint).clicked() {
+                    app.push(Command::KeepCloseUp(id));
+                }
+            });
+        });
+    });
+}
+
 /// What to do now, at the top of the view.
 pub fn bar(app: &mut RealmApp, ui: &egui::Ui, view: Rect) {
     if !app.close_up_tool.placing {
+        offer(app, ui, view);
         return;
     }
     let mut done = false;

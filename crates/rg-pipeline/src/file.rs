@@ -323,6 +323,7 @@ pub fn from_file(f: &WorldFile) -> Result<World, String> {
         eroded_under,
         eroded_by_hand: climate_edits("eroded_by_hand")?,
         close_ups: crate::close_up::from_file(f, tectonics.radius_m)?,
+        history: None,
         params: WorldParams { tectonics, erosion, planet, alive: alive_params, climate_by_hand: climate_edits("climate_by_hand")?, maps },
         tectonics: snapshot,
         climate_heights,
