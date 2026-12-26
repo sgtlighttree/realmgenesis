@@ -842,6 +842,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn files_and_exports_have_only_kept_ones() {
+        let mut w = small_world();
+        w.close_ups = vec![Arc::new(CloseUp { kept: false, ..made_up(0, 0.0) }), Arc::new(made_up(1, 20.0))];
+        let ids = |w: &World| w.close_ups.iter().map(|c| c.id).collect::<Vec<_>>();
+        let loaded = crate::file::from_file(&WorldFile::read_from(&bytes(&w)[..]).unwrap()).unwrap();
+        assert_eq!((ids(&loaded), loaded.close_ups[0].kept), (vec![1], true));
+        assert!(!overlaps(&w, &w.close_ups[0].window) && overlaps(&w, &w.close_ups[1].window));
+        let w = Arc::new(w);
+        let exported = only_kept(Arc::clone(&w));
+        assert_eq!((ids(&w), ids(&exported)), (vec![0, 1], vec![1]));
+        assert!(Arc::ptr_eq(&only_kept(Arc::clone(&exported)), &exported), "a copy for nothing");
+    }
+
+    #[test]
     fn damaged_ones_are_refused() {
         let mut w = small_world();
         w.close_ups = vec![Arc::new(made_up(0, 0.0))];
@@ -892,5 +906,11 @@ pub(crate) mod tests {
         for layer in Layer::ALL {
             assert_eq!(c.paint(&w, layer, None).len(), 4 * 256 * 256);
         }
+        // Without the history that came with the world, as after loading, it is the same land.
+        assert!(w.history.is_some());
+        let mut loaded = w.clone();
+        loaded.history = None;
+        let again = bake(&loaded, &prepare(&loaded, &|_| true).unwrap(), window, &|_| true).unwrap();
+        assert!(c.height_m == again.height_m && c.receiver == again.receiver, "another land after loading");
     }
 }

@@ -19,6 +19,7 @@ mod files;
 mod finished_maps;
 mod my_looks;
 mod my_maps;
+mod shown;
 mod history;
 #[cfg(target_os = "macos")]
 mod mac;

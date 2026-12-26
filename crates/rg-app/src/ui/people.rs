@@ -92,7 +92,7 @@ impl Default for PeopleView {
 }
 
 #[derive(Default)]
-struct Marks {
+pub struct Marks {
     states: Areas,
     cultures: Areas,
     religions: Areas,
@@ -239,11 +239,21 @@ pub fn stance_ink(s: Stance) -> Color32 {
 
 /// Call whenever the world changes.
 pub fn rebuild(app: &mut RealmApp) {
-    app.people.drawn = app.world.as_ref().and_then(|w| rg_pipeline::alive::as_drawn(w));
-    app.people.marks = match (&app.world, &app.people.drawn, &app.terrain) {
-        (Some(w), Some(a), Some(t)) => marks(w, a, t),
-        _ => Marks::default(),
-    };
+    if let (Some(w), Some(t)) = (&app.world, &app.terrain) {
+        let drawn = make_drawn(w, t);
+        take_drawn(app, drawn);
+    }
+}
+
+/// The people as the view shows them. It takes a second or two.
+pub fn make_drawn(world: &World, terrain: &TerrainSampler) -> (Option<Alive>, Marks) {
+    let drawn = rg_pipeline::alive::as_drawn(world);
+    let marks = drawn.as_ref().map_or(Marks::default(), |a| marks(world, a, terrain));
+    (drawn, marks)
+}
+
+pub fn take_drawn(app: &mut RealmApp, drawn: (Option<Alive>, Marks)) {
+    (app.people.drawn, app.people.marks) = drawn;
     app.people_history.made_anew();
     // A name being typed survives, if its thing does.
     let typing = app.people.selected.zip(app.people.card.as_ref().and_then(|c| c.unsent()).map(str::to_string));

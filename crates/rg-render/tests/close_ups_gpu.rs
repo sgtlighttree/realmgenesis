@@ -68,7 +68,7 @@ fn a_close_up_lies_in_its_window() {
     for (lat, lon) in [(47.0, 12.0), (-20.0, 179.9), (88.5, -60.0)] {
         let km = 300.0;
         let n = 256;
-        let image = |lat: f64, lon: f64| CloseUpImage { window: Window::new(lat, lon, km * 1000.0, n, R), ground: vec![[0.0, 0.0, 500.0, 0.0]; n * n] };
+        let image = |lat: f64, lon: f64| CloseUpImage::new(Window::new(lat, lon, km * 1000.0, n, R), &vec![[0.0, 0.0, 500.0, 0.0]; n * n]);
         r.set_close_ups(&device, &queue, &[image(-lat, lon + 90.0), image(lat, lon)], &[], R, 40_000.0);
         r.set_close_up_colours(&queue, 0, &[40, 200, 40, 255].repeat(n * n));
         r.set_close_up_colours(&queue, 1, &[200, 40, 40, 255].repeat(n * n));

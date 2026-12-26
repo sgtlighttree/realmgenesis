@@ -1,4 +1,5 @@
 use crate::commands::Command;
+use crate::shown::Shown;
 use crate::console::Console;
 use crate::exporting::ExportJob;
 use crate::worldgen::{GenJob, PeopleJob, Poll};
@@ -24,9 +25,9 @@ fn layer_size(res: u32) -> (u32, u32) {
 /// Size of the river distance field (s08b): 4.9 km per texel on an Earth-sized world,
 /// 32 MB on the GPU. The web build takes half.
 #[cfg(not(target_arch = "wasm32"))]
-const RIVER_FIELD_SIZE: (u32, u32) = (8192, 4096);
+pub const RIVER_FIELD_SIZE: (u32, u32) = (8192, 4096);
 #[cfg(target_arch = "wasm32")]
-const RIVER_FIELD_SIZE: (u32, u32) = (4096, 2048);
+pub const RIVER_FIELD_SIZE: (u32, u32) = (4096, 2048);
 
 /// Display-only settings (no regeneration needed).
 #[derive(Clone, Debug)]
@@ -249,6 +250,8 @@ pub struct RealmApp {
     max_tile_level: u8,
     /// The world's fjords as lines, each with the sea at its mouth. Their colour is the layer's.
     fjords: Vec<(glam::DVec3, Vec<rg_pipeline::fjords::FjordPoint>)>,
+    /// Its rivers as they look from afar.
+    river_field: Option<rg_render::RiverImage>,
     /// Size of one texel of the stored surface (m), for the zoom floor. 0 = no world yet.
     surface_texel_m: f64,
     /// The zoom floor (camera distance, m) used last frame, for the HUD and settings.
@@ -343,6 +346,7 @@ impl RealmApp {
             normals_job: None,
             max_tile_level: 4,
             fjords: Vec::new(),
+            river_field: None,
             surface_texel_m: 0.0,
             zoom_floor_m: 0.0,
             pending_shot: None,
@@ -1049,11 +1053,14 @@ impl RealmApp {
                 self.log("The close-up in the making belonged to the last world.");
             }
             self.start_tiles(rs);
-            self.show_close_ups(rs);
-            self.build_river_lines(rs);
+            if let Some(world) = &self.world {
+                let shown = Shown::of(world, self.max_tile_level);
+                self.take_shown(rs, shown);
+            }
+        } else {
+            crate::ui::people::rebuild(self);
         }
         self.close_ups.repaint();
-        crate::ui::people::rebuild(self);
         self.bake_layer(rs);
         let w = self.world.as_ref().unwrap();
         self.status = format!(
@@ -1065,57 +1072,29 @@ impl RealmApp {
     }
 
     /// The same after a close-up came or went. The planet itself didn't change, so only what shows
-    /// the close-up is made again.
-    pub fn after_close_ups_changed(&mut self, rs: &egui_wgpu::RenderState) {
+    /// the close-up is made again. `shown`: worked out already.
+    pub fn after_close_ups_changed(&mut self, rs: &egui_wgpu::RenderState, shown: Option<Shown>) {
         let (Some(world), Some(r)) = (self.world.as_ref(), self.renderer.as_mut()) else { return };
-        let sampler = rg_pipeline::close_up::display_sampler(world);
-        self.feeder.change_patches(TileGenerator { sampler: sampler.clone(), planet_level: self.max_tile_level }, &mut r.tiles);
-        self.terrain = Some(sampler);
-        self.show_close_ups(rs);
-        self.build_river_lines(rs);
-        crate::ui::people::rebuild(self);
+        let shown = shown.unwrap_or_else(|| Shown::of(world, self.max_tile_level));
+        self.feeder.change_patches(TileGenerator { sampler: shown.terrain.clone(), planet_level: self.max_tile_level }, &mut r.tiles);
+        self.take_shown(rs, shown);
         self.bake_layer(rs);
     }
 
-    /// Hand the close-ups to the renderer, all but their colours (`bake_layer`).
-    fn show_close_ups(&mut self, rs: &egui_wgpu::RenderState) {
-        let (Some(world), Some(terrain), Some(r)) = (self.world.as_ref(), self.terrain.as_ref(), self.renderer.as_mut()) else { return };
-        let tiles = TileGenerator { sampler: terrain.clone(), planet_level: self.max_tile_level };
-        let rivers = crate::close_ups::river_lines(world, &tiles, RIVER_FIELD_SIZE.0);
-        let planet_cell_m = rg_terrain::tile::cell_size_m(self.max_tile_level, terrain.radius_m) * 2.0;
-        r.set_close_ups(&rs.device, &rs.queue, &crate::close_ups::images(world), &rivers, terrain.radius_m, planet_cell_m);
+    /// The finest level of tiles outside close-ups.
+    pub fn planet_level(&self) -> u8 {
+        self.max_tile_level
     }
 
-    /// Rivers as lines for the near view (`docs/design/river-lines.md`). Needs `start_tiles`
-    /// first: the lines lie on the finest terrain tiles. Which layers show rivers is decided
-    /// in `bake_layer`; the lines only depend on the world.
-    fn build_river_lines(&mut self, rs: &egui_wgpu::RenderState) {
-        let (Some(world), Some(terrain), Some(r)) = (self.world.as_ref(), self.terrain.as_ref(), self.renderer.as_mut()) else {
-            return;
-        };
-        let t0 = web_time::Instant::now();
-        let rivers = world.hydrology.as_ref().map_or(&[][..], |hy| &hy.rivers);
-        // They are the planet's own: inside a close-up they aren't drawn.
-        let (terrain, windows) = (&terrain.bare(), rg_pipeline::close_up::windows(world));
-        let lines: Vec<Vec<rg_render::RiverPoint>> =
-            rg_pipeline::river_lines::river_lines(rivers, &windows, terrain, self.max_tile_level, RIVER_FIELD_SIZE.0)
-                .into_iter()
-                .map(|line| {
-                    let point = |p: rg_pipeline::river_lines::LinePoint| rg_render::RiverPoint {
-                        dir: p.dir,
-                        height_m: p.height_m as f32,
-                        bonus: p.bonus as f32,
-                        water: None,
-                        close: None,
-                    };
-                    line.into_iter().map(point).collect()
-                })
-                .collect();
-        r.set_river_lines(&rs.device, &lines, terrain.radius_m);
-        let fjords = world.hydrology.as_ref().map_or(Vec::new(), |hy| rg_pipeline::fjords::fjord_lines(hy, terrain, self.max_tile_level));
-        self.fjords = rg_pipeline::close_up::without_own_fjords(world, fjords);
-        let ms = t0.elapsed().as_secs_f64() * 1000.0;
-        self.log(format!("  River lines: {} from {} reaches in {ms:.0} ms", lines.len(), rivers.len()));
+    /// Hand over all but the colours (`bake_layer`).
+    fn take_shown(&mut self, rs: &egui_wgpu::RenderState, shown: Shown) {
+        let Some(r) = self.renderer.as_mut() else { return };
+        let radius_m = shown.terrain.radius_m;
+        let planet_cell_m = rg_terrain::tile::cell_size_m(self.max_tile_level, radius_m) * 2.0;
+        r.set_close_ups(&rs.device, &rs.queue, &shown.images, &shown.close_rivers, radius_m, planet_cell_m);
+        r.set_river_lines(&rs.device, &shown.rivers, radius_m);
+        (self.terrain, self.fjords, self.river_field) = (Some(shown.terrain), shown.fjords, shown.river_field);
+        crate::ui::people::take_drawn(self, shown.people);
     }
 
     /// Point the tile streamer at the current world (clears the tile cache).
@@ -1239,13 +1218,11 @@ impl RealmApp {
         r.set_look(look);
         // Rivers: their own distance-field texture, finer than the layer (s08b).
         let rivers = match &world.hydrology {
-            Some(hy) if rg_pipeline::layers::layer_has_rivers(self.layer) => {
-                let (w, h) = RIVER_FIELD_SIZE;
-                rg_render::RiverImage { width: w, height: h, field: rg_pipeline::layers::bake_rivers(w, h, &hy.rivers, &rg_pipeline::close_up::windows(world)) }
-            }
-            _ => rg_render::RiverImage { width: 1, height: 1, field: vec![255] },
+            Some(_) if rg_pipeline::layers::layer_has_rivers(self.layer) => self.river_field.as_ref(),
+            _ => None,
         };
-        r.set_rivers(&rs.device, &rs.queue, &rivers);
+        let none = rg_render::RiverImage { width: 1, height: 1, field: vec![255] };
+        r.set_rivers(&rs.device, &rs.queue, rivers.unwrap_or(&none));
         // Fjords have the colour of the sea at their mouth, so they follow the layer.
         if let Some(terrain) = &self.terrain {
             // None on layers without water.

@@ -11,9 +11,18 @@ pub const MOST_CLOSE_UPS: usize = 8;
 /// One window as the app hands it over. All windows must have as many samples.
 pub struct CloseUpImage {
     pub window: Window,
-    /// Per sample: slope towards the window's east and north (m per m), height (m), and 1 where
-    /// there is water, else 0.
-    pub ground: Vec<[f32; 4]>,
+    /// The ground and its halves, quarters, … as the texture holds them, with their sizes.
+    levels: Vec<(usize, Vec<u16>)>,
+}
+
+impl CloseUpImage {
+    /// `ground`, per sample: slope towards the window's east and north (m per m), height (m), and 1
+    /// where there is water, else 0.
+    pub fn new(window: Window, ground: &[[f32; 4]]) -> Self {
+        assert_eq!(ground.len(), window.n * window.n);
+        let halves = |texels: &[[f32; 4]]| texels.iter().flatten().map(|&v| half::f16::from_f32(v).to_bits()).collect();
+        Self { window, levels: mips(window.n, ground, mean).iter().map(|(size, texels)| (*size, halves(texels))).collect() }
+    }
 }
 
 #[repr(C)]
@@ -101,7 +110,7 @@ impl CloseUps {
         let mut table = Table { info: [images.len() as f32, n as f32, planet_cell_m as f32, 0.0], items: [Item::zeroed(); MOST_CLOSE_UPS] };
         for (k, image) in images.iter().enumerate() {
             let w = &image.window;
-            assert!(w.n == n && image.ground.len() == n * n, "close-ups must be of one size");
+            assert!(w.n == n, "close-ups must be of one size");
             let (east, north) = w.axes();
             let lat = w.centre.z.clamp(-1.0, 1.0).asin();
             table.items[k] = Item {
@@ -111,9 +120,8 @@ impl CloseUps {
                 // From the axes, because longitude means nothing at a pole.
                 place: [lat as f32, (-east.x).atan2(east.y) as f32, w.cell_m() as f32, 1.0],
             };
-            for (level, (size, texels)) in mips(n, &image.ground, mean).iter().enumerate() {
-                let halves: Vec<u16> = texels.iter().flatten().map(|&v| half::f16::from_f32(v).to_bits()).collect();
-                write(queue, &self.ground, level, k, *size, bytemuck::cast_slice(&halves));
+            for (level, (size, halves)) in image.levels.iter().enumerate() {
+                write(queue, &self.ground, level, k, *size, bytemuck::cast_slice(halves));
             }
         }
         queue.write_buffer(&self.table, 0, bytemuck::bytes_of(&table));

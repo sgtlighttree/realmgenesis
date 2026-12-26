@@ -6,8 +6,8 @@ use crate::app::{now_s, RealmApp};
 use crate::close_ups;
 use glam::DVec3;
 use rg_geo::Window;
+use std::f64::consts::{FRAC_PI_2, TAU};
 use rg_pipeline::close_up::{self, CloseUp, SIZES_KM};
-use rg_pipeline::World;
 
 /// The view holds still for so long before anything starts, s.
 const REST_S: f64 = 0.8;
@@ -92,33 +92,40 @@ pub fn shown(app: &RealmApp) -> Option<&CloseUp> {
     (!c.kept && v.km < 2.0 * c.window.size_m / 1000.0).then_some(c)
 }
 
+/// Where there is a close-up.
+struct Place {
+    window: Window,
+    kept: bool,
+}
+
 /// What to work out for this view. `land`: whether a place is on land.
-fn wanted(world: &World, v: &View, land: &dyn Fn(DVec3) -> bool) -> Option<Window> {
-    if v.km > NEAR_KM || close_up::kept(world).count() >= close_up::MOST {
+fn wanted(there: &[Place], v: &View, radius_m: f64, land: &dyn Fn(DVec3) -> bool) -> Option<Window> {
+    let kept = || there.iter().filter(|p| p.kept).map(|p| &p.window);
+    if v.km > NEAR_KM || kept().count() >= close_up::MOST {
         return None;
     }
     let km = SIZES_KM.into_iter().find(|&s| FILLS * s >= v.km).unwrap_or(SIZES_KM[2]);
-    let there = world.close_ups.iter().find(|c| inside(&c.window, v.middle));
-    if there.is_some_and(|c| c.kept || c.window.size_m <= COARSER * km * 1000.0) {
+    let here = there.iter().find(|c| inside(&c.window, v.middle));
+    if here.is_some_and(|c| c.kept || c.window.size_m <= COARSER * km * 1000.0) {
         return None;
     }
-    let radius_m = world.params.tectonics.radius_m;
-    // On fixed places a third of its size apart, so that coming back shows the same mountains.
-    let step = km * 1000.0 / 3.0 / radius_m;
-    let (lat, lon) = (v.middle.z.clamp(-1.0, 1.0).asin(), v.middle.y.atan2(v.middle.x));
-    let row = (lat / step).round();
-    let mut places: Vec<Window> = (-1..=1)
-        .flat_map(|i| {
-            let lat = ((row + i as f64) * step).clamp(-std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2);
+    // On fixed places a third of its size apart, so that coming back shows the same mountains. Beside
+    // one that is kept there may be room only on places in between.
+    let w = [3.0, 12.0].iter().find_map(|&parts| {
+        let step = km * 1000.0 / parts / radius_m;
+        let around_it = (parts / 2.0) as i32;
+        let (lat, lon) = (v.middle.z.clamp(-1.0, 1.0).asin(), v.middle.y.atan2(v.middle.x));
+        let row = (lat / step).round();
+        let places = (-around_it..=around_it).flat_map(|i| {
+            let lat = ((row + i as f64) * step).clamp(-FRAC_PI_2, FRAC_PI_2);
             // A whole number of them around each circle of latitude.
-            let around = (std::f64::consts::TAU * lat.cos() / step).round().max(1.0);
-            let k = (lon / std::f64::consts::TAU * around).round();
-            (-1..=1).map(move |j| close_ups::window(lat.to_degrees(), (k + j as f64) / around * 360.0, km, radius_m))
-        })
-        .filter(|w| inside(w, v.middle) && !close_up::overlaps(world, w))
-        .collect();
-    places.sort_by(|a, b| b.centre.dot(v.middle).total_cmp(&a.centre.dot(v.middle)));
-    let w = places.into_iter().next()?;
+            let around = (TAU * lat.cos() / step).round().max(1.0);
+            let k = (lon / TAU * around).round();
+            (-around_it..=around_it).map(move |j| close_ups::window(lat.to_degrees(), (k + j as f64) / around * 360.0, km, radius_m))
+        });
+        let near = |w: &Window| w.centre.dot(v.middle);
+        places.filter(|w| inside(w, v.middle) && !kept().any(|k| close_up::touch(k, w))).max_by(|a, b| near(a).total_cmp(&near(b)))
+    })?;
     // Not for open sea with a rock in it.
     const SIDE: usize = 12;
     let at = |k: usize| (k as f64 + 0.5) / SIDE as f64 * w.n as f64;
@@ -159,7 +166,8 @@ pub fn follow(app: &mut RealmApp, ctx: &egui::Context) {
     }
     let Some(world) = app.world.as_ref().filter(|w| close_up::can_have(w)) else { return };
     let land = |d: DVec3| app.terrain.as_ref().is_some_and(|t| t.macro_height(d) > 0.0);
-    let window = wanted(world, &v, &land);
+    let there: Vec<Place> = world.close_ups.iter().map(|c| Place { window: c.window, kept: c.kept }).collect();
+    let window = wanted(&there, &v, world.params.tectonics.radius_m, &land);
     // The preparation comes first, and already on the way down.
     let (prepared, near) = (app.close_ups.is_prepared(), v.km <= NEAR_KM);
     if window.is_none() && (prepared || near) {
@@ -169,4 +177,60 @@ pub fn follow(app: &mut RealmApp, ctx: &egui::Context) {
     app.log(window.map_or("Getting ready for detail".into(), |w| format!("Adding detail: {:.0} km", w.size_m / 1000.0)));
     close_ups::launch(app, window, true);
     ctx.request_repaint(); // the job is looked after once a frame
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const R: f64 = 6_371_000.0;
+
+    fn view_of(lat: f64, lon: f64, km: f64) -> View {
+        let (lat, lon) = (lat.to_radians(), lon.to_radians());
+        View { middle: DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()), km }
+    }
+
+    fn choose(there: &[Place], v: &View) -> Option<Window> {
+        wanted(there, v, R, &|_| true)
+    }
+
+    #[test]
+    fn the_square_fits_the_view_and_has_its_middle() {
+        for lat in [-90.0, -67.0, -30.0, 0.0, 53.2, 89.9] {
+            for lon in [-180.0, -147.3, 0.1, 179.9] {
+                for (km, size_km) in [(20.0, 150.0), (200.0, 150.0), (350.0, 300.0), (600.0, 600.0)] {
+                    let v = view_of(lat, lon, km);
+                    let w = choose(&[], &v).expect("nothing is in the way");
+                    assert_eq!(w.size_m, size_km * 1000.0);
+                    let off = w.centre.angle_between(v.middle) * R;
+                    assert!(off < 0.25 * w.size_m, "{lat} {lon}: {off} m from the middle");
+                }
+            }
+        }
+        assert!(choose(&[], &view_of(0.0, 0.0, 900.0)).is_none(), "too far away");
+        assert!(wanted(&[], &view_of(0.0, 0.0, 200.0), R, &|_| false).is_none(), "open sea");
+    }
+
+    #[test]
+    fn coming_back_shows_the_same_land() {
+        // A few km aside, and a little farther away.
+        assert_eq!(choose(&[], &view_of(53.2, 7.6, 250.0)), choose(&[], &view_of(53.3, 7.7, 280.0)));
+    }
+
+    #[test]
+    fn what_is_there_already_counts() {
+        let v = view_of(53.2, 7.6, 250.0);
+        let place = |km: f64, lon: f64, kept| Place { window: close_ups::window(53.2, lon, km, R), kept };
+        assert!(choose(&[place(300.0, 7.6, false)], &v).is_none());
+        // Much too coarse for a view this near: only a kept one stays.
+        let near = view_of(53.2, 7.6, 80.0);
+        assert!(choose(&[place(600.0, 7.6, false)], &near).is_some());
+        assert!(choose(&[place(600.0, 7.6, true)], &near).is_none());
+        // Beside a kept one, without touching it.
+        let kept = place(300.0, 4.6, true);
+        let beside = choose(std::slice::from_ref(&kept), &v).expect("there is room");
+        assert!(!close_up::touch(&beside, &kept.window) && inside(&beside, v.middle));
+        let full: Vec<Place> = (0..close_up::MOST).map(|k| place(150.0, 60.0 + 10.0 * k as f64, true)).collect();
+        assert!(choose(&full, &v).is_none(), "one more than a world can have");
+    }
 }
