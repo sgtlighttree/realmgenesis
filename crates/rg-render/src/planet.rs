@@ -55,6 +55,29 @@ pub enum LayerLook {
     Satellite { lake: [u8; 3] },
 }
 
+/// How many layers can lie over the first one.
+pub const OVERLAYS: usize = 3;
+
+/// Another layer over the one of [`PlanetRenderer::set_layer`]. Its strength is in
+/// [`RenderStyle::overlays`], so a slider needs no new picture.
+#[derive(Clone, Copy, Debug)]
+pub struct Overlay<'a> {
+    pub image: &'a LayerImage,
+    pub kind: OverlayKind,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum OverlayKind {
+    /// Colours that change gradually, on land only: the water stays as it is.
+    #[default]
+    Land,
+    /// The same over water too.
+    LandAndWater,
+    /// Areas of one colour each on land, with sharp borders. Where the alpha is below 255 nothing
+    /// lies over the ground.
+    Areas,
+}
+
 /// The climate for [`LayerLook::ClimateZones`].
 #[derive(Clone, Debug)]
 pub struct ClimateImage {
@@ -158,6 +181,8 @@ pub struct RenderStyle {
     pub graticule: bool,
     /// Draw rivers as lines when zoomed in (`rivers.rs`). Off: the distance field at every zoom.
     pub river_lines: bool,
+    /// How strong each overlay is (see [`PlanetRenderer::set_overlays`]), 0 to 1.
+    pub overlays: [f32; OVERLAYS],
 }
 
 impl Default for RenderStyle {
@@ -172,6 +197,7 @@ impl Default for RenderStyle {
             river_rgb: [46, 96, 132],
             graticule: true,
             river_lines: true,
+            overlays: [1.0; OVERLAYS],
         }
     }
 }
@@ -197,6 +223,9 @@ struct Globals {
     look: [f32; 4],
     area_sea: [f32; 4],
     area_lake: [f32; 4],
+    /// Overlays: strength (0 = none) and kind.
+    over_strength: [f32; 4],
+    over_kind: [f32; 4],
 }
 
 #[repr(C)]
@@ -237,6 +266,9 @@ pub struct PlanetRenderer {
     climate: wgpu::Texture,
     zones: wgpu::Buffer,
     look: LayerLook,
+    overlays: [(wgpu::Texture, OverlayKind); OVERLAYS],
+    /// How many of them are in use.
+    overlaid: usize,
     heights: wgpu::Texture,
     /// Surface gradient per cube face (`Rg16Float`, 6 layers) for per-pixel lighting.
     gradient: wgpu::Texture,
@@ -305,6 +337,9 @@ impl PlanetRenderer {
                     count: None,
                 },
                 tex_entry(6, wgpu::TextureSampleType::Float { filterable: true }),
+                tex_entry(14, wgpu::TextureSampleType::Float { filterable: true }),
+                tex_entry(15, wgpu::TextureSampleType::Float { filterable: true }),
+                tex_entry(16, wgpu::TextureSampleType::Float { filterable: true }),
                 faces_entry(11),
                 entry(12, wgpu::TextureSampleType::Float { filterable: false }, wgpu::TextureViewDimension::D2Array),
                 wgpu::BindGroupLayoutEntry {
@@ -404,7 +439,8 @@ impl PlanetRenderer {
             mapped_at_creation: false,
         });
         let close_ups = CloseUps::new(device);
-        let bind_group = Self::make_bind_group(device, &bgl, &globals, &albedo, &sampler, &heights, &gradient, &clamp_sampler, &rivers, &coast, (&climate, &zones), &close_ups);
+        let overlays = std::array::from_fn(|_| (Self::make_textures(device, 1, 1, 1, 1).0, OverlayKind::Land));
+        let bind_group = Self::make_bind_group(device, &bgl, &globals, &albedo, &sampler, &heights, &gradient, &clamp_sampler, &rivers, &coast, (&climate, &zones), &overlays, &close_ups);
         let tiles = TileCache::new(device, tile_indices, tile_cells, tile_capacity);
         let river_lines = RiverLines::new(device, &bgl, SAMPLES);
         let fjords = RiverLines::new(device, &bgl, SAMPLES);
@@ -421,6 +457,8 @@ impl PlanetRenderer {
             climate,
             zones,
             look: LayerLook::Picture,
+            overlays,
+            overlaid: 0,
             heights,
             gradient,
             clamp_sampler,
@@ -512,9 +550,11 @@ impl PlanetRenderer {
         rivers: &wgpu::Texture,
         coast: &wgpu::Texture,
         (climate, zones): (&wgpu::Texture, &wgpu::Buffer),
+        overlays: &[(wgpu::Texture, OverlayKind); OVERLAYS],
         close_ups: &CloseUps,
     ) -> wgpu::BindGroup {
         let close_views = close_ups.views();
+        let over = overlays.each_ref().map(|(t, _)| t.create_view(&Default::default()));
         // All layers of a texture, such as the cube's faces.
         let faces = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -543,6 +583,9 @@ impl PlanetRenderer {
                 },
                 wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&faces(climate)) },
                 wgpu::BindGroupEntry { binding: 13, resource: zones.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&over[0]) },
+                wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&over[1]) },
+                wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::TextureView(&over[2]) },
             ][..], &close_ups.entries(&close_views)[..]].concat(),
         })
     }
@@ -560,6 +603,7 @@ impl PlanetRenderer {
             &self.rivers,
             &self.coast,
             (&self.climate, &self.zones),
+            &self.overlays,
             &self.close_ups,
         );
     }
@@ -626,6 +670,30 @@ impl PlanetRenderer {
     /// How the layer set with [`Self::set_layer`] is to be drawn.
     pub fn set_look(&mut self, look: LayerLook) {
         self.look = look;
+    }
+
+    /// The layers over the first one, from the bottom up; at most [`OVERLAYS`]. Each keeps its own
+    /// size. They stay when the first layer changes.
+    pub fn set_overlays(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, overlays: &[Overlay]) {
+        assert!(overlays.len() <= OVERLAYS, "at most {OVERLAYS} overlays");
+        let mut resized = false;
+        for (k, slot) in self.overlays.iter_mut().enumerate() {
+            // One that is no longer there gives its memory back.
+            let (w, h) = overlays.get(k).map_or((1, 1), |o| (o.image.width, o.image.height));
+            if slot.0.width() != w || slot.0.height() != h {
+                slot.0 = Self::make_textures(device, w, h, 1, 1).0;
+                resized = true;
+            }
+            if let Some(o) = overlays.get(k) {
+                assert_eq!(o.image.rgba.len(), (w * h * 4) as usize);
+                write_texture(queue, &slot.0, w, h, 4, &o.image.rgba);
+                slot.1 = o.kind;
+            }
+        }
+        self.overlaid = overlays.len();
+        if resized {
+            self.rebind(device);
+        }
     }
 
     /// Replace the layer (albedo) texture.
@@ -792,16 +860,29 @@ impl PlanetRenderer {
         if field_rows > 1 {
             self.close_rivers.prepare(queue, &view);
         }
+        let none = [0.0; 4];
         let (look, area_sea, area_lake) = match self.look {
-            LayerLook::Picture => (0.0, [0.0; 4], [0.0; 4]),
+            LayerLook::Picture => (0.0, none, none),
             LayerLook::Areas { sea, lake } => (1.0, linear(sea), linear(lake)),
-            LayerLook::ClimateZones => (2.0, [0.0; 4], [0.0; 4]),
-            LayerLook::Satellite { lake } => (3.0, [0.0; 4], linear(lake)),
+            LayerLook::ClimateZones => (2.0, none, none),
+            LayerLook::Satellite { lake } => (3.0, none, linear(lake)),
         };
+        let mut over_strength = [0.0; 4];
+        let mut over_kind = [0.0; 4];
+        for (k, (_, kind)) in self.overlays[..self.overlaid].iter().enumerate() {
+            over_strength[k] = style.overlays[k].clamp(0.0, 1.0);
+            over_kind[k] = match kind {
+                OverlayKind::Land => 0.0,
+                OverlayKind::Areas => 1.0,
+                OverlayKind::LandAndWater => 2.0,
+            };
+        }
         let g = Globals {
             look: [look, 0.0, 0.0, 0.0],
             area_sea,
             area_lake,
+            over_strength,
+            over_kind,
             view_proj: cam.view_proj(aspect, clearance_m).to_cols_array_2d(),
             sun_dir: [s.x as f32, s.y as f32, s.z as f32, style.sea_floor],
             eye: [eye.x as f32, eye.y as f32, eye.z as f32, 1.0],

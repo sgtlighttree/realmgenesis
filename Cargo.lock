@@ -3207,6 +3207,7 @@ dependencies = [
  "glam",
  "png",
  "rg-geo",
+ "rg-noise",
  "serde",
 ]
 

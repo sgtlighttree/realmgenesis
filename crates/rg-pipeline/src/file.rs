@@ -25,7 +25,9 @@ use serde_json::json;
 /// (`World::normal`). Both optional.
 /// 8: `eroded_under` and `close_ups` in the header, `close_up.*` chunks. Both optional.
 /// 9: `by_hand` in the header (mountains drawn by the author). Optional.
-pub const WORLD_SCHEMA: u32 = 9;
+/// 10: `climate_by_hand` and `eroded_by_hand` in the header (climate painted by the author),
+/// chunks `climate.current_u/v` (empty currents when absent) and `climate.unpainted_*`. Optional.
+pub const WORLD_SCHEMA: u32 = 10;
 
 pub fn to_file(w: &World) -> WorldFile {
     let t = &w.params.tectonics;
@@ -68,6 +70,11 @@ pub fn to_file(w: &World) -> WorldFile {
     // Only written if there is something, so other worlds' files stay as they are.
     if !t.by_hand.is_empty() {
         header["by_hand"] = serde_json::to_value(&t.by_hand).expect("plain numbers");
+    }
+    for (name, edits) in [("climate_by_hand", &w.params.climate_by_hand), ("eroded_by_hand", &w.eroded_by_hand)] {
+        if *edits != Default::default() {
+            header[name] = serde_json::to_value(edits).expect("plain numbers");
+        }
     }
     header["alive"] = serde_json::to_value(&w.params.alive).expect("plain numbers");
     // A file without people has settings and edits too, so they carry the version themselves.
@@ -130,14 +137,24 @@ fn read_planet(h: &serde_json::Value, radius_m: f64) -> Result<PlanetParams, Str
 /// `prefix` tells the climate and rivers of `World::normal` from the world's own.
 fn climate_chunks(prefix: &str, heights: &LatLonGrid<f32>, c: &ClimateFields) -> Vec<Chunk> {
     let months = |name: &str, v: &[[f32; 12]]| Chunk::f32s(&format!("{prefix}climate.{name}"), v.as_flattened());
-    vec![
+    let mut out = vec![
         Chunk::f32s(&format!("{prefix}climate.heights"), &heights.data),
         months("temp_c", &c.temp_c),
         months("precip_mm", &c.precip_mm),
         months("wind_u", &c.wind_u),
         months("wind_v", &c.wind_v),
         Chunk::u8s(&format!("{prefix}climate.koppen"), &c.koppen.data),
-    ]
+    ];
+    // Empty in a world from an older file.
+    if !c.current_u.is_empty() {
+        out.push(Chunk::f32s(&format!("{prefix}climate.current_u"), &c.current_u));
+        out.push(Chunk::f32s(&format!("{prefix}climate.current_v"), &c.current_v));
+    }
+    if let Some(b) = &c.before_paint {
+        out.push(months("unpainted_temp_c", &b.temp_c));
+        out.push(months("unpainted_precip_mm", &b.precip_mm));
+    }
+    out
 }
 
 fn hydrology_chunks(prefix: &str, h: &crate::Hydrology) -> Vec<Chunk> {
@@ -183,6 +200,10 @@ pub fn from_file(f: &WorldFile) -> Result<World, String> {
             Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("mountains by hand: {e}"))?,
             None => Default::default(),
         },
+    };
+    let climate_edits = |name: &str| match h.get(name) {
+        Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("climate by hand: {e}")),
+        None => Ok(rg_climate::by_hand::ClimateEdits::default()),
     };
     let planet = read_planet(&h["planet"], tectonics.radius_m)?;
     // Not written before schema 8: then the climate wasn't changed later, most likely.
@@ -291,8 +312,9 @@ pub fn from_file(f: &WorldFile) -> Result<World, String> {
         normal,
         alive: crate::alive::from_chunks(f)?,
         eroded_under,
+        eroded_by_hand: climate_edits("eroded_by_hand")?,
         close_ups: crate::close_up::from_file(f, tectonics.radius_m)?,
-        params: WorldParams { tectonics, erosion, planet, alive: alive_params },
+        params: WorldParams { tectonics, erosion, planet, alive: alive_params, climate_by_hand: climate_edits("climate_by_hand")? },
         tectonics: snapshot,
         climate_heights,
         climate,
@@ -313,6 +335,13 @@ fn read_climate(f: &WorldFile, prefix: &str, width: u32, height: u32) -> Result<
     let months = |name: &str| -> Result<Vec<[f32; 12]>, String> { Ok(floats(f, &format!("{prefix}climate.{name}"), n * 12)?.as_chunks::<12>().0.to_vec()) };
     let koppen = f.chunk(&format!("{prefix}climate.koppen")).ok_or(format!("missing chunk {prefix}climate.koppen"))?.bytes.clone();
     check_len("climate.koppen", koppen.len(), n)?;
+    let has = |name: &str| f.chunk(&format!("{prefix}climate.{name}")).is_some();
+    let currents = |name: &str| if has(name) { floats(f, &format!("{prefix}climate.{name}"), n) } else { Ok(Vec::new()) };
+    let before_paint = if has("unpainted_temp_c") {
+        Some(Box::new(rg_climate::Months { temp_c: months("unpainted_temp_c")?, precip_mm: months("unpainted_precip_mm")? }))
+    } else {
+        None
+    };
     let climate = ClimateFields {
         width,
         height,
@@ -321,10 +350,9 @@ fn read_climate(f: &WorldFile, prefix: &str, width: u32, height: u32) -> Result<
         koppen: LatLonGrid::from_vec(width, height, koppen),
         wind_u: months("wind_u")?,
         wind_v: months("wind_v")?,
-        // Not in the file yet (docs/swarm/climate-hand.md, "State").
-        current_u: Vec::new(),
-        current_v: Vec::new(),
-        before_paint: None,
+        current_u: currents("current_u")?,
+        current_v: currents("current_v")?,
+        before_paint,
     };
     Ok((LatLonGrid::from_vec(width, height, floats(f, &format!("{prefix}climate.heights"), n)?), climate))
 }

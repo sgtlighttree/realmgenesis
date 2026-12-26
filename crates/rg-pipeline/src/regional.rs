@@ -20,7 +20,7 @@ pub struct CrustHistory {
 /// Run the Normal stage of a world again. None if stopped, or if the world isn't made of land
 /// with ages (`LandModel::Ages`).
 pub fn crust_history(world: &World, on: &dyn Fn(Progress) -> bool) -> Option<CrustHistory> {
-    let mut p = WorldParams { planet: world.eroded_under, ..world.params.clone() };
+    let mut p = WorldParams { planet: world.eroded_under, climate_by_hand: world.eroded_by_hand.clone(), ..world.params.clone() };
     p.planet.radius_m = p.tectonics.radius_m;
     p.erosion.seed = p.tectonics.seed;
     let canon = p.erosion.canonical_res;
@@ -62,9 +62,11 @@ fn fjord_beds(world: &World, hydrology: &Hydrology) -> Vec<Vec<FjordBed>> {
 pub fn ice_line(world: &World) -> Option<CubeField<f32>> {
     let line = |heights, climate| ice_age_line(&world.params, heights, climate, world.params.erosion.canonical_res.max(64));
     if world.eroded_under == world.params.planet {
-        return line(&world.climate_heights, &world.climate);
+        let climate = crate::climate_by_hand::with_strokes(&world.params, &world.tectonics.height_m, &world.climate, &world.eroded_by_hand);
+        return line(&world.climate_heights, &climate);
     }
-    let (heights, climate, _) = run_climate(&world.eroded_under, &world.tectonics.height_m);
+    let p = WorldParams { planet: world.eroded_under, ..world.params.clone() };
+    let (heights, climate, _) = run_climate(&p, &world.eroded_by_hand, &world.tectonics.height_m);
     line(&heights, &climate)
 }
 
