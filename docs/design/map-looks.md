@@ -52,5 +52,5 @@ A copy of any look with its own name, changed under Finished map (`ui/own_look.r
 
 **Checked** in the running app (cloud, software renderer): make a copy of Parchment and of Atlas, change the sea color with the drawn map following, find both looks again after a restart, "Back to the original". The core test compares a recolored map with one drawn from the beginning.
 **Not tried in the running app:** fonts and sizes, drawings on a copy of Atlas, borders, frame, undo and redo, renaming, delete and "Bring back", a kept map with an own look.
-**Not explained:** in the later runs many scripted clicks did nothing, among them four on "Draw the map" in the editor (it worked in one earlier run) and one on "Change it". Twice the main thread was found waiting inside the software Vulkan driver. That may be the test setup, but it isn't proven: click "Change it", then "Draw the map" on a real GPU first.
-**Next:** that check, then the untried list, then a color picker in plain words (egui's shows "U8" and R G B).
+**Clicks that did nothing** in the scripted runs: egui dropped clicks that took over 0.8 s with slow frames. The limit is gone (`ui/theme.rs`); "Change it" and "Draw the map" work.
+**Next:** the untried list, then a color picker in plain words (egui's shows "U8" and R G B).
