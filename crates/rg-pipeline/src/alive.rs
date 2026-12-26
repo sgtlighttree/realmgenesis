@@ -363,7 +363,7 @@ fn people(w: &World, params: &AliveParams, before: Option<Before>, on: &dyn Fn(P
     }
     let mut routes = ways::lay(w, &rivers, &society, &realms, params);
     let deposits = finds::find(&Rocks::of(w));
-    let trade = trade::trade(&trade::Input { seed, radius_km: radius_m / 1000.0, height_m, lake_depth_m: hy.map(|h| &h.lake_depth_m), climate, society: &society, routes: &routes });
+    let trade = trade::trade(&trade::Input { seed, radius_km: radius_m / 1000.0, height_m, lake_depth_m: hy.map(|h| &h.lake_depth_m), climate, deposits: &deposits, society: &society, routes: &routes });
     let (mut religions, religion, religion_borders) = beliefs(seed, params, &ground, &society, &realms, &routes);
     let (plate_id, crust, boundary) = match w.normal.as_ref().and_then(|n| n.plates.as_ref()) {
         Some(p) => (&p.plate_id, &p.crust, &p.boundary),

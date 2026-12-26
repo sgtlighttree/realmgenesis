@@ -2,6 +2,7 @@
 //! (`docs/design/alive-world-roads-and-provinces.md` §7). Not an economy: towns don't grow or
 //! shrink by it, and nothing that comes earlier depends on it.
 
+use crate::rocks::finds::{Deposit, Ore, Size};
 use rg_geo::DetMath;
 use super::rg_routes::travel::{HARBOUR_DAYS, QUAY_DAYS};
 use super::rg_routes::{RoadClass, Routes};
@@ -14,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
-/// Keep the order: it is the order of the table [`GOODS`].
+/// Keep the order: it is the order of the table [`GOODS`]. New ones go at the end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Good {
     Grain,
@@ -36,9 +37,14 @@ pub enum Good {
     Copper,
     Silver,
     Crafts,
+    Tin,
+    Gold,
+    Gems,
+    Coal,
+    Pottery,
 }
 
-const COUNT: usize = 19;
+const COUNT: usize = 24;
 
 struct Facts {
     good: Good,
@@ -68,10 +74,15 @@ const GOODS: [Facts; COUNT] = [
     Facts { good: Good::Spices, word: "spices", price: 800.0, need: 1.0, usual: 0.26 },
     Facts { good: Good::Incense, word: "incense", price: 200.0, need: 0.4, usual: 0.15 },
     Facts { good: Good::Stone, word: "fine stone", price: 2.0, need: 0.4, usual: 0.25 },
-    Facts { good: Good::Iron, word: "iron", price: 30.0, need: 1.0, usual: 0.30 },
+    Facts { good: Good::Iron, word: "iron", price: 30.0, need: 1.0, usual: 0.20 },
     Facts { good: Good::Copper, word: "copper", price: 75.0, need: 0.6, usual: 0.18 },
     Facts { good: Good::Silver, word: "silver", price: 5000.0, need: 0.6, usual: 0.12 },
     Facts { good: Good::Crafts, word: "crafts", price: 200.0, need: 1.5, usual: 0.35 },
+    Facts { good: Good::Tin, word: "tin", price: 150.0, need: 0.3, usual: 0.15 },
+    Facts { good: Good::Gold, word: "gold", price: 60_000.0, need: 0.6, usual: 0.12 },
+    Facts { good: Good::Gems, word: "gems", price: 100_000.0, need: 0.3, usual: 0.12 },
+    Facts { good: Good::Coal, word: "coal", price: 1.5, need: 0.3, usual: 0.25 },
+    Facts { good: Good::Pottery, word: "pottery", price: 15.0, need: 0.4, usual: 0.25 },
 ];
 
 impl Good {
@@ -137,6 +148,7 @@ pub(super) struct Input<'a> {
     pub height_m: &'a CubeField<f32>,
     pub lake_depth_m: Option<&'a CubeField<f32>>,
     pub climate: &'a ClimateFields,
+    pub deposits: &'a [Deposit],
     pub society: &'a Society,
     pub routes: &'a Routes,
 }
@@ -146,6 +158,41 @@ const AROUND_KM: f64 = 75.0;
 /// A town sells what its land gives at least this well (0..1), at most so many goods.
 const SELLS: f64 = 0.25;
 const MOST: usize = 3;
+/// What is dug near a town is worth to its trade as much as so many people's work, by the size of
+/// the find: a great one supplies the world from a small town.
+fn output(size: Size) -> f64 {
+    match size {
+        Size::Small => 5_000.0,
+        Size::Large => 30_000.0,
+        Size::Great => 200_000.0,
+    }
+}
+
+/// How far around a find towns live from it, km: people walk farther to a great one.
+fn draws_from(size: Size) -> f64 {
+    AROUND_KM * match size {
+        Size::Small => 1.0,
+        Size::Large => 1.5,
+        Size::Great => 2.0,
+    }
+}
+
+/// Clay is sold as pots.
+fn sold_as(ore: Ore) -> Good {
+    match ore {
+        Ore::Iron => Good::Iron,
+        Ore::Copper => Good::Copper,
+        Ore::Tin => Good::Tin,
+        Ore::Gold => Good::Gold,
+        Ore::Silver => Good::Silver,
+        Ore::Coal => Good::Coal,
+        Ore::Salt => Good::Salt,
+        Ore::Gems => Good::Gems,
+        Ore::Stone => Good::Stone,
+        Ore::Clay => Good::Pottery,
+    }
+}
+
 /// Carriage, in the money of the price edict of 301 CE per kg of wheat and km (design document,
 /// S2): by sea, down and up a river, by wagon.
 const BY_SEA: f64 = 0.00067;
@@ -167,13 +214,14 @@ const WAGON: f64 = 30.0 / 24.0;
 
 pub(super) fn trade(input: &Input) -> Trade {
     let towns = &input.society.settlements;
-    let has = strengths(input);
+    let mut has = strengths(input);
+    let mined = mines(input, &mut has);
     let offers: Vec<Vec<(usize, f64)>> = has.iter().map(offers).collect();
     // Who sells each good: position in the list of towns, and how much.
     let mut sellers: Vec<Vec<(usize, f64)>> = vec![Vec::new(); COUNT];
     for (t, o) in offers.iter().enumerate() {
         for &(g, share) in o {
-            sellers[g].push((t, share * towns[t].population as f64));
+            sellers[g].push((t, share * towns[t].population as f64 + mined[t][g]));
         }
     }
     let net = Net::new(input.routes);
@@ -250,7 +298,32 @@ fn offers(has: &[f64; COUNT]) -> Vec<(usize, f64)> {
     all.into_iter().map(|(g, s)| (g, s / sum)).collect()
 }
 
-/// How well the land around each town gives each good, 0..1.
+/// Give the finds to the towns near them: how strong each town is in what is dug there goes into
+/// `has` (0..1). Returns the [`output`] of its mines, which the towns around one find share.
+fn mines(input: &Input, has: &mut [[f64; COUNT]]) -> Vec<[f64; COUNT]> {
+    let towns = &input.society.settlements;
+    let mut mined = vec![[0.0; COUNT]; towns.len()];
+    for d in input.deposits {
+        let g = sold_as(d.ore) as usize;
+        let reach = draws_from(d.size);
+        // Chords do: the reach is short.
+        let near: Vec<(usize, f64)> = towns.iter().enumerate().map(|(t, town)| (t, town.dir.distance(d.at) * input.radius_km)).filter(|n| n.1 <= reach).map(|(t, km)| (t, 1.0 - 0.5 * km / reach)).collect();
+        // Nearness counts three times, so that the town beside the mine has most of it.
+        let all: f64 = near.iter().map(|n| n.1.powi_det(3)).sum();
+        let strong = match d.size {
+            Size::Small => 0.55,
+            Size::Large => 0.8,
+            Size::Great => 1.0,
+        };
+        for (t, near) in near {
+            has[t][g] = has[t][g].max(strong * near);
+            mined[t][g] += output(d.size) * near.powi_det(3) / all;
+        }
+    }
+    mined
+}
+
+/// How well the land around each town gives each good, 0..1, without what is dug.
 fn strengths(input: &Input) -> Vec<[f64; COUNT]> {
     let grid = super::society_grid();
     let salt = (input.seed ^ (input.seed >> 32)) as u32 ^ 0x7A4D_E000;
@@ -274,8 +347,8 @@ fn strengths(input: &Input) -> Vec<[f64; COUNT]> {
                 *s += y / near.len() as f64;
             }
         }
-        // A tenth of the land is enough to make a region known for its mines or its salt.
-        for g in [Good::Salt, Good::Iron, Good::Copper, Good::Silver, Good::Stone, Good::Fish] {
+        // A tenth of the land is enough to make a region known for its salt or its fish.
+        for g in [Good::Salt, Good::Fish] {
             sum[g as usize] = (2.5 * sum[g as usize]).min(1.0);
         }
         let people = towns[t].population as f64;
@@ -285,7 +358,7 @@ fn strengths(input: &Input) -> Vec<[f64; COUNT]> {
 }
 
 /// How well one cell gives each good, 0..1. The rules follow where these goods come from on
-/// Earth; the numbers are ours. Ores and stone are invented: we have no model of rocks.
+/// Earth; the numbers are ours. What is dug comes from the deposits ([`mines`]).
 fn yields(input: &Input, grid: &Grid, salt: u32, a: usize) -> [f64; COUNT] {
     use Koppen::*;
     let d = grid.dir[a];
@@ -331,11 +404,6 @@ fn yields(input: &Input, grid: &Grid, salt: u32, a: usize) -> [f64; COUNT] {
     set(Good::Silk, is(&[(&[Cwa, Cfa], 1.0), (&[Cwb], 0.6)]) * smoothstep(5.0, 25.0, people) * found(2, 3.0, 0.55));
     set(Good::Spices, is(&[(&[Af, Am], 1.0), (&[Aw], 0.3)]) * below(900.0) * found(3, 4.0, 0.45));
     set(Good::Incense, is(&[(&[BWh], 1.0), (&[BSh], 0.6)]) * found(4, 4.0, 0.55));
-    let hills = smoothstep(80.0, 400.0, relief);
-    set(Good::Stone, hills * found(5, 12.0, 0.60));
-    set(Good::Iron, (0.3 + 0.7 * hills) * found(6, 9.0, 0.60));
-    set(Good::Copper, smoothstep(250.0, 700.0, relief) * found(7, 9.0, 0.58));
-    set(Good::Silver, smoothstep(350.0, 900.0, relief) * found(8, 10.0, 0.66));
     out
 }
 
@@ -510,6 +578,21 @@ mod tests {
             far.map(|((s, c), r)| (t.dir + (x * c + y * s) * r).normalize()).any(|d| w.tectonics.height_m.sample(d) <= 0.0 || w.hydrology.as_ref().unwrap().lake_depth_m.nearest(d) > 0.0)
         };
         assert!(sellers(Good::Fish).count() > 10 && sellers(Good::Fish).all(near_water));
+        // What is dug is sold near a find, and a great one supplies more towns than a small one.
+        let radius_km = w.params.tectonics.radius_m / 1000.0;
+        let beside = |t: &Settlement, d: &Deposit| t.dir.distance(d.at) * radius_km <= draws_from(d.size);
+        let mut buyers = [Size::Small, Size::Large, Size::Great].map(|size| (size, 0, 0));
+        for ore in Ore::ALL.into_iter().filter(|&o| o != Ore::Salt) {
+            let finds: Vec<&Deposit> = a.deposits.iter().filter(|d| d.ore == ore).collect();
+            assert!(sellers(sold_as(ore)).all(|t| finds.iter().any(|d| beside(t, d))), "{ore:?} from nowhere");
+            for d in finds {
+                let from_here = |m: &&Market| m.buys.iter().any(|b| b.good == sold_as(ore) && towns.iter().any(|t| t.id.0 == b.with && beside(t, d)));
+                let count = buyers.iter_mut().find(|b| b.0 == d.size).unwrap();
+                *count = (d.size, count.1 + 1, count.2 + t.markets.iter().filter(from_here).count());
+            }
+        }
+        let [small, _, great] = buyers.map(|(_, finds, buyers)| buyers as f64 / finds as f64);
+        assert!(great > 3.0 * small, "finds and buyers: {buyers:?}");
         // Great markets are large towns or stand where ways meet, not hamlets.
         let first: Vec<_> = towns.iter().zip(&t.markets).filter(|m| m.1.rank <= 10).collect();
         assert!(first.iter().filter(|m| m.0.population >= 20_000).count() >= 7, "{first:?}");

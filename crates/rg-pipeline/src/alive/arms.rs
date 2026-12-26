@@ -213,6 +213,11 @@ fn facts(i: &Input, k: usize) -> (Facts, Reasons) {
             Good::Copper => ("its copper", &[Bell, Hammer]),
             Good::Silver => ("its silver", &[Cup, Pick]),
             Good::Crafts => ("its craftsmen", &[Hammer, Key, Wheel]),
+            Good::Tin => ("its tin", &[Bell, Pick]),
+            Good::Gold => ("its gold", &[Roundel, Crown, Pick]),
+            Good::Gems => ("its gems", &[Lozenge, Crown]),
+            Good::Coal => ("its coal", &[Pick, Flame]),
+            Good::Pottery => ("its potters", &[Cup, Flame]),
             Good::Wool | Good::Salt | Good::Cotton | Good::Silk | Good::Spices => continue,
         };
         add(why, 2.0 / (n + 1) as f64, signs);

@@ -232,7 +232,7 @@ Trade changes nothing before it in the chain: towns don't grow from it. A second
 **Built (2026-12-24, s11):** `alive/trade.rs`, chunk part `trade` of the people file version 5. What differs, and why:
 
 - **River boats came first** (`rg-routes/src/boats.rs`), or the "down a river" price had nothing to go on: from each town within 12 km of a river of 100 m³/s or more down to the next one on it, not through rapids (over 1 m per km). 60 km a day down, 25 up, closed in months below 0 °C. They are part of `Routes::sea` (`river: true`), so journeys, cards and the gazetteer use them. Seed 1: 415 stretches.
-- **19 goods**, each with a price, a need, and what is usual: a town is known for what it has *more of than others*, or every town would sell grain. Up to three, from the land within 75 km. Ores and stone are invented.
+- **19 goods**, each with a price, a need, and what is usual: a town is known for what it has *more of than others*, or every town would sell grain. Up to three, from the land within 75 km. Since 2026-12-26 there are 24, and what is dug comes from deposits (`rocks-and-ores.md`).
 - **Each buyer spreads a fixed need** over all sellers, by `offer ÷ way³`, with the way from price and days (halved at 25 days). The plain gravity rule let the largest pairs grow without end.
 - **The rank** counts what is sold, bought, or goes from one vehicle to another there. Goods that only pass by count a tenth, or tiny ports on a cape come first.
 - Stored: rank, up to three goods sold and bought with the most important partner, and 0..1 per road and route.
