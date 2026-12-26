@@ -1,13 +1,15 @@
 //! Finished maps in the Map tab: how the map shall look, and the sheet once it is drawn.
 
-use super::widgets::{decode_png, glass, main_button, note, segments};
+use super::widgets::{decode_png, glass, main_button, note, segments, Slide};
 use super::{icons, theme};
 use crate::app::RealmApp;
 use crate::commands::Command;
-use crate::finished_maps::{one_side, plan, Wishes, MOST_ACROSS, SCREEN};
+use crate::finished_maps::{one_side, plan, Drawn, FinishedMaps, Wishes, MOST_ACROSS, SCREEN};
 use egui::{vec2, Sense};
 use rg_geo::ProjectionKind;
 use rg_pipeline::grid::{Cells, SIZES_KM};
+use glam::DVec2;
+use rg_pipeline::looks::by_hand::{Change, NameId, Style, MOST_BEND_DEG, SIZES};
 use rg_pipeline::looks::{Extent, MapPlan, Paper};
 
 /// The looks in the order of `Look::built_in()`, and a sample of each: the same coast.
@@ -52,6 +54,17 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
     let on = wanted.is_some() && !same && !app.finished_maps.drawing();
     if main_button(ui, words, ui.available_width(), on).clicked() {
         app.push(Command::DrawMap);
+    }
+    let names = &app.finished_maps.wishes.names;
+    if !names.is_empty() {
+        let own = names.changes.iter().filter(|c| matches!(c.0, NameId::Own(_)) && !c.1.hidden).count();
+        let moved = names.changes.iter().filter(|c| !matches!(c.0, NameId::Own(_))).count();
+        ui.horizontal(|ui| {
+            ui.label(note(format!("By hand: {moved} names, {own} texts")));
+            if ui.small_button("Forget them").on_hover_text("All names where the map puts them, and no words of yours. Undo brings them back").clicked() {
+                app.finished_maps.forget_names(ui.ctx());
+            }
+        });
     }
     if wanted.is_none() {
         ui.label(note("Zoom in first: this shows too much for one flat map. Or take the whole world."));
@@ -122,23 +135,63 @@ fn looks(app: &mut RealmApp, ui: &mut egui::Ui) {
     });
 }
 
-/// The drawn map in place of the planet. Drag and zoom as on the planet.
+/// The drawn map in place of the planet. Drag and zoom as on the planet; the names can be moved.
 pub fn sheet(app: &mut RealmApp, ui: &mut egui::Ui) {
     let saving = app.exporting();
-    let Some(map) = &mut app.finished_maps.drawn else { return };
     let area = ui.max_rect();
+    let maps = &mut app.finished_maps;
+    let Some(map) = &maps.drawn else { return };
     let mut seen = map.seen;
+    // Screen points for a pixel of the picture.
+    let zoom = if seen.is_positive() { area.width() / seen.width() } else { 1.0 };
+    let mut hand = None;
     let r = egui::Scene::new().zoom_range(0.1..=3.0).scroll_zooms(true).show(ui, &mut seen, |ui| {
-        ui.image(egui::load::SizedTexture::from_handle(&map.picture));
+        let picture = ui.image(egui::load::SizedTexture::from_handle(&map.picture));
+        hand = names(ui, map, &picture, zoom, maps.chosen, maps.held);
     });
-    map.seen = if r.response.double_clicked() { egui::Rect::ZERO } else { seen };
+    let hand = hand.unwrap_or_default();
+    if let Some(map) = &mut maps.drawn {
+        map.seen = if r.response.double_clicked() { egui::Rect::ZERO } else { seen };
+    }
+    if r.response.clicked() {
+        maps.chosen = None;
+    }
+    if let Some((id, by)) = hand.held {
+        maps.held = Some((id, by));
+        maps.chosen = Some(id);
+    }
+    maps.chosen = hand.clicked.or(maps.chosen);
+    let mut told = None;
+    if hand.let_go
+        && let Some((id, by)) = maps.held.take()
+        && let Some(map) = &maps.drawn
+        && let Some((name, _)) = map.names.iter().find(|n| n.0.id == id)
+    {
+        match map.sheet.degrees(name.middle + by) {
+            Some(at) => maps.change(id, Change { at_deg: Some(at), ..maps.wishes.names.of(id) }, true, ui.ctx()),
+            None => told = Some("That is beside the map: the name went back.".to_string()),
+        }
+    }
     let mut chosen = None;
     egui::Area::new(egui::Id::unique("finished map bar")).fixed_pos(area.center_top() + vec2(0.0, 10.0)).pivot(egui::Align2::CENTER_TOP).show(ui.ctx(), |ui| {
         glass().show(ui, |ui| {
             ui.horizontal(|ui| {
-                let back = egui::Button::new(format!("{}  Back to the planet", icons::PLANET)).min_size(vec2(0.0, 34.0));
-                if ui.add(back).on_hover_text("Esc").clicked() {
+                let button = |icon: &str, words: &str| egui::Button::new(format!("{icon}  {words}")).min_size(vec2(0.0, 34.0));
+                if ui.add(button(icons::PLANET, "Back to the planet")).on_hover_text("Esc").clicked() {
                     chosen = Some(Command::CloseMap);
+                }
+                if ui.add(button(icons::TEXT, "Add words")).on_hover_text("Your own text on the map. Names that are there: click one to change it, or drag it").clicked()
+                    && let Err(e) = maps.write(ui.ctx())
+                {
+                    told = Some(e);
+                }
+                for (back, icon, tip) in [(true, icons::UNDO, "Undo the last change of a name (⌘Z)"), (false, icons::REDO, "Redo (⇧⌘Z)")] {
+                    if maps.can_step(true) || maps.can_step(false) {
+                        let b = egui::Button::new(icon).min_size(vec2(34.0, 34.0));
+                        if ui.add_enabled(maps.can_step(back), b).on_hover_text(tip).clicked() {
+                            maps.step(back, ui.ctx());
+                        }
+                    }
                 }
                 let words = if saving { "Saving…" } else { "Save this map" };
                 if main_button(ui, words, 130.0, !saving).on_hover_text("Into a folder of its own: PNG, PDF for printing (a large map also on A4 sheets to glue together), and SVG with its fonts for Illustrator").clicked() {
@@ -147,8 +200,176 @@ pub fn sheet(app: &mut RealmApp, ui: &mut egui::Ui) {
             });
         });
     });
+    if let Some(id) = maps.chosen {
+        egui::Area::new(egui::Id::unique("name on the map")).fixed_pos(area.right_top() + vec2(-12.0, 66.0)).pivot(egui::Align2::RIGHT_TOP).show(ui.ctx(), |ui| {
+            glass().show(ui, |ui| {
+                ui.set_width(236.0);
+                name_card(maps, id, ui);
+            });
+        });
+    }
+    if let Some(t) = told {
+        app.tell(Err(t));
+    }
     if let Some(c) = chosen {
         app.push(c);
+    }
+}
+
+/// What the hand did to the names in this frame.
+#[derive(Default)]
+struct Hand {
+    clicked: Option<NameId>,
+    /// In points of the page, since it was taken.
+    held: Option<(NameId, DVec2)>,
+    let_go: bool,
+}
+
+/// Draws the names on the map and lets the hand take them.
+fn names(ui: &mut egui::Ui, map: &Drawn, picture: &egui::Response, zoom: f32, chosen: Option<NameId>, held: Option<(NameId, DVec2)>) -> Option<Hand> {
+    let at = picture.rect;
+    let scale = at.width() / map.sheet.page.size.x as f32;
+    let on_screen = |p: DVec2| at.min + vec2(p.x as f32, p.y as f32) * scale;
+    let mut out = Hand::default();
+    let pointer = ui.input(|i| i.pointer.hover_pos()).map(|p| ui.ctx().layer_transform_from_global(ui.layer_id()).map_or(p, |t| t * p));
+    let over = pointer.filter(|_| picture.contains_pointer()).and_then(|p| {
+        let p = (p - at.min) / scale;
+        let near = 4.0 / (zoom * scale) as f64;
+        map.names.iter().rev().find(|n| n.0.meets(DVec2::new(p.x as f64, p.y as f64), near)).map(|n| n.0.id)
+    });
+    // Only the name under the hand can be taken. A bent one lies in a large box, which would cover others.
+    let taken = held.map(|h| h.0).or(over);
+    if let Some((name, _)) = map.names.iter().find(|n| Some(n.0.id) == taken) {
+        let rect = egui::Rect::from_min_size(on_screen(name.from), vec2(name.size.x as f32, name.size.y as f32) * scale);
+        let r = ui.interact(rect, ui.scope_id().with(name.id), Sense::click_and_drag());
+        ui.ctx().set_cursor_icon(if held.is_some() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+        if r.clicked() {
+            out.clicked = Some(name.id);
+        }
+        if r.dragged()
+            && let Some(by) = r.total_drag_delta()
+        {
+            let by = by / scale;
+            out.held = Some((name.id, DVec2::new(by.x as f64, by.y as f64)));
+        }
+        out.let_go = r.drag_stopped();
+    } else if held.is_some() {
+        out.let_go = true; // it is gone
+    }
+    let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+    for (name, picture) in &map.names {
+        let by = held.filter(|h| h.0 == name.id).map_or(DVec2::ZERO, |h| h.1);
+        let rect = egui::Rect::from_min_size(on_screen(name.from + by), vec2(name.size.x as f32, name.size.y as f32) * scale);
+        ui.painter().image(picture.id(), rect, whole, egui::Color32::WHITE);
+        let strong = chosen == Some(name.id);
+        if strong || over == Some(name.id) && held.is_none() {
+            // Along the tops of the letters and back below them.
+            let tops = name.letters.iter().flat_map(|c| [c[0], c[1]]);
+            let round: Vec<egui::Pos2> = tops.chain(name.letters.iter().rev().flat_map(|c| [c[2], c[3]])).map(|p| on_screen(p + by)).collect();
+            let color = if strong { theme::DANGER } else { theme::DANGER.gamma_multiply(0.5) };
+            ui.painter().add(egui::Shape::closed_line(round, egui::Stroke::new(1.5 / zoom, color)));
+        }
+    }
+    Some(out)
+}
+
+/// The card of a name: its size and shape, and the text of own words.
+fn name_card(maps: &mut FinishedMaps, id: NameId, ui: &mut egui::Ui) {
+    let Some(name) = maps.drawn.as_ref().and_then(|d| d.names.iter().find(|n| n.0.id == id)).map(|n| (n.0.text.clone(), n.0.turn_and_bend_deg)) else {
+        // Own words without a letter can still get some.
+        if !matches!(id, NameId::Own(_)) {
+            maps.chosen = None;
+            return;
+        }
+        own_words(maps, id, ui);
+        return;
+    };
+    let (text, found) = name;
+    if matches!(id, NameId::Own(_)) {
+        own_words(maps, id, ui);
+    } else {
+        ui.label(egui::RichText::new(text).heading());
+        ui.add_space(4.0);
+    }
+    let before = maps.wishes.names.of(id);
+    let mut change = before;
+    let mut done = false;
+    let mut size = change.size.unwrap_or(1.0);
+    let c = Slide::new("Size", SIZES).decimals(2).suffix(" ×").logarithmic().show(ui, &mut size);
+    if c.changed {
+        change.size = Some(size);
+    }
+    done |= c.done;
+    let [mut turn, mut bend] = change.turn_and_bend_deg.unwrap_or(found);
+    let a = Slide::new("Turn", -180.0..=180.0).suffix("°").show(ui, &mut turn);
+    let b = Slide::new("Bend", -MOST_BEND_DEG..=MOST_BEND_DEG).suffix("°").show(ui, &mut bend);
+    if a.changed || b.changed {
+        change.turn_and_bend_deg = Some([turn, bend]);
+    }
+    done |= a.done || b.done;
+    let own = matches!(id, NameId::Own(_));
+    ui.horizontal(|ui| {
+        let (words, tip) = if own { ("Delete", "Take these words off the map") } else { ("Hide", "Take this name off the map") };
+        if ui.button(format!("{}  {words}", icons::TRASH)).on_hover_text(tip).clicked() {
+            change.hidden = true;
+            done = true;
+        }
+        if !own && ui.add_enabled(before != Change::default(), egui::Button::new(format!("{}  As it was", icons::UNDO))).on_hover_text("Its own place, size and shape again").clicked() {
+            change = Change::default();
+            done = true;
+        }
+    });
+    if change != before || done {
+        maps.change(id, change, done, ui.ctx());
+    }
+    if change.hidden {
+        maps.chosen = None;
+    }
+}
+
+fn own_words(maps: &mut FinishedMaps, id: NameId, ui: &mut egui::Ui) {
+    let NameId::Own(k) = id else { return };
+    let Some(words) = maps.wishes.names.words.get_mut(k as usize) else { return };
+    let mut field = egui::TextEdit::singleline(&mut words.text).hint_text("Your words").desired_width(f32::INFINITY).show(ui);
+    if std::mem::take(&mut maps.new_words) {
+        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(words.text.chars().count()));
+        field.state.cursor.set_char_range(Some(all));
+        field.state.store(ui.ctx(), field.response.id);
+        field.response.request_focus();
+    }
+    let r = field.response.response;
+    let mut done = r.lost_focus();
+    let mut changed = r.changed();
+    ui.horizontal_wrapped(|ui| {
+        for (style, word) in Style::ALL {
+            if ui.selectable_value(&mut words.style, style, word).on_hover_text("Lettering, as for the map's own names").changed() {
+                (changed, done) = (true, true);
+            }
+        }
+    });
+    ui.add_space(4.0);
+    if changed || done {
+        maps.follow(&[id], done, ui.ctx());
+    }
+}
+
+/// Keys for the names on a finished map: undo, let go (Esc), delete. Before all other keys.
+pub fn keys(app: &mut RealmApp, ui: &mut egui::Ui) {
+    use egui::{Key, Modifiers};
+    let maps = &mut app.finished_maps;
+    if maps.drawn.is_none() || ui.ctx().egui_wants_keyboard_input() {
+        return;
+    }
+    let (redo, undo) = ui.input_mut(|i| (i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z), i.consume_key(Modifiers::COMMAND, Key::Z)));
+    if undo || redo {
+        maps.step(undo, ui.ctx());
+    }
+    let Some(id) = maps.chosen else { return };
+    if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        maps.chosen = None;
+    } else if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete) || i.consume_key(Modifiers::NONE, Key::Backspace)) {
+        maps.change(id, Change { hidden: true, ..maps.wishes.names.of(id) }, true, ui.ctx());
+        maps.chosen = None;
     }
 }
 

@@ -1,6 +1,7 @@
 //! Names that follow what they name: bent over a state or a sea, along a range or a river. Each
 //! looks for the place where it hides the least.
 
+use super::by_hand::NameId;
 use super::fonts;
 use super::look::Lettering;
 use super::marks::{self, Box, Marks};
@@ -18,10 +19,12 @@ pub enum Role {
     Mountains,
     State,
     Town,
+    /// Words of the author.
+    Own,
 }
 
 impl Role {
-    pub const ALL: [Role; 6] = [Role::Sea, Role::Lake, Role::River, Role::Mountains, Role::State, Role::Town];
+    pub const ALL: [Role; 7] = [Role::Sea, Role::Lake, Role::River, Role::Mountains, Role::State, Role::Town, Role::Own];
 
     pub fn group(self) -> &'static str {
         match self {
@@ -31,6 +34,7 @@ impl Role {
             Role::Mountains => "Mountain names",
             Role::State => "State names",
             Role::Town => "Town names",
+            Role::Own => "Own words",
         }
     }
 }
@@ -39,6 +43,8 @@ impl Role {
 #[derive(Clone, Debug)]
 pub struct Label {
     pub role: Role,
+    /// None: not a name, but a word in the legend or the like.
+    pub id: Option<NameId>,
     pub text: String,
     pub style: Lettering,
     /// Height of the font, points.
@@ -56,7 +62,27 @@ impl Label {
     pub fn new(role: Role, text: &str, style: &Lettering, size: f64) -> Self {
         let text = if style.capitals { text.to_uppercase() } else { text.to_string() };
         let size = size * style.size;
-        Self { role, text, style: style.clone(), size, spacing: size * style.spacing, path: Vec::new() }
+        Self { role, id: None, text, style: style.clone(), size, spacing: size * style.spacing, path: Vec::new() }
+    }
+
+    pub fn of(mut self, id: NameId) -> Self {
+        self.id = Some(id);
+        self
+    }
+
+    /// The middle of its letters.
+    pub fn middle(&self) -> DVec2 {
+        let line = &self.path;
+        let half = line.windows(2).map(|p| p[0].distance(p[1])).sum::<f64>() * 0.5;
+        let mut gone = 0.0;
+        for p in line.windows(2) {
+            let long = p[0].distance(p[1]);
+            if long > 0.0 && gone + long >= half {
+                return p[0].lerp(p[1], (half - gone) / long) - (p[1] - p[0]).normalize().perp() * self.size * MIDDLE;
+            }
+            gone += long;
+        }
+        line.first().copied().unwrap_or(DVec2::ZERO)
     }
 
     /// Length of the text in points.

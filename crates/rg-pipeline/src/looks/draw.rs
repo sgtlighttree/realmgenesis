@@ -1,6 +1,7 @@
 //! Puts a map together, layer by layer.
 
 use super::MapPlan;
+use super::by_hand::{NameId, Sheet};
 use super::look::{Line, Rgb, Towns};
 use super::marks::{self, Box, Marks};
 use super::names::{self, Label, Role};
@@ -27,6 +28,7 @@ const SPECK: f64 = 2.2;
 /// A town on the map.
 struct Town {
     at: DVec2,
+    id: u32,
     name: String,
     /// 0 (small town) to 3 (great city).
     class: u8,
@@ -65,7 +67,7 @@ fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
     std::array::from_fn(|k| (a[k] as f64 + (b[k] as f64 - a[k] as f64) * t).round() as u8)
 }
 
-pub fn draw(world: &World, plan: &MapPlan) -> Result<String, String> {
+pub fn draw(world: &World, plan: &MapPlan) -> Result<Sheet, String> {
     let look = &plan.look;
     let page = Page::new(world, plan.paper, plan.upright, plan.extent, plan.projection)?;
     let ground = Survey::new(world, &page);
@@ -87,36 +89,35 @@ pub fn draw(world: &World, plan: &MapPlan) -> Result<String, String> {
     // Title and legend go where they hide the least; towns keep clear of them.
     let panel = sheet::Panel::new(plan, &page, &ground, &mut marks);
     let towns = people.as_ref().map(|a| towns(a, plan, &page, &mut marks)).unwrap_or_default();
-    let mut labels = Vec::new();
-    if let Some(a) = &people {
-        wide_names(a, plan, &page, &ground, &mut marks, &mut labels);
-        for t in &towns {
-            let size = [6.4, 7.2, 8.0, 9.0][t.class as usize] + if t.seat { 0.8 } else { 0.0 };
-            let style = if t.seat { &look.letters.seat } else { &look.letters.town };
-            // The seat of a state always gets its name.
-            let worst = if t.seat { 9.0 } else { 0.55 };
-            if let Some(l) = names::beside(Label::new(Role::Town, &t.name, style, size), t.at, t.half, &marks, &page, worst) {
-                l.mark(&mut marks);
-                labels.push(l);
-            }
-        }
-    }
     // On a map of the world only the ranges count.
-    let volcanoes: Vec<(DVec2, String)> = people.iter().filter(|_| page.km_per_pt < 6.0).flat_map(|a| a.sights().filter(|l| l.kind == alive::LandmarkKind::Volcano).filter_map(|l| Some((page.place(l.at).filter(|&p| page.on_map(p))?, a.landmark_title(l))))).collect();
-    let craters: Vec<DVec2> = volcanoes.iter().map(|v| v.0).collect();
-    let mut heights = look.symbols.as_ref().map(|s| place::heights(world, &craters, &page, &ground, s, &mut marks)).unwrap_or_default();
+    let volcanoes: Vec<Volcano> = people.iter().filter(|_| page.km_per_pt < 6.0).flat_map(|a| a.sights().filter(|l| l.kind == alive::LandmarkKind::Volcano).filter_map(|l| Some(Volcano { at: page.place(l.at).filter(|&p| page.on_map(p))?, name: a.landmark_title(l), id: NameId::Volcano(l.cell) }))).collect();
+    let craters: Vec<DVec2> = volcanoes.iter().map(|v| v.at).collect();
+    let mountains = |marks: &mut Marks| look.symbols.as_ref().map(|s| place::heights(world, &craters, &page, &ground, s, marks)).unwrap_or_default();
+
+    // The names look for places twice: the wide ones and the towns before the mountains, which make
+    // way for them, and then those of nature between the mountains.
+    let nameless = marks.clone();
+    let mut found = Vec::new();
     if let Some(a) = &people {
-        nature_names(a, plan, &page, &mut marks, &mut labels);
-        for (at, name) in volcanoes {
-            let label = Label::new(Role::Mountains, &name, &look.letters.small, 7.2);
-            if let Some(l) = names::beside(label, at, DVec2::new(8.0, 9.0), &marks, &page, 0.6) {
-                l.mark(&mut marks);
-                labels.push(l);
-            }
-        }
-        // Hills make way for the names of ranges.
-        heights.retain(|s| s.kind != Kind::Hill || !marks.meets(&s.body(), marks::NAME));
+        wide_names(a, plan, &page, &ground, &mut marks, &mut found);
+        town_names(&towns, plan, &page, &mut marks, &mut found);
     }
+    let mut heights = mountains(&mut marks);
+    if let Some(a) = &people {
+        nature_names(a, plan, &page, &mut marks, &mut found);
+        volcano_names(&volcanoes, plan, &page, &mut marks, &mut found);
+    }
+    // If the author changed any, mountains and woods are placed again around the changed names.
+    let mut labels = if plan.names.is_empty() { found.clone() } else { plan.names.apply(&found, &look.letters, &page) };
+    if !plan.names.is_empty() {
+        marks = nameless;
+        let early = |l: &&Label| matches!(l.role, Role::State | Role::Sea | Role::Town | Role::Own);
+        labels.iter().filter(early).for_each(|l| l.mark(&mut marks));
+        heights = mountains(&mut marks);
+        labels.iter().for_each(|l| l.mark(&mut marks));
+    }
+    // Hills make way for the names of ranges.
+    heights.retain(|s| s.kind != Kind::Hill || !marks.meets(&s.body(), marks::NAME));
     let growth = look.symbols.as_ref().map(|s| place::growth(world, &page, &ground, s, &marks)).unwrap_or_default();
     used.symbols.extend(heights.iter().chain(&growth).map(|s| s.kind));
 
@@ -247,16 +248,21 @@ pub fn draw(world: &World, plan: &MapPlan) -> Result<String, String> {
         let at = page.map[0].to_array().map(num);
         out.text.push_str(&format!("<g transform=\"translate({} {})\">\n{cells}</g>\n", at[0], at[1]));
     }
+    let mut texts = Vec::new();
     for role in Role::ALL {
         if labels.iter().any(|l| l.role == role) {
             out.layer(role.group());
-            labels.iter().filter(|l| l.role == role).for_each(|l| out.label(l, Some(look.halo)));
+            for l in labels.iter().filter(|l| l.role == role) {
+                let from = out.text.len();
+                out.label(l, Some(look.halo));
+                texts.push(from..out.text.len());
+            }
             out.end();
         }
     }
     sheet::finish(plan, &page, &ground, panel, &used, &mut marks, &mut out)?;
     out.text.push_str("</svg>\n");
-    Ok(out.text)
+    Ok(Sheet::new(out.text, page, look, found, texts))
 }
 
 fn grid_rings(grid: &Grid, level: f32) -> Vec<Vec<DVec2>> {
@@ -421,10 +427,40 @@ fn towns(a: &Alive, plan: &MapPlan, page: &Page, marks: &mut Marks) -> Vec<Town>
         }
         marks.fill(&b.wider(0.5), marks::TOWN);
         let name = a.name(rg_names::Kind::Settlement, t.id.0).map_or(String::new(), |n| n.text.clone());
-        out.push(Town { at, name, class, seat: l.square, half });
+        out.push(Town { at, id: t.id.0, name, class, seat: l.square, half });
     }
     out.sort_by(|a, b| a.at.y.total_cmp(&b.at.y));
     out
+}
+
+struct Volcano {
+    at: DVec2,
+    name: String,
+    id: NameId,
+}
+
+fn volcano_names(volcanoes: &[Volcano], plan: &MapPlan, page: &Page, marks: &mut Marks, labels: &mut Vec<Label>) {
+    for v in volcanoes {
+        let label = Label::new(Role::Mountains, &v.name, &plan.look.letters.small, 7.2).of(v.id);
+        if let Some(l) = names::beside(label, v.at, DVec2::new(8.0, 9.0), marks, page, 0.6) {
+            l.mark(marks);
+            labels.push(l);
+        }
+    }
+}
+
+fn town_names(towns: &[Town], plan: &MapPlan, page: &Page, marks: &mut Marks, labels: &mut Vec<Label>) {
+    let look = &plan.look.letters;
+    for t in towns {
+        let size = [6.4, 7.2, 8.0, 9.0][t.class as usize] + if t.seat { 0.8 } else { 0.0 };
+        let label = Label::new(Role::Town, &t.name, if t.seat { &look.seat } else { &look.town }, size).of(NameId::Town(t.id));
+        // The seat of a state always gets its name.
+        let worst = if t.seat { 9.0 } else { 0.55 };
+        if let Some(l) = names::beside(label, t.at, t.half, marks, page, worst) {
+            l.mark(marks);
+            labels.push(l);
+        }
+    }
 }
 
 /// States and seas.
@@ -457,7 +493,7 @@ fn wide_names(a: &Alive, plan: &MapPlan, page: &Page, ground: &Survey, marks: &m
         let letters = name.text.chars().count() as f64;
         let size = (across * 1.15 / (letters + 2.0)).clamp(8.5, 25.0);
         let hilly = |p: DVec2| step(120.0, 380.0, ground.rough.get(p)) as f64;
-        put(Label::new(Role::State, &name.text, &look.state, size), 7.0, &all, k, &hilly);
+        put(Label::new(Role::State, &name.text, &look.state, size).of(NameId::State(s.id.0)), 7.0, &all, k, &hilly);
     }
     let (all, order) = by_size(&|k| places[k].filter(|_| !land[k]).map(|d| a.water.nearest(d)));
     for (k, cells) in order {
@@ -466,7 +502,7 @@ fn wide_names(a: &Alive, plan: &MapPlan, page: &Page, ground: &Survey, marks: &m
         let title = p.what.title(&name.text);
         let across = (cells as f64).sqrt() * grid.step;
         let size = (across * 0.95 / (title.chars().count() as f64 + 2.0)).clamp(8.0, 27.0);
-        put(Label::new(Role::Sea, &title, &look.sea, size), 7.0, &all, k, &|_| 0.0);
+        put(Label::new(Role::Sea, &title, &look.sea, size).of(NameId::Sea(p.id)), 7.0, &all, k, &|_| 0.0);
     }
 }
 
@@ -483,16 +519,16 @@ fn nature_names(a: &Alive, plan: &MapPlan, page: &Page, marks: &mut Marks, label
                 let ends = [p.line[0].lerp(p.at, 0.12), p.at, p.line[1].lerp(p.at, 0.12)].map(|d| d.normalize());
                 let size = (long * 0.085).clamp(7.5, 12.5);
                 let bow: Vec<DVec3> = (0..=16).map(|k| k as f64 / 16.0).map(|t| (ends[0] * (1.0 - t) * (1.0 - t) + ends[1] * 2.0 * t * (1.0 - t) + ends[2] * t * t).normalize()).collect();
-                let label = Label::new(Role::Mountains, &title, &look.mountains, size);
+                let label = Label::new(Role::Mountains, &title, &look.mountains, size).of(NameId::Mountains(p.id));
                 page.line(&bow, false).iter().filter_map(|l| names::along(label.clone(), l, size * 4.5, true, marks, page)).next()
             }
             What::Lake if long > 2.5 => {
                 let Some(at) = page.place(p.at).filter(|&at| page.on_map(at)) else { continue };
-                let label = Label::new(Role::Lake, &title, &look.water, (long * 0.5).clamp(6.8, 10.0));
+                let label = Label::new(Role::Lake, &title, &look.water, (long * 0.5).clamp(6.8, 10.0)).of(NameId::Lake(p.id));
                 names::beside(label, at, DVec2::splat(long * 0.9), marks, page, 0.8)
             }
             What::River if p.area_km2 > square(75.0 * page.km_per_pt) => {
-                let label = Label::new(Role::River, &title, &look.water, 7.4);
+                let label = Label::new(Role::River, &title, &look.water, 7.4).of(NameId::River(p.id));
                 page.line(&p.line, false).iter().filter_map(|l| names::along(label.clone(), l, 0.0, false, marks, page)).next()
             }
             _ => None,

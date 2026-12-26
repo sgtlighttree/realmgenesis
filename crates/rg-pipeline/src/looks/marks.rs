@@ -22,6 +22,7 @@ pub const BOX: u16 = 256;
 pub const SOURCE: u16 = 512;
 pub const LANDMARK: u16 = 1024;
 
+#[derive(Clone)]
 pub struct Marks {
     cols: usize,
     rows: usize,

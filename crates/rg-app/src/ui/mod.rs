@@ -36,6 +36,7 @@ use rg_render::ViewMode;
 pub const TOOL_BAR: egui::Vec2 = egui::vec2(10.0, 60.0);
 
 pub fn draw(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) {
+    finished_map::keys(app, ui);
     shortcuts(app, ui);
     top_bar::show(app, ui);
     if app.shell.shortcuts && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {

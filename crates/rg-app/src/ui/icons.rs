@@ -25,3 +25,4 @@ pub const IMAGE: &str = "\u{e2ca}";
 pub const INFO: &str = "\u{e2ce}";
 pub const DOWNLOAD: &str = "\u{e20c}";
 pub const TRASH: &str = "\u{e4a6}";
+pub const TEXT: &str = "\u{e48a}";

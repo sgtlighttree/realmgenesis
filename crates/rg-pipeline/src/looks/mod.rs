@@ -1,6 +1,7 @@
 //! Finished maps: a part of the world in a chosen look, with symbols, names, title, frame, scale and
 //! legend, as SVG, PDF or PNG (`docs/design/map-looks.md`).
 
+pub mod by_hand;
 mod draw;
 pub mod fonts;
 pub mod look;
@@ -16,6 +17,7 @@ mod survey;
 mod symbols;
 mod trace;
 
+pub use by_hand::{ByHand, Sheet};
 pub use look::Look;
 pub use page::{Extent, Paper};
 
@@ -46,17 +48,44 @@ pub struct MapPlan {
     /// Hexes or squares for a game. Only on a map of a region: elsewhere they can't all have one size.
     #[serde(default)]
     pub grid: Option<crate::grid::Grid>,
+    /// What the author changed about the names.
+    #[serde(default)]
+    pub names: ByHand,
 }
 
 impl MapPlan {
     pub fn new(title: &str, extent: Extent, look: Look) -> Self {
-        Self { title: title.into(), subtitle: String::new(), extent, projection: MapProjection::default(), paper: Paper::A3, upright: false, look, compass: true, scale: true, legend: true, grid: None }
+        Self { title: title.into(), subtitle: String::new(), extent, projection: MapProjection::default(), paper: Paper::A3, upright: false, look, compass: true, scale: true, legend: true, grid: None, names: ByHand::default() }
     }
 }
 
 /// The map as an SVG document.
 pub fn svg(world: &World, plan: &MapPlan) -> Result<String, String> {
+    Ok(draw::draw(world, plan)?.svg)
+}
+
+/// The map with its names, to change them.
+pub fn sheet(world: &World, plan: &MapPlan) -> Result<Sheet, String> {
     draw::draw(world, plan)
+}
+
+/// A picture: its width, and 4 bytes a pixel, colours not multiplied with how opaque they are.
+pub struct Rgba {
+    pub width: u32,
+    pub pixels: Vec<u8>,
+}
+
+fn tree_of(svg: &str) -> Result<usvg::Tree, String> {
+    let options = usvg::Options { fontdb: fonts::database(), font_family: fonts::ALEGREYA_SANS.into(), ..Default::default() };
+    usvg::Tree::from_str(svg, &options).map_err(|e| format!("can't draw the map: {e}"))
+}
+
+fn draw_tree(tree: &usvg::Tree, scale: f32) -> Result<Rgba, String> {
+    let [w, h] = [tree.size().width(), tree.size().height()].map(|v| ((v * scale).ceil() as u32).clamp(1, MAX_PIXELS));
+    let mut map = tiny_skia::Pixmap::new(w, h).ok_or("a picture needs a size")?;
+    resvg::render(tree, tiny_skia::Transform::from_scale(scale, scale), &mut map.as_mut());
+    let pixels = map.pixels().iter().map(|p| p.demultiply()).flat_map(|c| [c.red(), c.green(), c.blue(), c.alpha()]).collect();
+    Ok(Rgba { width: w, pixels })
 }
 
 /// The largest picture, pixels along the longer side.
@@ -68,8 +97,7 @@ pub fn png(svg: &str, long_side: u32, out: impl Write) -> Result<(), String> {
     if !(16..=MAX_PIXELS).contains(&long_side) {
         return Err(format!("a picture can be 16 to {MAX_PIXELS} pixels long, not {long_side}"));
     }
-    let options = usvg::Options { fontdb: fonts::database(), font_family: fonts::ALEGREYA_SANS.into(), ..Default::default() };
-    let tree = usvg::Tree::from_str(svg, &options).map_err(|e| format!("can't draw the map: {e}"))?;
+    let tree = tree_of(svg)?;
     let size = tree.size();
     let scale = long_side as f32 / size.width().max(size.height());
     let [w, h] = [size.width(), size.height()].map(|v| ((v * scale).round() as u32).max(1));
@@ -146,6 +174,31 @@ mod tests {
             png(&text, 400, &mut file).unwrap();
             assert!(file.len() > 20_000);
         }
+        // Names by hand: the capital's name moves and turns, another town's goes, and there is a new text.
+        let mut plan = MapPlan::new("By hand", Extent::Region { middle_deg, width_km: 2500.0 }, Look::parchment());
+        let auto = sheet(&w, &plan).unwrap();
+        let towns: Vec<_> = auto.names(&ByHand::default()).into_iter().filter(|n| matches!(n.id, by_hand::NameId::Town(_))).collect();
+        assert!(!auto.bare().contains("<textPath") && towns.len() > 1);
+        let to = towns[0].middle.lerp(auto.page.size * 0.5, 0.4);
+        plan.names.set(towns[0].id, by_hand::Change { at_deg: auto.degrees(to), turn_and_bend_deg: Some([20.0, 40.0]), size: Some(1.5), hidden: false });
+        plan.names.set(towns[1].id, by_hand::Change { hidden: true, ..Default::default() });
+        let own = plan.names.write("Here be dragons", by_hand::Style::Sea, auto.degrees(auto.page.size * 0.5).unwrap()).unwrap();
+        let changed = sheet(&w, &plan).unwrap();
+        for s in [&auto, &changed] {
+            let n = s.name_of(towns[0].id, &plan.names).unwrap();
+            assert!(n.middle.distance(to) < 0.6, "{} and {to}", n.middle);
+            assert!((n.turn_and_bend_deg[0] - 20.0).abs() < 0.5 && (n.turn_and_bend_deg[1] - 40.0).abs() < 9.0, "{:?}", n.turn_and_bend_deg);
+            assert!(n.meets(n.middle, 1.0) && !n.meets(n.middle + 200.0, 1.0));
+            let picture = n.picture(2.0).unwrap();
+            assert!(picture.pixels.chunks(4).any(|p| p[3] > 200) && picture.pixels[3] == 0);
+            assert!(s.name_of(towns[1].id, &plan.names).is_none() && s.name_of(own, &plan.names).is_some());
+        }
+        // Names nobody touched stay where they were.
+        let (a, b) = (auto.names(&ByHand::default()), changed.names(&plan.names));
+        let same = |n: &&by_hand::Name| b.iter().any(|m| m.id == n.id && m.middle == n.middle);
+        assert_eq!((a.iter().filter(same).count(), b.len()), (a.len() - 2, a.len()));
+        assert!(changed.svg.contains("HERE BE DRAGONS") || changed.svg.contains("Here be dragons"));
+
         let mut hexes = MapPlan::new("Hexes", Extent::Region { middle_deg, width_km: 600.0 }, Look::ink());
         hexes.grid = Some(crate::grid::Grid::fitting(crate::grid::Cells::HexFlat, 600.0));
         let text = svg(&w, &hexes).unwrap();
