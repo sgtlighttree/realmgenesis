@@ -15,7 +15,7 @@ pub struct Painter {
 }
 
 /// What `look` can show, by the word an agent uses.
-pub const LAYERS: [(&str, Layer); 20] = [
+pub const LAYERS: [(&str, Layer); 21] = [
     ("satellite", Layer::Satellite),
     ("elevation", Layer::Elevation),
     ("climate", Layer::Koppen),
@@ -29,6 +29,7 @@ pub const LAYERS: [(&str, Layer); 20] = [
     ("growing season", Layer::GrowingSeason),
     ("plant growth", Layer::PlantGrowth),
     ("dryness", Layer::Dryness),
+    ("food", Layer::Food),
     ("rocks", Layer::Rocks),
     ("plain", Layer::Plain),
     ("plates", Layer::Plates),

@@ -144,6 +144,17 @@ pub const PLANTS: [(f32, Rgb); 7] = [
     (25.0, GROWING[6].1),
 ];
 
+/// People that a square kilometre can feed. Medieval farmers reach 60 at the best, early industry 190.
+pub const FOOD: [(f32, Rgb); 7] = [
+    (0.0, [252, 243, 226]),
+    (1.0, [243, 212, 178]),
+    (3.0, [232, 176, 140]),
+    (10.0, [212, 134, 116]),
+    (25.0, [177, 92, 104]),
+    (60.0, [130, 58, 92]),
+    (150.0, [80, 30, 74]),
+];
+
 /// Rain against what could evaporate (`rg_climate::derived::aridity`). Its stops are the limits
 /// between the classes of the World Atlas of Desertification.
 pub const DRYNESS: [(f32, Rgb); 6] = [
@@ -227,12 +238,13 @@ mod tests {
 
     #[test]
     fn scales_are_even() {
-        let scales: [(&str, &[(f32, Rgb)]); 9] = [
+        let scales: [(&str, &[(f32, Rgb)]); 10] = [
             ("rain", &RAIN_YEAR),
             ("rain of a month", &RAIN_MONTH),
             ("wind", &WIND),
             ("currents", &CURRENT),
             ("growing", &GROWING),
+            ("food", &FOOD),
             ("dryness", &DRYNESS),
             ("snow", &SNOW),
             ("snow months", &SNOW_MONTHS),

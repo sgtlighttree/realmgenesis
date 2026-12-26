@@ -9,7 +9,7 @@
 use rg_geo::{DetMath, Window};
 use crate::alive::{Alive, Areas};
 use crate::palette::{self, Rgb};
-use crate::rocks::Rocks;
+use crate::rocks::{food::Food, Rocks};
 use crate::World;
 use glam::DVec3;
 use rg_climate::{derived, ClimateFields, Koppen};
@@ -40,6 +40,8 @@ pub enum Layer {
     PlantGrowth,
     /// Rain against what could evaporate.
     Dryness,
+    /// How many people a square kilometre can feed (`rocks::food`).
+    Food,
     /// What the ground is made of (`rocks::Rock`).
     Rocks,
     /// Land and water without colours, for other things on top.
@@ -105,7 +107,7 @@ macro_rules! named {
 
 impl Layer {
     /// Every layer once; those that have months as the year. [`Layer::at`] gives the months.
-    pub const ALL: [Layer; 19] = [
+    pub const ALL: [Layer; 20] = [
         Layer::Satellite,
         Layer::Elevation,
         Layer::Plates,
@@ -119,6 +121,7 @@ impl Layer {
         Layer::GrowingSeason,
         Layer::PlantGrowth,
         Layer::Dryness,
+        Layer::Food,
         Layer::Rocks,
         Layer::Plain,
         Layer::HeightBands,
@@ -142,6 +145,7 @@ impl Layer {
             Layer::GrowingSeason => "Growing season",
             Layer::PlantGrowth => "Plant growth",
             Layer::Dryness => "Dryness",
+            Layer::Food => "Food from the land",
             Layer::Rocks => "Rocks",
             Layer::Plain => "Plain",
             Layer::HeightBands => "Height bands · check",
@@ -238,7 +242,7 @@ impl Equirect {
         let lakes = shown_lakes(world);
         let people = if layer.is_people() { crate::alive::as_drawn(world) } else { None };
         let areas = people.and_then(|a| Areas::new(&a, layer, w, h));
-        let rocks = rocks_for(world, layer);
+        let ready = Ready::for_layer(world, layer);
         let mut out = vec![0u8; (w * h * 4) as usize];
         par_rows(&mut out, w as usize * 4, |y, row| {
             let lat = lat_of_row(y as u32, h);
@@ -252,7 +256,7 @@ impl Equirect {
                     height_bands(&self.heights, w as usize, x, y)
                 } else {
                     let owner = || areas.as_ref().and_then(|a| a.colour(x, y));
-                    ground_colour(world, layer, rocks.as_ref(), (lat, lon), hf, || self.ragged[i], owner, || shown)
+                    ground_colour(world, layer, &ready, (lat, lon), hf, || self.ragged[i], owner, || shown)
                 };
                 px.copy_from_slice(&[rgb[0], rgb[1], rgb[2], if shown { 128 } else if hf > 0.0 { 255 } else { 0 }]);
             }
@@ -337,14 +341,14 @@ const COAST_RES: u32 = 2048;
 const COAST_SPAN: f64 = 0.25;
 
 fn shows_lakes(layer: Layer) -> bool {
-    layer.is_people() || matches!(layer, Layer::Satellite | Layer::Elevation | Layer::Rain(_) | Layer::Snow(_) | Layer::GrowingSeason | Layer::PlantGrowth | Layer::Dryness | Layer::Rocks | Layer::Plain)
+    layer.is_people() || matches!(layer, Layer::Satellite | Layer::Elevation | Layer::Rain(_) | Layer::Snow(_) | Layer::GrowingSeason | Layer::PlantGrowth | Layer::Dryness | Layer::Food | Layer::Rocks | Layer::Plain)
 }
 
 /// The colour of one place on a layer: the globe's picture and the close-ups share it. The rest is
 /// only asked for where it matters: the unit ice-edge noise, the owner's colour, whether it lies
-/// in a lake (standing water in a closed basin). `rocks`: from [`rocks_for`]. Not for `Layer::HeightBands`.
+/// in a lake (standing water in a closed basin). `ready`: made for the same layer. Not for `Layer::HeightBands`.
 #[allow(clippy::too_many_arguments)] // each caller has other ways to answer the last three
-fn ground_colour(world: &World, layer: Layer, rocks: Option<&Rocks>, (lat, lon): (f64, f64), h: f32, noise: impl Fn() -> f32, owner: impl Fn() -> Option<Rgb>, lake: impl Fn() -> bool) -> Rgb {
+fn ground_colour(world: &World, layer: Layer, ready: &Ready, (lat, lon): (f64, f64), h: f32, noise: impl Fn() -> f32, owner: impl Fn() -> Option<Rgb>, lake: impl Fn() -> bool) -> Rgb {
     let climate = || ClimateSample::at_with_noise(world, lat, lon, h, noise());
     if shows_lakes(layer) && h > 0.0 && lake() {
         return if layer == Layer::Satellite { satellite_lake(&climate()) } else { lake_color(layer) };
@@ -382,8 +386,13 @@ fn ground_colour(world: &World, layer: Layer, rocks: Option<&Rocks>, (lat, lon):
             let runs = |of: &[f32]| if of.is_empty() { 0.0 } else { between(c, lat, lon, |k| of[k]) };
             palette::ramp(&palette::CURRENT, length(runs(&c.current_u), runs(&c.current_v)))
         }
-        Layer::GrowingSeason | Layer::PlantGrowth | Layer::Dryness | Layer::Rocks | Layer::Plain if h <= 0.0 => PLAIN_SEA,
-        Layer::Rocks => rocks.map_or(PLAIN_LAND, |r| r.at(dir(lat, lon)).colour()),
+        Layer::GrowingSeason | Layer::PlantGrowth | Layer::Dryness | Layer::Food | Layer::Rocks | Layer::Plain if h <= 0.0 => PLAIN_SEA,
+        Layer::Rocks => if let Ready::Rocks(r) = ready { r.at(dir(lat, lon)).colour() } else { PLAIN_LAND },
+        Layer::Food => {
+            let Ready::Food(f) = ready else { return PLAIN_LAND };
+            let c = climate();
+            palette::ramp(&palette::FOOD, f.people_per_km2(dir(lat, lon), &c.t, &c.p) as f32)
+        }
         Layer::PlantGrowth => {
             let c = climate();
             palette::ramp(&palette::PLANTS, derived::plant_growth_t_ha(&c.t, &c.p))
@@ -401,9 +410,21 @@ fn ground_colour(world: &World, layer: Layer, rocks: Option<&Rocks>, (lat, lon):
     }
 }
 
-/// The rocks, for layers that need them: once for a whole picture.
-fn rocks_for(world: &World, layer: Layer) -> Option<Rocks<'_>> {
-    (layer == Layer::Rocks).then(|| Rocks::of(world))
+/// What a layer needs worked out once for a whole picture.
+enum Ready<'a> {
+    Nothing,
+    Rocks(Rocks<'a>),
+    Food(Food<'a>),
+}
+
+impl<'a> Ready<'a> {
+    fn for_layer(world: &'a World, layer: Layer) -> Self {
+        match layer {
+            Layer::Rocks => Ready::Rocks(Rocks::of(world)),
+            Layer::Food => Ready::Food(Food::of(world)),
+            _ => Ready::Nothing,
+        }
+    }
 }
 
 /// The layers whose colours go on over the sea.
@@ -424,7 +445,7 @@ fn over_land_and_sea(world: &World, layer: Layer, sample: &ClimateSample, (lat, 
 pub(crate) fn paint_window(world: &World, layer: Layer, people: Option<&Alive>, w: &Window, heights: &[f32], lakes: &[bool]) -> Vec<u8> {
     let seed = world.params.tectonics.seed;
     let areas = people.filter(|_| layer.is_people()).and_then(|a| Areas::in_window(a, layer, w));
-    let rocks = rocks_for(world, layer);
+    let ready = Ready::for_layer(world, layer);
     let mut out = vec![0u8; 4 * w.n * w.n];
     par_rows(&mut out, w.n * 4, |y, row| {
         for (x, px) in row.chunks_exact_mut(4).enumerate() {
@@ -435,7 +456,7 @@ pub(crate) fn paint_window(world: &World, layer: Layer, people: Option<&Alive>, 
                 let d = w.dir(x as f64, y as f64);
                 let place = (d.z.clamp(-1.0, 1.0).asin_det(), d.y.atan2_det(d.x));
                 let owner = || areas.as_ref().and_then(|a| a.colour(x, y));
-                ground_colour(world, layer, rocks.as_ref(), place, heights[i], || ragged(seed, d), owner, || lakes[i])
+                ground_colour(world, layer, &ready, place, heights[i], || ragged(seed, d), owner, || lakes[i])
             };
             px.copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
         }
@@ -479,7 +500,7 @@ pub fn mix_over(under: Rgb, top: Rgb, strength: f32) -> Rgb {
 /// layers of the ground.
 pub(crate) fn paint_places(world: &World, layer: Layer, places: &[DVec3], seen: &[(f32, bool)]) -> Vec<u8> {
     let seed = world.params.tectonics.seed;
-    let rocks = rocks_for(world, layer);
+    let ready = Ready::for_layer(world, layer);
     let mut out = vec![0u8; 3 * places.len()];
     const RUN: usize = 256;
     par_rows(&mut out, 3 * RUN, |run, row| {
@@ -487,7 +508,7 @@ pub(crate) fn paint_places(world: &World, layer: Layer, places: &[DVec3], seen: 
             let i = run * RUN + k;
             let d = places[i];
             let place = (d.z.clamp(-1.0, 1.0).asin_det(), d.y.atan2_det(d.x));
-            px.copy_from_slice(&ground_colour(world, layer, rocks.as_ref(), place, seen[i].0, || ragged(seed, d), || None, || seen[i].1));
+            px.copy_from_slice(&ground_colour(world, layer, &ready, place, seen[i].0, || ragged(seed, d), || None, || seen[i].1));
         }
     });
     out
@@ -921,7 +942,7 @@ pub fn sea_color(world: &World, layer: Layer, d: glam::DVec3) -> Option<Rgb> {
         Layer::Satellite => Some(satellite(&sample(), depth, lat)),
         Layer::Elevation => Some(palette::elevation(depth)),
         Layer::Koppen => Some(if sample().sea_ice() { KOPPEN_SEA_ICE } else { KOPPEN_OCEAN }),
-        Layer::GrowingSeason | Layer::PlantGrowth | Layer::Dryness | Layer::Rocks | Layer::Plain => Some(PLAIN_SEA),
+        Layer::GrowingSeason | Layer::PlantGrowth | Layer::Dryness | Layer::Food | Layer::Rocks | Layer::Plain => Some(PLAIN_SEA),
         _ if layer.is_people() => Some(PEOPLE_SEA),
         _ => None,
     }
@@ -941,7 +962,7 @@ pub fn river_color(layer: Layer) -> Rgb {
     match layer {
         Layer::Satellite => [46, 96, 132],
         Layer::States | Layer::Cultures | Layer::Religions => [58, 82, 108],
-        Layer::Rain(_) | Layer::GrowingSeason | Layer::PlantGrowth | Layer::Dryness | Layer::Rocks | Layer::Plain => [44, 84, 124],
+        Layer::Rain(_) | Layer::GrowingSeason | Layer::PlantGrowth | Layer::Dryness | Layer::Food | Layer::Rocks | Layer::Plain => [44, 84, 124],
         _ => [60, 110, 200],
     }
 }
@@ -954,7 +975,7 @@ pub const RIVER_FIELD_BIAS: f64 = 2.0;
 
 /// Does this layer show rivers?
 pub fn layer_has_rivers(layer: Layer) -> bool {
-    layer.is_people() || matches!(layer, Layer::Satellite | Layer::Elevation | Layer::Rain(_) | Layer::GrowingSeason | Layer::PlantGrowth | Layer::Dryness | Layer::Rocks | Layer::Plain)
+    layer.is_people() || matches!(layer, Layer::Satellite | Layer::Elevation | Layer::Rain(_) | Layer::GrowingSeason | Layer::PlantGrowth | Layer::Dryness | Layer::Food | Layer::Rocks | Layer::Plain)
 }
 
 /// Bake the rivers into a one-byte-per-texel equirect image (`w` × `h`, row 0 = north,

@@ -122,15 +122,25 @@ impl Climate {
         let blend = |months: &[[f32; 12]], m: usize| corners.iter().map(|&(k, w)| months[k][m] as f64 * w).sum::<f64>();
         let temp: [f32; 12] = std::array::from_fn(|m| (blend(&c.temp_c, m) - cooler) as f32);
         let rain: [f32; 12] = std::array::from_fn(|m| blend(&c.precip_mm, m) as f32);
+        Climate::of(&temp, &rain, lat, input.axial_tilt_deg)
+    }
 
+    /// From the months: mean temperature, °C, and rain, mm.
+    pub fn of(temp: &[f32; 12], rain: &[f32; 12], lat: f64, axial_tilt_deg: f64) -> Climate {
         let year: f64 = rain.iter().map(|&p| p as f64).sum();
-        let pet = thornthwaite_pet_mm(&temp, lat, input.axial_tilt_deg);
+        let pet = thornthwaite_pet_mm(temp, lat, axial_tilt_deg);
         let used = year - budyko_fu_runoff_mm(year, pet, FU_OMEGA);
         Climate {
-            koppen: Koppen::classify(&temp, &rain, lat >= 0.0),
+            koppen: Koppen::classify(temp, rain, lat >= 0.0),
             gdd5: temp.iter().map(|&t| (t as f64 - 5.0).max(0.0) * 365.0 / 12.0).sum(),
             moisture: if pet > 1.0 { (used / pet).clamp(0.0, 1.0) } else { 1.0 },
         }
+    }
+
+    /// Whether crops grow, 0..1: warm enough, and wet enough without watering. The cultivation index
+    /// of Ramankutty et al. (2002, eqs 13–14), fitted to real croplands.
+    pub fn crops(&self) -> (f64, f64) {
+        (1.0 / (1.0 + (0.0052 * (1334.0 - self.gdd5)).exp_det()), 1.0 / (1.0 + (14.705 * (0.3295 - self.moisture)).exp_det()))
     }
 }
 
@@ -145,8 +155,7 @@ impl Climate {
 ///
 /// The last three are our own numbers, not fits.
 pub fn habitability(c: &Cell, climate: &Climate, water: f64) -> f64 {
-    let warm = 1.0 / (1.0 + (0.0052 * (1334.0 - climate.gdd5)).exp_det());
-    let rainfed = 1.0 / (1.0 + (14.705 * (0.3295 - climate.moisture)).exp_det());
+    let (warm, rainfed) = climate.crops();
     let steep = 1.0 / (1.0 + (c.slope / 0.012).powi_det(2));
 
     // Each ~39 km stretch can lead about a hundredth of the river onto fields (the next stretch

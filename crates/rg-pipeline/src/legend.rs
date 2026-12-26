@@ -81,6 +81,10 @@ pub fn legend(layer: Layer) -> Legend {
                 ],
             }
         }
+        Layer::Food => Legend::Swatches {
+            title: "People that a square kilometer can feed, with this world's farming",
+            items: palette::FOOD.iter().map(|&(v, c)| (c, if v == 150.0 { "150 and more".into() } else { format!("{v}") })).collect(),
+        },
         Layer::Rocks => Legend::Swatches { title: "Rocks", items: Rock::ALL.map(|r| (r.colour(), r.label().to_string())).to_vec() },
         Layer::Plain => Legend::Caption("Land and water without colors, for other things on top."),
         Layer::Koppen => {

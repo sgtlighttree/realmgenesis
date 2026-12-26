@@ -1,10 +1,11 @@
-//! Which rock the ground is made of, and what can be dug out of it ([`finds`]). Rules, sources and
+//! Which rock the ground is made of, and what can be dug out of it ([`finds`]) and whom it feeds ([`food`]). Rules, sources and
 //! what is still open: `docs/design/rocks-and-ores.md`.
 //!
 //! The rocks aren't stored (the deposits are, with the people): they are worked out from Normal's heights, plates, rivers and climate and
 //! the seed, so a seed has the same rocks at every preset.
 
 pub mod finds;
+pub mod food;
 
 use crate::alive::society_grid;
 use crate::palette::Rgb;

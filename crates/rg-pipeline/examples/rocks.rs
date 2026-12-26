@@ -49,12 +49,12 @@ fn main() -> Result<(), String> {
     };
     let view = View { map, world: Default::default(), long_side: wide };
     let [w, h] = view.size();
-    for (name, layer) in [("rocks", Layer::Rocks), ("deposits", Layer::Elevation)] {
+    for (name, layer) in [("rocks", Layer::Rocks), ("food", Layer::Food), ("deposits", Layer::Elevation)] {
         let clock = Instant::now();
         let mut rgb = ground(&world, &view, layer)?;
         println!("{name}: painted in {:.2} s", clock.elapsed().as_secs_f64());
         let near = if map.is_some() { "-near" } else { "" };
-        if layer != Layer::Rocks {
+        if name == "deposits" {
             // Small ones only from near by.
             for d in deposits.iter().filter(|d| map.is_some() || d.size > finds::Size::Small) {
                 let Some([x, y]) = view.pixel(&world, d.at) else { continue };

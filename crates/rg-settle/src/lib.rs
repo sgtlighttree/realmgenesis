@@ -18,6 +18,7 @@ mod travel;
 pub mod types;
 
 pub use place::{MIN_POPULATION, MIN_SPACING_H, RANK_SIZE_SLOPE};
+pub use habitat::Climate;
 pub use by_hand::{HandTown, Settled, TOWN_REACH_KM, places};
 pub use tech::{DEFAULT_FILL, MEDIEVAL_WORLD_DENSITY};
 pub use types::*;
