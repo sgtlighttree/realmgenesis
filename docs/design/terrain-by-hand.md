@@ -146,7 +146,9 @@ Known limits: a close-up around the source doesn't know of the spring (review po
 - For the routing, `rg_erosion::by_hand::sink_lakes` lowers the ground under it to a pit. The solver's own filling then finds the lowest place of the shore, and all its water leaves there. A drawn river in it takes that part instead.
 - No fall and no travel time from lake cell to lake cell, so its surface is level and the valleys around it grade to it.
 - At the very end (`LakeCells::dig`) the bed is dug below the water. It can't lie below the sea (heights under 0 are sea here), so a lake in low land is shallow; the list says how deep.
-- On a closed plateau or in an inland sea the solver changes nothing; the water is only added at the end.
+- Not in nature's inland seas, and on one side of a closed plateau's rim.
+- **One way out.** The first drawn river that leaves a lake is its outlet; later rivers end in it. If rivers only run into it, the first goes on out of it along the lowest way (`river::lay`). If a circle still forms, only the last river in it gives way.
+- **One level at every preset:** finer worlds take Normal's (`levels`, `drain_with_lakes`), and ground that drains into the lake isn't lower than it. Before, one low cell on the shore pulled a whole lake from 172 m down to 6.
 
 Measured (seed 1): level to within 0.1 m, no new pits. Where a touched basin sinks, its held neighbors stood over it as a cliff (up to 400 m). `soften_edges` lets the ground beyond the divide sink with it, 5 m less for every km, but every river keeps a quarter of its fall. Now a single new step is over 200 m (253 m), and the change reaches a few cells further out.
 

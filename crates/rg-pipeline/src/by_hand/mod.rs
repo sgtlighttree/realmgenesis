@@ -79,9 +79,11 @@ pub fn flows(world: &World, river: &River) -> bool {
     let t = &world.params.tectonics;
     let Some(hydrology) = &world.hydrology else { return false };
     let line = Line::new(&river.path, t.radius_m, 10_000.0);
-    const NEAR_M: f64 = 80_000.0;
+    // A course may leave its line by four cells (`river::lay`).
+    let cell_m = std::f64::consts::FRAC_PI_2 * t.radius_m / hydrology.flow_dir.res as f64;
+    let near_m = (4.0 * cell_m).max(80_000.0);
     // Down the water from its source, not any river that happens to run along here.
-    let near: Vec<&RiverSegment> = hydrology.rivers.iter().filter(|r| line.may_reach(r.from, NEAR_M) && line.spot(r.from, NEAR_M).is_some()).collect();
+    let near: Vec<&RiverSegment> = hydrology.rivers.iter().filter(|r| line.may_reach(r.from, near_m) && line.spot(r.from, near_m).is_some()).collect();
     let key = |d: DVec3| [d.x, d.y, d.z].map(f64::to_bits);
     let next: BTreeMap<[u64; 3], &RiverSegment> = near.iter().map(|r| (key(r.from), *r)).collect();
     let down = |source: DVec3| -> Vec<f64> {
@@ -89,7 +91,7 @@ pub fn flows(world: &World, river: &River) -> bool {
         let mut at = near.iter().min_by(|a, b| far(a).total_cmp(&far(b))).copied();
         let mut along = Vec::new();
         while let Some(r) = at.filter(|_| along.len() <= near.len()) {
-            along.extend(line.spot(r.from, NEAR_M).map(|s| s.along_m));
+            along.extend(line.spot(r.from, near_m).map(|s| s.along_m));
             at = next.get(&key(r.to)).copied();
         }
         along
@@ -103,8 +105,8 @@ pub fn flows(world: &World, river: &River) -> bool {
     for along in (0..=steps).map(|k| line.length_m() * k as f64 / steps as f64) {
         if world.tectonics.height_m.sample(line.at(along)) > 0.0 {
             land += 1;
-            let k = wet.partition_point(|&m| m < along - NEAR_M);
-            with_river += wet.get(k).is_some_and(|&m| m <= along + NEAR_M) as u32;
+            let k = wet.partition_point(|&m| m < along - near_m);
+            with_river += wet.get(k).is_some_and(|&m| m <= along + near_m) as u32;
         }
     }
     land > 0 && 3 * with_river > 2 * land

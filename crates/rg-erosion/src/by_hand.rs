@@ -540,6 +540,7 @@ impl Raised {
 /// How high the drawn relief stands in the heights `h` of `grid`: each stroke's number and the
 /// average over its length, m, measured as [`rg_tectonics::by_hand::Relief::height_m`] says. None
 /// where nothing of it can be measured (all at sea, or under later strokes).
+#[allow(clippy::too_many_arguments)]
 pub fn reached(grid: &Grid, by_hand: &ByHand, seed: u64, radius_m: f64, ocean: &[bool], import: Option<&[f64]>, h: &[f64], lake: &[bool]) -> Vec<(u32, Option<f64>)> {
     let mut all = strokes(grid, by_hand, seed, radius_m, ocean, import, &mut |_, _, _, _| ());
     all.iter_mut().for_each(|s| s.leave_out(&|i| lake[i]));
