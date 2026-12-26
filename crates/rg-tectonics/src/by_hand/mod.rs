@@ -98,6 +98,10 @@ impl Edit {
         if r.path.iter().any(|p| !p.is_finite() || (p.length() - 1.0).abs() > 1e-3) {
             return Err("The stroke has a point that isn't on the globe.".into());
         }
+        let long: f64 = r.path.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+        if long > 60.0 {
+            return Err("The stroke is longer than ten times around the globe.".into());
+        }
         if !(NARROWEST_KM..=WIDEST_KM).contains(&r.width_km) {
             return Err(format!("The width has to be between {NARROWEST_KM} and {WIDEST_KM} km."));
         }
@@ -125,9 +129,10 @@ impl ByHand {
 
     /// Adds a shape for this seed and returns its number.
     pub fn add(&mut self, shape: Shape, seed: u64) -> Result<u32, String> {
-        let edit = Edit { id: self.edits.iter().map(|e| e.id).max().unwrap_or(0) + 1, seed: Some(seed), enabled: true, shape };
+        let last = self.edits.iter().map(|e| e.id).max().unwrap_or(0);
+        let id = last.checked_add(1).ok_or("This world's strokes have run out of numbers.")?;
+        let edit = Edit { id, seed: Some(seed), enabled: true, shape };
         edit.check()?;
-        let id = edit.id;
         self.edits.push(edit);
         Ok(id)
     }

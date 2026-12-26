@@ -222,7 +222,7 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
     let press_at = ui.input(|i| i.pointer.press_origin()).filter(|p| rect.contains(*p)).and_then(|p| lat_lon_at(app, p));
     let clicked = response.clicked_by(egui::PointerButton::Primary);
     let painting = placing
-        || mountains::paint(app, primary, response.drag_stopped() || clicked, press_at, brush_at)
+        || mountains::paint(app, primary, response.drag_stopped() || clicked, clicked, press_at, brush_at)
         || coasts::paint(app, primary, response.drag_stopped(), brush_at)
         || people_tools::drag(app, primary, response.drag_stopped(), brush_at);
     if painting {

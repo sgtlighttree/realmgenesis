@@ -298,6 +298,7 @@ fn open_now(app: &mut RealmApp, which: Open, rs: &egui_wgpu::RenderState) -> Res
     }
     app.people_history.clear();
     app.coasts.opened(&app.params.tectonics);
+    app.mountains = Default::default();
     app.after_world_changed(rs, true);
     // Saved before the people had followed the last edits.
     let edits = &app.params.alive.edits;

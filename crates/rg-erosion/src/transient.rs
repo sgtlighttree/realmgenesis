@@ -597,6 +597,8 @@ pub struct Given<'a> {
     pub weight: &'a [f64],
     /// Held ground that no river crosses: other river basins, solved before. Empty = none.
     pub walls: &'a [bool],
+    /// Held ground where rivers end: inland seas (`height_m` is their water) and closed plateaus.
+    pub sinks: &'a [bool],
 }
 
 impl Given<'_> {
@@ -617,6 +619,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
     let n = grid.n;
     let held: Vec<bool> = (0..n).map(|i| !ocean[i] && given.is_some_and(|g| g.holds(i))).collect();
     let wall = |i: usize| !ocean[i] && given.is_some_and(|g| g.walls.get(i) == Some(&true));
+    let sink = |i: usize| given.is_some_and(|g| g.sinks.get(i) == Some(&true));
     let (rock_k, m): (Vec<f64>, Vec<f64>) = lithology(grid, radius_m, &ErosionParams { k: p.k, ..ep.clone() }).iter().zip(&hist.softness).map(|(k, &s)| river_law(k * s, s, p)).unzip();
     let area: Vec<f64> = grid.weight.iter().map(|&w| w as f64 * 4.0 * std::f64::consts::PI * radius_m * radius_m).collect();
     let wet: Vec<f64> = (0..n).map(|i| area[i] * runoff.map_or(1.0, |r| r[i])).collect();
@@ -736,7 +739,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             let before = closed.clone();
             let patch = patches(grid, &mut closed, SMALLEST_PATCH);
             cut_like_around(grid, &(0..n).map(|i| before[i] && !closed[i]).collect::<Vec<_>>(), &mut newly_cut);
-            let ends = |i: usize| closed[i] || inland_sea[i].is_finite() || wall(i);
+            let ends = |i: usize| closed[i] || inland_sea[i].is_finite() || wall(i) || sink(i);
             let base: Vec<bool> = (0..n).map(|i| ocean[i] || ends(i)).collect();
             let base_h: Vec<f64> = (0..n).map(|i| if wall(i) { WALL_M } else if ends(i) { h[i] } else { 0.0 }).collect();
             let mut ground: Vec<f64> = (0..n).map(|i| if ocean[i] { h[i].max(0.0) } else if wall(i) { WALL_M } else { h[i] }).collect();
@@ -788,7 +791,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
                 river_yr[i] = NEVER_YR;
                 continue;
             }
-            if ocean[i] || closed[i] || inland_sea[i].is_finite() {
+            if ocean[i] || closed[i] || inland_sea[i].is_finite() || sink(i) {
                 river_yr[i] = 0.0;
                 // Finer presets open some of this ground: rivers would have come later than anywhere.
                 late_yr[i] = provinces.as_ref().filter(|_| closed[i]).map_or(0.0, |pv| 2.0 * pv.age_yr[i]);
@@ -849,7 +852,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             if let Some(past) = &mut past {
                 let raised = |e: usize| (crust.uplift[e][i] as f64 * dt[e]).max(0.0);
                 // Another river basin lost only what doesn't stand there today.
-                let lost = if wall(i) { (1.0 - z[i] / (0..epochs).map(raised).sum::<f64>().max(z[i]).max(1.0)).max(0.0) } else { 1.0 };
+                let lost = if wall(i) || sink(i) { (1.0 - z[i] / (0..epochs).map(raised).sum::<f64>().max(z[i]).max(1.0)).max(0.0) } else { 1.0 };
                 for e in 0..epochs {
                     past.height[e][i] = floors[i][0] as f32;
                     past.eroded[e][i] = (raised(e) * lost) as f32;

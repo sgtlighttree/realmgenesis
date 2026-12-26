@@ -95,7 +95,7 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
     let edits = &mut app.params.tectonics.by_hand;
     let m = &mut app.mountains;
     // An undo can take the chosen one away.
-    let chosen = m.chosen.and_then(|id| edits.edits.iter_mut().find(|e| e.id == id));
+    let chosen = m.chosen.and_then(|id| edits.edits.iter_mut().find(|e| e.id == id && e.seed.is_none_or(|s| s == seed)));
     let kind = match (&chosen, m.tool) {
         (Some(e), _) => {
             let Shape::Relief(r) = &e.shape;
@@ -200,15 +200,23 @@ fn says(Shape::Relief(r): Shape, in_world: bool, stands: Option<f64>) -> Option<
 
 /// Viewport hook: with a tool in hand, a drag draws. `released`: a drag or a click ended. `from`:
 /// where the button went down.
-pub fn paint(app: &mut RealmApp, dragging: bool, released: bool, from: Option<(f64, f64)>, at: Option<(f64, f64)>) -> bool {
+pub fn paint(app: &mut RealmApp, dragging: bool, released: bool, clicked: bool, from: Option<(f64, f64)>, at: Option<(f64, f64)>) -> bool {
     let Some(kind) = app.mountains.tool else { return false };
+    // The right button turns the planet; only a click or the end of a drawing counts.
+    let released = released && (clicked || !app.mountains.drawing.is_empty());
+    if !dragging && !released {
+        return false;
+    }
+    if !on_its_planet(app) {
+        app.mountains.drawing.clear();
+        app.status = if app.generating() { "Wait until the world is made" } else { "Make this world first (G): the planet you see has another seed" }.into();
+        return true;
+    }
     let m = &mut app.mountains;
     let wish = m.wishes[place(kind)];
-    if dragging || released {
-        let start = from.filter(|_| m.drawing.is_empty());
-        for (lat, lon) in start.into_iter().chain(at) {
-            extend(&mut m.drawing, rg_render::earth_camera::dir(lat, lon), 0.5 * wish.width_km * 1000.0 / app.params.tectonics.radius_m);
-        }
+    let start = from.filter(|_| m.drawing.is_empty());
+    for (lat, lon) in start.into_iter().chain(at) {
+        extend(&mut m.drawing, rg_render::earth_camera::dir(lat, lon), 0.5 * wish.width_km * 1000.0 / app.params.tectonics.radius_m);
     }
     if released && !m.drawing.is_empty() {
         let path = std::mem::take(&mut m.drawing);
@@ -218,7 +226,12 @@ pub fn paint(app: &mut RealmApp, dragging: bool, released: bool, from: Option<(f
             Err(why) => app.status = format!("⚠ {why}"),
         }
     }
-    dragging || released
+    true
+}
+
+/// Is the planet in the view the one that strokes are for?
+fn on_its_planet(app: &RealmApp) -> bool {
+    !app.generating() && app.world.as_ref().is_some_and(|w| w.params.tectonics.seed == app.params.tectonics.seed)
 }
 
 fn relief(kind: ReliefKind, wish: Wish, path: Vec<DVec3>) -> Shape {
@@ -228,17 +241,16 @@ fn relief(kind: ReliefKind, wish: Wish, path: Vec<DVec3>) -> Shape {
 /// Over the view: a sketch of what isn't in the world yet, the line of the chosen one, and the
 /// width of the tool under the pointer.
 pub fn overlay(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, hover: Option<(f64, f64)>) {
-    let Some(world) = app.world.clone() else { return };
+    let Some(world) = app.world.clone().filter(|_| on_its_planet(app)) else { return };
     let t = &app.params.tectonics;
-    if world.params.tectonics.seed != t.seed || app.generating() {
-        return;
-    }
     let mut wanted = t.by_hand.clone();
     if let Some(kind) = app.mountains.tool.filter(|_| !app.mountains.drawing.is_empty()) {
         // A stroke too large to be allowed is refused when it ends; until then nothing shows.
         let _ = wanted.add(relief(kind, app.mountains.wishes[place(kind)], app.mountains.drawing.clone()), t.seed);
     }
-    app.mountains.sketch.follow(&world, &wanted);
+    if !app.mountains.sketch.follow(&world, &wanted) {
+        ui.ctx().request_repaint();
+    }
     let canvas = Canvas::new(app, ui, rect, aspect);
     canvas.patchwork(&app.mountains.sketch.ground);
     let radius_m = app.params.tectonics.radius_m;
@@ -258,15 +270,25 @@ struct Sketch {
     of: Weak<World>,
     wanted: ByHand,
     ground: Patchwork,
+    /// When the last one was done and how long it took, s.
+    last: Option<(web_time::Instant, f64)>,
 }
 
 impl Sketch {
-    fn follow(&mut self, world: &Arc<World>, wanted: &ByHand) {
+    /// On a fine world a sketch takes a quarter of a second. So that drawing stays smooth, the next
+    /// one waits for three times as long; false: not up to date yet.
+    fn follow(&mut self, world: &Arc<World>, wanted: &ByHand) -> bool {
         if self.of.ptr_eq(&Arc::downgrade(world)) && self.wanted == *wanted {
-            return;
+            return true;
         }
+        if self.last.is_some_and(|(done, took)| done.elapsed().as_secs_f64() < 3.0 * took) {
+            return false;
+        }
+        let start = web_time::Instant::now();
         (self.of, self.wanted) = (Arc::downgrade(world), wanted.clone());
         self.ground = drawn(world, &preview(world, wanted));
+        self.last = Some((web_time::Instant::now(), start.elapsed().as_secs_f64()));
+        true
     }
 }
 
@@ -345,7 +367,7 @@ mod tests {
         let mut s = Sketch::default();
         s.follow(&world, &wanted);
         assert!(s.ground.cells.len() > 20 && s.ground.dirs.len() == s.ground.colours.len());
-        s.follow(&world, &ByHand::default());
+        while !s.follow(&world, &ByHand::default()) {}
         assert!(s.ground.cells.is_empty());
     }
 }

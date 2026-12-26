@@ -1,13 +1,14 @@
 //! What the author drew, as physics (`docs/design/terrain-by-hand.md`): strokes become uplift with
 //! an age, which rivers and glaciers then cut like any other.
 
-use crate::transient::History;
+use crate::transient::{History, Transient};
 use rg_geo::DetMath;
 use rg_tectonics::by_hand::relief::{Shaped, Work};
 use rg_tectonics::by_hand::{Age, ByHand, ReliefKind};
 use rg_tectonics::grid::Grid;
 use rg_tectonics::util::{lerp, par_map, smoothstep};
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
 
 /// Uplift of drawn mountains, plateaus and basins on one grid.
 ///
@@ -43,6 +44,30 @@ struct Cell {
     slice: u32,
 }
 
+/// See [`Raised::reach`].
+pub struct Reach {
+    pub free: Vec<bool>,
+    /// Inland ends that stay as they are and take in rivers that may change.
+    pub sinks: Vec<bool>,
+}
+
+/// Where each node's water would go next on the lowest way to the ocean, over every divide.
+fn overflow(grid: &Grid, ocean: &[bool], height_m: &[f64]) -> Vec<u32> {
+    let mm = |i: usize| (height_m[i].max(0.0) * 1.0e3) as u64; // a heap needs whole numbers
+    let mut next: Vec<u32> = (0..grid.n as u32).collect();
+    let mut seen = ocean.to_vec();
+    let mut heap: BinaryHeap<Reverse<(u64, u32)>> = (0..grid.n).filter(|&i| ocean[i]).map(|i| Reverse((0, i as u32))).collect();
+    while let Some(Reverse((level, i))) = heap.pop() {
+        for &j in grid.neighbors(i as usize) {
+            if !std::mem::replace(&mut seen[j as usize], true) {
+                next[j as usize] = i;
+                heap.push(Reverse((level.max(mm(j as usize)), j)));
+            }
+        }
+    }
+    next
+}
+
 /// Length of a stretch, m.
 const STRETCH_M: f64 = 90_000.0;
 /// The most uplift or sinking, m. Up: 3 mm a year over 20 million years. Needed on narrow islands,
@@ -70,19 +95,24 @@ fn when(age: Age) -> &'static [(f64, f64, f64)] {
 /// Everything a stroke covers, in the order of the edits.
 fn strokes(grid: &Grid, by_hand: &ByHand, seed: u64, radius_m: f64, ocean: &[bool], import: Option<&[f64]>, on: &mut dyn FnMut(&Shaped, usize, &Work, f64)) -> Vec<Stroke> {
     let shaped: Vec<(u32, Shaped)> = by_hand.reliefs(seed).map(|(id, r)| (id, Shaped::new(r, id, seed, radius_m))).collect();
-    let work: Vec<Vec<Option<Work>>> = shaped.iter().map(|(_, s)| par_map(grid.n, |a| if ocean[a] { None } else { s.at(grid.dir[a]) })).collect();
     let slice_m = std::f64::consts::FRAC_PI_2 * radius_m / grid.res as f64;
+    // What later strokes leave of each place. They decide where they lie, and an import always.
+    let mut left: Vec<f64> = (0..grid.n).map(|a| 1.0 - import.map_or(0.0, |i| i[a])).collect();
+    let mut covered = Vec::new();
+    for (_, s) in shaped.iter().rev() {
+        let work = par_map(grid.n, |a| if ocean[a] { None } else { s.at(grid.dir[a]) });
+        let work: Vec<(usize, Work, f64)> = work.into_iter().enumerate().filter_map(|(a, w)| w.map(|w| (a, w, left[a]))).collect();
+        work.iter().for_each(|(a, w, _)| left[*a] *= 1.0 - w.profile);
+        covered.push(work);
+    }
+    covered.reverse();
     let mut out = Vec::new();
-    for (k, (id, s)) in shaped.iter().enumerate() {
+    for ((id, s), covered) in shaped.iter().zip(covered) {
         let kind = s.relief.kind;
         let length = s.line.length_m();
         let stretches = (length / STRETCH_M).round().max(1.0);
         let mut at = Vec::new();
-        for a in 0..grid.n {
-            let Some(w) = work[k][a] else { continue };
-            // A later stroke decides where it lies, and an imported heightmap always.
-            let later: f64 = work[k + 1..].iter().filter_map(|l| l[a]).map(|l| 1.0 - l.profile).product();
-            let free = later * (1.0 - import.map_or(0.0, |i| i[a]));
+        for (a, w, free) in covered {
             let own = match kind {
                 ReliefKind::Range => w.distance_m < 0.5 * s.half_m() && s.full_height(w.along_m),
                 _ => w.profile > 0.9,
@@ -177,22 +207,75 @@ impl Raised {
         }
     }
 
-    /// Every river basin that has something of a stroke in it. `receiver`: where each node's river
-    /// goes in the world without the strokes.
-    pub fn touched(&self, receiver: &[u32]) -> Vec<bool> {
-        let mut end: Vec<u32> = receiver.to_vec();
+    /// Which part of the world the strokes may change, given the world without them.
+    ///
+    /// All of a river basin with something of a stroke in it. Where that basin ends inland, in a
+    /// sea or on a closed plateau, this end itself stays and goes on taking the water in. Only if a
+    /// stroke lies on it does it move too, with the basins it would overflow through: its water
+    /// must be able to find a new way to the sea.
+    pub fn reach(&self, grid: &Grid, ocean: &[bool], before: &Transient) -> Reach {
+        let n = grid.n;
+        let inland = |i: usize| before.closed[i] || before.inland_sea_m[i].is_finite();
+        // Where each river ends; an inland end is many nodes, each an end of its own.
+        let mut end: Vec<u32> = before.receiver.clone();
         loop {
-            let further: Vec<u32> = par_map(end.len(), |i| end[end[i] as usize]);
+            let further: Vec<u32> = par_map(n, |i| end[end[i] as usize]);
             if further == end {
                 break;
             }
             end = further;
         }
-        let mut basins = vec![false; end.len()];
-        for c in self.strokes.iter().flat_map(|s| &s.at) {
-            basins[end[c.node as usize] as usize] = true;
+        // Each inland sea or closed plateau as a whole, under its lowest number.
+        let mut whole: Vec<u32> = (0..n as u32).collect();
+        let mut seen = vec![false; n];
+        for start in 0..n {
+            if seen[start] || !inland(start) {
+                continue;
+            }
+            seen[start] = true;
+            let mut todo = vec![start];
+            while let Some(i) = todo.pop() {
+                whole[i] = start as u32;
+                for &j in grid.neighbors(i) {
+                    let j = j as usize;
+                    if !seen[j] && inland(j) && before.closed[j] == before.closed[start] {
+                        seen[j] = true;
+                        todo.push(j);
+                    }
+                }
+            }
         }
-        end.iter().map(|&e| basins[e as usize]).collect()
+        // By end: its rivers may change. By whole: it may change itself, with all its rivers.
+        let (mut touched, mut opened) = (vec![false; n], vec![false; n]);
+        let mut todo = Vec::new();
+        for c in self.strokes.iter().flat_map(|s| &s.at) {
+            let i = c.node as usize;
+            touched[end[i] as usize] = true;
+            if inland(i) {
+                todo.push(i);
+            }
+        }
+        // An opened end overflows along the lowest way to the ocean, through others if need be.
+        let over = if todo.is_empty() { Vec::new() } else { overflow(grid, ocean, &before.height_m) };
+        let mut passed = vec![false; n];
+        while let Some(mut i) = todo.pop() {
+            while !ocean[i] && !std::mem::replace(&mut passed[i], true) {
+                let e = end[i] as usize;
+                touched[e] = true;
+                if inland(e) {
+                    opened[whole[e] as usize] = true;
+                }
+                i = over[i] as usize;
+            }
+        }
+        let is_open = |i: usize| opened[whole[end[i] as usize] as usize];
+        let free: Vec<bool> = par_map(n, |i| is_open(i) || (touched[end[i] as usize] && !inland(i)));
+        let mut sinks = vec![false; n];
+        for i in (0..n).filter(|&i| free[i]) {
+            let e = end[i] as usize;
+            sinks[e] |= inland(e) && !free[e];
+        }
+        Reach { free, sinks }
     }
 
     /// Nodes of ranges and basins.

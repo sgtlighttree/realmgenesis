@@ -770,10 +770,14 @@ pub fn erode_climate_with_progress(
     // result is the world.
     let some_free = (0..n).any(|i| !ocean[i] && pin_at(i) <= 0.99);
     let around_import = ages && pin.is_some() && some_free;
+    // An import and a drawing each take one solve more before the last.
+    let solves = 1 + around_import as u32 + (ages && tectonic.untouched_m.is_some()) as u32;
     let imported: Option<(Vec<f64>, Vec<f64>)> = if around_import {
         let steady = ErosionParams { land: LandModel::Steady, ..p.clone() };
-        let first_half = |k, of| on_step(k, 2 * of);
-        let r = erode_climate_with_progress(tectonic, radius_m, &steady, runoff, lakes, None, None, &first_half)?;
+        let first = |k, of| on_step(k, solves * of);
+        // An import doesn't depend on what is drawn beside it.
+        let nature = tectonic.untouched_m.as_ref().map(|h| TectonicSnapshot { height_m: h.clone(), ..tectonic.clone() });
+        let r = erode_climate_with_progress(nature.as_ref().unwrap_or(tectonic), radius_m, &steady, runoff, lakes, None, None, &first)?;
         let at = |f: &CubeField<f32>| par_map(n, |i| f.sample(grid.dir[i]) as f64);
         Some((at(&r.height_m), at(&r.uplift_mm_yr).iter().map(|u| u * 1.0e-3).collect()))
     } else {
@@ -847,9 +851,7 @@ pub fn erode_climate_with_progress(
             }
             _ => None,
         };
-        let given = imported.as_ref().zip(pin.as_ref()).map(|((height_m, _), weight)| crate::transient::Given { height_m, weight, walls: &[] });
-        // An import and a drawing each take one solve more before the last.
-        let solves = 1 + imported.is_some() as u32 + raised.is_some() as u32;
+        let given = imported.as_ref().zip(pin.as_ref()).map(|((height_m, _), weight)| crate::transient::Given { height_m, weight, walls: &[], sinks: &[] });
         let rounds = |solve: u32| move |k, of| on_step(solve * of + k, solves * of);
         let ice_line: Option<Vec<f64>> = ice_line_m.map(|f| par_map(n, |i| f.sample(grid.dir[i]) as f64));
         let solve = |h0: &[f64], ocean: &[bool], hist: &crate::transient::History, given, raised, k: u32| {
@@ -858,16 +860,17 @@ pub fn erode_climate_with_progress(
         let t = match (raised, natural) {
             // First the world without the drawing. Then only the river basins it touches move: how
             // rivers share out a continent hangs on every metre, so all of it would change a little.
-            (Some(raised), Some(natural)) => {
+            (Some(raised), Some(natural)) if solves > 1 => {
                 let nature: Vec<f64> = tectonic.untouched_m.as_ref().map_or_else(|| h0.clone(), |f| grid.node_sample.iter().map(|&s| f.data[s as usize] as f64).collect());
                 let sea: Vec<bool> = (0..n).map(|i| ocean[i] || nature[i] <= 0.0).collect();
                 let before = solve(&nature, &sea, &natural, given, None, solves - 2)?;
-                let touched = raised.touched(&before.receiver);
-                let apart: Vec<bool> = touched.iter().map(|t| !t).collect();
-                let height_m: Vec<f64> = (0..n).map(|i| if touched[i] { given.map_or(0.0, |g| g.height_m[i]) } else { before.height_m[i] }).collect();
-                let weight: Vec<f64> = (0..n).map(|i| if touched[i] { given.map_or(0.0, |g| g.weight[i]) } else { 1.0 }).collect();
-                let mut t = solve(&h0, &ocean, &hist, Some(crate::transient::Given { height_m: &height_m, weight: &weight, walls: &apart }), Some(raised), solves - 1)?;
-                t.keep(&before, &|i| apart[i]);
+                let crate::by_hand::Reach { free, sinks } = raised.reach(&grid, &sea, &before);
+                let walls: Vec<bool> = (0..n).map(|i| !free[i] && !sinks[i]).collect();
+                let level = |i: usize| if before.inland_sea_m[i].is_finite() { before.inland_sea_m[i] } else { before.height_m[i] };
+                let height_m: Vec<f64> = (0..n).map(|i| if free[i] { given.map_or(0.0, |g| g.height_m[i]) } else { level(i) }).collect();
+                let weight: Vec<f64> = (0..n).map(|i| if free[i] { given.map_or(0.0, |g| g.weight[i]) } else { 1.0 }).collect();
+                let mut t = solve(&h0, &ocean, &hist, Some(crate::transient::Given { height_m: &height_m, weight: &weight, walls: &walls, sinks: &sinks }), Some(raised), solves - 1)?;
+                t.keep(&before, &|i| !free[i]);
                 t
             }
             _ => solve(&h0, &ocean, &hist, given, None, solves - 1)?,

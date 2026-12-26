@@ -45,7 +45,12 @@ impl<'a> Rough<'a> {
 
     /// Whether `d` can be touched at all. Quick.
     pub fn may_reach(&self, d: DVec3) -> bool {
-        self.reliefs.iter().any(|s| s.line.may_reach(d, s.reach_m()))
+        self.may_reach_within(d, 0.0)
+    }
+
+    /// Whether anything within `far_m` of `d` can be touched. Quick.
+    pub fn may_reach_within(&self, d: DVec3, far_m: f64) -> bool {
+        self.reliefs.iter().any(|s| s.line.may_reach(d, s.reach_m() + far_m))
     }
 }
 

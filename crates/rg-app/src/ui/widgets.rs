@@ -80,7 +80,7 @@ impl<'a> Slide<'a> {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let (zero, decimals) = (self.zero, self.decimals);
-                    let mut number = DragValue::new(value).range(self.range.clone()).fixed_decimals(decimals).suffix(self.suffix).update_while_editing(false);
+                    let mut number = DragValue::new(value).range(self.range.clone()).clamp_existing_to_range(false).fixed_decimals(decimals).suffix(self.suffix).update_while_editing(false);
                     number = number.speed((self.range.end() - self.range.start()) / 400.0);
                     if let Some(word) = zero {
                         number = number.custom_formatter(move |n, _| if n == 0.0 { word.to_string() } else { format!("{n:.decimals$}") });
@@ -92,7 +92,7 @@ impl<'a> Slide<'a> {
             });
             ui.spacing_mut().slider_width = ui.available_width();
             ui.visuals_mut().selection.bg_fill = theme::FILL;
-            let mut slider = Slider::new(value, self.range).show_value(false).logarithmic(self.logarithmic);
+            let mut slider = Slider::new(value, self.range).show_value(false).clamping(egui::SliderClamping::Edits).logarithmic(self.logarithmic);
             if self.decimals == 0 && !self.logarithmic {
                 slider = slider.integer();
             }

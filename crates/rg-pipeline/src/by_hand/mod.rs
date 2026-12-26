@@ -2,7 +2,8 @@
 //! agent calls. The edits live in `WorldParams::tectonics.by_hand`; generating builds them in.
 
 use crate::World;
-use rg_geo::CubeFace;
+use glam::DVec3;
+use rg_geo::{CubeFace, CubeField};
 use rg_tectonics::by_hand::rough::Rough;
 pub use rg_tectonics::by_hand::{Age, ByHand, Edit, HIGHEST_M, NARROWEST_KM, Relief, ReliefKind, Shape, WIDEST_KM};
 use rg_tectonics::grid::Grid;
@@ -20,21 +21,28 @@ pub fn preview(world: &World, wanted: &ByHand) -> Vec<(u32, f32)> {
     }
     let rough = Rough::new(&new, t.seed, t.radius_m, t.conditioning.strict);
     let height = &world.tectonics.height_m;
-    let per_edge = height.res as usize + 1;
-    let rows = par_map(6 * per_edge, |row| {
-        let (face, j) = (CubeFace::ALL[row / per_edge], (row % per_edge) as u32);
-        (0..per_edge as u32)
-            .filter_map(|i| {
-                let d = height.sample_dir(face, i, j);
-                if !rough.may_reach(d) {
-                    return None;
-                }
-                let k = height.index(face, i, j);
-                let was = height.data[k];
-                let now = rough.at(d, was as f64) as f32;
-                (now != was).then_some((k as u32, now))
-            })
-            .collect::<Vec<_>>()
+    let near = samples_near(height, &rough, t.radius_m);
+    let now = par_map(near.len(), |k| rough.at(near[k].1, height.data[near[k].0] as f64) as f32);
+    near.iter().zip(now).filter(|((k, _), now)| *now != height.data[*k]).map(|((k, _), now)| (*k as u32, now)).collect()
+}
+
+/// The samples that strokes can touch, and where they are. Far from any, whole pieces of a row are
+/// left out at once.
+fn samples_near(height: &CubeField<f32>, rough: &Rough, radius_m: f64) -> Vec<(usize, DVec3)> {
+    const PIECE: u32 = 32;
+    let edge = height.res + 1;
+    // A cell is widest in the middle of a face: 2 / res.
+    let half_m = PIECE as f64 / height.res as f64 * radius_m;
+    let rows = par_map(6 * edge as usize, |row| {
+        let (face, j) = (CubeFace::ALL[row / edge as usize], row as u32 % edge);
+        let mut out = Vec::new();
+        for start in (0..edge).step_by(PIECE as usize) {
+            let end = (start + PIECE).min(edge);
+            if rough.may_reach_within(height.sample_dir(face, (start + end) / 2, j), half_m) {
+                out.extend((start..end).map(|i| (height.index(face, i, j), height.sample_dir(face, i, j))).filter(|s| rough.may_reach(s.1)));
+            }
+        }
+        out
     });
     rows.concat()
 }
@@ -54,12 +62,12 @@ pub fn reached(world: &World) -> Vec<(u32, Option<f64>)> {
     // The average of a cell; of the land in it, at a coast.
     let (mut sum, mut count) = (vec![0.0f64; grid.n], vec![0.0f64; grid.n]);
     let rough = Rough::new(&t.by_hand, t.seed, t.radius_m, false);
-    for (k, _, _, _, d) in height.iter_samples().filter(|s| height.data[s.0] > 0.0 && rough.may_reach(s.4)) {
+    for (k, d) in samples_near(height, &rough, t.radius_m).into_iter().filter(|s| height.data[s.0] > 0.0) {
         let a = grid.nearest_node(d);
         sum[a] += height.data[k] as f64;
         count[a] += 1.0;
     }
-    let ocean: Vec<bool> = grid.dir.iter().map(|&d| height.sample(d) <= 0.0).collect();
+    let ocean = par_map(grid.n, |a| height.sample(grid.dir[a]) <= 0.0);
     let h: Vec<f64> = (0..grid.n).map(|a| if count[a] > 0.0 { sum[a] / count[a] } else { 0.0 }).collect();
     rg_erosion::by_hand::reached(&grid, &t.by_hand, t.seed, t.radius_m, &ocean, None, &h)
 }
@@ -68,7 +76,6 @@ pub fn reached(world: &World) -> Vec<(u32, Option<f64>)> {
 mod tests {
     use super::*;
     use crate::{generate, WorldParams};
-    use glam::DVec3;
 
     /// Coarse, but with everything a real one goes through.
     fn params() -> WorldParams {
@@ -135,6 +142,52 @@ mod tests {
         assert!(!land(&plain) && land(&generate(&with(p.clone(), std::slice::from_ref(&range)))));
         p.tectonics.conditioning.strict = true;
         assert!(!land(&generate(&with(p, &[range]))));
+    }
+
+    /// A range in land that drains to an inland sea: the sea and what drains to it from elsewhere
+    /// stay, and the range's own rivers still find it. (The sea used to be walled off, so rivers
+    /// ran backwards and the land filled up from its divides.)
+    #[test]
+    fn a_range_above_an_inland_sea_leaves_the_sea() {
+        let plain = generate(&params());
+        let height = &plain.tectonics.height_m;
+        let grid = rg_tectonics::grid::Grid::new(height.res);
+        let hydrology = plain.hydrology.as_ref().unwrap();
+        let end = |w: &World, from: usize| {
+            let hydrology = w.hydrology.as_ref().unwrap();
+            let mut at = from;
+            for _ in 0..500 {
+                let v = hydrology.flow_dir.data[grid.node_sample[at] as usize];
+                let v = DVec3::new(v[0] as f64, v[1] as f64, v[2] as f64);
+                if v.length() < 0.5 {
+                    break;
+                }
+                let along = |b: usize| (grid.dir[b] - grid.dir[at]).normalize().dot(v);
+                at = grid.neighbors(at).iter().map(|&b| b as usize).max_by(|&a, &b| along(a).total_cmp(&along(b))).unwrap();
+            }
+            at
+        };
+        let land = |a: usize| height.data[grid.node_sample[a] as usize] > 0.0;
+        let water = |a: usize| hydrology.lake_depth_m.data[grid.node_sample[a] as usize] > 0.0;
+        // The land that is furthest from the inland water it drains to.
+        let far = par_map(grid.n, |a| if land(a) && !water(a) { let e = end(&plain, a); if land(e) && water(e) { grid.dir[a].distance(grid.dir[e]) } else { 0.0 } } else { 0.0 });
+        let at = (0..grid.n).max_by(|&a, &b| far[a].total_cmp(&far[b])).unwrap();
+        assert!(far[at] * 6371.0 > 600.0, "no large inland catchment here, only {:.0} km", far[at] * 6371.0);
+        let sea = end(&plain, at);
+
+        let w = generate(&with(params(), &[round(ReliefKind::Range, grid.dir[at], 700.0, 3000.0)]));
+        let new = |a: usize| w.tectonics.height_m.data[grid.node_sample[a] as usize];
+        let old = |a: usize| height.data[grid.node_sample[a] as usize];
+        assert_eq!(new(sea), old(sea), "the sea's bed moved");
+        let highest = (0..grid.n).filter(|&a| new(a) != old(a)).map(new).fold(0.0, f32::max);
+        assert!(highest < 5000.0, "land rose to {highest:.0} m");
+        let stands = reached(&w)[0].1.unwrap();
+        assert!((stands / 3000.0 - 1.0).abs() < 0.2, "stands at {stands:.0} m");
+        // Most of what drained to the sea and was raised still does.
+        let inland = |w: &World, a: usize| { let e = end(w, a); land(e) && grid.dir[e].distance(grid.dir[sea]) * 6371.0 < 1500.0 };
+        let raised: Vec<usize> = (0..grid.n).filter(|&a| new(a) != old(a) && inland(&plain, a)).collect();
+        let still = raised.iter().filter(|&&a| inland(&w, a)).count();
+        assert!(still * 10 > raised.len() * 7, "only {still} of {} nodes still drain to the sea", raised.len());
     }
 
     #[test]

@@ -110,19 +110,25 @@ The final climate is worked out honestly for the whole planet, so rain and tempe
 
 ## 12. Only the river basins it touches
 
-How rivers share out a continent hangs on every metre, so one stroke used to change single places on every continent, by up to 2.5 km. Now `solver.rs` solves twice: first the world without strokes; then, with them, only the river basins that a stroke touches (`Raised::touched`). All others are held at the first result (`Given::walls`): no river crosses into them, and their every number is taken from the first solve. Outside the touched basins the difference is exactly 0. It costs one more solve: at Normal 34 s in place of 25.
+How rivers share out a continent hangs on every metre, so one stroke used to change single places on every continent, by up to 2.5 km. Now `solver.rs` solves twice: first the world without strokes; then, with them, only the river basins that a stroke touches (`Raised::reach`). All others are held at the first result (`Given::walls`): no river crosses into them, and their every number is taken from the first solve. Outside the touched basins the difference is exactly 0.
+
+Where a touched river ends inland, in a sea or on a closed plateau, that end stays as it was and goes on taking the water in (`Given::sinks`). Only a stroke on the end itself frees it, together with all its rivers and the basins it would overflow through.
+
+**At finer presets this isn't exact.** They route the rivers again on their own grid, without walls: at 640 cells, 1.4% of the land outside the touched basins moved by more than 50 m (most: 2 km, valleys that changed places). Holding it there too would double the time of every fine world; not done.
+
+ It costs one more solve: at Normal 34 s in place of 25.
 
 ## 13. What was measured (seed 1, Normal, four cores)
 
-- Young range of 4,500 m: stands at 4,582. Old range of 1,800 m: 1,734. Without pits.
+- Young range of 4,500 m: stands at 4,540 (4,596 at 640 cells). Old range of 1,800 m: 1,734 (1,645). No pits that weren't there without them.
 - **The old range used to overshoot** (3,336 m): all its uplift lay 90-40 million years back, so a correction showed only many rounds later, and by then the steering had asked for ten times too much. Now half of it goes on until today: old ranges do rise a little, as what wears off makes their crust lighter.
-- **A lowland of 200 m in the middle of mountains stands at 1,302 m.** That is its river's way out: it can't lie lower than that. The app says so.
+- **A lowland of 200 m in the middle of mountains stands at 1,252 m.** That is its river's way out: it can't lie lower than that. The app says so.
 - People (seed 7, a 2,000 km range): beyond 4,000 km 2,051 of 2,054 towns stand where they did, 90% with the same name; within 1,500 km 76 of 125.
 - Without strokes, every world is bit for bit what it was (`world_hash --same` against CI's run of 8d3eb5a).
 
 ## Next
 
-1. A plateau 700 km wide near 14° S 38° E on seed 1, where it may close like Tibet; Ultra against Normal; a close-up across the edge of a touched basin.
+1. A plateau 700 km wide near 14° S 38° E on seed 1, where it may close like Tibet; a close-up across the edge of a touched basin.
 2. Part 2, one river from source to sea, with review points 1-3, 5, 11-13, 16. Unfinished drafts, never compiled: `docs/swarm/drafts/rivers_by_hand_*.rs.txt`.
 3. Part 3, lakes, with review point 17.
 4. A lowland that is dry and closed (Death Valley) could lie below its surroundings' rivers.

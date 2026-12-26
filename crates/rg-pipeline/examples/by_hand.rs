@@ -48,7 +48,7 @@ fn main() {
         println!("stroke {id} {:?} {:?}: asked {:.0} m, reached {}", r.kind, r.age, r.height_m, h.map_or("-".into(), |h| format!("{h:.0} m ({:+.0}%)", 100.0 * (h / r.height_m - 1.0))));
     }
     far_away(&plain, &built, &edits);
-    println!("pits: {}", pits(&built));
+    println!("pits: {} (without: {})", pits(&built), pits(&plain));
 
     let before = picture(&plain, &view);
     let mut simple = plain;

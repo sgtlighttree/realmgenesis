@@ -125,7 +125,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     let t = |i: usize| node(fine_t, i);
     let ocean: Vec<bool> = (0..n).map(|i| t(i) <= 0.0).collect();
     let imported: Option<(Vec<f64>, Vec<f64>)> = import.map(|m| ((0..n).map(|i| node(m.height_m, i)).collect(), (0..n).map(|i| node(m.weight, i).clamp(0.0, 1.0)).collect()));
-    let given = imported.as_ref().map(|(height_m, weight)| Given { height_m, weight, walls: &[] });
+    let given = imported.as_ref().map(|(height_m, weight)| Given { height_m, weight, walls: &[], sinks: &[] });
     let held: Vec<bool> = (0..n).map(|i| !ocean[i] && given.is_some_and(|g| g.holds(i))).collect();
 
     // Shares of Normal's four nodes around a node, sea nodes left out. All zero on an island too
