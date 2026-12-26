@@ -141,9 +141,9 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
     });
     let band: Vec<f32> = par_map(n, |i| if sea[i] { 0.0 } else { planet.band(under[i]) as f32 });
     let (k, m): (Vec<f64>, Vec<f64>) = par_map(n, |i| planet.erodibility(under[i], band[i] as f64, 2.0 * cell)).into_iter().unzip();
-    let fabric: Vec<[f32; 2]> = par_map(n, |i| {
+    let fabric: Vec<[f32; 3]> = par_map(n, |i| {
         let f = Fabric::at(planet, grid.dir[i], cell);
-        [(p.fabric * f.soft) as f32, (p.fabric * f.lift).exp_det() as f32]
+        [(p.fabric * f.soft) as f32, (p.fabric * f.lift).exp_det() as f32, (p.fabric * f.head).exp_det() as f32]
     });
     let k: Vec<f64> = par_map(n, |i| k[i] * (fabric[i][0] as f64).exp_det());
     let start_m: Vec<f32> = par_map(n, |i| planet.start_m(under[i]) as f32);
@@ -172,8 +172,19 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         let masked: Vec<f64> = (0..n).map(|i| if given[i] { 0.0 } else { v(i) }).collect();
         smooth(w.n, &masked, agree).iter().zip(&free_share).map(|(v, s)| v / s.max(1e-3)).collect()
     };
+    let half_widths = |net: &Network| par_map(n, |i| if sea[i] { 0.0 } else { floors::half_width_m(net.area[i] * 1.0e-6, fabric[i][0] as f64, cell) });
     let mut change_m = Vec::new();
     let mut river_m_yr = vec![0.0f64; n]; // how fast rivers cut per slope
+    // Fill hollows and let all water run down over `ground`.
+    let find_way = |net: &mut Network, ground: &mut [f64]| {
+        flood(&grid, ground, &sink, &stands, &rough);
+        net.route(&grid, ground, &sea);
+        for i in (0..n).filter(|&i| sink[i]) {
+            net.receiver[i] = i as u32;
+        }
+        net.build_stack();
+        net.accumulate(&wet, &sea);
+    };
     for round in 0..p.rounds {
         if !on_round(round + 1, p.rounds) {
             return None;
@@ -190,15 +201,9 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
                 h[i] + uneven[i] as f64 + steps * fall * uneven_slope[i] as f64
             })
             .collect();
-        flood(&grid, &mut ground, &sink, &stands, &rough);
-        net.route(&grid, &ground, &sea);
-        for i in (0..n).filter(|&i| sink[i]) {
-            net.receiver[i] = i as u32;
-        }
-        net.build_stack();
-        net.accumulate(&wet, &sea);
-        let length = |i: usize| ((grid.dir[i] - grid.dir[net.receiver[i] as usize]).length() * radius).max(1.0);
-        let mut link: Vec<f64> = par_map(n, |i| if given[i] { 0.0 } else { length(i) / (k[i] * net.area[i].max(head).powf_det(m[i])) });
+        find_way(&mut net, &mut ground);
+        let length = |i: usize| length_m(&grid, &net, i, radius);
+        let mut link: Vec<f64> = par_map(n, |i| if given[i] { 0.0 } else { length(i) / (k[i] * net.area[i].max(head * fabric[i][2] as f64).powf_det(m[i])) });
         // Ground the sea's rivers reached only lately (see `solve_history`). The planet knows this
         // per 31 km cell; here the delay goes into the rivers, in proportion to their own travel
         // times, so the front runs up the valleys first instead of being one smooth ramp.
@@ -237,6 +242,11 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
             }
         }
         landslides(&grid, &mut h, &given, radius, STEEPEST_M);
+        if p.fabric > 0.0 && round >= 1 {
+            // In here, so that a valley that grows into its neighbour's can take over its river.
+            floors::widen(&grid, &net, &given, &half_widths(&net), radius, &mut h);
+            landslides(&grid, &mut h, &given, radius, STEEPEST_M);
+        }
         change_m.push((0..n).map(|i| (h[i] - before[i]).abs()).sum::<f64>() / n as f64);
         if round + 1 < p.rounds {
             // Relief above the river's end, wanted against solved.
@@ -246,6 +256,15 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
                 scale[i] = (scale[i] * ratio).clamp(0.05, 20.0);
             }
         }
+    }
+
+    if p.fabric > 0.0 {
+        // Mountains have deeper valleys than these already.
+        let middle = averaged(&|i| h[i]);
+        let hilly = averaged(&|i| (h[i] - middle[i]).abs());
+        let deep_m = par_map(n, |i| p.fabric / (1.0 + (hilly[i] / 60.0).powi_det(2)) * floors::cut_into_plains_m(grid.dir[i], radius, surface[i], fabric[i][0] as f64, seed));
+        let fresh = floors::young_valleys(&net, &given, &|i| length_m(&grid, &net, i, radius), &deep_m);
+        (0..n).for_each(|i| h[i] += fresh[i]);
     }
 
     // --- The same planet: what still differs over about a planet cell goes ---
@@ -352,12 +371,36 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
     }
 
     if p.fabric > 0.0 {
-        let half_m = par_map(n, |i| if sea[i] { 0.0 } else { floors::half_width_m(net.area[i] * 1.0e-6, fabric[i][0] as f64) });
-        floors::widen(&grid, &net, &given, &half_m, radius, &mut h);
+        floors::widen(&grid, &net, &given, &half_widths(&net), radius, &mut h);
         // Undercut walls slide. Side rivers come down to the new floor.
         let lakes: Vec<bool> = (0..n).map(|i| given[i] || fjord[i] || level[i].is_finite()).collect();
         landslides(&grid, &mut h, &lakes, radius, STEEPEST_M);
-        keep_falling(&net, &lakes, &lowest, None, &mut h);
+        // Rivers keep their beds: averaged with its walls, a gorge would dam itself.
+        floors::average(&grid, &(0..n).map(|i| lakes[i] || net.area[i] > 5.0e6).collect::<Vec<_>>(), &mut h);
+        // All this moved divides, so the rivers find their way once more over the finished land. What
+        // is still hollow then fills up.
+        let mut ground: Vec<f64> = (0..n)
+            .map(|i| if given[i] { stands[i] } else if fjord[i] { 0.0 } else if level[i].is_finite() { level[i] as f64 } else { h[i] })
+            .collect();
+        let water = ground.clone();
+        find_way(&mut net, &mut ground);
+        // Lakes keep their level, so their way out is cut down to it.
+        for &i in &net.stack {
+            let i = i as usize;
+            if lakes[i] {
+                ground[i] = water[i];
+            }
+            lowest[i] = if lakes[i] { water[i] } else { lowest[net.receiver[i] as usize] + LEAST_FALL_M };
+        }
+        keep_falling(&net, &lakes, &lowest, None, &mut ground);
+        // Between two parts of one lake the ground is level.
+        for &i in net.stack.iter().rev() {
+            let r = net.receiver[i as usize] as usize;
+            if !lakes[r] {
+                ground[r] = ground[r].min(ground[i as usize]);
+            }
+        }
+        (0..n).filter(|&i| !lakes[i]).for_each(|i| h[i] = ground[i]);
     }
 
     // Edge band, and beds under water: the planet's surface. Land stays land.
@@ -462,6 +505,10 @@ const GATHER: f64 = 0.3;
 
 /// How far aside rock and uplift are read, m, at most.
 const ASIDE_M: f64 = 25_000.0;
+
+fn length_m(grid: &Grid, net: &Network, i: usize, radius: f64) -> f64 {
+    ((grid.dir[i] - grid.dir[net.receiver[i] as usize]).length() * radius).max(1.0)
+}
 
 /// Every cell stands at least this much above the next one downstream, m.
 const LEAST_FALL_M: f64 = 0.02;

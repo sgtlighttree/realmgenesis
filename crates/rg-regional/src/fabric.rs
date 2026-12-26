@@ -18,6 +18,9 @@ pub struct Fabric {
     pub soft: f64,
     /// Natural log of how much faster the ground rises here than the planet cell around it.
     pub lift: f64,
+    /// Natural log of how much more land it takes to feed the smallest stream. Where it is much,
+    /// slopes are long and ridges far apart; where it is little (clay, shale) every slope has gullies.
+    pub head: f64,
 }
 
 /// Thickness of the layers across their strike, m, and how much each counts.
@@ -69,7 +72,7 @@ impl Fabric {
             let long = d * (r / ALONG_M) + DVec3::splat((place + 14_000.0 * roughness(d, r, 90_000.0, 20_000.0, s(20 + k))) / 34_000.0 / 3f64.sqrt());
             let (broken, side) = faults(d, r, long, 34_000.0, s(10 + k));
             out.soft += share * (0.75 * layers(d, r, place, finest_m, s(2 + k)) + 1.5 * broken);
-            out.lift += share * 0.55 * side;
+            out.lift += share * 0.7 * side;
         }
         // Faults across the rest, in any direction.
         let bent = d + DVec3::new(roughness(d, r, 50_000.0, 8_000.0, s(30)), roughness(d, r, 50_000.0, 8_000.0, s(31)), roughness(d, r, 50_000.0, 8_000.0, s(32))) * (7_000.0 / r);
@@ -79,7 +82,8 @@ impl Fabric {
         // Some country is one kind of rock throughout: there the pattern is the rivers' own.
         let varied = 0.25 + 0.75 * smoothstep(-0.35, 0.25, roughness(d, r, 170_000.0, 40_000.0, s(41)));
         out.soft *= varied;
-        out.lift += 0.75 * roughness(d, r, 60_000.0, 15_000.0, s(42));
+        out.lift += 0.95 * roughness(d, r, 60_000.0, 15_000.0, s(42));
+        out.head = 0.9 - 0.7 * out.soft + 1.1 * roughness(d, r, 45_000.0, 10_000.0, s(43));
         out
     }
 }
