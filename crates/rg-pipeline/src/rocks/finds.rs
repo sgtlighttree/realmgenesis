@@ -1,19 +1,21 @@
 //! Deposits: what can be dug out of the ground, where, how much, and why it is there. Sources for
 //! each rule: `docs/design/rocks-and-ores.md`. The numbers of deposits are our own choice.
 //!
-//! A pure function of the world for now. As soon as something that is stored uses them, or the
-//! author can change them, they must be stored too (the design document says how).
+//! [`find`] works them out. Settling a world stores them with its people (`Alive::deposits`), because
+//! the trade uses them: read them with [`of`].
 
 use super::{Rock, Rocks};
 use crate::palette::Rgb;
+use crate::World;
 use glam::DVec3;
 use rg_climate::Koppen;
 use rg_geo::DetMath;
 use rg_noise::{pcg3d, salt};
 use rg_tectonics::util::{par_map, smoothstep};
+use serde::{Deserialize, Serialize};
 
 /// New ones go at the end: the position is part of [`Deposit::key`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Ore {
     Iron,
     Copper,
@@ -62,7 +64,7 @@ impl Ore {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Size {
     /// Enough for the country around it.
     Small,
@@ -82,7 +84,10 @@ impl Size {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// A sentence of [`RULES`]. An own name, because serde would try to borrow a plain `&str` from the file.
+type Sentence = &'static str;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Deposit {
     pub ore: Ore,
     pub size: Size,
@@ -90,8 +95,19 @@ pub struct Deposit {
     /// The cell of the society grid it lies in; at most one of each ore in a cell.
     pub cell: u32,
     pub rock: Rock,
-    /// One plain sentence.
-    pub why: &'static str,
+    /// One plain sentence. The file has the rule's `key`, so that the sentence can get better.
+    #[serde(serialize_with = "write_why", deserialize_with = "read_why")]
+    pub why: Sentence,
+}
+
+fn write_why<S: serde::Serializer>(why: &Sentence, s: S) -> Result<S::Ok, S::Error> {
+    let rule = RULES.iter().find(|r| r.why == *why).ok_or(serde::ser::Error::custom("a deposit without a rule"))?;
+    s.serialize_str(rule.key)
+}
+
+fn read_why<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Sentence, D::Error> {
+    let key = String::deserialize(d)?;
+    RULES.iter().find(|r| r.key == key).map(|r| r.why).ok_or(serde::de::Error::custom(format!("unknown kind of deposit: {key}")))
 }
 
 impl Deposit {
@@ -146,6 +162,8 @@ impl Cell {
 }
 
 struct Rule {
+    /// The word in world files: for ever.
+    key: &'static str,
     ore: Ore,
     /// How many on a million km² of land that suits it fully.
     per_mkm2: f64,
@@ -158,26 +176,26 @@ struct Rule {
 
 /// Gold in the rock comes before gold in gravel, which needs it.
 const RULES: [Rule; 20] = [
-    Rule { ore: Ore::Iron, per_mkm2: 4.0, apart_km: 120.0, why: "Banded iron in very old rock, laid down when the seas first held oxygen.", suits: |c| c.is(&[Rock::Shield]) },
-    Rule { ore: Ore::Iron, per_mkm2: 6.0, apart_km: 150.0, why: "Bog iron: groundwater leaves it in cool, wet lowland, and it grows back.", suits: |c| c.is(&[Rock::Young]) * c.climate(&COOL_WET) * (1.0 - smoothstep(100.0, 250.0, c.relief_m)) },
-    Rule { ore: Ore::Copper, per_mkm2: 18.0, apart_km: 110.0, why: "Hot water around old magma left it here, behind a trench where the sea floor dives.", suits: |c| c.arc * c.is(&[Rock::Volcanic, Rock::Granite, Rock::Folded]) * smoothstep(100.0, 400.0, c.relief_m) },
-    Rule { ore: Ore::Copper, per_mkm2: 1.1, apart_km: 250.0, why: "In sandstone and shale of a wide old basin, where salty water carried it.", suits: |c| c.is(&[Rock::Sandstone]) * smoothstep(0.1, -0.8, c.cut) * (1.0 - c.belt()) },
-    Rule { ore: Ore::Tin, per_mkm2: 9.0, apart_km: 110.0, why: "Veins in granite, in the core of a mountain belt.", suits: |c| c.is(&[Rock::Granite]) * c.belt() },
-    Rule { ore: Ore::Tin, per_mkm2: 11.0, apart_km: 110.0, why: "River gravel with tin washed out of the granite near by.", suits: |c| if c.granite { c.gravel() } else { 0.0 } },
-    Rule { ore: Ore::Gold, per_mkm2: 4.5, apart_km: 120.0, why: "Quartz veins in the roots of worn-down mountains.", suits: |c| c.old * c.is(&[Rock::Folded, Rock::Granite, Rock::Shield]) },
-    Rule { ore: Ore::Gold, per_mkm2: 3.0, apart_km: 150.0, why: "Quartz veins from the time when these mountains rose.", suits: |c| c.young * c.is(&[Rock::Folded]) },
-    Rule { ore: Ore::Gold, per_mkm2: 6.0, apart_km: 150.0, why: "Hot springs under a volcano left it in cracks of the rock.", suits: |c| c.arc.max(0.5 * c.rift) * c.is(&[Rock::Volcanic]) },
-    Rule { ore: Ore::Gold, per_mkm2: 22.0, apart_km: 90.0, why: "River gravel with gold washed out of the rock upstream.", suits: |c| if c.gold { c.gravel() } else { 0.0 } },
-    Rule { ore: Ore::Silver, per_mkm2: 9.0, apart_km: 130.0, why: "Veins that hot water left in volcanic rock.", suits: |c| c.arc * c.is(&[Rock::Volcanic]) },
-    Rule { ore: Ore::Silver, per_mkm2: 2.5, apart_km: 160.0, why: "With lead in limestone, where hot salty water ate into it.", suits: |c| c.is(&[Rock::Limestone]) * (0.4 + 0.6 * smoothstep(0.05, 0.3, c.belt())) },
-    Rule { ore: Ore::Coal, per_mkm2: 9.0, apart_km: 130.0, why: "Buried swamps in the basin that sank in front of the mountains.", suits: |c| if c.foot { c.is(&[Rock::Sandstone]) * (1.0 - c.young) } else { 0.0 } },
-    Rule { ore: Ore::Coal, per_mkm2: 1.6, apart_km: 200.0, why: "Buried swamps between layers of sandstone and shale.", suits: |c| if c.foot { 0.0 } else { c.is(&[Rock::Sandstone]) * smoothstep(0.6, -0.4, c.cut) * (1.0 - c.belt()) } },
-    Rule { ore: Ore::Salt, per_mkm2: 2.2, apart_km: 200.0, why: "Thick beds of rock salt, left by a sea that dried up.", suits: |c| c.is(&[Rock::Sandstone, Rock::Limestone]) * smoothstep(0.4, -0.7, c.cut) * (1.0 - c.belt()) },
-    Rule { ore: Ore::Salt, per_mkm2: 25.0, apart_km: 150.0, why: "A lake in dry country: its water leaves only into the air, and the salt stays.", suits: |c| if c.lake { c.climate(&DRY) } else { 0.0 } },
-    Rule { ore: Ore::Gems, per_mkm2: 2.2, apart_km: 200.0, why: "Rubies and sapphires in marble, cooked deep under the mountains.", suits: |c| c.belt() * (1.0 - c.arc) * c.is(&[Rock::Folded]) },
-    Rule { ore: Ore::Gems, per_mkm2: 1.2, apart_km: 250.0, why: "Diamonds in a pipe of rock that shot up through the oldest ground from far below.", suits: |c| c.is(&[Rock::Shield]) },
-    Rule { ore: Ore::Stone, per_mkm2: 4.0, apart_km: 110.0, why: "Good stone near the surface, in hills where it is easy to cut.", suits: |c| c.is(&[Rock::Limestone, Rock::Granite, Rock::Folded]) * smoothstep(40.0, 200.0, c.relief_m) * (1.0 - smoothstep(1500.0, 2800.0, c.height_m)) },
-    Rule { ore: Ore::Clay, per_mkm2: 9.0, apart_km: 120.0, why: "Fine mud that a river laid down on its plain.", suits: |c| c.is(&[Rock::Young]) * smoothstep(5_000.0, 40_000.0, c.drainage_km2) },
+    Rule { key: "banded iron", ore: Ore::Iron, per_mkm2: 4.0, apart_km: 120.0, why: "Banded iron in very old rock, laid down when the seas first held oxygen.", suits: |c| c.is(&[Rock::Shield]) },
+    Rule { key: "bog iron", ore: Ore::Iron, per_mkm2: 6.0, apart_km: 150.0, why: "Bog iron: groundwater leaves it in cool, wet lowland, and it grows back.", suits: |c| c.is(&[Rock::Young]) * c.climate(&COOL_WET) * (1.0 - smoothstep(100.0, 250.0, c.relief_m)) },
+    Rule { key: "copper at old magma", ore: Ore::Copper, per_mkm2: 18.0, apart_km: 110.0, why: "Hot water around old magma left it here, behind a trench where the sea floor dives.", suits: |c| c.arc * c.is(&[Rock::Volcanic, Rock::Granite, Rock::Folded]) * smoothstep(100.0, 400.0, c.relief_m) },
+    Rule { key: "copper in sandstone", ore: Ore::Copper, per_mkm2: 1.1, apart_km: 250.0, why: "In sandstone and shale of a wide old basin, where salty water carried it.", suits: |c| c.is(&[Rock::Sandstone]) * smoothstep(0.1, -0.8, c.cut) * (1.0 - c.belt()) },
+    Rule { key: "tin in granite", ore: Ore::Tin, per_mkm2: 9.0, apart_km: 110.0, why: "Veins in granite, in the core of a mountain belt.", suits: |c| c.is(&[Rock::Granite]) * c.belt() },
+    Rule { key: "tin in gravel", ore: Ore::Tin, per_mkm2: 11.0, apart_km: 110.0, why: "River gravel with tin washed out of the granite near by.", suits: |c| if c.granite { c.gravel() } else { 0.0 } },
+    Rule { key: "gold in old mountains", ore: Ore::Gold, per_mkm2: 4.5, apart_km: 120.0, why: "Quartz veins in the roots of worn-down mountains.", suits: |c| c.old * c.is(&[Rock::Folded, Rock::Granite, Rock::Shield]) },
+    Rule { key: "gold in young mountains", ore: Ore::Gold, per_mkm2: 3.0, apart_km: 150.0, why: "Quartz veins from the time when these mountains rose.", suits: |c| c.young * c.is(&[Rock::Folded]) },
+    Rule { key: "gold under volcanoes", ore: Ore::Gold, per_mkm2: 6.0, apart_km: 150.0, why: "Hot springs under a volcano left it in cracks of the rock.", suits: |c| c.arc.max(0.5 * c.rift) * c.is(&[Rock::Volcanic]) },
+    Rule { key: "gold in gravel", ore: Ore::Gold, per_mkm2: 22.0, apart_km: 90.0, why: "River gravel with gold washed out of the rock upstream.", suits: |c| if c.gold { c.gravel() } else { 0.0 } },
+    Rule { key: "silver under volcanoes", ore: Ore::Silver, per_mkm2: 9.0, apart_km: 130.0, why: "Veins that hot water left in volcanic rock.", suits: |c| c.arc * c.is(&[Rock::Volcanic]) },
+    Rule { key: "silver in limestone", ore: Ore::Silver, per_mkm2: 2.5, apart_km: 160.0, why: "With lead in limestone, where hot salty water ate into it.", suits: |c| c.is(&[Rock::Limestone]) * (0.4 + 0.6 * smoothstep(0.05, 0.3, c.belt())) },
+    Rule { key: "coal at mountains", ore: Ore::Coal, per_mkm2: 9.0, apart_km: 130.0, why: "Buried swamps in the basin that sank in front of the mountains.", suits: |c| if c.foot { c.is(&[Rock::Sandstone]) * (1.0 - c.young) } else { 0.0 } },
+    Rule { key: "coal in basins", ore: Ore::Coal, per_mkm2: 1.6, apart_km: 200.0, why: "Buried swamps between layers of sandstone and shale.", suits: |c| if c.foot { 0.0 } else { c.is(&[Rock::Sandstone]) * smoothstep(0.6, -0.4, c.cut) * (1.0 - c.belt()) } },
+    Rule { key: "rock salt", ore: Ore::Salt, per_mkm2: 2.2, apart_km: 200.0, why: "Thick beds of rock salt, left by a sea that dried up.", suits: |c| c.is(&[Rock::Sandstone, Rock::Limestone]) * smoothstep(0.4, -0.7, c.cut) * (1.0 - c.belt()) },
+    Rule { key: "salt lake", ore: Ore::Salt, per_mkm2: 25.0, apart_km: 150.0, why: "A lake in dry country: its water leaves only into the air, and the salt stays.", suits: |c| if c.lake { c.climate(&DRY) } else { 0.0 } },
+    Rule { key: "rubies", ore: Ore::Gems, per_mkm2: 2.2, apart_km: 200.0, why: "Rubies and sapphires in marble, cooked deep under the mountains.", suits: |c| c.belt() * (1.0 - c.arc) * c.is(&[Rock::Folded]) },
+    Rule { key: "diamonds", ore: Ore::Gems, per_mkm2: 1.2, apart_km: 250.0, why: "Diamonds in a pipe of rock that shot up through the oldest ground from far below.", suits: |c| c.is(&[Rock::Shield]) },
+    Rule { key: "stone", ore: Ore::Stone, per_mkm2: 4.0, apart_km: 110.0, why: "Good stone near the surface, in hills where it is easy to cut.", suits: |c| c.is(&[Rock::Limestone, Rock::Granite, Rock::Folded]) * smoothstep(40.0, 200.0, c.relief_m) * (1.0 - smoothstep(1500.0, 2800.0, c.height_m)) },
+    Rule { key: "river clay", ore: Ore::Clay, per_mkm2: 9.0, apart_km: 120.0, why: "Fine mud that a river laid down on its plain.", suits: |c| c.is(&[Rock::Young]) * smoothstep(5_000.0, 40_000.0, c.drainage_km2) },
 ];
 
 const COOL_WET: [Koppen; 8] = [Koppen::Cfb, Koppen::Cfc, Koppen::Dfa, Koppen::Dfb, Koppen::Dfc, Koppen::Dwb, Koppen::Dwc, Koppen::Dsb];
@@ -185,7 +203,15 @@ const DRY: [Koppen; 4] = [Koppen::BWh, Koppen::BWk, Koppen::BSh, Koppen::BSk];
 
 const STREAM_FINDS: u32 = 93;
 
-/// All deposits of the world, sorted by ore and cell.
+/// The deposits of a world: those stored with its people, or else worked out now.
+pub fn of(w: &World) -> Vec<Deposit> {
+    match &w.alive {
+        Some(a) if !a.deposits.is_empty() => a.deposits.clone(),
+        _ => find(&Rocks::of(w)),
+    }
+}
+
+/// Work out all deposits of the world, sorted by ore and cell.
 pub fn find(rocks: &Rocks) -> Vec<Deposit> {
     let grid = &rocks.grid;
     let to_km2 = 4.0 * std::f64::consts::PI * rocks.radius_km.powi_det(2);
@@ -226,7 +252,7 @@ pub fn find(rocks: &Rocks) -> Vec<Deposit> {
 
     let mut out: Vec<Deposit> = Vec::new();
     for (r, rule) in RULES.iter().enumerate() {
-        if rule.ore == Ore::Gold && rule.why.starts_with("River gravel") {
+        if rule.key == "gold in gravel" {
             let mut has = vec![false; grid.n];
             for d in out.iter().filter(|d| d.ore == Ore::Gold) {
                 has[d.cell as usize] = true;
@@ -308,8 +334,15 @@ fn around(rocks: &Rocks, marked: Vec<bool>, steps: usize) -> Vec<bool> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A deposit by every rule, for the sample of a world file.
+    pub(crate) fn one_of_each(at: DVec3) -> Vec<Deposit> {
+        let sizes = [Size::Small, Size::Large, Size::Great];
+        RULES.iter().enumerate().map(|(k, r)| Deposit { ore: r.ore, size: sizes[k % 3], at, cell: k as u32, rock: Rock::ALL[k % 7], why: r.why }).collect()
+    }
+
     use crate::alive::tests::small_world;
     use std::collections::BTreeSet;
 
@@ -347,5 +380,8 @@ mod tests {
         for r in &RULES {
             assert!(r.why.ends_with('.') && r.why.len() < 100, "{}", r.why);
         }
+        // Each is stored by its own key.
+        assert_eq!(RULES.iter().map(|r| r.key).collect::<BTreeSet<_>>().len(), RULES.len());
+        assert_eq!(RULES.iter().map(|r| r.why).collect::<BTreeSet<_>>().len(), RULES.len());
     }
 }

@@ -1,6 +1,6 @@
 # Rocks, ores and what the land could feed
 
-State (2026-12-26, task `rocks-ores`): **rocks with their layer and deposits are built; food is only described; the app shows the layer in its menu but no deposits yet.** Code: `crates/rg-pipeline/src/rocks.rs` (rocks, `Layer::Rocks`), `rocks/finds.rs` (deposits). Pictures and counts: `cargo run -p rg-pipeline --release --example rocks -- <seed> <folder> [wide] [lat lon km]`.
+State (2026-12-26, task `rocks-ores`): **rocks, their layer and the deposits are built, the app marks deposits (`ui/ores.rs`), and the world file stores them with the people. Trade doesn't use them yet; food is only described.** Code: `crates/rg-pipeline/src/rocks.rs` (rocks, `Layer::Rocks`), `rocks/finds.rs` (deposits). Pictures and counts: `cargo run -p rg-pipeline --release --example rocks -- <seed> <folder> [wide] [lat lon km]`.
 
 World Orogen showed how useful this is; its code is GPL and was not opened.
 
@@ -50,7 +50,8 @@ A second layer and a number for the card of a place. People per km² with the fa
 It will be a **map to look at**. Settlements keep their own `habitability`.
 
 ## Stored or worked out again?
-**Worked out again, for now** (ARCHITECTURE §5): a pure function of what is stored (Normal's heights, plates, rivers, climate, seed). Nothing committed depends on it, the world file doesn't grow, old worlds get it too. The price: a later version of the rules may move a mine in a saved world. So the moment something committed reads them (trade, names, "Mine" landmarks) or the author can edit them, **deposits must be stored** beside the people, as landmarks are: found ones plus the author's changes, by a key of kind and cell (`Deposit::key` is made for that). Rocks and food can stay unstored.
+**Rocks: worked out again** (ARCHITECTURE §5), a pure function of what is stored (Normal's heights, plates, rivers, climate, seed).
+**Deposits: stored** when people settle, in `Alive::deposits` (`alive.lists`, version 11), because the trade depends on them. The file has ore, size, place, cell, rock and the *key* of the rule ("bog iron"); the sentence comes from the rule, so that it can get better. The keys and the words of `Ore`, `Size` and `Rock` are for ever (`tests/data/alive-11.json` guards them). `finds::of(&world)` gives the stored ones, and works them out for a world without people or from an older file. The author's changes can follow as with landmarks, by `Deposit::key` (kind and cell).
 
 ## Later: trade (not done)
 `alive/trade.rs::yields` invents ore with noise (`found(5..8)`). Instead: for each town, sum over deposits within `AROUND_KM` the size (small 0.3, large 0.7, great 1) into `has[Stone, Iron, Copper, Silver]`; Salt becomes the larger of today's pans and the deposits; new goods Tin, Gold, Gems, Coal, Clay at the **end** of `Good` (order is stored). A great deposit should sell farther than its town's population says: today a seller's weight is `share × population`; multiply it by the size for ores. Then deposits must be stored (above), every world's trade changes, and `alive::VERSION` goes up. Also: a named mine town beside great deposits, and food into `habitability`.
