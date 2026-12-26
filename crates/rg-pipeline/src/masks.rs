@@ -114,7 +114,7 @@ impl Measure {
             Measure::Wetness => "how damp the ground is: low ground near water in rainy country; 255 in water",
             Measure::Flow => "how much water runs there, from a trickle to the largest river (each step of 20 is about twice as much)",
             Measure::Plain => "flat ground beside rivers, where they leave mud and sand",
-            Measure::Slope => "degrees = grey * 90 / 255",
+            Measure::Slope => "degrees = gray * 90 / 255",
             Measure::Curvature => "128 is even ground, lighter are ridges and edges, darker are hollows and valleys",
             Measure::Rivers => "part of the point that is river, at least one point wide",
             Measure::Lakes => "255 = lake",
@@ -239,8 +239,9 @@ fn size_of(area_km2: f64, least_km2: f64) -> f64 {
 impl Piece {
     /// A close-up with `points` along each side. Between the close-up's own points (it has
     /// [`crate::close_up::SAMPLES`]) the ground runs on smoothly, with small bumps added:
-    /// `bumps` is their strength, 1 is natural, 0 none.
-    pub fn of_close_up(world: &World, c: &CloseUp, points: usize, bumps: f64) -> Piece {
+    /// `bumps` is their strength, 1 is natural, 0 none. `on` gets the finished share (0 to 1);
+    /// returning false stops it, and there is no piece.
+    pub fn of_close_up(world: &World, c: &CloseUp, points: usize, bumps: f64, on: &dyn Fn(f64) -> bool) -> Option<Piece> {
         let w = c.window;
         let window = Window { n: points, ..w };
         let source = CloseSource::new(c, salt(world.params.tectonics.seed, STREAM_BUMPS), bumps, window.cell_m());
@@ -260,25 +261,26 @@ impl Piece {
             .collect();
         let k = w.cell_m() / window.cell_m();
         let at = move |x: f64, y: f64| (x / k, y / k);
-        Piece::new(world, Place::Square(window), w.cell_m(), &|x, y, d| { let (x, y) = at(x, y); source.stand(x, y, d) }, &streams)
+        Piece::new(world, Place::Square(window), w.cell_m(), &|x, y, d| { let (x, y) = at(x, y); source.stand(x, y, d) }, &streams, on)
     }
 
-    /// Any place on the planet as the whole planet has it, without its close-ups.
-    pub fn of_planet(world: &World, planet: &PlanetSource, place: Place) -> Piece {
-        Piece::new(world, place, planet.cell_m, &|_, _, d| planet.stand(d), &planet.streams)
+    /// Any place on the planet as the whole planet has it, without its close-ups. `on`: as in
+    /// [`Piece::of_close_up`].
+    pub fn of_planet(world: &World, planet: &PlanetSource, place: Place, on: &dyn Fn(f64) -> bool) -> Option<Piece> {
+        Piece::new(world, place, planet.cell_m, &|_, _, d| planet.stand(d), &planet.streams, on)
     }
 
-    fn new(world: &World, place: Place, own_cell_m: f64, stand: &(impl Fn(f64, f64, DVec3) -> Stand + Sync), streams: &[Stream]) -> Piece {
+    fn new(world: &World, place: Place, own_cell_m: f64, stand: &(impl Fn(f64, f64, DVec3) -> Stand + Sync), streams: &[Stream], on: &dyn Fn(f64) -> bool) -> Option<Piece> {
         let n = place.points();
         let cell_m = place.cell_m();
         // Shapes are judged over the distance between the world's own points, or nothing between
         // them would count as a ridge. With points around the picture for its edges.
         let step = ((own_cell_m / cell_m).round() as usize).clamp(1, 16);
         let wide = n + 2 * step;
-        let stands: Vec<Stand> = par_map(wide * wide, |i| {
+        let stands: Vec<Stand> = in_bands(wide * wide, &|share| on(0.4 * share), |i| {
             let (x, y) = ((i % wide) as f64 - step as f64, (i / wide) as f64 - step as f64);
             stand(x, y, place.dir(x, y))
-        });
+        })?;
         let of = |x: usize, y: usize| &stands[(y + step) * wide + x + step];
         // Heights around a point, `s` points away: left, right, above, below.
         let around = |x: usize, y: usize, s: usize| {
@@ -307,7 +309,7 @@ impl Piece {
         let seed = world.params.tectonics.seed;
         let (patches, fine) = (salt(seed, STREAM_PATCHES), salt(seed, STREAM_PATCHES + 1));
         let turns = place.radius_m() / (own_cell_m * 28.0);
-        let looks: Vec<(CoverBytes, CoverBytes, Rgb)> = par_map(n * n, |i| {
+        let looks: Vec<(CoverBytes, CoverBytes, Rgb)> = in_bands(n * n, &|share| on(0.4 + 0.6 * share), |i| {
             let (x, y) = (i % n, i / n);
             let s = of(x, y);
             let d = place.dir(x as f64, y as f64);
@@ -338,6 +340,8 @@ impl Piece {
                 river: river[i] as f64 / 255.0,
                 patch: roughness(d * turns, 5, 0.62, patches),
                 speck: gradient3(d * turns * 9.0, fine),
+                glade: roughness(d * turns * 1.1, 6, 0.68, patches.wrapping_add(16)),
+                ridge: smoothstep(0.05, 0.35, -bend * bend_scale(own_cell_m)),
             };
             let weather = Weather::of(&climate, lat);
             let (shares, wet, plain) = covers(&climate, &weather, &point);
@@ -350,8 +354,8 @@ impl Piece {
             let measure = [byte(wet), byte(flows), byte(plain), byte(slope_deg / 90.0), byte(0.5 - bend * bend_scale(own_cell_m)), rivers, byte(s.lake as u8 as f64), byte(sea as u8 as f64)];
             let colour = paint(world, &climate, &weather, &shares, &point, (lat, lon));
             (shares, measure, colour)
-        });
-        Piece {
+        })?;
+        Some(Piece {
             place,
             own_cell_m,
             ground_m: (0..n * n).map(|i| of(i % n, i / n).ground_m).collect(),
@@ -361,7 +365,7 @@ impl Piece {
             cover: looks.iter().map(|l| l.0).collect(),
             measure: looks.iter().map(|l| l.1).collect(),
             colour: looks.iter().map(|l| l.2).collect(),
-        }
+        })
     }
 
     /// One cover as a picture.
@@ -380,6 +384,19 @@ impl Piece {
         let long = (1.0 + x * x + y * y).sqrt();
         [-x / long, -y / long, 1.0 / long].map(|v| (127.5 + 127.5 * v).round() as u8)
     }
+}
+
+/// [`par_map`] in 32 parts, with a report after each. None if stopped.
+fn in_bands<T: Send + Default + Clone>(count: usize, on: &dyn Fn(f64) -> bool, f: impl Fn(usize) -> T + Sync) -> Option<Vec<T>> {
+    let mut out = Vec::with_capacity(count);
+    for part in 0..32 {
+        let (from, to) = (count * part / 32, count * (part + 1) / 32);
+        out.extend(par_map(to - from, |k| f(from + k)));
+        if !on((part + 1) as f64 / 32.0) {
+            return None;
+        }
+    }
+    Some(out)
 }
 
 type CoverBytes = [u8; 8];
@@ -410,6 +427,10 @@ struct Point {
     /// Noise that breaks up edges: patches, and specks on them. -1 to 1.
     patch: f64,
     speck: f64,
+    /// The same for clearings in woods.
+    glade: f64,
+    /// 0 to 1 on ridges and the edges of slopes.
+    ridge: f64,
 }
 
 /// The climate in a few numbers, as `layers::satellite` judges it.
@@ -451,7 +472,7 @@ fn covers(climate: &ClimateSample, w: &Weather, p: &Point) -> ([f64; 8], f64, f6
     let low = (-above / reach_m).exp_det();
     let level = 1.0 - smoothstep(0.03, 0.16, steep);
     let water = p.sea || p.stand.lake;
-    let plain = if water { 0.0 } else { smoothstep(0.12, 0.6, low * level) };
+    let plain = if water { 0.0 } else { smoothstep(0.40, 0.85, low * level) };
     let rainy = smoothstep(0.2, 1.6, w.moist);
     let wet = if water { 1.0 } else { ((0.12 + 0.88 * low) * (0.35 + 0.65 * level) * (0.35 + 0.65 * rainy) + 0.35 * p.stand.trickle as f64 * rainy).max(p.river) };
 
@@ -459,9 +480,11 @@ fn covers(climate: &ClimateSample, w: &Weather, p: &Point) -> ([f64; 8], f64, f6
     let edge_m = if p.stand.lake { (p.stand.top_m - p.stand.ground_m) as f64 } else { p.stand.top_m.abs() as f64 };
     let far = edge_m / (p.steep.max(0.004) * p.own_cell_m);
     let by_water = above < 12.0 || water;
-    let wide = 0.55 + 0.35 * p.patch;
-    let beach = if by_water { (1.0 - smoothstep(wide, wide + 0.7, far)) * (1.0 - smoothstep(0.10, 0.30, steep)) } else { 0.0 };
+    let wide = 0.9 + 1.1 * p.patch;
+    let beach = if by_water { (1.0 - smoothstep(wide, wide + 0.9, far)) * (1.0 - smoothstep(0.10, 0.30, steep)) } else { 0.0 };
     let beach = if p.stand.lake { 0.5 * beach } else { beach };
+    // Never far up the land or down in the sea. Points many km apart can't show a beach at all.
+    let beach = beach * (1.0 - smoothstep(5.0, 15.0, edge_m)) * (1.0 - smoothstep(1500.0, 6000.0, p.own_cell_m));
     if water {
         return ([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.8 * beach, 1.0 - 0.8 * beach], wet, plain);
     }
@@ -469,20 +492,23 @@ fn covers(climate: &ClimateSample, w: &Weather, p: &Point) -> ([f64; 8], f64, f6
     // Snow as on the satellite layer, but it slides off steep slopes and lasts longer in the shade.
     let shift = 0.5 * climate.ice_fine as f64 + 1.2 * p.shady - 1.0 * p.patch;
     let snow = ((-(w.mean_c - shift) - 4.0) / 10.0).clamp(0.0, 0.85).max(((-(w.warmest_c - shift) + 1.5) / 4.0).clamp(0.0, 1.0));
-    let cliff = smoothstep(0.55, 0.95, steep + 0.10 * p.patch + 0.05 * p.speck);
+    // Above the last trees slopes and ridges are bare sooner than where roots hold the soil.
+    let alpine = 1.0 - smoothstep(6.0, 10.5, w.warmest_c + 1.5 * p.patch);
+    let uneven = steep + 0.16 * p.ridge + 0.10 * p.patch + 0.05 * p.speck;
+    let cliff = smoothstep(0.50, 0.88, uneven + 0.16 * alpine);
     let snow = snow * (1.0 - 0.75 * cliff);
-    // Above the last trees and grass only stones are left.
-    let high = smoothstep(5.0, 1.5, w.warmest_c + 1.5 * p.patch) * 0.8;
-    let rock = cliff.max(high * smoothstep(0.10, 0.45, steep));
+    // Where even moss has hardly a summer, only stones are left on all but level ground.
+    let high = smoothstep(7.0, 2.5, w.warmest_c + 1.5 * p.patch) * 0.85;
+    let rock = cliff.max(high * smoothstep(0.08, 0.36, uneven));
 
     // Plants. Valleys and shady slopes hold more water than the rain alone says.
     let moist = w.moist + 0.9 * low * level * smoothstep(0.12, 0.8, w.moist) + 0.18 * p.shady * smoothstep(0.02, 0.2, steep) + 0.22 * p.patch;
     let tundra = 1.0 - smoothstep(8.0, 12.0, w.warmest_c + 1.6 * p.patch + 0.6 * p.speck);
     let desert = 1.0 - smoothstep(0.38, 0.85, moist + 0.06 * p.speck);
     let season = smoothstep(0.12, 0.45, w.drought);
-    let trees = smoothstep(0.75, 1.5, moist) * (1.0 - 0.55 * season * (1.0 - 0.8 * low)) * (1.0 - 0.45 * plain) * (1.0 - 0.6 * smoothstep(0.35, 0.8, steep));
+    let trees = smoothstep(0.75, 1.5, moist) * (1.0 - 0.55 * season * (1.0 - 0.8 * low)) * (1.0 - 0.35 * plain) * (1.0 - 0.6 * smoothstep(0.35, 0.8, steep));
     // Woods and clearings rather than a haze of trees everywhere.
-    let forest = smoothstep(0.30, 0.72, trees + 0.34 * p.patch + 0.08 * p.speck);
+    let forest = smoothstep(0.34, 0.66, 0.84 * trees + 0.80 * p.glade + 0.16 * p.patch + 0.08 * p.speck);
 
     // What lies on top of what: each takes its share of the rest.
     let mut rest = 1.0;
@@ -610,7 +636,16 @@ impl<'a> CloseSource<'a> {
         }
         let cell_km2 = (c.window.cell_m() * 1e-3).powi_det(2) as f32;
         let is_water = |i: usize| c.is_sea(i) || c.is_lake(i) || c.drainage_km2[i] >= RIVER_POINTS * cell_km2;
-        let above_water_m = above_water(&c.receiver, &is_water, &|i| c.top_m(i).max(0.0));
+        let mut above_water_m = above_water(&c.receiver, &is_water, &|i| c.top_m(i).max(0.0));
+        near_edges(&mut above_water_m, n, &is_water);
+        // Where the close-up fades into the planet it is smoother than land is, so all of it looks
+        // like the plain of some river. Lift it out of that, but not the coast.
+        let last = (n - 1) as f64;
+        for (i, above) in above_water_m.iter_mut().enumerate() {
+            let (x, y) = ((i % n) as f64, (i / n) as f64);
+            let inside = x.min(y).min(last - x).min(last - y) * c.window.cell_m() / c.band_m.max(1.0);
+            *above += (40.0 * (1.0 - smoothstep(0.3, 1.1, inside)) * smoothstep(5.0, 40.0, c.top_m(i) as f64)) as f32;
+        }
         let trickle: Vec<f32> = (0..n * n).map(|i| if is_water(i) { size_of((RIVER_POINTS * cell_km2) as f64, cell_km2 as f64) } else { size_of(c.drainage_km2[i] as f64, cell_km2 as f64) } as f32).collect();
         // Water runs from point to point in only eight directions. The mean of the points around
         // takes the steps out.
@@ -676,7 +711,7 @@ impl<'a> CloseSource<'a> {
 }
 
 /// Height above the first water that each point's own water comes to. `receiver`: where it runs next
-/// (itself at the end).
+/// (itself at the end). Infinite where that isn't known.
 fn above_water(receiver: &[u32], is_water: &dyn Fn(usize) -> bool, height_m: &dyn Fn(usize) -> f32) -> Vec<f32> {
     let mut water_m = vec![f32::NAN; receiver.len()];
     let mut way = Vec::new();
@@ -684,7 +719,8 @@ fn above_water(receiver: &[u32], is_water: &dyn Fn(usize) -> bool, height_m: &dy
         let mut i = start;
         while water_m[i].is_nan() {
             if is_water(i) || receiver[i] as usize == i || way.len() > receiver.len() {
-                water_m[i] = height_m(i);
+                // Water that leaves a close-up as a brook: nobody knows how far down its river is.
+                water_m[i] = if is_water(i) { height_m(i) } else { f32::NEG_INFINITY };
                 break;
             }
             way.push(i);
@@ -694,6 +730,24 @@ fn above_water(receiver: &[u32], is_water: &dyn Fn(usize) -> bool, height_m: &dy
         way.drain(..).for_each(|k| water_m[k] = level);
     }
     (0..receiver.len()).map(|i| (height_m(i) - water_m[i]).max(0.0)).collect()
+}
+
+/// Where [`above_water`] knows nothing, the height of the nearest dry point that it knows, row and column
+/// steps counted. Along the edges of a close-up all small valleys lead out of it.
+fn near_edges(above_m: &mut [f32], n: usize, is_water: &dyn Fn(usize) -> bool) {
+    let mut next: std::collections::VecDeque<usize> = (0..n * n).filter(|&i| above_m[i].is_finite() && !is_water(i)).collect();
+    if next.is_empty() {
+        above_m.fill(1.0e4);
+    }
+    while let Some(i) = next.pop_front() {
+        let (x, y) = (i % n, i / n);
+        for k in [(x > 0).then(|| i - 1), (x + 1 < n).then_some(i + 1), (y > 0).then(|| i - n), (y + 1 < n).then_some(i + n)].into_iter().flatten() {
+            if above_m[k].is_infinite() {
+                above_m[k] = above_m[i];
+                next.push_back(k);
+            }
+        }
+    }
 }
 
 /// The mean with the eight points around, the nearer the heavier.
@@ -772,7 +826,7 @@ impl<'a> PlanetSource<'a> {
         });
         let area = |i: usize| hy.drainage_km2.data[sample(i)] as f64;
         let is_water = |i: usize| height.data[sample(i)] <= 0.0 || area(i) >= RIVER_KM2 || hy.lake_depth_m.data.get(sample(i)).is_some_and(|&d| d > 2.0);
-        let above = above_water(&receiver, &is_water, &|i| height.data[sample(i)].max(0.0));
+        let above: Vec<f32> = above_water(&receiver, &is_water, &|i| height.data[sample(i)].max(0.0)).into_iter().map(|m| m.min(1.0e4)).collect();
         let trickle: Vec<f32> = par_map(grid.n, |i| if height.data[sample(i)] <= 0.0 { 0.0 } else { size_of(area(i).min(RIVER_KM2), cell_km2) as f32 });
         let field = |of: &[f32]| CubeField { res: height.res, data: grid.sample_node.iter().map(|&k| of[k as usize]).collect::<Vec<f32>>() };
         source.above_water_m = field(&above);
@@ -839,7 +893,7 @@ mod tests {
     fn covers_add_up_and_agree_with_the_water() {
         let world = crate::alive::tests::small_world();
         let c = crate::close_up::tests::with_rivers();
-        let p = Piece::of_close_up(&world, &c, 257, 1.0);
+        let p = Piece::of_close_up(&world, &c, 257, 1.0, &|_| true).unwrap();
         let of = |i: usize, m: Measure| p.measure[i][m as usize];
         for i in 0..257 * 257 {
             assert_eq!(p.cover[i].iter().map(|&v| v as u32).sum::<u32>(), 255);

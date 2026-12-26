@@ -28,10 +28,11 @@ fn main() -> Result<(), String> {
             let face = CubeFace::ALL[f.parse::<usize>().map_err(|_| "faces are 0 to 5")?];
             let planet = PlanetSource::new(&world);
             println!("{:.1} s for the planet", t.elapsed().as_secs_f64());
-            Piece::of_planet(&world, &planet, Place::Face { face, points, radius_m: world.params.tectonics.radius_m })
+            Piece::of_planet(&world, &planet, Place::Face { face, points, radius_m: world.params.tectonics.radius_m }, &|_| true)
         }
-        None => Piece::of_close_up(&world, &world.close_ups[which.parse::<usize>().map_err(|_| "which close-up?")?], points, 1.0),
-    };
+        None => Piece::of_close_up(&world, &world.close_ups[which.parse::<usize>().map_err(|_| "which close-up?")?], points, 1.0, &|_| true),
+    }
+    .ok_or("stopped")?;
     println!("{:.1} s", t.elapsed().as_secs_f64());
     let dir = Path::new(folder);
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
