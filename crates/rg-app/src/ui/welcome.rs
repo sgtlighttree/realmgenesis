@@ -5,7 +5,7 @@ use super::widgets::note;
 use super::{icons, theme};
 use crate::app::RealmApp;
 use crate::commands::{Command, Open};
-use egui::{RichText, Sense, vec2};
+use egui::{RichText, Sense, TextureHandle, vec2};
 use rg_pipeline::WorldParams;
 use rg_pipeline::mask::StrokeOp;
 
@@ -23,19 +23,36 @@ pub enum Kind {
     MyMap,
 }
 
+const PICTURE: f32 = 150.0;
+const TILE: egui::Vec2 = vec2(206.0, 212.0);
+
 impl Kind {
     pub const ALL: [Kind; 8] = [Kind::Earthlike, Kind::Islands, Kind::OneContinent, Kind::HighMountains, Kind::IceAge, Kind::Desert, Kind::Blank, Kind::MyMap];
 
-    fn words(self) -> (&'static str, &'static str, &'static str) {
+    fn words(self) -> (&'static str, &'static str) {
         match self {
-            Kind::Earthlike => (icons::GLOBE, "Like Earth", "A few continents, all climates"),
-            Kind::Islands => (icons::ISLAND, "Islands", "Wide seas, many shores"),
-            Kind::OneContinent => (icons::MAP, "One great continent", "Everything on a single landmass"),
-            Kind::HighMountains => (icons::MOUNTAINS, "High mountains", "Young, sharp and towering"),
-            Kind::IceAge => (icons::SNOW, "Ice age", "Cold, with ice far from the poles"),
-            Kind::Desert => (icons::SUN, "Desert world", "Hot and dry, little water"),
-            Kind::Blank => (icons::WAVES, "Empty ocean", "Draw the land yourself"),
-            Kind::MyMap => (icons::IMAGE, "From my map", "Coasts or heights from a picture"),
+            Kind::Earthlike => ("Like Earth", "A few continents, all climates"),
+            Kind::Islands => ("Islands", "Wide seas, many shores"),
+            Kind::OneContinent => ("One great continent", "All the land in one piece"),
+            Kind::HighMountains => ("High mountains", "Young, sharp and towering"),
+            Kind::IceAge => ("Ice age", "Ice far from the poles"),
+            Kind::Desert => ("Desert world", "Hot and dry, little water"),
+            Kind::Blank => ("Empty ocean", "Draw the land yourself"),
+            Kind::MyMap => ("From my map", "Coasts or heights from a picture"),
+        }
+    }
+
+    /// Worlds the app made (`assets/kinds/README.md`), as PNG.
+    fn picture(self) -> &'static [u8] {
+        match self {
+            Kind::Earthlike => include_bytes!("../../assets/kinds/earthlike.png"),
+            Kind::Islands => include_bytes!("../../assets/kinds/islands.png"),
+            Kind::OneContinent => include_bytes!("../../assets/kinds/one-continent.png"),
+            Kind::HighMountains => include_bytes!("../../assets/kinds/high-mountains.png"),
+            Kind::IceAge => include_bytes!("../../assets/kinds/ice-age.png"),
+            Kind::Desert => include_bytes!("../../assets/kinds/desert.png"),
+            Kind::Blank => include_bytes!("../../assets/kinds/empty-ocean.png"),
+            Kind::MyMap => include_bytes!("../../assets/kinds/my-map.png"),
         }
     }
 
@@ -52,7 +69,8 @@ impl Kind {
             }
             Kind::OneContinent => (t.land_fraction, t.continent_count_hint) = (0.32, 1),
             Kind::HighMountains => {
-                (t.mountain_scale, t.active_share, e.ages.quiet_myr) = (1.5, 0.45, 0.0);
+                (t.mountain_scale, t.active_share, e.ages.quiet_myr) = (1.6, 0.5, 0.0);
+                (e.ages.belt_width, e.ages.plateaus) = (1.7, 1.6);
             }
             Kind::IceAge => planet.global_temp_offset_c = -8.0,
             Kind::Desert => {
@@ -94,12 +112,17 @@ pub fn begin(app: &mut RealmApp, kind: Kind) {
 pub fn show(app: &mut RealmApp, ui: &mut egui::Ui) {
     let full = ui.available_rect_before_wrap();
     ui.painter().rect_filled(full, 0.0, theme::BG);
-    const CARD: egui::Vec2 = vec2(196.0, 118.0);
     const GAP: f32 = 14.0;
-    let columns = (((full.width() - 60.0 + GAP) / (CARD.x + GAP)) as usize).clamp(1, 4);
-    let width = columns as f32 * (CARD.x + GAP) - GAP;
+    let columns = (((full.width() - 60.0 + GAP) / (TILE.x + GAP)) as usize).clamp(1, 4);
+    let width = columns as f32 * (TILE.x + GAP) - GAP;
+    // Decoded when the screen is first shown.
+    if app.shell.pictures.is_empty() {
+        let options = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
+        app.shell.pictures = Kind::ALL.iter().map(|k| Some(ui.ctx().load_texture(k.words().0, decode(k.picture())?, options))).collect();
+    }
+    let pictures = app.shell.pictures.clone();
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        ui.add_space((full.height() * 0.09).max(16.0));
+        ui.add_space(((full.height() - 700.0) / 2.0).max(16.0));
         let side = ((full.width() - width) / 2.0).max(12.0);
         ui.horizontal(|ui| {
             ui.add_space(side);
@@ -112,7 +135,7 @@ pub fn show(app: &mut RealmApp, ui: &mut egui::Ui) {
                 egui::Grid::new("kinds").spacing(vec2(GAP, GAP)).show(ui, |ui| {
                     for row in Kind::ALL.chunks(columns) {
                         for k in row {
-                            if card(ui, *k, CARD) {
+                            if tile(ui, *k, pictures[*k as usize].as_ref()) {
                                 chosen = Some(*k);
                             }
                         }
@@ -138,19 +161,32 @@ pub fn show(app: &mut RealmApp, ui: &mut egui::Ui) {
     });
 }
 
-fn card(ui: &mut egui::Ui, kind: Kind, size: egui::Vec2) -> bool {
-    let (icon, name, what) = kind.words();
-    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+/// An RGBA picture of 8 bits.
+fn decode(png: &[u8]) -> Option<egui::ColorImage> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().ok()?;
+    let mut pixels = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut pixels).ok()?;
+    (info.color_type == png::ColorType::Rgba).then(|| egui::ColorImage::from_rgba_unmultiplied([info.width as usize, info.height as usize], &pixels))
+}
+
+/// A world to choose: its picture, its name, what it is like.
+fn tile(ui: &mut egui::Ui, kind: Kind, picture: Option<&TextureHandle>) -> bool {
+    let (name, what) = kind.words();
+    let (rect, r) = ui.allocate_exact_size(TILE, Sense::click());
     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
     let over = r.hovered() || r.has_focus();
+    let place = egui::Rect::from_center_size(rect.center_top() + vec2(0.0, 6.0 + PICTURE / 2.0), egui::Vec2::splat(PICTURE));
     let p = ui.painter();
-    p.rect(rect, 10.0, if over { theme::SURFACE } else { theme::PANEL }, egui::Stroke::new(1.0, if over { theme::ACCENT } else { theme::LINE }), egui::StrokeKind::Inside);
-    let left = rect.min + vec2(16.0, 14.0);
-    p.text(left, egui::Align2::LEFT_TOP, icon, egui::FontId::proportional(30.0), theme::ACCENT);
-    p.text(left + vec2(0.0, 44.0), egui::Align2::LEFT_TOP, name, theme::strong(15.0), theme::TEXT);
-    let words = p.layout(what.into(), egui::FontId::proportional(12.0), theme::MUTED, size.x - 28.0);
-    p.galley(left + vec2(0.0, 66.0), words, theme::MUTED);
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    if over {
+        p.rect(rect, 12.0, theme::PANEL, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+    }
+    if let Some(t) = picture {
+        egui::Image::new(t).paint_at(ui, place);
+    }
+    let line = |y: f32, text: &str, font, ink| p.text(egui::pos2(rect.center().x, place.bottom() + y), egui::Align2::CENTER_TOP, text, font, ink);
+    line(8.0, name, theme::strong(15.0), if over { theme::ACCENT } else { theme::TEXT });
+    line(29.0, what, egui::FontId::proportional(12.0), theme::MUTED);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name}: {what}")));
     r.clicked()
 }
 
@@ -202,6 +238,14 @@ pub fn age(p: &std::path::Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_kind_has_its_picture() {
+        for (i, k) in Kind::ALL.into_iter().enumerate() {
+            assert_eq!(k as usize, i);
+            assert!(decode(k.picture()).is_some_and(|p| p.width() == p.height()), "{k:?}");
+        }
+    }
 
     #[test]
     fn a_kind_keeps_the_detail_and_drops_the_rest() {

@@ -398,6 +398,7 @@ impl RealmApp {
     /// world, normals and tiles have settled (`RG_SHOT_UI=1`: the whole window), and `RG_SHOT_EXIT=1` then quits;
     /// `RG_SAVE=1` saves the first world (`RG_SAVE=ask` with the file dialog), `RG_LOAD=1` starts from the latest saved one, `RG_LOAD=ask` with
     /// the file dialog;
+    /// `RG_KIND=<Earthlike, Islands, …>` starts with a kind of world from the first screen;
     /// `RG_QUIT=1` quits once the world is there, as ⌘Q does; `RG_SHOT` then shows the question. With
     /// `RG_QUIT=wait` somebody else quits it;
     /// `RG_CLOSE_UP=<lat>,<lon>,<km>` makes a close-up there first;
@@ -415,6 +416,9 @@ impl RealmApp {
                 self.pending = vec![Command::OpenWorld(if which == "ask" { Open::Ask } else { Open::Latest })];
             }
             self.quit_first = var("RG_QUIT").is_some_and(|v| v != "wait");
+            if let Some(k) = var("RG_KIND").and_then(|v| crate::ui::welcome::Kind::ALL.into_iter().find(|k| format!("{k:?}") == v)) {
+                k.set(&mut self.params);
+            }
             if let Some(s) = var("RG_SEED").and_then(|v| v.parse().ok()) {
                 self.params.tectonics.seed = s;
             }

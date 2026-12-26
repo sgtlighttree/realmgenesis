@@ -81,11 +81,17 @@ fn make_cores(p: &Params) -> Vec<Core> {
     let hint = p.continent_count_hint.max(1) as usize;
     // (strength range, spine length range, count)
     type Class = ((f64, f64), (f64, f64), usize);
-    let classes: [Class; 3] = [
-        ((0.95, 1.45), (0.15, 1.1), hint),             // continents
-        ((0.55, 0.85), (0.0, 0.45), hint),             // medium landmasses
-        ((0.25, 0.5), (0.0, 0.18), 2 * hint + 2),      // microcontinents
-    ];
+    let classes: [Class; 3] = if hint == 1 {
+        // One continent, like Pangaea. All the crust grows until it covers its share of the planet,
+        // so whatever isn't far weaker would become a continent of its own.
+        [((1.2, 1.2), (0.9, 1.5), 1), ((-1.0, -0.7), (0.0, 0.3), 2), ((-1.4, -1.0), (0.0, 0.1), 5)]
+    } else {
+        [
+            ((0.95, 1.45), (0.15, 1.1), hint),        // continents
+            ((0.55, 0.85), (0.0, 0.45), hint),        // medium landmasses
+            ((0.25, 0.5), (0.0, 0.18), 2 * hint + 2), // microcontinents
+        ]
+    };
     let mut cores: Vec<Core> = Vec::new();
     for (strength, len, count) in classes {
         for _ in 0..count {

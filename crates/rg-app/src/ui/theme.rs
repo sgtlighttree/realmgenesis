@@ -4,16 +4,21 @@
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle};
 use std::sync::Arc;
 
-pub const BG: Color32 = Color32::from_rgb(12, 15, 19);
-pub const PANEL: Color32 = Color32::from_rgb(22, 27, 33);
-pub const SURFACE: Color32 = Color32::from_rgb(35, 42, 50);
-pub const LINE: Color32 = Color32::from_rgb(46, 54, 63);
-pub const TEXT: Color32 = Color32::from_rgb(222, 228, 232);
-pub const MUTED: Color32 = Color32::from_rgb(146, 158, 167);
-/// Patina green: a nod to old map inks.
-pub const ACCENT: Color32 = Color32::from_rgb(112, 192, 160);
+// The planet is what is looked at: around it the blue of the deep sea, and one gold for whatever is
+// chosen, in the panels as on the map.
+pub const BG: Color32 = Color32::from_rgb(6, 12, 23);
+pub const PANEL: Color32 = Color32::from_rgb(13, 25, 43);
+pub const SURFACE: Color32 = Color32::from_rgb(27, 44, 68);
+/// [`SURFACE`] under the pointer.
+const HOVER: Color32 = Color32::from_rgb(38, 59, 88);
+/// Chosen: a tab, a layer, a brush.
+const CHOSEN: Color32 = Color32::from_rgb(74, 62, 34);
+pub const LINE: Color32 = Color32::from_rgb(36, 54, 80);
+pub const TEXT: Color32 = Color32::from_rgb(230, 234, 240);
+pub const MUTED: Color32 = Color32::from_rgb(150, 168, 192);
+pub const ACCENT: Color32 = Color32::from_rgb(255, 206, 92);
 /// Writing on [`ACCENT`].
-pub const ON_ACCENT: Color32 = Color32::from_rgb(10, 28, 22);
+pub const ON_ACCENT: Color32 = Color32::from_rgb(36, 26, 4);
 /// Red for what can't be taken back.
 pub const DANGER: Color32 = Color32::from_rgb(196, 62, 58);
 
@@ -30,7 +35,7 @@ fn fonts() -> FontDefinitions {
     add("icons", include_bytes!("../../assets/fonts/Phosphor.ttf"));
     // Icons sit a little high beside Inter.
     if let Some(icons) = f.font_data.get_mut("icons") {
-        Arc::make_mut(icons).tweak.y_offset_factor = 0.12;
+        Arc::make_mut(icons).tweak.y_offset_factor = 0.05;
     }
     // egui's own fonts stay behind them, for letters Inter doesn't have.
     let old = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
@@ -58,7 +63,7 @@ pub fn apply(ctx: &egui::Context) {
     v.extreme_bg_color = BG;
     v.faint_bg_color = SURFACE;
     v.override_text_color = Some(TEXT);
-    v.selection.bg_fill = ACCENT.linear_multiply(0.32);
+    v.selection.bg_fill = CHOSEN;
     v.selection.stroke = Stroke::new(1.0, ACCENT);
     v.hyperlink_color = ACCENT;
     v.slider_trailing_fill = true;
@@ -76,7 +81,7 @@ pub fn apply(ctx: &egui::Context) {
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
     v.widgets.inactive.bg_fill = SURFACE;
     v.widgets.inactive.weak_bg_fill = SURFACE;
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(46, 56, 66);
+    v.widgets.hovered.weak_bg_fill = HOVER;
     v.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT.linear_multiply(0.6));
     v.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
 

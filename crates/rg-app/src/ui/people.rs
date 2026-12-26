@@ -27,7 +27,7 @@ use std::f64::consts::{PI, TAU};
 
 const INK: Color32 = Color32::from_rgb(246, 242, 230);
 /// The selected thing.
-const GOLD: Color32 = Color32::from_rgb(255, 206, 92);
+const GOLD: Color32 = super::theme::ACCENT;
 const PROVINCE_INK: Color32 = Color32::from_rgb(206, 200, 188);
 const LANDMARK_INK: Color32 = Color32::from_rgb(244, 214, 236);
 /// Dark, so that nobody takes it for a road.

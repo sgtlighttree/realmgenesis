@@ -802,6 +802,39 @@ mod tests {
         assert!(s2.height_m.data[g.node_sample[a] as usize] < 0.0, "erased island stays sea");
     }
 
+    /// "One great continent" means one: most of the land hangs together.
+    #[test]
+    fn a_count_of_one_makes_one_continent() {
+        for seed in 1..=8 {
+            let p = TectonicsParams { res: 96, seed, land_fraction: 0.32, continent_count_hint: 1, ..Default::default() };
+            let t = generate(&p);
+            let g = grid::Grid::new(p.res);
+            let land: Vec<bool> = (0..g.n).map(|a| t.height_m.data[g.node_sample[a] as usize] > 0.0).collect();
+            let (mut seen, mut largest, mut all) = (vec![false; g.n], 0, 0);
+            for start in 0..g.n {
+                if !land[start] || seen[start] {
+                    continue;
+                }
+                let (mut open, mut size) = (vec![start], 0);
+                seen[start] = true;
+                while let Some(a) = open.pop() {
+                    size += 1;
+                    for &b in g.neighbors(a) {
+                        let b = b as usize;
+                        if land[b] && !seen[b] {
+                            seen[b] = true;
+                            open.push(b);
+                        }
+                    }
+                }
+                all += size;
+                largest = largest.max(size);
+            }
+            println!("seed {seed}: {:.0}% of the land in one piece", 100.0 * largest as f64 / all as f64);
+            assert!(largest * 10 > all * 8, "seed {seed}: the largest piece has {largest} of {all}");
+        }
+    }
+
     #[test]
     fn scales_with_parameters() {
         let base = TectonicsParams { res: 96, ..Default::default() };

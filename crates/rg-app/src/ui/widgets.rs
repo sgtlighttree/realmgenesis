@@ -159,8 +159,9 @@ pub fn action(ui: &mut Ui, enabled: bool, icon: &str, name: &str, what: &str) ->
     let mut text = egui::text::LayoutJob::default();
     let format = |font, color| egui::TextFormat { font_id: font, color, ..Default::default() };
     let ink = if enabled { theme::TEXT } else { theme::MUTED };
-    text.append(&format!("{icon}  {name}\n"), 0.0, format(theme::strong(13.5), ink));
-    text.append(what, 0.0, format(egui::FontId::proportional(11.5), theme::MUTED));
+    let line = |f: egui::TextFormat, height| egui::TextFormat { line_height: Some(height), ..f };
+    text.append(&format!("{icon}  {name}\n"), 0.0, line(format(theme::strong(13.5), ink), 20.0));
+    text.append(what, 0.0, line(format(egui::FontId::proportional(11.5), theme::MUTED), 16.0));
     text.wrap.max_width = ui.available_width() - 24.0;
     ui.add_enabled(enabled, egui::Button::new(text).min_size(egui::vec2(ui.available_width(), 0.0)))
 }

@@ -91,7 +91,7 @@ pub fn why_not(app: &RealmApp, world: &World) -> Option<&'static str> {
     } else if app.close_ups.job.is_some() {
         Some("One close-up at a time.")
     } else if !close_up::can_have(world) {
-        Some("This world can't have close-ups: its land has no ages. Generate one with rivers and \"Ages\" land.")
+        Some("This world can't have close-ups: it was made without rivers or in the quick way. World, Detail, More has both.")
     } else if world.close_ups.len() >= close_up::MOST {
         Some("This world has as many close-ups as it can hold. Remove one first.")
     } else {

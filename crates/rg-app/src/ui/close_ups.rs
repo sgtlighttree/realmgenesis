@@ -2,7 +2,7 @@
 //! world has (`docs/design/close-ups.md`).
 
 use super::brush::Canvas;
-use super::theme;
+use super::{icons, theme};
 use super::widgets::note;
 use crate::app::RealmApp;
 use crate::close_ups;
@@ -10,6 +10,8 @@ use crate::commands::Command;
 use egui::{Color32, Rect, RichText};
 use glam::DVec3;
 use rg_geo::Window;
+use rg_pipeline::World;
+use rg_pipeline::alive::rg_names::Kind;
 use rg_pipeline::close_up::{overlaps, SAMPLES, SIZES_KM};
 use rg_render::ViewMode;
 
@@ -31,7 +33,17 @@ impl Default for CloseUpTool {
     }
 }
 
-fn place_name(d: DVec3) -> String {
+/// "Tibukwindi", after the largest town in it, or where it is.
+fn place_name(world: &World, w: &Window) -> String {
+    let near = |d: DVec3| d.angle_between(w.centre) * w.radius_m < 0.5 * w.size_m;
+    let town = world.alive.as_ref().and_then(|a| {
+        let t = a.society.settlements.iter().filter(|t| near(t.dir)).max_by(|a, b| a.population.cmp(&b.population))?;
+        a.name(Kind::Settlement, t.id.0)
+    });
+    town.map_or_else(|| position(w.centre), |n| n.text.clone())
+}
+
+fn position(d: DVec3) -> String {
     let (lat, lon) = (d.z.clamp(-1.0, 1.0).asin().to_degrees(), d.y.atan2(d.x).to_degrees());
     let side = |v: f64, plus, minus| format!("{:.1}°{}", v.abs(), if v >= 0.0 { plus } else { minus });
     format!("{} {}", side(lat, 'N', 'S'), side(lon, 'E', 'W'))
@@ -79,20 +91,23 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
             let on = !app.close_up_tool.placing;
             take(app, on);
         }
+        if let Some(why) = refused {
+            ui.label(note(why));
+        }
     }
     for c in &world.close_ups {
         let row = ui.horizontal(|ui| {
-            ui.label(format!("{} · {:.0} km", place_name(c.window.centre), c.window.size_m / 1000.0));
-            if ui.small_button("Go to").clicked() {
+            let name = format!("{} · {:.0} km", place_name(&world, &c.window), c.window.size_m / 1000.0);
+            if ui.add(egui::Button::new(name).min_size(egui::vec2(ui.available_width() - 80.0, 0.0)).truncate()).on_hover_text(format!("Go there: {}", position(c.window.centre))).clicked() {
                 look_at(app, &c.window);
             }
-            let export = ui.add_enabled(!app.exporting(), egui::Button::new("Export").small());
-            if export.on_hover_text("For Blender and After Effects: heights (16-bit PNG and EXR), colour, and masks for land, lakes, rivers and fjords. Goes to ~/RealmGenesis/export-<seed>/").clicked() {
+            let export = ui.add_enabled(!app.exporting(), egui::Button::new(icons::DOWNLOAD));
+            if export.on_hover_text("Export for Blender and After Effects: heights (16-bit PNG and EXR), colour, and masks for land, lakes, rivers and fjords. Goes to ~/RealmGenesis/export-<seed>/").clicked() {
                 app.push(Command::ExportCloseUp(c.id));
             }
             let sure = app.close_up_tool.removing == Some(c.id);
-            let button = if sure { egui::Button::new(RichText::new("Really?").color(Color32::WHITE)).fill(theme::DANGER) } else { egui::Button::new("Remove") };
-            if ui.add(button.small()).on_hover_text("The detail there is lost. Making it again takes about a minute.").clicked() {
+            let button = if sure { egui::Button::new(RichText::new(icons::TRASH).color(Color32::WHITE)).fill(theme::DANGER) } else { egui::Button::new(icons::TRASH) };
+            if ui.add(button).on_hover_text(if sure { "Click again to remove it" } else { "Remove it. The detail there is lost; making it again takes about a minute." }).clicked() {
                 app.close_up_tool.removing = (!sure).then_some(c.id);
                 ui.ctx().request_repaint(); // the label has changed
                 if sure {

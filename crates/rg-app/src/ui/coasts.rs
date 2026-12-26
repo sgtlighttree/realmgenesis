@@ -6,6 +6,7 @@
 //! channel, crop), and a regional patch can be dragged across the globe or map.
 
 use super::brush::{Canvas, projector};
+use super::widgets::note;
 use crate::app::RealmApp;
 use glam::{DQuat, DVec3};
 use rg_pipeline::import;
@@ -47,7 +48,7 @@ pub struct CoastUi {
     pub brush_km: f64,
     /// The stroke being drawn (directions on the unit sphere).
     pub drawing: Vec<DVec3>,
-    /// "Move patch": a primary drag moves the imported patch (never with a brush).
+    /// "Move it": a primary drag moves the imported patch (never with a brush).
     pub placing: bool,
     drag_prev: Option<DVec3>,
     /// Draw the imported mask over the globe or map.
@@ -161,7 +162,7 @@ impl CoastUi {
     }
 }
 
-const SOURCES: [&str; 3] = ["Procedural (coast from heights)", "Procedural, strict coasts", "Blank ocean"];
+const SOURCES: [&str; 3] = ["from mountains and plains", "from a coastline of its own", "nowhere: empty ocean"];
 
 /// (lat, lon) in degrees at the centre of the current view, where a new patch goes.
 pub fn view_centre_deg(app: &RealmApp) -> (f64, f64) {
@@ -193,38 +194,15 @@ pub fn coasts_section(app: &mut RealmApp, ui: &mut egui::Ui) {
     let radius_m = app.params.tectonics.radius_m;
     let c = &mut app.params.tectonics.conditioning;
     let st = &mut app.coasts;
-    // Base: what's under (and around) the imports.
-    let mut base = if !c.outside_procedural { 2 } else if c.strict { 1 } else { 0 };
-    let before = base;
-    egui::ComboBox::from_label("base")
-        .selected_text(SOURCES[base])
-        .show_ui(ui, |ui| {
-            for (i, s) in SOURCES.iter().enumerate() {
-                ui.selectable_value(&mut base, i, *s);
-            }
-        })
-        .response
-        .on_hover_text("Procedural: continents from the tectonics; the coast emerges from the heights (land % sets the sea level). Strict: the coastline is drawn first and the terrain conforms to it. Blank ocean: no continents, for importing your own coastlines.");
-    if base != before {
-        match base {
-            0 => {
-                // Imports need strict coasts.
-                c.strict = !c.masks.is_empty();
-                c.outside_procedural = true;
-            }
-            1 => (c.strict, c.outside_procedural) = (true, true),
-            // Blank means blank: no tectonic island chains either (Matt, s06). The checkbox
-            // below can bring them back.
-            _ => (c.strict, c.outside_procedural, c.islands) = (true, false, false),
-        }
-    }
+    brushes(st, ui);
+    ui.add_space(6.0);
     // Import is always one click away (Matt, s06: the combo box hid it). Each import is a
     // layer; a later layer wins inside its own patch.
     ui.horizontal(|ui| {
         #[cfg(not(target_arch = "wasm32"))]
         if ui
-            .button("Import coastline…")
-            .on_hover_text("Add a coastline layer: a .png or .jpg (land lighter or darker than the sea, or opaque land on a transparent sea; greyscale is fine) or an .svg (every filled shape is land). You can also drop the file on the window.")
+            .button("Bring my own map…")
+            .on_hover_text("A map of coasts or of heights: a .png or .jpg (land lighter or darker than the sea, or opaque land on a transparent sea; greyscale is fine) or an .svg (every filled shape is land). You can also drop the file on the window.")
             .clicked()
             && let Some(path) = rfd::FileDialog::new().add_filter("Coastline map", &["png", "jpg", "jpeg", "svg"]).pick_file()
         {
@@ -238,39 +216,75 @@ pub fn coasts_section(app: &mut RealmApp, ui: &mut egui::Ui) {
             }
         }
         if c.masks.is_empty() {
-            ui.label(egui::RichText::new("or drop a .png / .jpg / .svg here").small().color(super::theme::MUTED));
+            ui.label(egui::RichText::new("or drop a picture here").small().color(super::theme::MUTED));
         }
     });
     if !c.masks.is_empty() {
         layers_list(c, st, ui);
         mask_panel(c, st, ui, radius_m);
     }
+    edits_list(c, st, ui, seed);
+    super::widgets::more(ui, |ui| ground(c, ui));
+}
+
+/// Where the land comes from that nobody drew.
+fn ground(c: &mut Conditioning, ui: &mut egui::Ui) {
+    ui.label("Other land comes");
+    // Base: what's under (and around) the imports.
+    let mut base = if !c.outside_procedural { 2 } else if c.strict { 1 } else { 0 };
+    let before = base;
+    egui::ComboBox::from_id_salt("base")
+        .width(ui.available_width())
+        .selected_text(SOURCES[base])
+        .show_ui(ui, |ui| {
+            for (i, s) in SOURCES.iter().enumerate() {
+                ui.selectable_value(&mut base, i, *s);
+            }
+        })
+        .response
+        .on_hover_text("From the mountains and plains: the sea fills whatever is low. From a coastline of its own: the shore is drawn first and the land is made to fit it. Nowhere: only what you paint or bring.");
+    if base != before {
+        match base {
+            0 => {
+                // Imports need strict coasts.
+                c.strict = !c.masks.is_empty();
+                c.outside_procedural = true;
+            }
+            1 => (c.strict, c.outside_procedural) = (true, true),
+            // Blank means blank: no tectonic island chains either (Matt, s06). The checkbox
+            // below can bring them back.
+            _ => (c.strict, c.outside_procedural, c.islands) = (true, false, false),
+        }
+    }
     if c.strict {
-        ui.checkbox(&mut c.islands, "tectonic islands offshore")
+        ui.checkbox(&mut c.islands, "Volcanic islands out at sea")
             .on_hover_text("Island arcs and hotspot volcanoes may rise above the sea farther than 100 km from the drawn coasts. Drawn coasts never move.");
     }
+}
 
-    // ---- brush (R3.3)
-    ui.horizontal(|ui| {
-        ui.label("brush");
+/// The brushes (R3.3). A click on the one in hand puts it away.
+fn brushes(st: &mut CoastUi, ui: &mut egui::Ui) {
+    ui.horizontal_wrapped(|ui| {
         for (op, name, tip) in [
-            (StrokeOp::Land, "land", "Paint land (switches to strict coasts)."),
-            (StrokeOp::Sea, "erase", "Erase to open sea: clears land and offshore islands under the brush (switches to strict coasts)."),
-            (StrokeOp::Active, "active", "Force a coast active: trench and mountains."),
-            (StrokeOp::Passive, "passive", "Force a coast passive: wide shelf, no trench."),
+            (StrokeOp::Land, "Land", "Paint land where there is sea."),
+            (StrokeOp::Sea, "Sea", "Paint sea where there is land; small islands under the brush go too."),
+            (StrokeOp::Active, "Steep coast", "This coast gets mountains behind it and a deep trench in front, like the Andes."),
+            (StrokeOp::Passive, "Gentle coast", "This coast gets a wide, shallow shelf, like the east of America."),
         ] {
             let on = st.brush == Some(op);
-            if ui.selectable_label(on, name).on_hover_text(tip).clicked() {
+            if ui.add(egui::Button::new(name).selected(on)).on_hover_text(tip).clicked() {
                 st.brush = if on { None } else { Some(op) };
                 st.placing = false;
             }
         }
     });
     if st.brush.is_some() {
-        ui.add(egui::Slider::new(&mut st.brush_km, 20.0..=1500.0).logarithmic(true).text("brush km"));
-        ui.label(egui::RichText::new("Drag on the globe to paint; right-drag still orbits. Generate to apply.").small().color(super::theme::MUTED));
+        ui.add_space(4.0);
+        super::widgets::Slide::new("Size of the brush", 20.0..=1500.0).logarithmic().suffix(" km").show(ui, &mut st.brush_km);
+        ui.label(note("Drag on the planet to paint; the right mouse button still turns it. Then press Apply changes."));
+    } else {
+        ui.label(note("Pick a brush and paint on the planet."));
     }
-    edits_list(c, st, ui, seed);
 }
 
 /// The imported mask: file, placement, and (PNG) the adjust panel.
@@ -287,8 +301,8 @@ fn mask_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, radius_
     // Placement.
     let was_patch = st.patch;
     ui.horizontal(|ui| {
-        ui.radio_value(&mut st.patch, false, "whole world").on_hover_text("A 2:1 equirectangular map of the whole planet.");
-        ui.radio_value(&mut st.patch, true, "regional patch").on_hover_text("A map of one region, placed by its centre, scale and rotation.");
+        ui.radio_value(&mut st.patch, false, "The whole world").on_hover_text("A 2:1 equirectangular map of the whole planet.");
+        ui.radio_value(&mut st.patch, true, "One region").on_hover_text("A map of one region, placed by its centre, scale and rotation.");
     });
     if st.patch != was_patch {
         // An SVG's raster depends on the placement kind, so re-decode.
@@ -316,7 +330,7 @@ fn mask_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, radius_
             changed |= ui.add(egui::DragValue::new(&mut st.rotation).range(-180.0..=180.0).speed(0.5).prefix("rot° ")).changed();
         });
         ui.horizontal(|ui| {
-            ui.label("projection");
+            ui.label("Drawn as");
             changed |= ui
                 .radio_value(&mut st.projection, Projection::Azimuthal, "regional")
                 .on_hover_text("Azimuthal equidistant: true distances from the centre. Right for a map of one region; it keeps its shape wherever it sits.")
@@ -380,7 +394,7 @@ fn mask_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, radius_
         let Some(m) = sel_mask(c, st) else { return };
         adjust_panel(c, st, ui, &m);
     }
-    ui.checkbox(&mut st.show_mask, "show mask on the view").on_hover_text("Tint the imported land over the globe or map. Off by itself once a world is made from it.");
+    ui.checkbox(&mut st.show_mask, "Show it on the planet").on_hover_text("Tint the imported land over the globe or map. Off by itself once a world is made from it.");
     // Around the imports: the "base" above (procedural continents, kept 800 km away, or a
     // blank ocean).
     if !st.msg.is_empty() {
@@ -395,9 +409,9 @@ fn heightmap_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, m:
     let was = m.elevation.is_some();
     let mut is_h = was;
     ui.horizontal(|ui| {
-        ui.label("kind");
-        ui.radio_value(&mut is_h, false, "coastline").on_hover_text("Only the land/sea split; heights come from the generator.");
-        ui.radio_value(&mut is_h, true, "heightmap")
+        ui.label("It shows");
+        ui.radio_value(&mut is_h, false, "coasts").on_hover_text("Only the land/sea split; heights come from the generator.");
+        ui.radio_value(&mut is_h, true, "heights")
             .on_hover_text("Greys are heights: above the sea-level grey is land, rising to the max height. Erosion keeps the drawn relief.");
     });
     if is_h != was {
@@ -413,7 +427,7 @@ fn heightmap_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, m:
                 new.enabled = m.enabled;
                 new.name = m.name.clone();
                 c.masks[st.sel] = Arc::new(new);
-                st.msg = "Generate to apply".into();
+                st.msg = "Press Apply changes".into();
             }
             Err(e) => st.msg = e,
         }
@@ -421,35 +435,35 @@ fn heightmap_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, m:
     }
     let Some(mut e) = m.elevation else { return };
     let before = e;
-    ui.add(egui::Slider::new(&mut e.max_m, 200.0..=9000.0).integer().suffix(" m").text("max height"))
+    ui.add(egui::Slider::new(&mut e.max_m, 200.0..=9000.0).integer().suffix(" m").text("Highest point"))
         .on_hover_text("The height of white. The map has no fixed scale, so this sets it.");
-    ui.add(egui::Slider::new(&mut e.gamma, 0.3..=3.0).logarithmic(true).text("curve"))
+    ui.add(egui::Slider::new(&mut e.gamma, 0.3..=3.0).logarithmic(true).text("Curve"))
         .on_hover_text("1 = linear. Above 1 flattens the lowlands and sharpens the peaks; below 1 lifts the lowlands.");
-    ui.add(egui::Slider::new(&mut e.peak_boost, 1.0..=3.0).text("peak boost ×"))
+    ui.add(egui::Slider::new(&mut e.peak_boost, 1.0..=3.0).text("Raise the peaks ×"))
         .on_hover_text("Raise the upper half of the heights (up to this × at white) without moving the lowlands.");
     let sm = ui
-        .add(egui::Slider::new(&mut e.smooth_px, 0.0..=16.0).text("smooth px"))
+        .add(egui::Slider::new(&mut e.smooth_px, 0.0..=16.0).text("Smooth (pixels)"))
         .on_hover_text("Blur the heights by this many source pixels: removes cell steps (Azgaar) and 8-bit terraces. The coast isn't blurred.");
     let rebuild = sm.drag_stopped() || (sm.changed() && !sm.dragged());
-    ui.add(egui::Slider::new(&mut e.freedom, 0.0..=1.0).text("erosion freedom"))
+    ui.add(egui::Slider::new(&mut e.freedom, 0.0..=1.0).text("Freedom of the rivers"))
         .on_hover_text("0 = exact: the drawn heights are kept and rivers route over them. 1 = guided: erosion cuts its own valleys into the drawing. In between, the same valleys at that share of their depth.");
     let mut tol_pct = e.tolerance * 100.0;
     if ui
-        .add_enabled(e.freedom > 0.0, egui::Slider::new(&mut tol_pct, 1.0..=50.0).suffix(" %").text("tolerance"))
+        .add_enabled(e.freedom > 0.0, egui::Slider::new(&mut tol_pct, 1.0..=50.0).suffix(" %").text("Change at most"))
         .on_hover_text("How far erosion may move each height from the drawing (never less than 30 m).")
         .on_disabled_hover_text("Erosion freedom is 0, so the heights don't move.")
         .changed()
     {
         e.tolerance = tol_pct / 100.0;
     }
-    ui.checkbox(&mut e.sea_floor, "use the map's sea floor")
+    ui.checkbox(&mut e.sea_floor, "Use its sea floor too")
         .on_hover_text("Darker than the sea-level grey becomes depth. Off: the generator's shelves, slopes and trenches.");
     if e.sea_floor {
-        ui.add(egui::Slider::new(&mut e.sea_depth_m, 200.0..=11000.0).integer().suffix(" m").text("depth of black"));
+        ui.add(egui::Slider::new(&mut e.sea_depth_m, 200.0..=11000.0).integer().suffix(" m").text("Depth of black"));
     }
-    ui.checkbox(&mut e.flat_lakes, "flat areas are lakes")
+    ui.checkbox(&mut e.flat_lakes, "Flat areas are lakes")
         .on_hover_text("For real elevation maps (16-bit): level patches ringed by higher ground become lakes. Leave it off for drawn or 8-bit maps, which are full of flat areas.");
-    ui.checkbox(&mut e.own_rivers, "rivers follow the map's valleys")
+    ui.checkbox(&mut e.own_rivers, "Rivers follow its valleys")
         .on_hover_text("For real elevation maps: rivers are traced on the map itself, so they reach the right sea. Leave it off for drawn maps, which have no valleys to follow.");
     if e != before || rebuild {
         let mm = Arc::make_mut(&mut c.masks[st.sel]);
@@ -457,7 +471,7 @@ fn heightmap_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, m:
         if rebuild {
             mm.build_heights();
         }
-        st.msg = "Generate to apply".into();
+        st.msg = "Press Apply changes".into();
     }
 }
 
@@ -524,7 +538,7 @@ fn adjust_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, m: &A
             // Heightmaps: the sea-level grey in 8-bit levels (Klerga V2's coast step ≈ 60).
             let mut grey = (adj.threshold * 255.0).round();
             if ui
-                .add(egui::Slider::new(&mut grey, 1.0..=254.0).integer().text("sea-level grey"))
+                .add(egui::Slider::new(&mut grey, 1.0..=254.0).integer().text("Grey of the shore"))
                 .on_hover_text("The grey of the coast (0–255). Brighter is land and rises to the max height; darker is sea.")
                 .changed()
             {
@@ -533,7 +547,7 @@ fn adjust_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, m: &A
         } else {
             let mut pct = adj.threshold * 100.0;
             if ui
-                .add(egui::Slider::new(&mut pct, 1.0..=99.0).integer().suffix("%").text("land above"))
+                .add(egui::Slider::new(&mut pct, 1.0..=99.0).integer().suffix("%").text("Land is brighter than"))
                 .on_hover_text("The grey level that becomes the coast. Brighter than this is land (darker, with Invert).")
                 .changed()
             {
@@ -542,7 +556,7 @@ fn adjust_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, m: &A
         }
     });
     ui.horizontal(|ui| {
-        ui.checkbox(&mut adj.invert, "invert").on_hover_text("Dark land on a light sea.");
+        ui.checkbox(&mut adj.invert, "Land is dark").on_hover_text("Dark land on a light sea.");
         let mut ch = m.decode.channel;
         egui::ComboBox::from_id_salt("mask-channel")
             .selected_text(match ch {
@@ -662,7 +676,7 @@ fn reload(c: &mut Conditioning, st: &mut CoastUi, decode: DecodeOpts, adjust: Ma
             new.enabled = m.enabled;
             new.name = m.name.clone();
             c.masks[st.sel] = Arc::new(new);
-            st.msg = "Generate to apply".into();
+            st.msg = "Press Apply changes".into();
         }
         Err(e) => st.msg = e,
     }
@@ -784,7 +798,7 @@ pub fn place_drag(
     if released {
         app.coasts.drag_prev = None;
         app.coasts.handle = None;
-        app.coasts.msg = "Enter accepts, Esc cancels · Generate to apply".into();
+        app.coasts.msg = "Enter accepts, Esc cancels · press Apply changes".into();
     }
     dragging_primary || released
 }
@@ -825,7 +839,7 @@ pub fn handle_keys(app: &mut RealmApp, ctx: &egui::Context) {
             let st = &mut app.coasts;
             st.placing = false;
             st.move_mark = None;
-            st.msg = "Placed · Generate to apply".into();
+            st.msg = "Placed · press Apply changes".into();
         }
     } else if esc && app.coasts.brush.is_some() {
         app.coasts.brush = None;
@@ -858,7 +872,7 @@ pub fn history_step(app: &mut RealmApp, redo: bool) {
             app.coasts.msg = if redo { "Redone" } else { "Undone" }.to_string() + " · regenerating";
             app.push(crate::commands::Command::Regenerate);
         } else {
-            app.coasts.msg = if redo { "Redone" } else { "Undone" }.to_string() + " · Generate to apply";
+            app.coasts.msg = if redo { "Redone" } else { "Undone" }.to_string() + " · press Apply changes";
         }
     }
 }
@@ -915,7 +929,7 @@ pub fn paint(app: &mut RealmApp, dragging_primary: bool, released: bool, at: Opt
         let mut st = Stroke::new(std::mem::take(&mut app.coasts.drawing), app.coasts.brush_km, op);
         st.seed = Some(app.params.tectonics.seed); // strokes belong to their seed (Matt, s06)
         c.strokes.push(st);
-        app.status = format!("{} strokes; Generate to apply", c.strokes.len());
+        app.status = "Painted · press Apply changes".into();
     }
     dragging_primary || released
 }
@@ -936,7 +950,7 @@ fn import_file(c: &mut Conditioning, st: &mut CoastUi, path: &std::path::Path, c
             c.masks.push(Arc::new(m));
             st.sel = c.masks.len() - 1;
             c.strict = true;
-            st.msg = "Generate to apply".into();
+            st.msg = "Press Apply changes".into();
         }
         Err(e) => {
             st.msg = e;
@@ -960,7 +974,7 @@ fn import_file(c: &mut Conditioning, st: &mut CoastUi, path: &std::path::Path, c
         };
         st.km_per_px = ((3000.0 / side_units) * 1000.0).round() / 1000.0;
         reload(c, st, DecodeOpts::default(), m.adjust);
-        st.msg = "Not 2:1, so placed as a regional patch at the view centre: drag it into place, then Generate".into();
+        st.msg = "Not 2:1, so placed as a regional patch at the view centre: drag it into place, then press Apply changes".into();
     }
     if m.adjust.invert {
         st.msg += ". Its edge is light all round, so dark is taken as land (\"invert\" swaps)";
@@ -1175,7 +1189,7 @@ pub fn mask_overlay(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, aspect: f64
 /// painted on another seed are listed greyed out (they only apply on their own seed).
 fn edits_list(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, seed: u64) {
     ui.horizontal(|ui| {
-        ui.label("edits");
+        ui.label("Painted");
         if ui.add_enabled(st.can_step[0], egui::Button::new("Undo").small()).on_hover_text("⌘Z / Ctrl+Z").clicked() {
             st.pending_step = Some(false);
         }
@@ -1183,7 +1197,7 @@ fn edits_list(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, seed: u
             st.pending_step = Some(true);
         }
         let here = c.strokes.iter().filter(|s| s.seed.is_none_or(|x| x == seed)).count();
-        if here > 0 && ui.small_button("Clear this seed").on_hover_text("Delete the strokes painted on this seed (undoable).").clicked() {
+        if here > 0 && ui.small_button("Clear all").on_hover_text("Delete the strokes painted on this seed (undoable).").clicked() {
             c.strokes.retain(|s| s.seed.is_some_and(|x| x != seed));
         }
     });
@@ -1192,9 +1206,9 @@ fn edits_list(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, seed: u
     }
     let op_name = |op: StrokeOp| match op {
         StrokeOp::Land => "land",
-        StrokeOp::Sea => "erase",
-        StrokeOp::Active => "active coast",
-        StrokeOp::Passive => "passive coast",
+        StrokeOp::Sea => "sea",
+        StrokeOp::Active => "steep coast",
+        StrokeOp::Passive => "gentle coast",
     };
     let mut delete = None;
     egui::ScrollArea::vertical().max_height(140.0).id_salt("coast-edits").show(ui, |ui| {

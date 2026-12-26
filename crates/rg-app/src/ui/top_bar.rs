@@ -39,6 +39,7 @@ fn tabs(app: &mut RealmApp, ui: &mut egui::Ui) {
         let text = RichText::new(format!("{}  {}", tab.icon(), tab.name())).font(theme::strong(13.5)).color(if on { theme::ACCENT } else { theme::MUTED });
         if ui.add(Button::selectable(on, text)).on_hover_text(format!("{} (⌘{})", tab.what(), k + 1)).clicked() {
             choose(app, tab);
+            ui.ctx().request_repaint(); // the tabs to its left are drawn already
         }
     }
 }
