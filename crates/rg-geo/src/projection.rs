@@ -21,7 +21,7 @@ use crate::DetMath;
 use glam::{DMat3, DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{FRAC_PI_2, PI, SQRT_2, TAU};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// The kinds of map. Files hold them as their [`ProjectionKind::key`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -205,7 +205,8 @@ pub struct Projector {
     cone: Cone,
     pub(crate) caps: Vec<Cap>,
     pub(crate) cuts: Vec<Cut>,
-    pub(crate) edge: OnceLock<crate::flatten::MapEdge>,
+    /// Shared by the copies: it doesn't depend on where the planet is turned to.
+    pub(crate) edge: OnceLock<Arc<crate::flatten::MapEdge>>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -389,6 +390,17 @@ impl Projector {
                 };
                 p.cuts = vec![half(false), half(true)];
             }
+        }
+        p
+    }
+
+    /// The same map with another place in the middle. Quicker than a new one if lines were cut on
+    /// this one: the map's edge is taken over.
+    pub fn moved(&self, middle_deg: [f64; 2]) -> Self {
+        let mut p = Self::new(MapProjection { middle_deg, ..self.what });
+        // The cone's shape depends on the latitude of its middle.
+        if self.what.kind != ConformalConic || middle_deg[0] == self.what.middle_deg[0] {
+            p.edge = self.edge.clone();
         }
         p
     }
@@ -642,6 +654,25 @@ impl Projector {
             }
             Icosahedron => (0..20).map(|piece| Patch { piece, u: [0.0, 1.0], v: [0.0, 1.0], triangle: true, cells: [2, 2] }).collect(),
         }
+    }
+
+    /// As [`Self::patch_point`], by the shares `s` and `t` (0..1) of the way through u and v. Even
+    /// steps in them make cells that bend little, also at a rim and at poles, where u and v
+    /// themselves crowd together.
+    pub fn patch_share(&self, patch: &Patch, s: f64, t: f64) -> (DVec3, DVec2) {
+        let [u, v] = [(patch.u, s), (patch.v, t)].map(|([a, b], t)| a + (b - a) * t);
+        let [from, to] = patch.v;
+        let quarter = |t: f64| (FRAC_PI_2 * t).sin_det();
+        let v = match self.what.kind {
+            _ if t <= 0.0 => from,
+            _ if t >= 1.0 => to,
+            Orthographic | AzimuthalEqualArea => to * quarter(t),
+            Mollweide => to * quarter(2.0 * t - 1.0),
+            Goode if from >= GOODE_LAT => from + (to - from) * quarter(t),
+            Goode if to <= -GOODE_LAT => to + (from - to) * quarter(1.0 - t),
+            _ => v,
+        };
+        self.patch_point(patch, u, v)
     }
 
     /// The direction and the place on the map of a point (u, v) of a patch.

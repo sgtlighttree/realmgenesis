@@ -11,7 +11,7 @@
 //! once around the paper map.
 
 use crate::DetMath;
-use crate::projection::{Cap, End, Projector};
+use crate::projection::{Cap, Cut, End, Projector};
 use glam::{DVec2, DVec3};
 use std::f64::consts::TAU;
 
@@ -59,7 +59,7 @@ pub struct FlatLines {
 
 impl Projector {
     fn map_edge(&self) -> &MapEdge {
-        self.edge.get_or_init(|| MapEdge::new(self))
+        self.edge.get_or_init(|| std::sync::Arc::new(MapEdge::new(self)))
     }
 
     /// The edge of the map as a ring, anticlockwise, first point not repeated.
@@ -82,6 +82,24 @@ impl Projector {
     pub fn line(&self, points: &[DVec3], closed: bool) -> FlatLines {
         let (rings, pieces) = self.pieces(points, closed);
         FlatLines { rings, pieces: pieces.into_iter().map(|p| p.points).collect() }
+    }
+
+    /// Does the short way from `a` to `b` cross a cut? For short steps: then they lie on different
+    /// sides of a gap, however near they are on the planet. ([`Self::line`] finds the place.)
+    pub fn parted(&self, a: DVec3, b: DVec3) -> bool {
+        let (a, b) = (self.turned(a), self.turned(b));
+        self.cuts.iter().any(|c| crosses(c, a, b).is_some()) || self.through_cap(a, b).is_some()
+    }
+
+    /// Where the way between two directions (of the turned planet) that the map shows is deepest
+    /// inside a cap, if it runs through one.
+    fn through_cap(&self, a: DVec3, b: DVec3) -> Option<DVec3> {
+        self.caps.iter().filter(|c| a.dot(c.axis) <= c.from && b.dot(c.axis) <= c.from).find_map(|c| {
+            let along = b - a;
+            let t = (c.axis - a).dot(along) / along.length_squared().max(1e-300);
+            let q = (a + along * t.clamp(0.0, 1.0)).normalize();
+            (q.dot(c.axis) > c.from).then_some(q)
+        })
     }
 
     /// An area on the map: rings with the inside on their left, so holes run clockwise. `contains`
@@ -187,16 +205,15 @@ impl Pen<'_> {
             }
         }
         let map = self.map;
+        if let Some(q) = map.through_cap(a, b) {
+            self.go(a, q);
+            self.go(q, b);
+            return;
+        }
         let mut met: Vec<(f64, Meets)> = Vec::new();
         for (k, c) in map.cuts.iter().enumerate() {
-            let (da, db) = (a.dot(c.normal), b.dot(c.normal));
-            if (da >= 0.0) != (db >= 0.0) {
-                let at = a.lerp(b, da / (da - db));
-                // Between the cut's ends, not elsewhere on its great circle? Without the first one:
-                // on the equator one half of a meridian ends where the other starts.
-                if c.normal.cross(c.from).dot(at) > 0.0 && c.to.cross(c.normal).dot(at) >= 0.0 {
-                    met.push((da / (da - db), Meets::Cut(k)));
-                }
+            if let Some(t) = crosses(c, a, b) {
+                met.push((t, Meets::Cut(k)));
             }
         }
         for (k, c) in map.caps.iter().enumerate() {
@@ -260,6 +277,19 @@ impl Pen<'_> {
         bend(self.map, (a, from), (b, to), 0, &mut p.points);
         p.points.push(to);
     }
+}
+
+/// How far along from `a` to `b` (directions of the turned planet) a cut is crossed.
+fn crosses(c: &Cut, a: DVec3, b: DVec3) -> Option<f64> {
+    let (da, db) = (a.dot(c.normal), b.dot(c.normal));
+    if (da >= 0.0) == (db >= 0.0) {
+        return None;
+    }
+    let t = da / (da - db);
+    let at = a.lerp(b, t);
+    // Between the cut's ends, not elsewhere on its great circle? Without the first one: on the
+    // equator one half of a meridian ends where the other starts.
+    (c.normal.cross(c.from).dot(at) > 0.0 && c.to.cross(c.normal).dot(at) >= 0.0).then_some(t)
 }
 
 /// Points between `a` and `b` where the line bends on the map.
