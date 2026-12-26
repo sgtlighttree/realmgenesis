@@ -353,6 +353,65 @@ impl FlatView<'_> {
         self.map.map.inverse(p)
     }
 
+    /// Does a rectangle on the screen (its corners one after the other) lie on the map with all of it?
+    /// Else it would stick out beside the paper or lie across a gap.
+    pub fn holds(&self, corners: [[f64; 2]; 4]) -> bool {
+        use ProjectionKind::*;
+        if corners.iter().any(|c| self.ground(*c).is_none()) {
+            return false;
+        }
+        if !matches!(self.map.kind(), Goode | Icosahedron | Sinusoidal | ConformalConic) {
+            return true; // no map of these goes inwards anywhere, so the corners are enough
+        }
+        // The paper goes in between the corners: a look every hundredth of the view along the sides.
+        let sides = (0..4).map(|k| (DVec2::from(corners[k]), DVec2::from(corners[(k + 1) % 4])));
+        sides.into_iter().all(|(a, b)| {
+            let n = (a.distance(b) / 0.01).ceil().clamp(1.0, 200.0);
+            (1..n as u32).all(|k| self.ground(a.lerp(b, k as f64 / n).to_array()).is_some())
+        })
+    }
+
+    /// Which way north is on the screen at a place on the map, of length 1, y up.
+    ///
+    /// Where the map shears the ground, east and north aren't at right angles. Then it is the turn
+    /// that suits both best, so that light from the upper left looks right on slopes of any direction.
+    pub fn north(&self, d: DVec3) -> DVec2 {
+        if self.map.moves() == Moves::Endless {
+            return DVec2::Y;
+        }
+        let Some([right, up]) = self.map.map.slopes(d) else { return DVec2::Y };
+        // Steps on paper to the east and the north. How east and north grow with a step on paper is the
+        // other way round: the inverse matrix, whose best turn has the same angle.
+        DVec2::new(up.x - right.y, up.y + right.x).normalize_or(DVec2::Y)
+    }
+
+    /// One of the maps seen from one side, with a rim instead of cuts?
+    pub(crate) fn is_round(&self) -> bool {
+        self.map.moves() == Moves::Rolls
+    }
+
+    /// On how many pieces of the map does the ground within `radius` radians of `centre` lie? 0 if none
+    /// of it is in view. It can say too many, not too few (but for slivers).
+    pub(crate) fn pieces_shown(&self, centre: DVec3, radius: f64) -> usize {
+        let boxes = self.map.map.boxes(centre, radius);
+        let shows = boxes.iter().any(|(lo, hi)| {
+            let room = 0.3 * (*hi - *lo).max_element(); // for sides that bulge between the points
+            (*lo - room - self.map.centre).cmple(self.half).all() && (*hi + room - self.map.centre).cmpge(-self.half).all()
+        });
+        if shows { boxes.len() } else { 0 }
+    }
+
+    /// Is a short line out of view? For lines on one piece of the map, by three of their points.
+    pub(crate) fn hides(&self, points: [DVec3; 3]) -> bool {
+        let at = points.map(|d| self.at(d));
+        let [Some(a), Some(b), Some(c)] = at else { return false };
+        (0..2).any(|k| {
+            let (lo, hi) = (a[k].min(b[k]).min(c[k]), a[k].max(b[k]).max(c[k]));
+            let room = 0.02 + (0..2).map(|k| (a[k] - b[k]).abs() + (b[k] - c[k]).abs()).sum::<f64>();
+            lo - room > 1.0 || hi + room < 0.0
+        })
+    }
+
     /// Is there a gap on the map between two places next to each other? Nothing may be drawn from
     /// one to the other then.
     pub fn parted(&self, a: DVec3, b: DVec3) -> bool {
@@ -790,5 +849,65 @@ mod tests {
                 assert!(!on || inside(at), "{:?} {} wide: a hole at {at:?}", m.map.what, m.width);
             }
         }
+    }
+
+    /// Places all over the planet.
+    fn everywhere(n: usize) -> impl Iterator<Item = DVec3> {
+        (0..n).map(move |k| dir((1.0 - 2.0 * (k as f64 + 0.5) / n as f64).asin(), wrap(k as f64 * 2.4)))
+    }
+
+    #[test]
+    fn north_is_where_the_map_climbs() {
+        for m in maps() {
+            let v = m.on(ASPECT);
+            for d in everywhere(300) {
+                let (lat, lon) = lat_lon(d);
+                let up = dir(lat + 1e-4, lon);
+                let (Some(a), Some(b)) = (v.at(d), v.at(up)) else { continue };
+                if lat.abs() > 1.4 || v.parted(d, up) {
+                    continue;
+                }
+                let climb = DVec2::new((b[0] - a[0]) * ASPECT, a[1] - b[1]).normalize();
+                // The same on maps with true angles; up to half the shear off on the others.
+                let most = if matches!(m.kind(), ProjectionKind::Mercator | ProjectionKind::ConformalConic) { 1e-3 } else { 0.6 };
+                let rim = m.map.stretch(d).is_none_or(|s| s < 0.5) || d.dot(v.middle()) < 0.6 && m.moves() == Moves::Rolls;
+                assert!(rim || v.north(d).angle_to(climb).abs() < most, "{:?} at {lat} {lon}: {} instead of {climb}", m.map.what, v.north(d));
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_in_view_may_show() {
+        for m in maps().into_iter().filter(|m| m.plain().is_none()) {
+            let v = m.on(ASPECT);
+            let mut hidden = 0;
+            for middle in everywhere(400) {
+                let shows = v.pieces_shown(middle, 0.12) > 0;
+                hidden += usize::from(!shows);
+                let side = middle.any_orthonormal_vector();
+                for k in 0..40 {
+                    let turn = glam::DQuat::from_axis_angle(middle, k as f64 * 2.4) * side;
+                    let r = 0.115 * ((k as f64 + 0.5) / 40.0).sqrt();
+                    let d = middle * r.cos() + turn * r.sin();
+                    let seen = v.at(d).is_some_and(|p| p.iter().all(|a| (0.0..=1.0).contains(a)));
+                    assert!(shows || !seen, "{:?} {} wide: {d} is in view", m.map.what, m.width);
+                }
+            }
+            if m.width < 0.5 {
+                assert!(hidden > 300, "{:?} {} wide: only {hidden} left out", m.map.what, m.width);
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_across_a_gap_is_not_on_the_map() {
+        let mut m = FlatMap::new(ProjectionKind::Goode);
+        m.fit(ASPECT);
+        let v = m.on(ASPECT);
+        // Around 40° S the ground west and east of the gap at 100° W.
+        let [west, east] = [-115f64, -85.0].map(|lon| v.at(dir(-40f64.to_radians(), lon.to_radians())).unwrap());
+        let name = |a: [f64; 2], b: [f64; 2]| v.holds([a, b, [b[0], b[1] + 0.01], [a[0], a[1] + 0.01]]);
+        assert!(!name(west, east));
+        assert!(name(west, [west[0] - 0.02, west[1]]));
     }
 }

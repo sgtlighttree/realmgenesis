@@ -81,6 +81,8 @@ struct FlatPoint {
     place: [f32; 2],
     colour: [u8; 4],
     seen_m: f32,
+    /// Which way north is on the screen, y up.
+    north: [f32; 2],
 }
 
 struct Group {
@@ -250,16 +252,16 @@ impl RiverLines {
         // Reversed Z: nearer = larger depth. The map has no depth.
         let globe = make("river lines (globe)", "vs_river", "fs_river", wgpu::CompareFunction::Greater, &buffers);
         let map = make("river lines (map)", "vs_river_map", "fs_river_map", wgpu::CompareFunction::Always, &buffers);
-        // The same in four slots. Bytes: 0 px, 8 bonus, 12 half_px, 16 place, 24 colour, 28 seen_m.
+        // The same in four slots. Bytes: 0 px, 8 bonus, 12 half_px, 16 place, 24 colour, 28 seen_m, 32 north.
         let attribute = |format, offset, shader_location| wgpu::VertexAttribute { format, offset, shader_location };
         use wgpu::VertexFormat::{Float32, Float32x2, Unorm8x4};
         let before = [attribute(Float32x2, 0, 0)];
-        let start = [attribute(Float32x2, 0, 1), attribute(Float32, 8, 4), attribute(Float32, 12, 6), attribute(Float32x2, 16, 8), attribute(Unorm8x4, 24, 10), attribute(Float32, 28, 11)];
+        let start = [attribute(Float32x2, 0, 1), attribute(Float32, 8, 4), attribute(Float32, 12, 6), attribute(Float32x2, 16, 8), attribute(Unorm8x4, 24, 10), attribute(Float32, 28, 11), attribute(Float32x2, 32, 12)];
         let end = [attribute(Float32x2, 0, 2), attribute(Float32, 8, 5), attribute(Float32, 12, 7), attribute(Float32x2, 16, 9)];
         let after = [attribute(Float32x2, 0, 3)];
         let slot = |attributes| Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<FlatPoint>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes });
         let flat = make("river lines (other maps)", "vs_river_flat", "fs_river_map", wgpu::CompareFunction::Always, &[slot(&before[..]), slot(&start[..]), slot(&end[..]), slot(&after[..])]);
-        let flat_points = vertex_buffer(device, "river points on the map", 32);
+        let flat_points = vertex_buffer(device, "river points on the map", 256);
         Self { globe, map, flat, flat_points, flat_count: 0, shown_on: Shown::Globe, centres, bind_group, points: None, groups: Vec::new(), radius_m: 0.0, draws: Vec::new() }
     }
 
@@ -369,13 +371,25 @@ impl RiverLines {
             if centre.angle_between(middle) > reach + r {
                 continue;
             }
+            // With an edge in view `reach` is no help: then where on paper does the group lie?
+            let pieces = on.pieces_shown(centre, r);
+            if pieces == 0 {
+                continue;
+            }
+            // No cut near: that saves looking for one between any two points.
+            let uncut = pieces == 1 && !on.is_round();
             let m_per_px = m_per_px * scale / map.scale_at(centre);
             for line in &group.lines {
                 // Too small to show from here: they cost nothing then (`too_small` in the shader).
                 if line[1].close.is_some_and(|c| m_per_px >= c.seen_m as f64) {
                     continue;
                 }
-                let point = |p: &RiverPoint, at: [f64; 2], guide: bool| {
+                if uncut && on.hides([line[0].dir, line[line.len() / 2].dir, line[line.len() - 1].dir]) {
+                    continue;
+                }
+                // Lines are short: north is worked out once for each, and again beyond a gap.
+                let mut north = on.north(line[0].dir).as_vec2().to_array();
+                let point = |p: &RiverPoint, at: [f64; 2], guide: bool, north: [f32; 2]| {
                     let (lat, lon) = lat_lon(p.dir);
                     let half_m = p.water.map_or(p.close.map_or(0.0, |c| c.half_m), |w| w.half_m.max(1.0) * if w.fades { -1.0 } else { 1.0 });
                     FlatPoint {
@@ -385,34 +399,48 @@ impl RiverLines {
                         place: [lon as f32, lat as f32],
                         colour: p.water.map_or([0; 4], |w| [w.rgb[0], w.rgb[1], w.rgb[2], 255]),
                         seen_m: p.close.map_or(0.0, |c| c.seen_m),
+                        north,
                     }
                 };
                 let last = line.len() - 1;
+                // From afar the points lie less than a pixel apart: then only every so many.
+                let px_apart = line[1].dir.distance(line[last - 1].dir) * self.radius_m / m_per_px / (last - 1).max(1) as f64;
+                let stride = (1.2 / px_apart.max(1e-6)).clamp(1.0, 64.0) as usize;
+                // (The guides at the ends and the points next to them stay.)
+                let after = |k: usize| if k == 0 || k + 1 == last { k + 1 } else { (k + stride).min(last - 1) };
                 let mut before = on.at(line[0].dir);
                 if let Some(at) = before {
-                    out.push(point(&line[0], at, true));
+                    out.push(point(&line[0], at, true, north));
                 }
-                for (k, pair) in line.windows(2).enumerate() {
-                    let guide = k + 1 == last;
+                let mut next = 0;
+                while next < last {
+                    let k = next;
+                    next = after(k);
+                    let pair = [&line[k], &line[next]];
+                    let guide = next == last;
                     let here = on.at(pair[1].dir);
-                    if let (Some(_), Some(at)) = (before, here)
-                        && !on.parted(pair[0].dir, pair[1].dir)
+                    // (A long way on the screen: `pieces` can have missed a sliver beyond a cut.)
+                    let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() + (a[1] - b[1]).abs() < 0.02;
+                    if let (Some(from), Some(at)) = (before, here)
+                        && (uncut && near(from, at) || !on.parted(pair[0].dir, pair[1].dir))
                     {
-                        out.push(point(&pair[1], at, guide));
+                        out.push(point(pair[1], at, guide, north));
                     } else if before.is_some() || here.is_some() {
                         // Up to the edge, and on from there on the other side. A guide point at each end.
                         let is_piece = k > 0 && !guide;
+                        let beyond = on.north(pair[1].dir).as_vec2().to_array();
                         for part in on.line([pair[0].dir, pair[1].dir], f64::INFINITY).iter().filter(|p| p.len() > 1) {
                             if before.is_none_or(|b| b != part[0]) {
-                                out.extend([true, !is_piece].map(|g| point(&pair[0], part[0], g)));
+                                out.extend([true, !is_piece].map(|g| point(pair[0], part[0], g, beyond)));
                             }
                             let end = part[part.len() - 1];
                             if here == Some(end) {
-                                out.push(point(&pair[1], end, guide));
+                                out.push(point(pair[1], end, guide, beyond));
                             } else {
-                                out.extend([!is_piece, true].map(|g| point(&pair[1], end, g)));
+                                out.extend([!is_piece, true].map(|g| point(pair[1], end, g, north)));
                             }
                         }
+                        north = beyond;
                     }
                     before = here;
                 }

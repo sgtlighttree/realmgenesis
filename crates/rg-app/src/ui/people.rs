@@ -492,6 +492,16 @@ impl Screen<'_> {
         }
     }
 
+    /// Does a rectangle, turned by `turn` around its middle, lie on the map with all of it? On the
+    /// globe always.
+    fn on_paper(&self, centre: Pos2, size: Vec2, turn: egui::emath::Rot2) -> bool {
+        let corner = |x: f32, y: f32| {
+            let f = (centre + turn * (size * Vec2::new(x, y)) - self.rect.min) / self.rect.size();
+            [f.x as f64, f.y as f64]
+        };
+        self.app.view == ViewMode::Globe || self.app.map.on(self.aspect).holds([corner(-0.5, -0.5), corner(0.5, -0.5), corner(0.5, 0.5), corner(-0.5, 0.5)])
+    }
+
     /// How strongly to draw a town or a name there: they fade out where the ground turns away from us,
     /// or they would hang over the globe's edge into space.
     pub fn strength(&self, s: Spot) -> f32 {
@@ -691,14 +701,14 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
             continue;
         }
         let places = armies::places(p);
-        let is_free = |c: &&Pos2| !taken.iter().any(|t| t.intersects(Rect::from_center_size(**c, armies::FLAG)));
+        let is_free = |c: &&Pos2| screen.on_paper(**c, armies::FLAG, Default::default()) && !taken.iter().any(|t| t.intersects(Rect::from_center_size(**c, armies::FLAG)));
         let Some(&centre) = places.iter().find(is_free).or(chosen.then_some(&places[0])) else { continue };
         armies::draw_flag(&painter, m, p, centre, strength, if chosen { GOLD } else { Color32::WHITE });
         let flag = Rect::from_center_size(centre, armies::FLAG);
         taken.push(flag);
         flags.push((m.state, flag));
     }
-    let mut names = Names { painter: &painter, rect, boxes: Boxes { frame: box_of(rect), taken: taken.into_iter().map(box_of).collect() }, written: Vec::new(), count: 0, selected: v.selected };
+    let mut names = Names { painter: &painter, screen: &screen, rect, boxes: Boxes { frame: box_of(rect), taken: taken.into_iter().map(box_of).collect() }, written: Vec::new(), count: 0, selected: v.selected };
     names.written.extend(flags.into_iter().map(|(id, r)| (Thing { kind: Kind::State, id }, r))); // to click on
     if v.nature {
         nature::draw_seas(&mut names, &screen, &v.marks.nature);
@@ -838,6 +848,7 @@ pub struct Label<'a> {
 /// Places names one after another, each only where nothing is yet.
 pub struct Names<'a> {
     painter: &'a Painter,
+    screen: &'a Screen<'a>,
     rect: Rect,
     boxes: Boxes,
     /// Where each name was written, for clicks.
@@ -863,14 +874,27 @@ impl Names<'_> {
         }
         let galley = self.galley(l);
         let size = galley.size();
-        size.x <= max_width && places.iter().any(|(p, align)| self.write(l, &galley, align.anchor_size(*p, size).center(), 0.0))
+        size.x <= max_width && places.iter().any(|(p, align)| {
+            let centre = align.anchor_size(*p, size).center();
+            // The name of an area may move over to stay on the paper; one beside a symbol belongs there.
+            let centre = if *align == Align2::CENTER_CENTER { self.moved_in(centre, size) } else { Some(centre) };
+            centre.is_some_and(|c| self.write(l, &galley, c, 0.0))
+        })
+    }
+
+    /// The nearest place to the left or right where the whole name is on the map, up to half its
+    /// width away.
+    fn moved_in(&self, centre: Pos2, size: Vec2) -> Option<Pos2> {
+        const STEPS: i32 = 10;
+        let by = |k: i32| centre + Vec2::new(size.x * 0.5 * k as f32 / STEPS as f32, 0.0);
+        (0..=STEPS).flat_map(|k| [by(k), by(-k)]).find(|p| self.screen.on_paper(*p, size, Default::default()))
     }
 
     /// A picture, at the first of `places` that is free.
     fn put_picture(&mut self, thing: Thing, picture: egui::TextureId, size: Vec2, strength: f32, places: &[(Pos2, Align2)]) {
         for (p, align) in places {
             let at = align.anchor_size(*p, size);
-            if self.boxes.take(point_of(at.center()), DVec2::new(size.x as f64, size.y as f64), 0.0).is_some() {
+            if self.screen.on_paper(at.center(), size, Default::default()) && self.boxes.take(point_of(at.center()), DVec2::new(size.x as f64, size.y as f64), 0.0).is_some() {
                 self.painter.image(picture, at, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE.gamma_multiply(strength));
                 self.written.push((thing, at));
                 return;
@@ -896,6 +920,9 @@ impl Names<'_> {
     fn write(&mut self, l: &Label, galley: &std::sync::Arc<egui::Galley>, centre: Pos2, angle: f32) -> bool {
         let size = galley.size();
         let turn = egui::emath::Rot2::from_angle(angle);
+        if !self.screen.on_paper(centre, size, turn) {
+            return false;
+        }
         let Some(boxes) = self.boxes.take(point_of(centre), DVec2::new(size.x as f64, size.y as f64), angle as f64) else { return false };
         let corner = centre - turn * (size * 0.5);
         let text = |by: Vec2, color: Color32| {
