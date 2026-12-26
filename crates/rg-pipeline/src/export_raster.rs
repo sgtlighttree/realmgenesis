@@ -216,13 +216,13 @@ fn write_all(world: &World, width: u32, dir: &Path, name: &str, on_progress: &dy
 
     let png_name = format!("{name}_height.png");
     let exr_name = format!("{name}_height.exr");
-    let png_note = format!("Height above sea level: metres = (grey - {SEA_GREY}) * {}. Equirectangular, not a colour image.", coding.step_m);
+    let png_note = format!("Height above sea level: meters = (gray - {SEA_GREY}) * {}. Equirectangular, not a color image.", coding.step_m);
     let mut png16 = png_rows(files.create(dir, &png_name)?, width, height, Pixels::Grey16, &png_note)?;
-    let exr_note = format!("Height above sea level in metres. Equirectangular, 180 W at the left edge, north up. Planet radius {radius_m} m.");
+    let exr_note = format!("Height above sea level in meters. Equirectangular, 180 W at the left edge, north up. Planet radius {radius_m} m.");
     let mut exr = ExrWriter::new(files.create(dir, &exr_name)?, width, height, "Y", &exr_note).map_err(text)?;
 
     let albedo_name = format!("{name}_albedo.png");
-    let mut albedo = png_rows(files.create(dir, &albedo_name)?, width, height, Pixels::Color, "Surface colour without shading, sRGB. Equirectangular.")?;
+    let mut albedo = png_rows(files.create(dir, &albedo_name)?, width, height, Pixels::Color, "Surface color without shading, sRGB. Equirectangular.")?;
     let mut mask = |kind: &str, note: &str| {
         let file = format!("{name}_{kind}.png");
         png_rows(files.create(dir, &file)?, width, height, Pixels::Mask, note).map(|w| (file, w))
@@ -242,7 +242,7 @@ fn write_all(world: &World, width: u32, dir: &Path, name: &str, on_progress: &dy
             let Some(areas) = Areas::new(a, layer, width, height) else { continue };
             let note = format!("Map of {kind}, sRGB; see {name}_peoples.json. Equirectangular.");
             let color = png_rows(files.create(dir, &format!("{name}_{kind}.png"))?, width, height, Pixels::Color, &note)?;
-            let note = format!("One grey level for each of the {kind}, 0 = none; see {name}_peoples.json. Not a colour image.");
+            let note = format!("One gray level for each of the {kind}, 0 = none; see {name}_peoples.json. Not a color image.");
             let id = png_rows(files.create(dir, &format!("{name}_{kind}_id.png"))?, width, height, Pixels::Grey16, &note)?;
             people.push((areas, color, id));
         }
@@ -337,7 +337,7 @@ fn write_all(world: &World, width: u32, dir: &Path, name: &str, on_progress: &dy
             "scale_m": coding.step_m,
             "offset_m": coding.offset_m(),
             "sea_level_grey": SEA_GREY,
-            "formula": "metres = grey * scale_m + offset_m; land is grey > sea_level_grey",
+            "formula": "meters = gray * scale_m + offset_m; land is gray > sea_level_grey",
             "color_space": "none (data)",
         },
         "height_exr": { "file": exr_name, "channel": "Y", "type": "float32", "unit": "m", "color_space": "none (data)" },
@@ -380,10 +380,10 @@ fn write_projected(world: &World, what: MapProjection, long_side: u32, dir: &Pat
     let (lo, hi) = world.tectonics.height_m.min_max();
     let coding = HeightCoding::for_range(lo, hi);
     let label = what.kind.label();
-    let note = format!("Height above sea level: metres = (grey - {SEA_GREY}) * {}. {label}, not a colour image.", coding.step_m);
+    let note = format!("Height above sea level: meters = (gray - {SEA_GREY}) * {}. {label}, not a color image.", coding.step_m);
     let names = ["height", "albedo", "land", "map"].map(|k| format!("{name}_{k}.png"));
     let mut heights = png_rows(files.create(dir, &names[0])?, width, height, Pixels::Grey16, &note)?;
-    let mut albedo = png_rows(files.create(dir, &names[1])?, width, height, Pixels::Color, &format!("Surface colour without shading, sRGB. {label}."))?;
+    let mut albedo = png_rows(files.create(dir, &names[1])?, width, height, Pixels::Color, &format!("Surface color without shading, sRGB. {label}."))?;
     let mut land = png_rows(files.create(dir, &names[2])?, width, height, Pixels::Mask, "255 = land (lakes included), 0 = ocean")?;
     let mut inside = png_rows(files.create(dir, &names[3])?, width, height, Pixels::Mask, "255 = map, 0 = beside the map")?;
     for y0 in (0..height).step_by(BAND_ROWS as usize) {

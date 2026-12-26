@@ -28,18 +28,18 @@ fn write_all(world: &World, c: &CloseUp, dir: &Path, name: &str, files: &mut Fil
     let coding = HeightCoding::finest(0.125, lo, hi);
 
     let png_name = format!("{name}_height.png");
-    let note = format!("Height above sea level: metres = (grey - {SEA_GREY}) * {}. Not a colour image.", coding.step_m);
+    let note = format!("Height above sea level: meters = (gray - {SEA_GREY}) * {}. Not a color image.", coding.step_m);
     let mut png16 = png_rows(files.create(dir, &png_name)?, size, size, Pixels::Grey16, &note)?;
     png16.write_all(&surface.iter().flat_map(|&h| coding.encode(h).to_be_bytes()).collect::<Vec<u8>>()).map_err(text)?;
     png16.finish().map_err(text)?;
-    for (kind, what, metres) in [("height", "Height above sea level in metres, lakes filled", &surface), ("ground", "Height above sea level in metres, beds of lakes included", &c.height_m)] {
+    for (kind, what, metres) in [("height", "Height above sea level in meters, lakes filled", &surface), ("ground", "Height above sea level in meters, beds of lakes included", &c.height_m)] {
         let mut exr = ExrWriter::new(files.create(dir, &format!("{name}_{kind}.exr"))?, size, size, "Y", &format!("{what}. North up, {} m per pixel.", w.cell_m())).map_err(text)?;
         exr.write_rows(metres).map_err(text)?;
         exr.finish().map_err(text)?;
     }
 
     let rgb: Vec<u8> = c.paint(world, Layer::Satellite, None).as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
-    let mut albedo = png_rows(files.create(dir, &format!("{name}_albedo.png"))?, size, size, Pixels::Color, "Surface colour without shading, sRGB.")?;
+    let mut albedo = png_rows(files.create(dir, &format!("{name}_albedo.png"))?, size, size, Pixels::Color, "Surface color without shading, sRGB.")?;
     albedo.write_all(&rgb).map_err(text)?;
     albedo.finish().map_err(text)?;
 
@@ -68,13 +68,13 @@ fn write_all(world: &World, c: &CloseUp, dir: &Path, name: &str, files: &mut Fil
         "format": "realmgenesis-close-up",
         "version": 1,
         "seed": world.params.tectonics.seed,
-        "projection": "gnomonic about the centre, north up: a flat square that touches the planet in its middle",
+        "projection": "gnomonic about the center, north up: a flat square that touches the planet in its middle",
         "centre_deg": { "lat": lat, "lon": lon },
         "radius_m": w.radius_m,
         "size_m": w.size_m,
         "pixels": w.n,
         "pixel_m": w.cell_m(),
-        "pixel_grid": "Pixels are points: the centres of the first and the last one of a row are size_m apart.",
+        "pixel_grid": "Pixels are points: the centers of the first and the last one of a row are size_m apart.",
         "min_m": lo,
         "max_m": hi,
         "height_png": {
@@ -83,7 +83,7 @@ fn write_all(world: &World, c: &CloseUp, dir: &Path, name: &str, files: &mut Fil
             "scale_m": coding.step_m,
             "offset_m": coding.offset_m(),
             "sea_level_grey": SEA_GREY,
-            "formula": "metres = grey * scale_m + offset_m; land is grey > sea_level_grey",
+            "formula": "meters = gray * scale_m + offset_m; land is gray > sea_level_grey",
             "color_space": "none (data)",
         },
         "height_exr": { "file": format!("{name}_height.exr"), "channel": "Y", "type": "float32", "unit": "m", "lakes": "filled", "color_space": "none (data)" },

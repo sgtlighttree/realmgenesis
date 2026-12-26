@@ -441,7 +441,7 @@ fn legend(app: &mut RealmApp, ui: &egui::Ui, rect: egui::Rect) -> egui::Rect {
     let at = rect.left_bottom() + egui::vec2(10.0, -10.0);
     let r = egui::Area::new(egui::Id::unique("legend-button")).pivot(egui::Align2::LEFT_BOTTOM).fixed_pos(at).constrain_to(rect).show(ui.ctx(), |ui| {
         widgets::glass().show(ui, |ui| {
-            if ui.add(egui::Button::new(format!("{}  Legend", icons::INFO)).frame_when_inactive(false)).on_hover_text("What the colours mean").clicked() {
+            if ui.add(egui::Button::new(format!("{}  Legend", icons::INFO)).frame_when_inactive(false)).on_hover_text("What the colors mean").clicked() {
                 app.shell.legend_open[which] = true;
             }
         });

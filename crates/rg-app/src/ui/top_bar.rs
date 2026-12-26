@@ -119,7 +119,7 @@ fn view(app: &mut RealmApp, ui: &mut egui::Ui) {
         if item(ui, true, if globe { "Flat map" } else { "Globe" }, "M") {
             app.push(Command::SetView(if globe { ViewMode::Map } else { ViewMode::Globe }));
         }
-        ui.menu_button("Colours", |ui| {
+        ui.menu_button("Colors", |ui| {
             for (k, l) in Layer::ALL.into_iter().enumerate() {
                 let key = if k < 8 { format!("{}", k + 1) } else { String::new() };
                 if ui.add(Button::selectable(app.layer == l, l.label()).shortcut_text(key).wrap_mode(egui::TextWrapMode::Extend)).clicked() {
@@ -163,7 +163,7 @@ pub fn shortcuts_window(app: &mut RealmApp, ui: &egui::Ui) {
         ("", ""),
         ("/  or  ⌘F", "Find a place by name"),
         ("M", "Globe or flat map"),
-        ("1 – 8", "Colours: satellite, height, climate…"),
+        ("1 – 8", "Colors: satellite, height, climate…"),
         ("B", "Borders, towns and names on or off"),
         ("H", "Panel on or off"),
         ("⌘1 – ⌘4", "World, Land, Peoples, Map"),

@@ -198,7 +198,7 @@ pub fn coasts_section(app: &mut RealmApp, ui: &mut egui::Ui) {
         #[cfg(not(target_arch = "wasm32"))]
         if ui
             .button("Bring my own map…")
-            .on_hover_text("A map of coasts or of heights: a .png or .jpg (land lighter or darker than the sea, or opaque land on a transparent sea; greyscale is fine) or an .svg (every filled shape is land). You can also drop the file on the window.")
+            .on_hover_text("A map of coasts or of heights: a .png or .jpg (land lighter or darker than the sea, or opaque land on a transparent sea; grayscale is fine) or an .svg (every filled shape is land). You can also drop the file on the window.")
             .clicked()
             && let Some(path) = rfd::FileDialog::new().add_filter("Coastline map", &["png", "jpg", "jpeg", "svg"]).pick_file()
         {
@@ -298,7 +298,7 @@ fn mask_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, radius_
     let was_patch = st.patch;
     ui.horizontal(|ui| {
         ui.radio_value(&mut st.patch, false, "The whole world").on_hover_text("A 2:1 equirectangular map of the whole planet.");
-        ui.radio_value(&mut st.patch, true, "One region").on_hover_text("A map of one region, placed by its centre, scale and rotation.");
+        ui.radio_value(&mut st.patch, true, "One region").on_hover_text("A map of one region, placed by its center, scale and rotation.");
     });
     if st.patch != was_patch {
         // An SVG's raster depends on the placement kind, so re-decode.
@@ -329,7 +329,7 @@ fn mask_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, radius_
             ui.label("Drawn as");
             changed |= ui
                 .radio_value(&mut st.projection, Projection::Azimuthal, "regional")
-                .on_hover_text("Azimuthal equidistant: true distances from the centre. Right for a map of one region; it keeps its shape wherever it sits.")
+                .on_hover_text("Azimuthal equidistant: true distances from the center. Right for a map of one region; it keeps its shape wherever it sits.")
                 .changed();
             changed |= ui
                 .radio_value(&mut st.projection, Projection::Equirect, "flat lat/lon")
@@ -408,7 +408,7 @@ fn heightmap_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, m:
         ui.label("It shows");
         ui.radio_value(&mut is_h, false, "coasts").on_hover_text("Only the land/sea split; heights come from the generator.");
         ui.radio_value(&mut is_h, true, "heights")
-            .on_hover_text("Greys are heights: above the sea-level grey is land, rising to the max height. Erosion keeps the drawn relief.");
+            .on_hover_text("Grays are heights: above the sea-level gray is land, rising to the max height. Erosion keeps the drawn relief.");
     });
     if is_h != was {
         // Exact (freedom 0) by default until Matt has judged Guided (s07).
@@ -453,7 +453,7 @@ fn heightmap_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, m:
         e.tolerance = tol_pct / 100.0;
     }
     ui.checkbox(&mut e.sea_floor, "Use its sea floor too")
-        .on_hover_text("Darker than the sea-level grey becomes depth. Off: the generator's shelves, slopes and trenches.");
+        .on_hover_text("Darker than the sea-level gray becomes depth. Off: the generator's shelves, slopes and trenches.");
     if e.sea_floor {
         ui.add(egui::Slider::new(&mut e.sea_depth_m, 200.0..=11000.0).integer().suffix(" m").text("Depth of black"));
     }
@@ -534,8 +534,8 @@ fn adjust_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, m: &A
             // Heightmaps: the sea-level grey in 8-bit levels (Klerga V2's coast step ≈ 60).
             let mut grey = (adj.threshold * 255.0).round();
             if ui
-                .add(egui::Slider::new(&mut grey, 1.0..=254.0).integer().text("Grey of the shore"))
-                .on_hover_text("The grey of the coast (0–255). Brighter is land and rises to the max height; darker is sea.")
+                .add(egui::Slider::new(&mut grey, 1.0..=254.0).integer().text("Gray of the shore"))
+                .on_hover_text("The gray of the coast (0–255). Brighter is land and rises to the max height; darker is sea.")
                 .changed()
             {
                 adj.threshold = grey / 255.0;
@@ -544,7 +544,7 @@ fn adjust_panel(c: &mut Conditioning, st: &mut CoastUi, ui: &mut egui::Ui, m: &A
             let mut pct = adj.threshold * 100.0;
             if ui
                 .add(egui::Slider::new(&mut pct, 1.0..=99.0).integer().suffix("%").text("Land is brighter than"))
-                .on_hover_text("The grey level that becomes the coast. Brighter than this is land (darker, with Invert).")
+                .on_hover_text("The gray level that becomes the coast. Brighter than this is land (darker, with Invert).")
                 .changed()
             {
                 adj.threshold = pct / 100.0;
@@ -973,7 +973,7 @@ fn import_file(c: &mut Conditioning, st: &mut CoastUi, path: &std::path::Path, c
         };
         st.km_per_px = ((3000.0 / side_units) * 1000.0).round() / 1000.0;
         reload(c, st, DecodeOpts::default(), m.adjust);
-        st.msg = "Not 2:1, so placed as a regional patch at the view centre: drag it into place, then press Apply changes".into();
+        st.msg = "Not 2:1, so placed as a regional patch at the view center: drag it into place, then press Apply changes".into();
     }
     if m.adjust.invert {
         st.msg += ". Its edge is light all round, so dark is taken as land (\"invert\" swaps)";

@@ -111,7 +111,7 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
                 }
             }
             let export = ui.add_enabled(!app.exporting(), egui::Button::new(icons::DOWNLOAD));
-            if export.on_hover_text("Export for Blender and After Effects: heights (16-bit PNG and EXR), colour, and masks for land, lakes, rivers and fjords. Goes to ~/RealmGenesis/export-<seed>/").clicked() {
+            if export.on_hover_text("Export for Blender and After Effects: heights (16-bit PNG and EXR), color, and masks for land, lakes, rivers and fjords. Goes to ~/RealmGenesis/export-<seed>/").clicked() {
                 app.push(Command::ExportCloseUp(c.id));
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_justify(true).with_main_align(egui::Align::LEFT), |ui| {

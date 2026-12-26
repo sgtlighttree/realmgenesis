@@ -176,7 +176,7 @@ fn facts(i: &Input, k: usize) -> (Facts, Reasons) {
     }
     if let Some(t) = town.map(|t| &i.society.settlements[t]) {
         match t.port.map(|p| p.kind) {
-            Some(PortKind::Sea) => add("its harbour", 3.0, &[Ship, Anchor, Shell]),
+            Some(PortKind::Sea) => add("its harbor", 3.0, &[Ship, Anchor, Shell]),
             Some(PortKind::Lake) => add("the lake", 2.0, &[Fish, Shell]),
             _ => {}
         }

@@ -34,12 +34,12 @@ fn export(app: &mut RealmApp, ui: &mut egui::Ui) {
     if r.on_disabled_hover_text("Zoom in first: this shows too much for one flat map.").clicked() {
         app.push(Command::ExportView);
     }
-    let hint = "Heights (16-bit PNG and EXR), colour, masks for land, lakes, rivers, states and cultures, 8192×4096, and SVG maps of the whole world. Close-ups aren't in them; each has its own Export in Land.";
+    let hint = "Heights (16-bit PNG and EXR), color, masks for land, lakes, rivers, states and cultures, 8192×4096, and SVG maps of the whole world. Close-ups aren't in them; each has its own Export in Land.";
     if action(ui, world && idle, icons::LAYERS, "The whole world", "Layers for Blender and After Effects, and SVG maps").on_hover_text(hint).clicked() {
         app.push(Command::ExportMaps);
     }
     let flat = app.finished_maps.wishes.kind.label();
-    let hint = "SVG with a grid, and pictures of heights and colour, 8192 pixels wide. Choose another kind of map under Finished map, Whole world.";
+    let hint = "SVG with a grid, and pictures of heights and color, 8192 pixels wide. Choose another kind of map under Finished map, Whole world.";
     if action(ui, world && idle, icons::GLOBE, "The world on paper", &format!("Laid flat as chosen above: {flat}")).on_hover_text(hint).clicked() {
         app.push(Command::ExportFlat);
     }

@@ -250,7 +250,7 @@ fn state(w: &World, a: &Alive, id: u32, card: &mut Card) -> Option<()> {
     card.lines.extend(known_for(a, |t| r.state.nearest(t.id.cell_centre()) as usize == at));
     // Those with a relation have a line of their own. Overlord and vassals are above.
     beside.retain(|_| a.relations.is_empty());
-    card.links.push(("Neighbours", beside.iter().map(|&b| link(a, Kind::State, r.states[b as usize].id.0)).collect()));
+    card.links.push(("Neighbors", beside.iter().map(|&b| link(a, Kind::State, r.states[b as usize].id.0)).collect()));
     Some(())
 }
 
@@ -475,14 +475,19 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
         for (word, things) in card.links.iter().filter(|(_, t)| !t.is_empty()) {
             ui.horizontal_wrapped(|ui| {
                 ui.weak(*word);
+                ui.add_space(6.0);
+                ui.spacing_mut().item_spacing.x = 0.0;
                 const MOST: usize = 12;
-                for (name, t) in things.iter().take(MOST) {
+                for (i, (name, t)) in things.iter().take(MOST).enumerate() {
+                    if i > 0 {
+                        ui.weak(", ");
+                    }
                     if ui.link(name).clicked() {
                         to = Some(*t);
                     }
                 }
                 if things.len() > MOST {
-                    ui.weak(format!("and {} more", things.len() - MOST));
+                    ui.weak(format!(" and {} more", things.len() - MOST));
                 }
             });
         }
@@ -563,7 +568,7 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
                 if ui.button("Claim land").on_hover_text("Draw around an area. Weaker than paint; where claims of two states overlap, the closer town decides.").clicked() {
                     app.push(Command::TakeTool(Some(Tool::Claim { state: thing.id })));
                 }
-                if ui.button("Dissolve").on_hover_text("The state ends, its towns stay. Neighbours take the land they can reach.").clicked() {
+                if ui.button("Dissolve").on_hover_text("The state ends, its towns stay. Neighbors take the land they can reach.").clicked() {
                     app.push(Command::EditPeople(PeopleEdit::State { id: thing.id, exists: false }));
                 }
             });
@@ -572,7 +577,7 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
                 if ui.button("Paint land").on_hover_text("Move its borders with a brush, inside its state").clicked() {
                     paint(app, Layer::States);
                 }
-                if ui.button("Dissolve").on_hover_text("Its neighbours in the state take the land. Its towns stay.").clicked() {
+                if ui.button("Dissolve").on_hover_text("Its neighbors in the state take the land. Its towns stay.").clicked() {
                     app.push(Command::EditPeople(PeopleEdit::Province { id: thing.id, exists: false }));
                 }
             });
@@ -676,7 +681,7 @@ fn town_buttons(app: &mut RealmApp, ui: &mut egui::Ui, id: u32, t: &mut TownCard
         }
     });
     ui.horizontal_wrapped(|ui| {
-        if t.rules.is_none() && ui.button("Found a state here").on_hover_text("This town becomes the seat of a new state. A small town between strong neighbours gets little land: give it more people, or claim land for the state.").clicked() {
+        if t.rules.is_none() && ui.button("Found a state here").on_hover_text("This town becomes the seat of a new state. A small town between strong neighbors gets little land: give it more people, or claim land for the state.").clicked() {
             edit(app, PeopleEdit::State { id, exists: true });
         }
         if t.may_rule_province && ui.button("Make it a province").on_hover_text("This town becomes the seat of a province of its own, inside the state.").clicked() {

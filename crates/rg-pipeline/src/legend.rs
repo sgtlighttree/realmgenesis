@@ -92,13 +92,13 @@ pub fn legend(layer: Layer) -> Legend {
         Layer::Religions => Legend::Swatches {
             title: "Religions",
             items: vec![
-                ([173, 94, 94], "strong colours: founded in a city".into()),
+                ([173, 94, 94], "strong colors: founded in a city".into()),
                 ([158, 128, 128], "pale: the old ways of a people".into()),
                 (layers::NOBODYS_LAND, "nobody lives here".into()),
             ],
         },
         Layer::Plates => {
-            Legend::Caption("Plate colours are arbitrary. Boundaries: red convergent, blue divergent, green transform.")
+            Legend::Caption("Each plate has its own color. Red: plates collide. Blue: they drift apart. Green: they slide past each other.")
         }
     }
 }

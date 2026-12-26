@@ -977,7 +977,7 @@ mod tests {
         // Only that the comparison above had something to compare. Few towns on both ends of a road
         // over two rivers list each other: 18, 26 and 6 in three versions of this world.
         assert!(both_ways > 100 && with_bridges > 3, "{both_ways} {with_bridges}");
-        assert!(near > 3 * places.len() && roads > near / 2, "{near} neighbours, {roads} by road, {} places", places.len());
+        assert!(near > 3 * places.len() && roads > near / 2, "{near} neighbors, {roads} by road, {} places", places.len());
 
         let first = a.society.settlements[0].id.0;
         let some = read(Scope::Around { town: first, km: 1500.0 }, 90.0);

@@ -189,7 +189,7 @@ impl Open {
             "km_per_pixel": round(view.km_per_px(&self.world), 2),
             "projection": if map.is_some() { "true to area, north is up in the middle" } else { "equirectangular; km_per_pixel is for the equator" },
             "colours": colours(shown),
-            "lines": if shown.is_people() { Value::Null } else { json!({ "rivers": hex(rg_pipeline::picture::RIVER), "fjords": "as wide as they are, in the colour of the sea" }) },
+            "lines": if shown.is_people() { Value::Null } else { json!({ "rivers": hex(rg_pipeline::picture::RIVER), "fjords": "as wide as they are, in the color of the sea" }) },
             "next": format!("a place in it: {{\"picture\": {number}, \"x\": …, \"y\": …}}"),
         });
         if map.is_some() {
@@ -308,7 +308,7 @@ impl Server {
         self.ask(move |o| o.find(&p)).await
     }
 
-    #[tool(description = "All that is known about something with an id. A town: size, site, trade, the ways to its neighbours with days of travel, a summary in words. A state: neighbours, relations, arms, armies, largest towns. Also how to say a town's name, and the author's notes.", annotations(read_only_hint = true))]
+    #[tool(description = "All that is known about something with an id. A town: size, site, trade, the ways to its neighbors with days of travel, a summary in words. A state: neighbors, relations, arms, armies, largest towns. Also how to say a town's name, and the author's notes.", annotations(read_only_hint = true))]
     async fn describe(&self, Parameters(p): Parameters<Describe>) -> CallToolResult {
         self.ask(move |o| o.describe(&p)).await
     }

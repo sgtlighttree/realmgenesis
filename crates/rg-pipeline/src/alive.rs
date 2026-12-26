@@ -1080,7 +1080,7 @@ pub(crate) mod tests {
         assert!(dry * 100 >= n * 95, "{dry} of {n} towns dry");
         for t in &b.society.settlements {
             let Some(p) = t.port.filter(|p| p.kind == PortKind::Sea) else { continue };
-            assert!(!is_land(&fine.tectonics.height_m, p.water) || !is_land(&fine.tectonics.height_m, t.dir), "a harbour on dry land");
+            assert!(!is_land(&fine.tectonics.height_m, p.water) || !is_land(&fine.tectonics.height_m, t.dir), "a harbor on dry land");
         }
         assert!(river > 0 && on_river * 100 >= river * 60, "{on_river} of {river} river towns on a river");
         // And the ground they stand on is in the file.
@@ -1161,7 +1161,7 @@ pub(crate) mod tests {
             settlements: sites.iter().enumerate().map(town).collect(),
             cultures,
             relations: Stance::ALL.iter().zip([Reason::SameCulture, Reason::KinCulture, Reason::SameReligion, Reason::OtherReligion, Reason::SplitReligion, Reason::NaturalBorder, Reason::OpenBorder { km: 600.0 }, Reason::Claim { by: StateId(0), provinces: vec![4] }, Reason::Unequal { stronger: StateId(2) }, Reason::History, Reason::Overlord(StateId(2))].chunks(2)).map(|(&stance, some)| Relation { states: [StateId(0), StateId(2)], stance, reasons: some.iter().map(|r| (r.clone(), -1)).collect(), by_hand: true }).collect(),
-            arms: [StateId(0), StateId(2)].iter().zip(&arms).map(|(&state, &(own, shown))| StateArms { state, own, why: "its harbour".into(), shown, by_hand: true }).collect(),
+            arms: [StateId(0), StateId(2)].iter().zip(&arms).map(|(&state, &(own, shown))| StateArms { state, own, why: "its harbor".into(), shown, by_hand: true }).collect(),
             armies: vec![
                 StateArmy {
                     state: StateId(0),

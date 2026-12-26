@@ -35,7 +35,7 @@ pub fn top(app: &mut RealmApp, ui: &egui::Ui, view: Rect) -> Rect {
 }
 
 fn colours(app: &mut RealmApp, ui: &mut egui::Ui) {
-    let r = ui.button(format!("{}  {}  {}", icons::LAYERS, app.layer.label(), icons::DOWN)).on_hover_text("What the colours show");
+    let r = ui.button(format!("{}  {}  {}", icons::LAYERS, app.layer.label(), icons::DOWN)).on_hover_text("What the colors show");
     Popup::menu(&r).show(|ui| {
         ui.set_min_width(210.0);
         for (k, l) in Layer::ALL.into_iter().enumerate() {
@@ -49,12 +49,12 @@ fn colours(app: &mut RealmApp, ui: &mut egui::Ui) {
 }
 
 fn shown(app: &mut RealmApp, ui: &mut egui::Ui) {
-    let r = ui.button(format!("{}  Show  {}", icons::EYE, icons::DOWN)).on_hover_text("What is drawn over the colours");
+    let r = ui.button(format!("{}  Show  {}", icons::EYE, icons::DOWN)).on_hover_text("What is drawn over the colors");
     Popup::from_toggle_button_response(&r).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         ui.set_width(250.0);
         people::switches(app, ui);
         ui.separator();
-        ui.checkbox(&mut app.display.legend, "Legend").on_hover_text("What the colours mean, bottom left.");
+        ui.checkbox(&mut app.display.legend, "Legend").on_hover_text("What the colors mean, bottom left.");
         ui.checkbox(&mut app.style.graticule, "Latitude and longitude");
         ui.separator();
         Slide::new("Height of the relief", 1.0..=60.0).suffix(" ×").tip("Mountains are drawn this many times as high, seen from far away. Close to the ground it fades to 1.5 ×.").show(ui, &mut app.display.exaggeration);

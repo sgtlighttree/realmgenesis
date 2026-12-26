@@ -231,6 +231,6 @@ fn editor(ui: &mut egui::Ui, a: &mut Arms) {
         ui.end_row();
     });
     if !a.is_clear() {
-        ui.label(egui::RichText::new("Heralds avoid gold on silver and one colour on another: from afar they run together.").small().color(theme::MUTED));
+        ui.label(egui::RichText::new("Heralds avoid gold on silver and one color on another: from afar they run together.").small().color(theme::MUTED));
     }
 }

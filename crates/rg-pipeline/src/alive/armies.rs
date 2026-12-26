@@ -308,7 +308,7 @@ impl Alive {
             GarrisonReason::Border(s) => format!("watches the border with {}", name(s)),
             GarrisonReason::Pass(s) => format!("holds the pass on the border with {}", name(s)),
             GarrisonReason::Crossing(s) => format!("holds the river crossing on the border with {}", name(s)),
-            GarrisonReason::Harbour(s) => format!("guards the harbour against {}", name(s)),
+            GarrisonReason::Harbour(s) => format!("guards the harbor against {}", name(s)),
             GarrisonReason::LargeTown => "keeps order in a large town".into(),
         }
     }
