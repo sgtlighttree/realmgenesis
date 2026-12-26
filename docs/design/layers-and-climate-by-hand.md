@@ -49,9 +49,9 @@ Measured on seed 1, Normal, 2 cores that other work shared, so rather too long t
 
 | | Paint only | With a current |
 |---|---|---|
-| `preview` | 16 ms | 17 ms |
-| `apply` | 8 ms | 6.5 s (the model runs) |
-| `came_out` | 18 ms | 7.1 s (the model runs once more, without strokes) |
+| `preview` | 16 to 29 ms | 17 ms |
+| `apply` | 8 to 21 ms | 6.5 s (the model runs) |
+| `came_out` | 18 to 42 ms | 7.1 s (the model runs once more, without strokes) |
 
 So `preview` can follow the pointer. `apply` and `came_out` belong off the UI thread as soon as a stroke is a current. Settling the people again comes on top.
 
@@ -66,12 +66,13 @@ What the strokes did there: wet and cooler paint over a desert, 66 -> 391 mm and
 
 ## 6. Layers
 
-`Layer::Temperature`, `Rain`, `Snow` and `Wind` take a `When`: `Year` or `Month(0..=11)`. `Layer::ALL` lists each once, as the year; `layer.at(when)` gives the month and `layer.when()` tells whether a layer has months. New besides these: `Currents`, `GrowingSeason`, `Dryness`, `Plain` (land and water without colours, for other things on top).
+`Layer::Temperature`, `Rain`, `Snow` and `Wind` take a `When`: `Year` or `Month(0..=11)`. `Layer::ALL` lists each once, as the year; `layer.at(when)` gives the month and `layer.when()` tells whether a layer has months. New besides these: `Currents`, `GrowingSeason`, `PlantGrowth`, `Dryness`, `Plain` (land and water without colours, for other things on top).
 
 - **Scales** get darker, or lighter, all the way and by about the same with each stop, so they work in grey print and for the colour-blind. `palette::tests::scales_are_even` measures it (CIE L*). Rain used to go dark, light, dark. Temperature stays light at the freezing point and dark to both sides.
 - **Over the sea** temperature, rain and wind are paler: without that nobody finds the coast.
 - **Legends** of uneven scales are swatches, one for each stop. A bar would squeeze the lower half into a few pixels.
 - A month of rain has the same colours as a tenth of it in a year.
+- **Plant growth** is what wild plants grow in a year, by warmth and rain alone (the "Miami model", source in `rg_climate::derived::plant_growth_t_ha`). It is not a harvest: no soils, no fields.
 - **Currents** are the mean of the upper 500 m, as the climate model has them: a few cm/s. The surface is faster. The legend says so.
 
 ## 7. Flowing lines (`rg_pipeline::flow_lines`)

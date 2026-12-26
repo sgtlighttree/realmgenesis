@@ -30,7 +30,7 @@ How it works, what follows from a stroke, times and what an app calls: `docs/des
 
 **Next steps, in order:**
 1. The app calls the above.
-2. Rocks, ores and food: not begun. `alive/trade.rs` has invented ore places to replace.
+2. Rocks and ores: not begun. Food: only the layer "Plant growth" (wild plants, by warmth and rain); what fields would feed needs a source for harvests. `alive/trade.rs` has invented ore places to replace.
 3. A rain shadow by hand. Tried as an unseen wall that holds moist air back: a wall that should stop 80% made the land behind it only 12% drier, because the ground's own moisture and storms fill it up. Simplest: paint "drier" on the lee side of a line, as the wind blows.
 
 **Known flaws:** tiny polar islands are small wet squares on the rain layer (single climate cells). Near the poles a stroke's narrow parts are as coarse as the climate's cells (110 km).
