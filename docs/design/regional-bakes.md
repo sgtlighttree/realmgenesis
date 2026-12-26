@@ -102,3 +102,21 @@ A bake has the planet's own coast, which runs between the cells' centres since s
 
 - Before that the bake drew a line of its own (`rg-regional/src/coast.rs`, removed). It could lie up to a cell off the planet's.
 - Flat coasts still have a few long straight pieces.
+
+## Sameness (Matt, 2026-12-26: "the ridges look a bit samey close up")
+
+First comparison with real elevation data at the same cell size (293 m, 14 regions of 300 km, AWS terrain tiles; `docs/tools/earth300_*.py`, with paths of the cloud session in them). Picture: `img/regional/sameness.jpg` (Alps, before, after).
+
+- *Averages* were already right in mountains: squares of 10 km with 600-1,200 m of relief had a median slope of 11.2° (Earth 8.9°), and detail finer than 1 km was 5.2% of the relief (Earth 4.2%).
+- *Variety* was not: relief p10/50/90 709 / 877 / 1064 m within one window, against 343 / 1643 / 2258 in the Alps. No flat valley floors, no trunk valleys between massifs, one pattern of side ridges everywhere. Cause: rock and uplift known only per 31 km, so a window was one even block.
+- *Plains* had a third of Earth's slopes and half its fine detail.
+
+Built (`MADE_BY` 5; `BakeParams::fabric`, 0 = off, `RG_FABRIC` in the example):
+
+- `fabric.rs`: layers of 17, 6.5 and 2.6 km across the strike of the belts (domes and basins elsewhere), hard and soft up to about 1 : 5; faults along the strike and in any direction, broken ground on them and one side pushed up; uneven rise; streams that start with 1 to 10 km² of land. Some country stays one kind of rock.
+- `floors.rs`: flat valley floors, wide in soft rock, gorges in hard; only ground that drains to the river, else its neighbour needs a slot to get out. Valleys of the ice ages cut into plains (about 60 m). Slopes averaged like the cells of an elevation model.
+- Floors widen during the rounds, so valleys capture each other's rivers, and the rivers find their way once more at the end.
+
+After (seed 1, 53° N 8° E): relief 610 / 941 / 1415, slope p50 / p95 11.2 / 20.8° (Rockies 8.2 / 19.0), 7% of the ground flat (was 1%, Alps 11%). Plains: relief of 10 km squares 22 -> 32-35 m (Kansas 54).
+
+**Open:** variety is still less than the Alps' (the planet's own heights set the frame); steps along divides on plains; long parallel ridges like the Zagros' rarely show; the rocks layer (`rg-pipeline/src/rocks.rs`) doesn't know this fabric; bakes take about a fifth longer; dark specks beside a few of the highest peaks.

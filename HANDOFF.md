@@ -2,6 +2,9 @@
 
 The current state, for the next session. History lives in `docs/session-logs/`. The newest log is the detail behind this file. **What to do next: `ROADMAP.md`.**
 
+
+**Newest (2026-12-26 evening):** close-ups got rock layers, faults, uneven blocks and flat valley floors ("Sameness" in `docs/design/regional-bakes.md`). Next: work the view out by itself when the user zooms in and rests (ROADMAP, "the feature to perfect"), and the open points listed there.
+
 ## Roadmap at a glance
 
 R1-R5, the climate and the whole alive world are built. Next: seven steps to be on a par with other map creators (everyday things, mountains and rivers by hand, map looks, finished maps, projections, layers and climate, games), and beside them the agents (stage 1 of 5 built; stage 2 waits for Matt's answers). Everything else is in `ROADMAP.md`, rewritten and checked against the code on 2026-12-25. "Next" and "open" further down in this file are from their own day: the roadmap wins.
