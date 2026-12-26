@@ -235,6 +235,7 @@ pub struct RealmApp {
     pub mountains: crate::ui::mountains::Mountains,
     pub climate: crate::ui::climate::Climate,
     pub climate_jobs: crate::climate_job::ClimateJobs,
+    pub layers: crate::ui::layers::Layers,
     /// Borders, towns and names over the planet.
     pub people: crate::ui::people::PeopleView,
     /// Where the legend was drawn in the last frame.
@@ -330,6 +331,7 @@ impl RealmApp {
             mountains: Default::default(),
             climate: Default::default(),
             climate_jobs: Default::default(),
+            layers: Default::default(),
             people: Default::default(),
             legend_rect: None,
             world_history: Vec::new(),
@@ -926,7 +928,7 @@ impl RealmApp {
         // Something was renamed meanwhile.
         rg_pipeline::alive::set_names(w, &self.params.alive.edits);
         crate::ui::people::rebuild(self);
-        if self.layer.is_people() {
+        if self.layer.is_people() || self.layers.over.iter().any(|o| o.layer.is_people()) {
             self.bake_layer(rs);
         }
     }
@@ -1173,6 +1175,21 @@ impl RealmApp {
             r.set_close_up_colours(&rs.queue, k, &self.close_ups.colours(world, c, self.layer, self.people.drawn.as_ref()));
         }
         r.set_layer(&rs.device, &rs.queue, &image);
+        let over: Vec<(LayerImage, rg_render::OverlayKind)> = self
+            .layers
+            .over
+            .iter()
+            .filter(|o| !o.layer.is_people() || self.people.drawn.is_some())
+            .map(|o| {
+                let image = match rg_pipeline::layers::bake_areas(self.people.drawn.as_ref(), o.layer, w, h) {
+                    Some(rgba) => LayerImage { width: w, height: h, rgba },
+                    None => LayerImage { width: eq.width, height: eq.height, rgba: eq.bake(world, o.layer) },
+                };
+                (image, crate::ui::layers::kind(o.layer))
+            })
+            .collect();
+        let over: Vec<rg_render::Overlay> = over.iter().map(|(image, kind)| rg_render::Overlay { image, kind: *kind }).collect();
+        r.set_overlays(&rs.device, &rs.queue, &over);
         let look = match self.layer {
             l if l.is_people() => LayerLook::Areas { sea: rg_pipeline::layers::PEOPLE_SEA, lake: rg_pipeline::layers::lake_color(l) },
             Layer::Koppen | Layer::Satellite => {
@@ -1225,6 +1242,10 @@ impl RealmApp {
         self.view_aspect = size_px[0].max(1) as f64 / size_px[1].max(1) as f64;
         let radius = self.camera.radius_m;
         let shows_floor = matches!(self.layer, Layer::Satellite | Layer::Elevation);
+        // Those without people have no areas to show (`bake_layer`).
+        let shown = self.layers.over.iter().filter(|o| !o.layer.is_people() || self.people.drawn.is_some());
+        self.style.overlays = Default::default();
+        self.style.overlays.iter_mut().zip(shown).for_each(|(s, o)| *s = o.strength);
         self.style.sea_floor = if shows_floor { self.display.sea_floor } else { 0.0 };
         let exag = self.display.effective_exaggeration(self.camera.distance_m, radius);
         self.stats.exaggeration = exag;

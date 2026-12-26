@@ -11,14 +11,14 @@ use std::sync::Arc;
 
 /// What a climate is made from, besides the ground.
 #[derive(Clone, PartialEq)]
-struct Causes {
+pub struct Causes {
     seed: u64,
     planet: PlanetParams,
     edits: ClimateEdits,
 }
 
 impl Causes {
-    fn of(w: &World) -> Self {
+    pub fn of(w: &World) -> Self {
         Self { seed: w.params.tectonics.seed, planet: w.params.planet, edits: w.params.climate_by_hand.clone() }
     }
 }
@@ -64,21 +64,25 @@ pub fn follow(app: &mut RealmApp, rs: &egui_wgpu::RenderState, ctx: &egui::Conte
     let has = Causes::of(w);
     let planet = PlanetParams { radius_m: w.params.tectonics.radius_m, ..app.params.planet };
     let edits = app.params.climate_by_hand.clone();
-    if planet == has.planet && edits == has.edits {
+    // Files from before currents were kept: they are worked out when somebody wants to see them.
+    let lacks_currents = app.layers.shows_currents(app.layer) && w.climate.current_u.is_empty();
+    if planet == has.planet && edits == has.edits && !lacks_currents {
         tell(app, has);
         return;
     }
-    if planet == has.planet && edits.on(has.seed).eq(has.edits.on(has.seed)) {
+    if planet == has.planet && !lacks_currents && edits.on(has.seed).eq(has.edits.on(has.seed)) {
         // A stroke that is switched off, or the switch for the rivers: the climate stays.
         app.world_mut(|w| w.params.climate_by_hand = edits);
         return;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if planet != has.planet || edits.causes(has.seed) != has.edits.causes(has.seed) {
+    if lacks_currents || planet != has.planet || edits.causes(has.seed) != has.edits.causes(has.seed) {
         let from = Arc::clone(w);
         let job = Job::spawn("climate", crate::app::now_s(), move |_| {
             let mut w = (*from).clone();
-            climate_by_hand::apply(&mut w, &planet, &edits);
+            if !climate_by_hand::apply(&mut w, &planet, &edits) && lacks_currents {
+                rg_pipeline::rerun_climate(&mut w, &planet);
+            }
             Some(w)
         });
         match job {

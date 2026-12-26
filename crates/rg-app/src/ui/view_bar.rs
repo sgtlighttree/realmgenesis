@@ -1,12 +1,11 @@
 //! What floats over the planet: how it is shown (top left), and zoom and scale (bottom right).
 
 use super::widgets::{Slide, glass, more, note, segments};
-use super::{icons, measure, people, theme};
+use super::{icons, layers, measure, people, theme};
 use crate::app::RealmApp;
 use crate::commands::Command;
 use egui::{Area, Id, Popup, PopupCloseBehavior, Rect, RichText};
 use rg_geo::ProjectionKind;
-use rg_pipeline::Layer;
 use rg_render::ViewMode;
 
 /// Globe or map, the colours, what is drawn over them, the ruler. Returns its place.
@@ -34,6 +33,7 @@ pub fn top(app: &mut RealmApp, ui: &egui::Ui, view: Rect) -> Rect {
                 }
             });
         });
+        layers::months(app, ui);
     });
     r.response.rect
 }
@@ -66,15 +66,10 @@ fn projections(app: &mut RealmApp, ui: &mut egui::Ui) {
 }
 
 fn colours(app: &mut RealmApp, ui: &mut egui::Ui) {
-    let r = ui.button(format!("{}  {}  {}", icons::LAYERS, app.layer.label(), icons::DOWN)).on_hover_text("What the colors show");
+    let r = ui.button(layers::title(app)).on_hover_text("What the colors show");
     Popup::menu(&r).show(|ui| {
         ui.set_min_width(210.0);
-        for (k, l) in Layer::ALL.into_iter().enumerate() {
-            let key = if k < 8 { format!("{}", k + 1) } else { String::new() };
-            if ui.add(egui::Button::selectable(app.layer == l, l.label()).shortcut_text(key).wrap_mode(egui::TextWrapMode::Extend)).clicked() {
-                app.push(Command::SetLayer(l));
-            }
-        }
+        layers::choices(app, ui);
         theme::popup_edge(ui);
     });
 }
@@ -84,6 +79,8 @@ fn shown(app: &mut RealmApp, ui: &mut egui::Ui) {
     Popup::from_toggle_button_response(&r).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         ui.set_width(250.0);
         people::switches(app, ui);
+        ui.separator();
+        layers::over(app, ui);
         ui.separator();
         ui.checkbox(&mut app.display.legend, "Legend").on_hover_text("What the colors mean, bottom left.");
         ui.checkbox(&mut app.style.graticule, "Latitude and longitude");

@@ -10,7 +10,7 @@ R1-R5, the climate and the whole alive world are built. Next: seven steps to be 
 
 Log: `docs/session-logs/2026-12-26-s12-friendlier-app.md` (its end says what is still unchecked). Design: `docs/design/ui.md`. Five agents' states are in `docs/swarm/*.md` and `docs/design/terrain-by-hand.md`; next, tell or do: each feature gets its panel in the new window (one file, one line in `ui/tabs.rs`).
 
-**In the app since:** finished maps (Map tab; `docs/design/map-looks.md`); Matt's house style (`docs/design/ui.md`); **mountains, plateaus, lowlands, rivers and lakes by hand** (Land tab; `docs/design/terrain-by-hand.md`, its "Next" has what is unchecked). Also in: ten projections for finished maps and exports (Map tab; `docs/design/projections.md`). **Next:** two subagents finish projections on screen and climate by hand (`docs/swarm/wip/` if they were cut off), climate by hand, games (`docs/swarm/*.md`).
+**In the app since:** finished maps (Map tab; `docs/design/map-looks.md`); Matt's house style (`docs/design/ui.md`); **mountains, plateaus, lowlands, rivers and lakes by hand** (Land tab; `docs/design/terrain-by-hand.md`, its "Next" has what is unchecked). Also in: ten projections for finished maps and exports (Map tab; `docs/design/projections.md`). Also: names on finished maps moved, bent and written by hand; PDF and A4 sheets; the flat map in ten projections; **climate by hand** (Land tab), layers with months, winds and currents, layers over layers (`docs/design/layers-and-climate-by-hand.md`). **Next:** export for game engines (a subagent, `docs/swarm/game-export.md`), finished maps stored in the world file, rocks and ores.
 
 ## Punch list: "until you're satisfied with the product" (Matt, 2026-12-25; goal cleared by Matt the same day)
 

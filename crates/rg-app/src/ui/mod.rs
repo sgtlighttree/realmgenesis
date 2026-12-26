@@ -9,6 +9,7 @@ pub mod close_ups;
 pub mod coasts;
 mod developer;
 mod export_tab;
+pub mod layers;
 pub mod mountains;
 mod finished_map;
 pub mod icons;
@@ -154,9 +155,9 @@ fn shortcuts(app: &mut RealmApp, ui: &mut egui::Ui) {
             egui::Key::Num7,
             egui::Key::Num8,
         ];
-        for (k, l) in nums.iter().zip(Layer::ALL) {
+        for (k, l) in nums.iter().zip(layers::KEYS) {
             if pressed(*k) {
-                v.push(Command::SetLayer(l));
+                v.push(Command::SetLayer(l.at(app.layers.when)));
             }
         }
         v
@@ -311,6 +312,7 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
     if app.shell.tab == tabs::Tab::Land || app.climate.tool.is_some() {
         climate::overlay(app, ui, rect, aspect, hover_ll);
     }
+    layers::lines(app, ui, rect, aspect);
     people::draw(app, ui, rect, aspect, covered);
     let painter = ui.painter().with_clip_rect(rect);
     for (at, text) in degrees {

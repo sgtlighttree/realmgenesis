@@ -5,7 +5,6 @@ use super::{icons, search, theme};
 use crate::app::RealmApp;
 use crate::commands::{Command, Open};
 use egui::{Align, Button, Layout, RichText};
-use rg_pipeline::Layer;
 
 pub fn show(app: &mut RealmApp, ui: &mut egui::Ui) {
     let frame = egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(8, 5));
@@ -120,12 +119,8 @@ fn view(app: &mut RealmApp, ui: &mut egui::Ui) {
             app.push(Command::SetView(if globe { ViewMode::Map } else { ViewMode::Globe }));
         }
         ui.menu_button("Colors", |ui| {
-            for (k, l) in Layer::ALL.into_iter().enumerate() {
-                let key = if k < 8 { format!("{}", k + 1) } else { String::new() };
-                if ui.add(Button::selectable(app.layer == l, l.label()).shortcut_text(key).wrap_mode(egui::TextWrapMode::Extend)).clicked() {
-                    app.push(Command::SetLayer(l));
-                    ui.close();
-                }
+            if super::layers::choices(app, ui) {
+                ui.close();
             }
         });
         if item(ui, true, "The whole planet", "") {
