@@ -6,7 +6,7 @@
 
 use crate::planet::{Planet, FULL_ICE_M, MELT_RATIO};
 use rg_geo::Window;
-use rg_erosion::glacial::{cut, ice_flux, ice_share, widen, CutLaw, IceShape, Snowfall, Valleys};
+use rg_erosion::glacial::{cut_at, ice_flux, ice_share, pace, widen, CutLaw, IceShape, Snowfall, Valleys};
 use rg_erosion::Network;
 use rg_geo::{CubeField, DetMath};
 use rg_tectonics::grid::Grid;
@@ -63,10 +63,18 @@ pub fn carve(planet: &Planet, w: &Window, g: &Ground, age: &IceAge) -> Option<Ve
     let apart = |a: usize, b: usize| (g.grid.dir[a] - g.grid.dir[b]).length() * radius;
     let receiver = &g.net.receiver;
     let length: Vec<f64> = par_map(n, |i| apart(i, receiver[i] as usize).max(1.0));
-    let mut donors: Vec<Vec<u32>> = vec![Vec::new(); n];
-    for i in (0..n).filter(|&i| receiver[i] as usize != i) {
-        donors[receiver[i] as usize].push(i as u32);
+    // Whose water comes here, one after the other: those of `i` from `first[i]` to `first[i + 1]`.
+    let sends = |i: usize| receiver[i] as usize != i;
+    let mut first = vec![0u32; n + 1];
+    (0..n).filter(|&i| sends(i)).for_each(|i| first[receiver[i] as usize + 1] += 1);
+    (0..n).for_each(|i| first[i + 1] += first[i]);
+    let (mut next, mut list) = (first.clone(), vec![0u32; first[n] as usize]);
+    for i in (0..n).filter(|&i| sends(i)) {
+        let at = &mut next[receiver[i] as usize];
+        list[*at as usize] = i as u32;
+        *at += 1;
     }
+    let donors = |i: usize| &list[first[i] as usize..first[i + 1] as usize];
     // `cut` knows one exponent; the window's rock has its own at each place.
     let water: Vec<f64> = g.net.area.iter().map(|a| a.max(1.0)).collect();
     let k: Vec<f64> = par_map(n, |i| if g.given[i] { 0.0 } else { g.river_m_yr[i] / water[i].powf_det(law.m) });
@@ -74,26 +82,31 @@ pub fn carve(planet: &Planet, w: &Window, g: &Ground, age: &IceAge) -> Option<Ve
     let valleys = Valleys { receiver, order: &g.net.stack, length_m: &length, water_m2: &water, k: &k, uplift: &uplift, sea: g.sea, sea_m: 0.0 };
     let cell_m2 = w.cell_m() * w.cell_m();
 
-    let (mut iced, mut plain) = (g.height_m.to_vec(), g.height_m.to_vec());
-    let (mut flux, mut thick) = (vec![0.0; n], vec![0.0; n]);
-    let none = vec![0.0; n];
-    for step in 0..STEPS {
-        if step % NEW_ICE == 0 {
+    let dry = vec![0.0; n];
+    // The run without ice needs nothing from the other one, so both go at once.
+    let (iced, plain) = std::thread::scope(|threads| {
+        let plain = threads.spawn(|| {
+            let (mut ground, pace) = (g.height_m.to_vec(), pace(&valleys, &dry, &law, STEP_YR));
+            (0..STEPS).for_each(|_| cut_at(&valleys, &mut ground, &pace, &dry, &law, STEP_YR));
+            ground
+        });
+        let (mut ground, mut thick) = (g.height_m.to_vec(), vec![0.0; n]);
+        for _ in 0..STEPS / NEW_ICE {
             let mut area = vec![cell_m2; n];
             // Snow falls on the ice, not on the valley floor under it.
-            let mut share: Vec<f64> = (0..n).map(|i| if g.sea[i] { 0.0 } else { ice_share(iced[i] + thick[i], line[i], FULL_ICE_M) }).collect();
+            let mut share: Vec<f64> = (0..n).map(|i| if g.sea[i] { 0.0 } else { ice_share(ground[i] + thick[i], line[i], FULL_ICE_M) }).collect();
             for i in (0..n).filter(|&i| g.ice_in_m2[i] > 0.0) {
                 let all = g.ice_in_m2[i] + cell_m2 * g.rain[i] * share[i].max(0.0);
                 (area[i], share[i]) = (all / g.rain[i], 1.0);
             }
             let ice = ice_flux(&Snowfall { receiver, order: &g.net.stack, length_m: &length, cell_m2: &area, rain: g.rain, share: &share, melt_ratio: MELT_RATIO }, &shape);
-            let troughs = widen(&water, &ice, &shape, OWN_SHARE, |i| &donors[i], apart);
-            flux = troughs.flux_m2;
+            let troughs = widen(&water, &ice, &shape, OWN_SHARE, donors, apart);
             thick = (0..n).map(|i| if g.given[i] && !g.leaves[i] { 0.0 } else { troughs.thickness_m[i].min(THICKEST_M) }).collect();
+            let pace = pace(&valleys, &troughs.flux_m2, &law, STEP_YR);
+            (0..NEW_ICE).for_each(|_| cut_at(&valleys, &mut ground, &pace, &thick, &law, STEP_YR));
         }
-        cut(&valleys, &mut iced, &flux, &thick, &law, STEP_YR);
-        cut(&valleys, &mut plain, &none, &none, &law, STEP_YR);
-    }
+        (ground, plain.join().expect("no panic in the run without ice"))
+    });
     Some((0..n).map(|i| (plain[i] - iced[i]).max(0.0)).collect())
 }
 

@@ -25,6 +25,7 @@
 //! So `Aᵢ ≤ A` and the erodibilities of ice and rivers have the same unit.
 
 use rg_geo::DetMath;
+use rg_tectonics::util::par_map;
 /// Height at which a glacier would neither grow nor shrink, m.
 ///
 /// `ground_m` is the height the climate values belong to (a cell's mean height). `summer_c`: mean
@@ -211,6 +212,25 @@ pub struct Valleys<'a> {
 /// Never cuts where the ice surface doesn't fall towards the receiver, nor deeper than the depth at
 /// which the ice would float, and never raises ground except by uplift.
 pub fn cut(v: &Valleys, bed_m: &mut [f64], ice_m2: &[f64], thickness_m: &[f64], law: &CutLaw, dt_yr: f64) {
+    cut_at(v, bed_m, &pace(v, ice_m2, law, dt_yr), thickness_m, law, dt_yr);
+}
+
+/// How strongly each node cuts in a step of `dt_yr` years (speed times time over length). It takes
+/// most of the time of [`cut`] and stays the same for as long as the ice does.
+pub fn pace(v: &Valleys, ice_m2: &[f64], law: &CutLaw, dt_yr: f64) -> Vec<f64> {
+    par_map(ice_m2.len(), |i| {
+        let ice = ice_m2[i].max(0.0);
+        let speed = if ice > 0.0 {
+            v.k[i] * (law.ice * ice.powf_det(law.m) + law.melt * (v.water_m2[i] - ice).max(0.0).powf_det(law.m))
+        } else {
+            v.k[i] * v.water_m2[i].powf_det(law.m)
+        };
+        speed * dt_yr / v.length_m[i]
+    })
+}
+
+/// [`cut`] with what [`pace`] found.
+pub fn cut_at(v: &Valleys, bed_m: &mut [f64], pace: &[f64], thickness_m: &[f64], law: &CutLaw, dt_yr: f64) {
     let float_share = law.ice_density / law.sea_density;
     for &i in v.order {
         let i = i as usize;
@@ -218,13 +238,7 @@ pub fn cut(v: &Valleys, bed_m: &mut [f64], ice_m2: &[f64], thickness_m: &[f64], 
         if r == i {
             continue;
         }
-        let ice = ice_m2[i].max(0.0);
-        let speed = if ice > 0.0 {
-            v.k[i] * (law.ice * ice.powf_det(law.m) + law.melt * (v.water_m2[i] - ice).max(0.0).powf_det(law.m))
-        } else {
-            v.k[i] * v.water_m2[i].powf_det(law.m)
-        };
-        let f = speed * dt_yr / v.length_m[i];
+        let f = pace[i];
         // The receiver was solved first, so this uses its new height: stable at any time step.
         let below = if v.sea[r] { v.sea_m } else { bed_m[r] + thickness_m[r] };
         let risen = bed_m[i] + v.uplift[i] * dt_yr;
