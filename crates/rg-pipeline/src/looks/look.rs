@@ -73,7 +73,21 @@ pub struct Letterings {
     pub small: Lettering,
 }
 
-/// Drawn mountains, hills and trees.
+impl Letterings {
+    pub(super) fn all(&mut self) -> [&mut Lettering; 10] {
+        [&mut self.title, &mut self.state, &mut self.province, &mut self.sea, &mut self.water, &mut self.mountains, &mut self.town, &mut self.seat, &mut self.landmark, &mut self.small]
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+/// Drawn mountains, hills, trees and houses.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SymbolStyle {
     pub ink: Rgb,
@@ -90,8 +104,11 @@ pub struct SymbolStyle {
     pub tree_ink: Rgb,
     pub roof: Rgb,
     pub wall: Rgb,
-    /// How much of the woods is drawn: 1 = everywhere they grow.
+    /// How much of the woods is drawn: 1 = everywhere they grow, 0 = no plants at all.
     pub woods: f64,
+    /// Mountains and hills are drawn.
+    #[serde(default = "yes")]
+    pub heights: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,6 +191,9 @@ pub struct Look {
     pub towns: Towns,
     pub town_ink: Rgb,
     pub letters: Letterings,
+    /// All names on the map (not the title and the legend) this many times as large.
+    #[serde(default = "one")]
+    pub names_size: f64,
     /// The edge around names that keeps them readable, and how wide, points.
     pub halo: (Rgb, f64),
     pub frame: FrameStyle,
@@ -244,6 +264,7 @@ impl Look {
                 landmark: Lettering::new(sans().italic(), [84, 70, 60]),
                 small: Lettering::new(sans(), ink),
             },
+            names_size: 1.0,
             halo: ([255, 255, 255], 1.4),
             frame: FrameStyle::Degrees,
             frame_ink: ink,
@@ -296,6 +317,7 @@ impl Look {
                 roof: [168, 74, 48],
                 wall: [246, 236, 206],
                 woods: 0.75,
+                heights: true,
             }),
             towns: Towns::Drawn,
             town_ink: ink,
@@ -311,6 +333,7 @@ impl Look {
                 landmark: Lettering::new(fell().italic(), [104, 60, 40]),
                 small: Lettering::new(fell(), ink),
             },
+            names_size: 1.0,
             halo: ([240, 226, 190], 1.7),
             frame: FrameStyle::Ornate,
             frame_ink: ink,
@@ -363,6 +386,7 @@ impl Look {
                 roof: white,
                 wall: white,
                 woods: 0.6,
+                heights: true,
             }),
             towns: Towns::Drawn,
             town_ink: black,
@@ -378,6 +402,7 @@ impl Look {
                 landmark: Lettering::new(hand(), black).size(0.95),
                 small: Lettering::new(hand(), black),
             },
+            names_size: 1.0,
             halo: (white, 1.8),
             frame: FrameStyle::Lines,
             frame_ink: black,

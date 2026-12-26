@@ -2,7 +2,7 @@
 
 use super::MapPlan;
 use super::draw::{Used, town_mark, write_drawing};
-use super::look::{Compass, FrameStyle, Lettering, Line, Rgb, Towns};
+use super::look::{Compass, FrameStyle, Lettering, Line, Look, Rgb, Towns};
 use super::marks::{self, Box, Marks};
 use super::names::{Label, Role};
 use super::out::{Out, filled, pen};
@@ -20,6 +20,7 @@ const COLUMN: f64 = 84.0;
 const GRID_ROW: f64 = 12.0;
 
 /// The box with title, scale and legend.
+#[derive(Clone)]
 pub struct Panel {
     from: DVec2,
     to: DVec2,
@@ -40,6 +41,16 @@ fn most_items(plan: &MapPlan) -> usize {
 }
 
 impl Panel {
+    /// With the colors of this look.
+    pub fn colored(&self, look: &Look) -> Self {
+        let mut p = self.clone();
+        p.title.style.color = look.letters.title.color;
+        if let Some(s) = &mut p.subtitle {
+            s.style.color = look.letters.small.color;
+        }
+        p
+    }
+
     /// Find the corner where the box hides the least land, and take it.
     pub fn new(plan: &MapPlan, page: &Page, ground: &Survey, marks: &mut Marks) -> Self {
         let letters = &plan.look.letters;

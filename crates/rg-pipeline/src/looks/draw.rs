@@ -2,7 +2,7 @@
 
 use super::MapPlan;
 use super::by_hand::{NameId, Sheet};
-use super::look::{Line, Rgb, Towns};
+use super::look::{Line, Look, Rgb, SymbolStyle, Towns};
 use super::marks::{self, Box, Marks};
 use super::names::{self, Label, Role};
 use super::out::{Out, filled, pen};
@@ -38,7 +38,6 @@ struct Town {
 }
 
 /// What the legend can explain.
-#[derive(Default)]
 pub struct Used {
     pub symbols: BTreeSet<Kind>,
     pub borders: bool,
@@ -67,59 +66,132 @@ fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
     std::array::from_fn(|k| (a[k] as f64 + (b[k] as f64 - a[k] as f64) * t).round() as u8)
 }
 
-pub fn draw(world: &World, plan: &MapPlan) -> Result<Sheet, String> {
+/// What a map shows, before any look is put on it: this takes most of the time.
+pub struct Ground {
+    page: Page,
+    survey: Survey,
+    /// Water as positive heights: the depth, or how far below the land.
+    sea: Grid,
+    coast: Vec<Vec<DVec2>>,
+    people: Option<Alive>,
+    rivers: Vec<(String, Vec<Vec<DVec2>>, f64)>,
+    ways: [Vec<Vec<DVec2>>; 3],
+    borders: Vec<(&'static str, Vec<Vec<DVec2>>)>,
+    /// All these lines: everything else keeps clear of them.
+    marks: Marks,
+}
+
+impl Ground {
+    pub fn new(world: &World, plan: &MapPlan) -> Result<Self, String> {
+        let page = Page::new(world, plan.paper, plan.upright, plan.extent, plan.projection)?;
+        let survey = Survey::new(world, &page);
+        let people = alive::as_drawn(world);
+        let mut marks = Marks::new(&page);
+        let sea = survey.height.map(|k| if survey.height.data[k] > 0.0 { -survey.height.data[k] } else { (-survey.height.data[k]).max(0.01) });
+        let coast = rings(&sea, 0.0);
+        coast.iter().for_each(|r| marks.line(r, marks::COAST));
+        let rivers = rivers(world, &page, &mut marks);
+        let ways = people.as_ref().map(|a| ways(world, a, &page, &mut marks)).unwrap_or_default();
+        let borders = people.as_ref().map(|a| borders(a, &page, &mut marks)).unwrap_or_default();
+        Ok(Self { page, survey, sea, coast, people, rivers, ways, borders, marks })
+    }
+}
+
+/// Where names, towns, mountains and woods are on a map. Changing colors, lines, paper or frame
+/// leaves all of it where it is.
+pub struct Layout {
+    /// The plan it was made for, with nothing in its look that doesn't matter here.
+    plan: MapPlan,
+    marks: Marks,
+    panel: sheet::Panel,
+    towns: Vec<Town>,
+    /// Before the author's changes, and as they are drawn. The color of each is the number of its
+    /// lettering: see [`colored`].
+    found: Vec<Label>,
+    labels: Vec<Label>,
+    heights: Vec<Symbol>,
+    growth: Vec<Symbol>,
+    symbols: BTreeSet<Kind>,
+}
+
+/// The plan with a look that has only what [`Layout`] depends on, so that two can be compared.
+fn for_layout(plan: &MapPlan) -> MapPlan {
+    let any = Look::ink();
+    let mut look = plan.look.ready();
+    for (k, l) in look.letters.all().into_iter().enumerate() {
+        l.color = [k as u8, 0, 0];
+    }
+    let symbols = look.symbols.map(|s| SymbolStyle { size: s.size, pen: s.pen, woods: s.woods, heights: s.heights, ..any.symbols.clone().expect("the ink look has symbols") });
+    MapPlan { look: Look { letters: look.letters, towns: look.towns, symbols, ..any }, ..plan.clone() }
+}
+
+/// Labels with the colors of these letterings.
+fn colored(labels: &[Label], look: &Look) -> Vec<Label> {
+    let colors = look.letters.clone().all().map(|l| l.color);
+    let mut out = labels.to_vec();
+    out.iter_mut().for_each(|l| l.style.color = colors[l.style.color[0] as usize]);
+    out
+}
+
+impl Layout {
+    /// `on` must come from the same world and the same part of it.
+    pub fn new(world: &World, on: &Ground, plan: &MapPlan) -> Self {
+        let plan = for_layout(plan);
+        let look = &plan.look;
+        let Ground { page, survey: ground, people, marks, .. } = on;
+        let mut marks = marks.clone();
+        // Title and legend go where they hide the least; towns keep clear of them.
+        let panel = sheet::Panel::new(&plan, page, ground, &mut marks);
+        let towns = people.as_ref().map(|a| towns(a, &plan, page, &mut marks)).unwrap_or_default();
+        // On a map of the world only the ranges count.
+        let volcanoes: Vec<Volcano> = people.iter().filter(|_| page.km_per_pt < 6.0).flat_map(|a| a.sights().filter(|l| l.kind == alive::LandmarkKind::Volcano).filter_map(|l| Some(Volcano { at: page.place(l.at).filter(|&p| page.on_map(p))?, name: a.landmark_title(l), id: NameId::Volcano(l.cell) }))).collect();
+        let craters: Vec<DVec2> = volcanoes.iter().map(|v| v.at).collect();
+        let mountains = |marks: &mut Marks| look.symbols.as_ref().filter(|s| s.heights).map(|s| place::heights(world, &craters, page, ground, s, marks)).unwrap_or_default();
+
+        // The names look for places twice: the wide ones and the towns before the mountains, which make
+        // way for them, and then those of nature between the mountains.
+        let nameless = marks.clone();
+        let mut found = Vec::new();
+        if let Some(a) = people {
+            wide_names(a, &plan, page, ground, &mut marks, &mut found);
+            town_names(&towns, &plan, page, &mut marks, &mut found);
+        }
+        let mut heights = mountains(&mut marks);
+        if let Some(a) = people {
+            nature_names(a, &plan, page, &mut marks, &mut found);
+            volcano_names(&volcanoes, &plan, page, &mut marks, &mut found);
+        }
+        // If the author changed any, mountains and woods are placed again around the changed names.
+        let mut labels = if plan.names.is_empty() { found.clone() } else { plan.names.apply(&found, &look.letters, page) };
+        if !plan.names.is_empty() {
+            marks = nameless;
+            let early = |l: &&Label| matches!(l.role, Role::State | Role::Sea | Role::Town | Role::Own);
+            labels.iter().filter(early).for_each(|l| l.mark(&mut marks));
+            heights = mountains(&mut marks);
+            labels.iter().for_each(|l| l.mark(&mut marks));
+        }
+        // Hills make way for the names of ranges.
+        heights.retain(|s| s.kind != Kind::Hill || !marks.meets(&s.body(), marks::NAME));
+        let growth = look.symbols.as_ref().filter(|s| s.woods > 0.0).map(|s| place::growth(world, page, ground, s, &marks)).unwrap_or_default();
+        let symbols = heights.iter().chain(&growth).map(|s| s.kind).collect();
+        labels.sort_by_key(|l| l.role);
+        Self { plan, marks, panel, towns, found, labels, heights, growth, symbols }
+    }
+
+    /// Would this plan get the same layout?
+    pub fn fits(&self, plan: &MapPlan) -> bool {
+        self.plan == for_layout(plan)
+    }
+}
+
+/// Draw a map whose layout fits the plan.
+pub fn draw(world: &World, on: &Ground, layout: &Layout, plan: &MapPlan) -> Result<Sheet, String> {
     let look = &plan.look;
-    let page = Page::new(world, plan.paper, plan.upright, plan.extent, plan.projection)?;
-    let ground = Survey::new(world, &page);
-    let people = alive::as_drawn(world);
-    let mut marks = Marks::new(&page);
-    let mut used = Used::default();
-
-    // First the lines: everything else keeps clear of them.
-    let sea = ground.height.map(|k| if ground.height.data[k] > 0.0 { -ground.height.data[k] } else { (-ground.height.data[k]).max(0.01) });
-    let coast = rings(&sea, 0.0);
-    coast.iter().for_each(|r| marks.line(r, marks::COAST));
-    let rivers = rivers(world, &page, &mut marks);
-    let ways = people.as_ref().map(|a| ways(world, a, &page, &mut marks)).unwrap_or_default();
-    let borders = people.as_ref().map(|a| borders(a, &page, &mut marks)).unwrap_or_default();
-    used.borders = borders.iter().any(|b| !b.1.is_empty());
-    used.roads = !ways[0].is_empty();
-    used.ships = !ways[2].is_empty();
-
-    // Title and legend go where they hide the least; towns keep clear of them.
-    let panel = sheet::Panel::new(plan, &page, &ground, &mut marks);
-    let towns = people.as_ref().map(|a| towns(a, plan, &page, &mut marks)).unwrap_or_default();
-    // On a map of the world only the ranges count.
-    let volcanoes: Vec<Volcano> = people.iter().filter(|_| page.km_per_pt < 6.0).flat_map(|a| a.sights().filter(|l| l.kind == alive::LandmarkKind::Volcano).filter_map(|l| Some(Volcano { at: page.place(l.at).filter(|&p| page.on_map(p))?, name: a.landmark_title(l), id: NameId::Volcano(l.cell) }))).collect();
-    let craters: Vec<DVec2> = volcanoes.iter().map(|v| v.at).collect();
-    let mountains = |marks: &mut Marks| look.symbols.as_ref().map(|s| place::heights(world, &craters, &page, &ground, s, marks)).unwrap_or_default();
-
-    // The names look for places twice: the wide ones and the towns before the mountains, which make
-    // way for them, and then those of nature between the mountains.
-    let nameless = marks.clone();
-    let mut found = Vec::new();
-    if let Some(a) = &people {
-        wide_names(a, plan, &page, &ground, &mut marks, &mut found);
-        town_names(&towns, plan, &page, &mut marks, &mut found);
-    }
-    let mut heights = mountains(&mut marks);
-    if let Some(a) = &people {
-        nature_names(a, plan, &page, &mut marks, &mut found);
-        volcano_names(&volcanoes, plan, &page, &mut marks, &mut found);
-    }
-    // If the author changed any, mountains and woods are placed again around the changed names.
-    let mut labels = if plan.names.is_empty() { found.clone() } else { plan.names.apply(&found, &look.letters, &page) };
-    if !plan.names.is_empty() {
-        marks = nameless;
-        let early = |l: &&Label| matches!(l.role, Role::State | Role::Sea | Role::Town | Role::Own);
-        labels.iter().filter(early).for_each(|l| l.mark(&mut marks));
-        heights = mountains(&mut marks);
-        labels.iter().for_each(|l| l.mark(&mut marks));
-    }
-    // Hills make way for the names of ranges.
-    heights.retain(|s| s.kind != Kind::Hill || !marks.meets(&s.body(), marks::NAME));
-    let growth = look.symbols.as_ref().map(|s| place::growth(world, &page, &ground, s, &marks)).unwrap_or_default();
-    used.symbols.extend(heights.iter().chain(&growth).map(|s| s.kind));
+    let Ground { page, survey: ground, sea, coast, people, rivers, ways, borders, .. } = on;
+    let Layout { towns, heights, growth, .. } = layout;
+    let mut marks = layout.marks.clone();
+    let labels = colored(&layout.labels, look);
+    let used = Used { symbols: layout.symbols.clone(), borders: borders.iter().any(|b| !b.1.is_empty()), roads: !ways[0].is_empty(), ships: !ways[2].is_empty() };
 
     let mut out = Out::default();
     let [w, h] = page.size.to_array().map(num);
@@ -149,10 +221,10 @@ pub fn draw(world: &World, plan: &MapPlan) -> Result<Sheet, String> {
         out.end();
     }
     if let Some(a) = people.as_ref().filter(|_| look.state_fill > 0.0 || look.state_edge > 0.0) {
-        states(a, plan, &page, &mut out);
+        states(a, plan, page, &mut out);
     }
     out.layer("Rivers");
-    for (name, pieces, width) in &rivers {
+    for (name, pieces, width) in rivers {
         out.group(name, &pen(&Line { width: 1.0, ..look.river.clone() }));
         for line in pieces {
             // Thin at the source, as wide as its basin asks for at the mouth.
@@ -183,7 +255,7 @@ pub fn draw(world: &World, plan: &MapPlan) -> Result<Sheet, String> {
     out.layer("Roads and borders");
     line(&mut out, "Small roads", &ways[1], &look.small_road);
     line(&mut out, "Roads", &ways[0], &look.road);
-    for (name, lines) in &borders {
+    for (name, lines) in borders {
         line(&mut out, name, lines, if *name == "Province borders" { &look.province_border } else { &look.state_border });
     }
     out.end();
@@ -193,7 +265,7 @@ pub fn draw(world: &World, plan: &MapPlan) -> Result<Sheet, String> {
     coast.iter().for_each(|r| water.blob(r));
     out.named_path("Water", &water, &format!("{} fill-rule=\"evenodd\"", filled(look.sea)));
     for &(depth, c) in look.depths.iter().skip(1) {
-        out.named_path(&format!("Below {depth} m"), &shape(&sea, -depth as f32), &format!("{} fill-rule=\"evenodd\"", filled(c)));
+        out.named_path(&format!("Below {depth} m"), &shape(sea, -depth as f32), &format!("{} fill-rule=\"evenodd\"", filled(c)));
     }
     let off = ground.offshore.blurred(1.3);
     let at_sea = |k: usize, v: f32| if sea.data[k] > 0.0 { v } else { -1.0 };
@@ -220,14 +292,14 @@ pub fn draw(world: &World, plan: &MapPlan) -> Result<Sheet, String> {
     }
     line(&mut out, "Sea routes", &ways[2], &look.sea_route);
     if let Some(l) = &look.degrees {
-        line(&mut out, "Degrees", &sheet::degree_lines(&page), l);
+        line(&mut out, "Degrees", &sheet::degree_lines(page), l);
     }
     out.named_path("Coast", &water, &pen(&look.coast));
     out.end();
 
     if let Some(style) = &look.symbols {
         let seed = world.params.tectonics.seed;
-        for (name, symbols) in [("Woods and fields", &growth), ("Mountains and hills", &heights)] {
+        for (name, symbols) in [("Woods and fields", growth), ("Mountains and hills", heights)] {
             out.layer(name);
             for s in symbols {
                 write_symbol(&mut out, s, seed, style);
@@ -236,11 +308,10 @@ pub fn draw(world: &World, plan: &MapPlan) -> Result<Sheet, String> {
         }
     }
     out.layer("Towns");
-    for t in &towns {
+    for t in towns {
         write_town(&mut out, t, plan);
     }
     out.end();
-    labels.sort_by_key(|l| l.role);
     if let Some(grid) = plan.grid.filter(|_| !page.is_world()) {
         let wide = (page.map[1] - page.map[0]) * page.km_per_pt;
         let grid = crate::grid::Grid { colour: look.frame_ink, ..grid };
@@ -260,9 +331,9 @@ pub fn draw(world: &World, plan: &MapPlan) -> Result<Sheet, String> {
             out.end();
         }
     }
-    sheet::finish(plan, &page, &ground, panel, &used, &mut marks, &mut out)?;
+    sheet::finish(plan, page, ground, layout.panel.colored(look), &used, &mut marks, &mut out)?;
     out.text.push_str("</svg>\n");
-    Ok(Sheet::new(out.text, page, look, found, texts))
+    Ok(Sheet::new(out.text, page.clone(), &look.ready(), colored(&layout.found, look), texts))
 }
 
 fn grid_rings(grid: &Grid, level: f32) -> Vec<Vec<DVec2>> {
@@ -493,7 +564,7 @@ fn wide_names(a: &Alive, plan: &MapPlan, page: &Page, ground: &Survey, marks: &m
         let letters = name.text.chars().count() as f64;
         let size = (across * 1.15 / (letters + 2.0)).clamp(8.5, 25.0);
         let hilly = |p: DVec2| step(120.0, 380.0, ground.rough.get(p)) as f64;
-        put(Label::new(Role::State, &name.text, &look.state, size).of(NameId::State(s.id.0)), 7.0, &all, k, &hilly);
+        put(Label::new(Role::State, &name.text, &look.state, size).of(NameId::State(s.id.0)), 7.0 * look.state.size.min(1.0), &all, k, &hilly);
     }
     let (all, order) = by_size(&|k| places[k].filter(|_| !land[k]).map(|d| a.water.nearest(d)));
     for (k, cells) in order {
@@ -502,7 +573,7 @@ fn wide_names(a: &Alive, plan: &MapPlan, page: &Page, ground: &Survey, marks: &m
         let title = p.what.title(&name.text);
         let across = (cells as f64).sqrt() * grid.step;
         let size = (across * 0.95 / (title.chars().count() as f64 + 2.0)).clamp(8.0, 27.0);
-        put(Label::new(Role::Sea, &title, &look.sea, size).of(NameId::Sea(p.id)), 7.0, &all, k, &|_| 0.0);
+        put(Label::new(Role::Sea, &title, &look.sea, size).of(NameId::Sea(p.id)), 7.0 * look.sea.size.min(1.0), &all, k, &|_| 0.0);
     }
 }
 
@@ -541,7 +612,7 @@ fn nature_names(a: &Alive, plan: &MapPlan, page: &Page, marks: &mut Marks, label
 }
 
 /// The colours of a drawing in this style.
-pub fn write_drawing(out: &mut Out, d: &Drawing, kind: Kind, style: &super::look::SymbolStyle) {
+pub fn write_drawing(out: &mut Out, d: &Drawing, kind: Kind, style: &SymbolStyle) {
     let (body, shade, ink) = match kind {
         Kind::Mountain | Kind::Volcano => (style.mountain, style.mountain_shade, style.ink),
         Kind::Hill => (style.hill, style.hill_shade, style.ink),
@@ -558,7 +629,7 @@ pub fn write_drawing(out: &mut Out, d: &Drawing, kind: Kind, style: &super::look
     out.path(&d.ink, &filled(ink));
 }
 
-fn write_symbol(out: &mut Out, s: &Symbol, seed: u64, style: &super::look::SymbolStyle) {
+fn write_symbol(out: &mut Out, s: &Symbol, seed: u64, style: &SymbolStyle) {
     out.text.push_str("<g>\n");
     write_drawing(out, &s.draw(seed), s.kind, style);
     out.end();

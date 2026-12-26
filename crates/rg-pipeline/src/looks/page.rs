@@ -57,6 +57,7 @@ pub enum Extent {
 /// looks like a chain of arcs when printed large. Everything on the map is moved by the same few
 /// kilometres, so rivers still end at the coast and towns stand where they stood. Nothing moves
 /// inside a close-up, which has its own detail.
+#[derive(Clone)]
 struct Bends {
     seed: u32,
     /// Waves per radian and how far they move a place, radians.
@@ -105,6 +106,7 @@ impl Bends {
     }
 }
 
+#[derive(Clone)]
 pub struct Page {
     /// Width and height in points.
     pub size: DVec2,

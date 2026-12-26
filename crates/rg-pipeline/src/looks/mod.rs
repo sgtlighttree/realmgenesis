@@ -8,6 +8,7 @@ pub mod look;
 mod marks;
 mod names;
 mod out;
+pub mod own;
 pub mod page;
 pub mod pdf;
 mod pen;
@@ -18,7 +19,9 @@ mod symbols;
 mod trace;
 
 pub use by_hand::{ByHand, Sheet};
+pub use draw::{Ground, Layout};
 pub use look::Look;
+pub use own::OwnLook;
 pub use page::{Extent, Paper};
 
 use crate::World;
@@ -80,18 +83,24 @@ impl KeptMap {
             Extent::World => true,
             Extent::Region { middle_deg, width_km } => place(middle_deg) && width_km > 0.0 && width_km < 1e6,
         };
-        paper && extent && place(self.plan.projection.middle_deg)
+        paper && extent && place(self.plan.projection.middle_deg) && self.plan.look.is_sound()
     }
 }
 
 /// The map as an SVG document.
 pub fn svg(world: &World, plan: &MapPlan) -> Result<String, String> {
-    Ok(draw::draw(world, plan)?.svg)
+    Ok(sheet(world, plan)?.svg)
 }
 
 /// The map with its names, to change them.
 pub fn sheet(world: &World, plan: &MapPlan) -> Result<Sheet, String> {
-    draw::draw(world, plan)
+    let ground = Ground::new(world, plan)?;
+    draw::draw(world, &ground, &Layout::new(world, &ground, plan), plan)
+}
+
+/// [`sheet`] for another look on the same ground, much faster. The layout must fit the plan.
+pub fn sheet_on(world: &World, ground: &Ground, layout: &Layout, plan: &MapPlan) -> Result<Sheet, String> {
+    draw::draw(world, ground, layout, plan)
 }
 
 /// A picture: its width, and 4 bytes a pixel, colours not multiplied with how opaque they are.
@@ -167,7 +176,7 @@ pub fn write(text: &str, plan: &MapPlan, long_side: Option<u32>, dir: &Path, nam
         }
     }
     let l = &plan.look.letters;
-    let families: Vec<String> = [&l.title, &l.state, &l.sea, &l.water, &l.mountains, &l.town, &l.seat, &l.small].map(|l| l.font.family.clone()).to_vec();
+    let families: Vec<String> = [&l.title, &l.state, &l.province, &l.sea, &l.water, &l.mountains, &l.town, &l.seat, &l.landmark, &l.small].map(|l| l.font.family.clone()).to_vec();
     for (file, bytes) in fonts::files_of(&families) {
         out.push(put(folder.join(file), bytes)?);
     }
@@ -199,6 +208,25 @@ mod tests {
             png(&text, 400, &mut file).unwrap();
             assert!(file.len() > 20_000);
         }
+        // Other colors on the same ground and layout are the same map as one drawn from the beginning.
+        let plan = MapPlan::new("Mine", Extent::Region { middle_deg, width_km: 2500.0 }, Look::parchment());
+        let ground = Ground::new(&w, &plan).unwrap();
+        let layout = Layout::new(&w, &ground, &plan);
+        let mut look = plan.look.with_color(own::Part::Ink, [20, 30, 90]).with_color(own::Part::Sea, [120, 160, 200]);
+        (look.name, look.frame, look.age) = ("Blue".into(), look::FrameStyle::Degrees, 0.0);
+        look.set_height_colors(true);
+        own::Stroke::Full.put_on(&mut look.state_border);
+        let mine = MapPlan { look, ..plan.clone() };
+        assert!(layout.fits(&mine));
+        assert_eq!(sheet_on(&w, &ground, &layout, &mine).unwrap().svg, svg(&w, &mine).unwrap());
+        // Letters and drawings need another layout.
+        let mut look = Look::atlas();
+        look.symbols_to_draw().heights = true;
+        look.towns = look::Towns::Drawn;
+        look.names_size = 0.8;
+        let mine = MapPlan { look, ..plan.clone() };
+        assert!(!layout.fits(&mine));
+        assert!(svg(&w, &mine).unwrap().contains("id=\"Mountains_and_hills\""));
         // Names by hand: the capital's name moves and turns, another town's goes, and there is a new text.
         let mut plan = MapPlan::new("By hand", Extent::Region { middle_deg, width_km: 2500.0 }, Look::parchment());
         let auto = sheet(&w, &plan).unwrap();
