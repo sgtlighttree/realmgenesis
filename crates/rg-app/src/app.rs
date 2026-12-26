@@ -236,6 +236,7 @@ pub struct RealmApp {
     pub climate: crate::ui::climate::Climate,
     pub climate_jobs: crate::climate_job::ClimateJobs,
     pub layers: crate::ui::layers::Layers,
+    pub ores: crate::ui::ores::Ores,
     /// Borders, towns and names over the planet.
     pub people: crate::ui::people::PeopleView,
     /// Where the legend was drawn in the last frame.
@@ -333,6 +334,7 @@ impl RealmApp {
             climate: Default::default(),
             climate_jobs: Default::default(),
             layers: Default::default(),
+            ores: Default::default(),
             people: Default::default(),
             legend_rect: None,
             world_history: Vec::new(),
@@ -1013,6 +1015,7 @@ impl RealmApp {
     pub fn after_world_changed(&mut self, rs: &egui_wgpu::RenderState, heights_changed: bool) {
         let Some(world) = self.world.as_ref() else { return };
         self.finished_maps.close(); // it shows the world as it was
+        self.ores.forget();
         self.style.radius_m = world.params.tectonics.radius_m;
         if heights_changed || self.equirect.is_none() {
             self.climate_jobs.forget();

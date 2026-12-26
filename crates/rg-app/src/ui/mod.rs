@@ -13,6 +13,7 @@ pub mod layers;
 pub mod mountains;
 mod finished_map;
 pub mod game;
+pub mod ores;
 pub mod icons;
 pub mod measure;
 pub mod nature;
@@ -314,6 +315,7 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
         climate::overlay(app, ui, rect, aspect, hover_ll);
     }
     layers::lines(app, ui, rect, aspect);
+    ores::draw(app, ui, rect, aspect, &covered);
     people::draw(app, ui, rect, aspect, covered);
     let painter = ui.painter().with_clip_rect(rect);
     for (at, text) in degrees {

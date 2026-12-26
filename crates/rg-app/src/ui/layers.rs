@@ -116,6 +116,7 @@ pub fn months(app: &mut RealmApp, ui: &mut egui::Ui) {
 pub fn over(app: &mut RealmApp, ui: &mut egui::Ui) {
     ui.checkbox(&mut app.layers.winds, "Winds").on_hover_text("Lines along the wind near the ground, thicker where it blows harder.");
     ui.checkbox(&mut app.layers.currents, "Sea currents").on_hover_text("Red ones bring warm water, blue ones cold water.");
+    super::ores::switch(app, ui);
     ui.separator();
     let mut changed = false;
     let mut gone = None;
