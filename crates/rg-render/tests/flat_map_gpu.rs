@@ -144,3 +144,39 @@ fn everything_is_drawn_where_the_view_says() {
         }
     }
 }
+
+/// How long `render` takes on the CPU (the drawing itself is waited for outside the clock).
+/// `cargo test --release -p rg-render --test flat_map_gpu -- --ignored --nocapture`
+#[test]
+#[ignore = "prints times, checks nothing"]
+fn time_of_a_frame() {
+    let instance = wgpu::Instance::default();
+    let adapter = block_on(instance.request_adapter(&Default::default())).unwrap();
+    let (device, queue) = block_on(adapter.request_device(&Default::default())).unwrap();
+    let mut r = PlanetRenderer::new(&device, &queue, &rg_terrain::tile_indices(), rg_terrain::TILE_CELLS, 1);
+    r.resize(&device, [1600, 1000]);
+    // 10,000 lines of 16 points, all over the planet.
+    let line = |k: usize| {
+        let (lat, lon) = ((1.0 - 2.0 * (k as f64 + 0.5) / 10_000.0).asin(), k as f64 * 2.4);
+        (0..16).map(|n| RiverPoint { dir: dir(lat, lon + n as f64 * 0.001), height_m: 500.0, bonus: 0.0, water: None, close: None }).collect::<Vec<_>>()
+    };
+    r.set_fjords(&device, &(0..10_000).map(line).collect::<Vec<_>>(), R);
+    let cam = EarthCamera::new(R);
+    for kind in ProjectionKind::ALL {
+        for width in [None, Some(0.8), Some(0.05)] {
+            let mut map = FlatMap::new(kind);
+            if let Some(w) = width {
+                map.look_at(0.4, 0.3, w, ASPECT);
+            }
+            map.fit(ASPECT);
+            let mut best = f64::MAX;
+            for _ in 0..8 {
+                let start = std::time::Instant::now();
+                r.render(&device, &queue, ViewMode::Map, &cam, cam.altitude_m(), 1.0, &map, &RenderStyle::default());
+                best = best.min(start.elapsed().as_secs_f64() * 1000.0);
+                r.read_output(&device, &queue).unwrap();
+            }
+            println!("{kind:?} {width:?}: {best:.2} ms");
+        }
+    }
+}
