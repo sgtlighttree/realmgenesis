@@ -235,7 +235,7 @@ fn says(shape: &Shape, in_world: bool, stands: Option<f64>) -> Option<String> {
     }
     let r = match shape {
         Shape::Relief(r) => r,
-        Shape::River(_) => return stands.is_none().then(|| "This river isn't there: it has to run over land, and can't cross a map you brought.".into()),
+        Shape::River(_) => return stands.is_none().then(|| "Not all of this river is there: it has to run over land, can't cross a map you brought, and a lake has only one way out.".into()),
         Shape::Lake(l) => {
             return match stands {
                 None => Some("This lake isn't there: it has to lie on land, away from the coast, and not on a map you brought.".into()),

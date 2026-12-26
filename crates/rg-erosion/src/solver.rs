@@ -1188,7 +1188,11 @@ pub fn erode_climate_with_progress(
         let epochs = t.uplift.len();
         crate::refine_aged::AgedLand {
             res,
-            height_m: f32s(&h),
+            // Finer presets need the water of drawn lakes, not their beds: they dig these again.
+            height_m: drawn_lakes.iter().flat_map(|l| &l.cells).fold(f32s(&h), |mut to, &c| {
+                to[c as usize] = (h[c as usize] + lake[c as usize]) as f32;
+                to
+            }),
             edges_yr: hist.edges_yr,
             uplift: (0..n * epochs).map(|k| t.uplift[k % epochs][k / epochs]).collect(),
             softness: f32s(&hist.softness),

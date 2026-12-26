@@ -4,11 +4,13 @@
 use crate::World;
 use glam::DVec3;
 use rg_geo::{CubeFace, CubeField};
+use rg_erosion::RiverSegment;
 use rg_tectonics::by_hand::rough::Rough;
 use rg_tectonics::by_hand::{Line, lake};
 pub use rg_tectonics::by_hand::{Age, ByHand, Edit, HIGHEST_M, NARROWEST_KM, DEEPEST_LAKE_M, Lake, NARROWEST_LAKE_KM, Relief, ReliefKind, River, Shape, WIDEST_KM, WIDEST_LAKE_KM};
 use rg_tectonics::grid::Grid;
 use rg_tectonics::util::par_map;
+use std::collections::BTreeMap;
 
 /// How a world would roughly look with `wanted` instead of its own edits: the samples of
 /// `world.tectonics.height_m` that change, and their new heights, m. Without erosion, so without
@@ -78,7 +80,23 @@ pub fn flows(world: &World, river: &River) -> bool {
     let Some(hydrology) = &world.hydrology else { return false };
     let line = Line::new(&river.path, t.radius_m, 10_000.0);
     const NEAR_M: f64 = 80_000.0;
-    let mut wet: Vec<f64> = hydrology.rivers.iter().filter(|r| line.may_reach(r.from, NEAR_M)).filter_map(|r| line.spot(r.from, NEAR_M)).map(|s| s.along_m).collect();
+    // Down the water from its source, not any river that happens to run along here.
+    let near: Vec<&RiverSegment> = hydrology.rivers.iter().filter(|r| line.may_reach(r.from, NEAR_M) && line.spot(r.from, NEAR_M).is_some()).collect();
+    let key = |d: DVec3| [d.x, d.y, d.z].map(f64::to_bits);
+    let next: BTreeMap<[u64; 3], &RiverSegment> = near.iter().map(|r| (key(r.from), *r)).collect();
+    let down = |source: DVec3| -> Vec<f64> {
+        let far = |r: &&&RiverSegment| (r.from - source).length();
+        let mut at = near.iter().min_by(|a, b| far(a).total_cmp(&far(b))).copied();
+        let mut along = Vec::new();
+        while let Some(r) = at.filter(|_| along.len() <= near.len()) {
+            along.extend(line.spot(r.from, NEAR_M).map(|s| s.along_m));
+            at = next.get(&key(r.to)).copied();
+        }
+        along
+    };
+    // It may have been drawn from the mouth.
+    let ways = [0.0, line.length_m()].map(|end| down(line.at(end)));
+    let mut wet = ways.into_iter().max_by_key(Vec::len).unwrap_or_default();
     wet.sort_by(f64::total_cmp);
     let steps = (line.length_m() / 20_000.0).ceil().max(1.0) as usize;
     let (mut land, mut with_river) = (0, 0);
@@ -113,8 +131,10 @@ pub fn reached(world: &World) -> Vec<(u32, Option<f64>)> {
         count[a] += 1.0;
     }
     let ocean = par_map(grid.n, |a| height.sample(grid.dir[a]) <= 0.0);
+    let depth = world.hydrology.as_ref().filter(|_| t.by_hand.lakes(t.seed).next().is_some()).map(|hy| &hy.lake_depth_m);
+    let lake: Vec<bool> = (0..grid.n).map(|a| depth.is_some_and(|d| d.sample(grid.dir[a]) > 1.0)).collect();
     let h: Vec<f64> = (0..grid.n).map(|a| if count[a] > 0.0 { sum[a] / count[a] } else { 0.0 }).collect();
-    rg_erosion::by_hand::reached(&grid, &t.by_hand, t.seed, t.radius_m, &ocean, None, &h)
+    rg_erosion::by_hand::reached(&grid, &t.by_hand, t.seed, t.radius_m, &ocean, None, &h, &lake)
 }
 
 #[cfg(test)]

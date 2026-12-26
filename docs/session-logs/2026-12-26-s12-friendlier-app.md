@@ -35,3 +35,7 @@ Matt: "Go for it, your items first, then summon a bunch of subagents… And of c
 - **Hexes and squares on finished maps** (`MapPlan.grid`, Map tab under "This view"): round sizes, one that fits by default, numbers, "1 hex = 50 km" in the title box.
 - No cliffs beside basins that sink under a drawing (`soften_edges`). American spelling on screen.
 - Matt (11:13): double usage for the holidays, full speed again. A subagent works on climate by hand and its layers; on-screen projections are next for one.
+- **Review of rivers and lakes by hand: "fine with fixes", 11 findings.** Fixed in code: 1 (a lake over a river's end switched off every drawn river), 2 (lakes far too low at finer presets), 3 (a lake has one way out, later rivers end in it, `flows` follows the water), 4, 5, 6, 7, 9, 10. Left: 8 and 11 (small). Checked: 1, 3, and 2 for `b.json` (241 and 320 m at 640 cells; Normal 251 and 320).
+- **Not checked yet (paused 11:50, usage at 97%):** the last change, `drain_with_lakes` (a lake in a range stood at 10 m in place of 172 at 640 cells, with 84 pits). To do: `d.json` at Normal and `RG_RES=640`, `l.json`, `world_hash --same`, workspace clippy, the test suites.
+  `d.json`: plateau [[-43,12]] 1000 km wide 2500 m; lake there 250 km, 1200 m deep; young range [[-14,28],[-14,48]] 300 km 3500 m; lake [[-14,38]] 450 km, 300 m deep; seed 1.
+- Subagents' unfinished work: `docs/swarm/wip/` (climate by hand; projections on screen).

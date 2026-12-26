@@ -576,11 +576,13 @@ pub(crate) fn under_water(ground: f64, level: f64) -> f64 {
     level - (level - 1.0) * depth / (depth + level)
 }
 
+/// From a river cell to the next one, m.
+pub(crate) const LEAST_FALL_M: f64 = 0.2;
+
 /// Lower river cells until every cell drains into the next one downstream. `h` holds cell
 /// averages, which can rise along a river even though its bed falls; the bed is lower still,
 /// so this never digs below it. `closed` cells are the end of their rivers.
 pub(crate) fn drain_along(net_stack: &[u32], receiver: &[u32], ocean: &[bool], closed: &[bool], h: &mut [f64]) {
-    const LEAST_FALL_M: f64 = 0.2;
     for &i in net_stack.iter().rev() {
         let i = i as usize;
         let r = receiver[i] as usize;
@@ -766,7 +768,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             for i in (0..n).filter(|&i| ends(i)) {
                 net.receiver[i] = i as u32;
             }
-            crate::by_hand::follow_drawn(grid, &mut net, &rivers, &lakes);
+            crate::by_hand::follow_drawn(grid, &mut net, &rivers, &lakes, &lake_at);
             net.accumulate(&wet, ocean);
             let mut catchment = area.clone(); // plain area; `net.area` is weighted by runoff
             for &i in net.stack.iter().rev() {
@@ -1063,11 +1065,8 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         mean_h[i] = under_water(sea_bed[i], inland_sea[i]);
     }
     let keep: Vec<bool> = (0..n).map(|i| closed[i] || held[i] || is_sea(i)).collect();
-    drain_along(&net.stack, &net.receiver, ocean, &keep, &mut mean_h);
-    for l in &lakes {
-        let water = l.level(&mean_h);
-        l.cells.iter().map(|&c| c as usize).filter(|&c| !keep[c]).for_each(|c| mean_h[c] = water);
-    }
+    let water = crate::by_hand::levels(&lakes, &|i| mean_h[i]);
+    crate::by_hand::drain_with_lakes(&net, ocean, &keep, &lakes, &lake_at, &water, &mut mean_h);
     // A river from low imported land could end up below the sea.
     for i in (0..n).filter(|&i| !ocean[i] && !held[i]) {
         mean_h[i] = mean_h[i].max(1.0);

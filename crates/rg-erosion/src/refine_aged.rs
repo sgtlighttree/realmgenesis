@@ -17,7 +17,7 @@
 use rg_geo::DetMath;
 use crate::refine::Refined;
 use crate::solver::{lithology, priority_flood_fill_to, ErosionParams, Network};
-use crate::transient::{corners, crust_holds, drain_along, hilltop_yr, landslides, plain_fall, under_water, uneven_ground, wear_rims, Given, Walk, STEEPEST_M};
+use crate::transient::{corners, crust_holds, hilltop_yr, landslides, plain_fall, under_water, uneven_ground, wear_rims, Given, Walk, STEEPEST_M};
 use crate::uplift::smooth_on_sphere;
 use glam::DVec3;
 use rg_geo::CubeField;
@@ -262,19 +262,25 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     // Ground in a province: Normal's, plus the ranges its cells are too coarse for.
     // Sediment lies level between them, so they rise out of flats.
     let octaves = (RANGES_APART_M / (2.0 * cell_m)).log2_det().floor().clamp(1.0, 6.0) as u32 + 1;
+    let drawn_lakes = if c.lakes.is_empty() {
+        Vec::new()
+    } else {
+        let sea: Vec<bool> = sea_m.iter().map(|w| w.is_finite()).collect();
+        let bed = rg_tectonics::by_hand::lake::Bed { ocean: &ocean, sea: &sea, closed: &closed, held: &held };
+        rg_tectonics::by_hand::lake::fill(&grid, &c.lakes, radius_m, &bed, salt(p.seed, crate::by_hand::SHORES))
+    };
+    let lake_at = crate::by_hand::lake_at(n, &drawn_lakes);
     let rivers = if c.rivers.is_empty() {
         Vec::new()
     } else {
         let inland: Vec<bool> = (0..n).map(|i| closed[i] || sea_m[i].is_finite()).collect();
         let height_m: Vec<f64> = normal.iter().map(|&h| h as f64).collect();
-        rg_tectonics::by_hand::river::lay(&grid, &c.rivers, radius_m, &rg_tectonics::by_hand::river::Ground { ocean: &ocean, inland: &inland, held: &held, height_m: &height_m }, salt(p.seed, 90))
+        rg_tectonics::by_hand::river::lay(&grid, &c.rivers, &drawn_lakes, radius_m, &rg_tectonics::by_hand::river::Ground { ocean: &ocean, inland: &inland, held: &held, height_m: &height_m }, salt(p.seed, 90))
     };
     let mut drawn = vec![false; n]; // the bed of a drawn river
     for i in crate::by_hand::channels(&rivers) {
         (drawn[i], closed[i], sea_m[i], late[i]) = (true, false, f32::NAN, 0.0);
     }
-    let drawn_lakes = if c.lakes.is_empty() { Vec::new() } else { rg_tectonics::by_hand::lake::fill(&grid, &c.lakes, radius_m, &ocean, &held, salt(p.seed, crate::by_hand::SHORES)) };
-    let lake_at = crate::by_hand::lake_at(n, &drawn_lakes);
     let on_water = |i: usize, next: usize| lake_at[i] > 0 && lake_at[i] == lake_at[next];
     rivers.iter().filter_map(|r| r.first()).for_each(|&c| wet[c as usize] += crate::by_hand::SPRING_M2);
     let ranges_m = |i: usize| {
@@ -337,7 +343,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         for i in (0..n).filter(|&i| ends[i]) {
             net.receiver[i] = i as u32;
         }
-        crate::by_hand::follow_drawn(&grid, &mut net, &rivers, &drawn_lakes);
+        crate::by_hand::follow_drawn(&grid, &mut net, &rivers, &drawn_lakes, &lake_at);
         net.accumulate(&wet, &ocean);
         let length = |i: usize| ((grid.dir[i] - grid.dir[net.receiver[i] as usize]).length() * radius_m).max(1.0);
         let mut link: Vec<f64> = par_map(n, |i| if fixed[i] || on_water(i, net.receiver[i] as usize) { 0.0 } else { length(i) / (k[i] * net.area[i].powf_det(m[i])) / if drawn[i] { crate::by_hand::CUTS_FASTER } else { 1.0 } });
@@ -394,6 +400,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     for i in (0..n).filter(|&i| !fixed[i]) {
         mean[i] = crust_holds(mean[i] - shift[i] / share[i].max(0.3) + old_ranges[i] as f64).max(1.0);
     }
+    let water = crate::by_hand::levels(&drawn_lakes, &|i| normal[i] as f64);
     drop((shift, share, off, land, normal, uneven));
     bury(&grid, &mut mean, &fixed, radius_m);
     landslides(&grid, &mut mean, &held, radius_m, STEEPEST_M);
@@ -404,11 +411,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         }
     }
     let keep: Vec<bool> = (0..n).map(|i| ends[i] || held[i]).collect();
-    drain_along(&net.stack, &net.receiver, &ocean, &keep, &mut mean);
-    for l in &drawn_lakes {
-        let water = l.level(&mean);
-        l.cells.iter().map(|&c| c as usize).filter(|&c| !keep[c]).for_each(|c| mean[c] = water);
-    }
+    crate::by_hand::drain_with_lakes(&net, &ocean, &keep, &drawn_lakes, &lake_at, &water, &mut mean);
     let mut h = mean;
     for v in h.iter_mut().zip(&ocean).filter(|(_, o)| !**o).map(|(v, _)| v) {
         *v = v.max(1.0);

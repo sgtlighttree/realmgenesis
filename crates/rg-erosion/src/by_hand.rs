@@ -2,12 +2,12 @@
 //! an age, which rivers and glaciers then cut like any other.
 
 use crate::solver::Network;
-use crate::transient::{History, Transient};
+use crate::transient::{drain_along, History, Transient, LEAST_FALL_M};
 use glam::DVec3;
 use rg_geo::DetMath;
 use rg_tectonics::by_hand::relief::{Shaped, Work};
 use rg_noise::salt;
-use rg_tectonics::by_hand::lake::{self, LakeCells};
+use rg_tectonics::by_hand::lake::{self, Bed, LakeCells};
 use rg_tectonics::by_hand::river::{self, Ground};
 use rg_tectonics::by_hand::{Age, ByHand, Lake, ReliefKind};
 use rg_tectonics::grid::Grid;
@@ -42,34 +42,54 @@ pub const SPRING_M2: f64 = 30_000.0e6;
 pub const CUTS_FASTER: f64 = 12.0;
 pub const LIKE_LARGER: f64 = 20.0;
 
-/// Sends the water down the drawn `rivers`. Every other cell runs down to the sea or into one of
-/// them, so nothing can go round in a circle, except where a river ends on land that drains back
-/// into it: then it keeps its natural course. The network is stacked afterwards.
-pub fn follow_drawn(grid: &Grid, net: &mut Network, rivers: &[Vec<u32>], lakes: &[LakeCells]) {
-    let natural = net.receiver.clone();
-    for step in rivers.iter().flat_map(|r| r.windows(2)) {
-        net.receiver[step[0] as usize] = step[1];
-    }
-    // A lake with a drawn river in it drains into that. (Others find their way out by themselves:
-    // see `sink_lakes`.)
-    for l in lakes.iter().filter(|_| !rivers.is_empty()) {
-        let mut left: BTreeSet<u32> = l.cells.iter().copied().collect();
-        let mut todo: Vec<u32> = channels(rivers).map(|c| c as u32).filter(|c| left.remove(c)).collect();
-        let mut at = 0;
-        while at < todo.len() {
-            for &j in grid.neighbors(todo[at] as usize) {
-                if left.remove(&j) {
-                    net.receiver[j as usize] = todo[at];
-                    todo.push(j);
+/// Sends the water down the drawn `rivers` and stacks the network. Every other cell runs down to the
+/// sea or into one of them, so nothing can go round in a circle, except where a river ends on land
+/// that drains back into it: then that river keeps its natural course. `lake_at`: see [`lake_at`].
+pub fn follow_drawn(grid: &Grid, net: &mut Network, rivers: &[Vec<u32>], lakes: &[LakeCells], lake_at: &[u16]) {
+    let mut left: Vec<&Vec<u32>> = rivers.iter().filter(|r| !r.is_empty()).collect();
+    let natural = if left.is_empty() { Vec::new() } else { net.receiver.clone() };
+    loop {
+        for step in left.iter().flat_map(|r| r.windows(2)) {
+            net.receiver[step[0] as usize] = step[1];
+        }
+        for (k, l) in lakes.iter().enumerate() {
+            let inside = |c: u32| lake_at[c as usize] == k as u16 + 1;
+            let exit = left.iter().find_map(|r| r.windows(2).rev().find(|s| inside(s[0]) && !inside(s[1])));
+            // All of a lake runs to where a drawn river leaves it. Without one it finds its way out
+            // by itself: see `sink_lakes`.
+            if let Some(exit) = exit {
+                let mut todo = vec![exit[0]];
+                let mut waits: BTreeSet<u32> = l.cells.iter().copied().filter(|&c| c != exit[0]).collect();
+                let mut at = 0;
+                while at < todo.len() {
+                    for &j in grid.neighbors(todo[at] as usize) {
+                        if waits.remove(&j) {
+                            net.receiver[j as usize] = todo[at];
+                            todo.push(j);
+                        }
+                    }
+                    at += 1;
                 }
             }
-            at += 1;
         }
-    }
-    net.build_stack();
-    if net.stack.len() < natural.len() {
-        net.receiver = natural;
         net.build_stack();
+        if left.is_empty() || net.stack.len() == net.receiver.len() {
+            return;
+        }
+        // What isn't stacked runs into a circle. The last river in it gives way.
+        let mut stacked = vec![false; net.receiver.len()];
+        net.stack.iter().for_each(|&i| stacked[i as usize] = true);
+        let mut c = stacked.iter().position(|s| !s).unwrap_or(0);
+        while !std::mem::replace(&mut stacked[c], true) {
+            c = net.receiver[c] as usize;
+        }
+        let mut circle = BTreeSet::new();
+        while circle.insert(c as u32) {
+            c = net.receiver[c] as usize;
+        }
+        let gives_way = left.iter().rposition(|r| r.iter().any(|c| circle.contains(c))).unwrap_or(left.len() - 1);
+        left.remove(gives_way);
+        net.receiver.clone_from(&natural);
     }
 }
 
@@ -80,6 +100,45 @@ pub fn sink_lakes(grid: &Grid, lakes: &[LakeCells], ground: &mut [f64]) {
         let shore = l.cells.iter().flat_map(|&c| grid.neighbors(c as usize)).map(|&j| ground[j as usize]);
         let low = shore.fold(l.level(ground), f64::min) - 1.0;
         l.cells.iter().for_each(|&c| ground[c as usize] = low);
+    }
+}
+
+/// The height that most of each lake has.
+pub fn levels(lakes: &[LakeCells], h: &dyn Fn(usize) -> f64) -> Vec<f64> {
+    lakes
+        .iter()
+        .map(|l| {
+            let mut all: Vec<f64> = l.cells.iter().map(|&c| h(c as usize)).collect();
+            all.sort_by(f64::total_cmp);
+            all.get(all.len() / 2).copied().unwrap_or(0.0)
+        })
+        .collect()
+}
+
+/// [`drain_along`], with the water of each lake at its level in `want`: all of it leaves downhill,
+/// and no ground that drains into it lies lower. Without this, one low node on the shore pulled the
+/// whole lake down.
+#[allow(clippy::too_many_arguments)]
+pub fn drain_with_lakes(net: &Network, ocean: &[bool], keep: &[bool], lakes: &[LakeCells], lake_at: &[u16], want: &[f64], h: &mut [f64]) {
+    let mut least = vec![f64::NEG_INFINITY; if lakes.is_empty() { 0 } else { h.len() }];
+    if !lakes.is_empty() {
+        for &i in &net.stack {
+            let (i, r) = (i as usize, net.receiver[i as usize] as usize);
+            if ocean[i] || keep[i] {
+                continue;
+            }
+            let below = if r != i && !ocean[r] && !keep[r] { least[r] } else { f64::NEG_INFINITY };
+            least[i] = match lake_at[i] {
+                0 => below + LEAST_FALL_M,
+                l if lake_at[r] == l && r != i => below,
+                l => want[l as usize - 1].max(below + LEAST_FALL_M),
+            };
+            h[i] = if lake_at[i] > 0 { least[i] } else { h[i].max(least[i]) };
+        }
+    }
+    drain_along(&net.stack, &net.receiver, ocean, keep, h);
+    for c in lakes.iter().flat_map(|l| &l.cells).map(|&c| c as usize).filter(|&c| !keep[c]) {
+        h[c] = least[c];
     }
 }
 
@@ -320,8 +379,12 @@ impl Raised {
         let inland: Vec<bool> = (0..grid.n).map(|i| before.closed[i] || before.inland_sea_m[i].is_finite()).collect();
         let ground = Ground { ocean, inland: &inland, held, height_m: &before.height_m };
         let lakes: Vec<Lake> = by_hand.lakes(seed).cloned().collect();
-        self.lakes = lake::fill(grid, &lakes, radius_m, ocean, held, salt(seed, SHORES));
-        self.rivers = river::lay(grid, &lines, radius_m, &ground, salt(seed, 90));
+        let sea: Vec<bool> = before.inland_sea_m.iter().map(|w| w.is_finite()).collect();
+        self.lakes = lake::fill(grid, &lakes, radius_m, &Bed { ocean, sea: &sea, closed: &before.closed, held }, salt(seed, SHORES));
+        self.rivers = river::lay(grid, &lines, &self.lakes, radius_m, &ground, salt(seed, 90));
+        // The water of a lake isn't the height of the range it lies in.
+        let lake_at = lake_at(grid.n, &self.lakes);
+        self.strokes.iter_mut().for_each(|s| s.leave_out(&|i| lake_at[i] > 0));
         for (line, cells) in lines.iter_mut().zip(&self.rivers) {
             let (Some(&first), Some(&last)) = (cells.first(), cells.last()) else { line.clear(); continue };
             // From the source down.
@@ -477,9 +540,10 @@ impl Raised {
 /// How high the drawn relief stands in the heights `h` of `grid`: each stroke's number and the
 /// average over its length, m, measured as [`rg_tectonics::by_hand::Relief::height_m`] says. None
 /// where nothing of it can be measured (all at sea, or under later strokes).
-pub fn reached(grid: &Grid, by_hand: &ByHand, seed: u64, radius_m: f64, ocean: &[bool], import: Option<&[f64]>, h: &[f64]) -> Vec<(u32, Option<f64>)> {
-    strokes(grid, by_hand, seed, radius_m, ocean, import, &mut |_, _, _, _| ())
-        .iter()
+pub fn reached(grid: &Grid, by_hand: &ByHand, seed: u64, radius_m: f64, ocean: &[bool], import: Option<&[f64]>, h: &[f64], lake: &[bool]) -> Vec<(u32, Option<f64>)> {
+    let mut all = strokes(grid, by_hand, seed, radius_m, ocean, import, &mut |_, _, _, _| ());
+    all.iter_mut().for_each(|s| s.leave_out(&|i| lake[i]));
+    all.iter()
         .map(|s| {
             let v: Vec<f64> = s.heights(h).into_iter().flatten().collect();
             (s.id, (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64))
@@ -488,6 +552,11 @@ pub fn reached(grid: &Grid, by_hand: &ByHand, seed: u64, radius_m: f64, ocean: &
 }
 
 impl Stroke {
+    /// These cells no longer count when its height is measured.
+    fn leave_out(&mut self, which: &dyn Fn(usize) -> bool) {
+        self.at.iter_mut().filter(|c| which(c.node as usize)).for_each(|c| c.counts = false);
+    }
+
     /// The amount at a cell, between the middles of the stretches.
     fn amount_at(&self, c: &Cell) -> f64 {
         let last = self.amount_m.len() - 1;

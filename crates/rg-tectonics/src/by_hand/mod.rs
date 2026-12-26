@@ -112,6 +112,9 @@ pub const WIDEST_LAKE_KM: f64 = 1000.0;
 /// Lake Baikal is 1,640 m deep.
 pub const DEEPEST_LAKE_M: f64 = 2000.0;
 
+/// Every lake and stroke takes its time, on every grid.
+pub const MOST_EDITS: usize = 2000;
+
 /// The highest a range or plateau can be asked to stand, m. As an average over a whole cell the
 /// crust model holds no more (`rg_erosion::transient::crust_holds`).
 pub const HIGHEST_M: f64 = 6000.0;
@@ -169,7 +172,7 @@ impl ByHand {
 
     /// The edits that count on this world. Broken ones are left out.
     pub fn on(&self, seed: u64) -> impl Iterator<Item = &Edit> {
-        self.edits.iter().filter(move |e| e.applies(seed) && e.check().is_ok())
+        self.edits.iter().take(MOST_EDITS).filter(move |e| e.applies(seed) && e.check().is_ok())
     }
 
     /// Whether anything is different on this world because of them.
@@ -179,6 +182,9 @@ impl ByHand {
 
     /// Adds a shape for this seed and returns its number.
     pub fn add(&mut self, shape: Shape, seed: u64) -> Result<u32, String> {
+        if self.edits.len() >= MOST_EDITS {
+            return Err(format!("A world can hold {MOST_EDITS} drawings. Delete some first."));
+        }
         let last = self.edits.iter().map(|e| e.id).max().unwrap_or(0);
         let id = last.checked_add(1).ok_or("This world's strokes have run out of numbers.")?;
         let edit = Edit { id, seed: Some(seed), enabled: true, shape };

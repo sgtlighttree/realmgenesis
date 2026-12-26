@@ -1,0 +1,2792 @@
+diff --git a/crates/rg-app/src/app.rs b/crates/rg-app/src/app.rs
+index 2efda3c..c8314b1 100644
+--- a/crates/rg-app/src/app.rs
++++ b/crates/rg-app/src/app.rs
+@@ -5,7 +5,7 @@ use crate::worldgen::{GenJob, PeopleJob, Poll};
+ use crate::ui;
+ use rg_pipeline::{Equirect, Layer, World, WorldParams};
+ use crate::tiles::TileFeeder;
+-use rg_render::{ClimateImage, EarthCamera, GradientImage, HeightImage, LayerImage, LayerLook, MapView, PlanetRenderer, RenderStyle, SelectView, ViewMode};
++use rg_render::{ClimateImage, EarthCamera, GradientImage, HeightImage, LayerImage, LayerLook, FlatMap, PlanetRenderer, RenderStyle, SelectView, ViewMode};
+ use rg_terrain::{TerrainSampler, TileGenerator};
+ use std::sync::Arc;
+ 
+@@ -204,7 +204,8 @@ pub struct RealmApp {
+     pub layer: Layer,
+     pub view: ViewMode,
+     pub camera: EarthCamera,
+-    pub map: MapView,
++    /// The flat map: which projection, and what is in view.
++    pub map: FlatMap,
+     pub style: RenderStyle,
+     pub stats: FrameStats,
+     pub adapter_info: String,
+@@ -267,7 +268,7 @@ pub struct RealmApp {
+     /// it a frame or two after the request).
+     pub bare_view: bool,
+     /// Width of the planet view against its height.
+-    view_aspect: f64,
++    pub view_aspect: f64,
+     /// The planet view on screen, points.
+     pub view_rect: egui::Rect,
+     ui_shot_done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+@@ -310,7 +311,7 @@ impl RealmApp {
+             layer: Layer::Satellite,
+             view: ViewMode::Globe,
+             camera: EarthCamera::new(6_371_000.0),
+-            map: MapView::default(),
++            map: FlatMap::new(ui::view_bar::last_projection(&cc.egui_ctx)),
+             style: RenderStyle { graticule: false, ..Default::default() },
+             stats: FrameStats::default(),
+             adapter_info: String::new(),
+@@ -397,6 +398,7 @@ impl RealmApp {
+     /// Native-only startup overrides for scripted screenshots and testing:
+     /// `RG_SEED=<n>`, `RG_VIEW=globe|map`, `RG_LAYER=<1-9>`, `RG_RES=<cells per face>`,
+     /// camera: `RG_LAT`/`RG_LON`/`RG_HEADING`/`RG_TILT` (degrees), `RG_DIST` (metres);
++    /// `RG_PROJECTION=<winkel-tripel, goode, …>` (which flat map);
+     /// `RG_MAP_WIDTH=<degrees of longitude>` (2D map zoom, centred on `RG_LAT`/`RG_LON`);
+     /// `RG_RIVER_LINES=0` (rivers from the distance field at every zoom, for comparisons);
+     /// `RG_EXAG=<×>` and `RG_KEEP_RELIEF=1` (relief); `RG_CONV_SMOOTH=<km>` (uplift blend); `RG_SHOT=<png>` saves the planet view once the
+@@ -545,8 +547,11 @@ impl RealmApp {
+             if var("RG_VIEW").as_deref() == Some("map") {
+                 self.view = ViewMode::Map;
+             }
++            if let Some(kind) = var("RG_PROJECTION").and_then(|v| rg_geo::ProjectionKind::from_key(&v)) {
++                self.map = FlatMap::of(rg_geo::MapProjection { middle_deg: [self.camera.lat.to_degrees(), self.camera.lon.to_degrees()], ..rg_geo::MapProjection::new(kind) });
++            }
+             if let Some(v) = deg("RG_MAP_WIDTH") {
+-                self.map = MapView { center_lon: self.camera.lon, center_lat: self.camera.lat, width_rad: v };
++                self.map.look_at(self.camera.lat, self.camera.lon, v, 1.6);
+             }
+             if let Some((lat, lon)) = var("RG_SELECT").and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?)))) {
+                 self.people.select_at = Some((lat.to_radians(), lon.to_radians()));
+@@ -592,23 +597,39 @@ impl RealmApp {
+     pub fn looking_at(&self) -> [f64; 2] {
+         let (lat, lon) = match self.view {
+             ViewMode::Globe => (self.camera.lat, self.camera.lon),
+-            ViewMode::Map => (self.map.center_lat, self.map.center_lon),
++            ViewMode::Map => self.map_middle(),
+         };
+         let lon = lon - (lon / std::f64::consts::TAU).round() * std::f64::consts::TAU;
+         [lat.to_degrees().round(), lon.to_degrees().round()]
+     }
+ 
++    /// Latitude and longitude in the middle of the flat map's view.
++    pub fn map_middle(&self) -> (f64, f64) {
++        let d = self.map.on(self.view_aspect).middle();
++        (d.z.clamp(-1.0, 1.0).asin(), d.y.atan2(d.x))
++    }
++
+     /// What the view shows, for a flat map. `None` when that is more than about a continent.
+     pub fn shown_region(&self) -> Option<rg_pipeline::vector::RegionalMap> {
+         const LARGEST_KM: f64 = 8000.0;
+         let radius_km = self.camera.radius_m / 1000.0;
+-        let (lat, lon, height) = match self.view {
+-            ViewMode::Globe => (self.camera.lat, self.camera.lon, 2.0 * (0.5 * self.camera.fov_y).tan() * self.camera.distance_m / 1000.0),
+-            ViewMode::Map => (self.map.center_lat, self.map.center_lon, self.map.width_rad * radius_km / self.view_aspect),
++        let (lat, lon, width, height) = match self.view {
++            ViewMode::Globe => {
++                let height = 2.0 * (0.5 * self.camera.fov_y).tan() * self.camera.distance_m / 1000.0;
++                (self.camera.lat, self.camera.lon, height * self.view_aspect, height)
++            }
++            ViewMode::Map => {
++                let (lat, lon) = self.map_middle();
++                if self.map.plain().is_some() {
++                    // It is stretched from west to east.
++                    let across = self.map.width_rad() * radius_km;
++                    (lat, lon, across * lat.cos().max(0.05), across / self.view_aspect)
++                } else {
++                    let across = self.map.width_rad() / self.map.scale_at(rg_pipeline::layers::dir(lat, lon)) * radius_km;
++                    (lat, lon, across, across / self.view_aspect)
++                }
++            }
+         };
+-        // The flat map of the world is stretched from west to east.
+-        let stretch = if self.view == ViewMode::Map { lat.cos().max(0.05) } else { 1.0 };
+-        let width = height * self.view_aspect * stretch;
+         let fits = width.max(height) <= LARGEST_KM.min(1.25 * radius_km);
+         let lon = lon - (lon / std::f64::consts::TAU).round() * std::f64::consts::TAU;
+         fits.then(|| rg_pipeline::vector::RegionalMap { centre_deg: [lat.to_degrees(), lon.to_degrees()], size_km: [width.round().max(1.0), height.round().max(1.0)] })
+@@ -666,14 +687,14 @@ impl RealmApp {
+         let radius_km = self.camera.radius_m / 1000.0;
+         let aspect = self.view_aspect.max(0.2);
+         let distance_m = if km > 0.0 { km * 1000.0 / (2.0 * (0.5 * self.camera.fov_y).tan()) } else { self.camera.distance_m };
+-        let width_rad = if km > 0.0 { km / radius_km * aspect / lat.cos().max(0.1) } else { self.map.width_rad };
++        let width_rad = if km > 0.0 { self.map.width_for(lat, lon, km / radius_km * aspect) } else { self.map.width_rad() };
+         let to = Pose { lat, lon, distance_m: distance_m.min(self.camera.max_distance()), width_rad: width_rad.min(std::f64::consts::TAU) };
+         self.flight = Some(Flight { from: self.pose(), to, start_s: now_s() });
+     }
+ 
+     fn pose(&self) -> Pose {
+-        let (lat, lon) = if self.view == ViewMode::Globe { (self.camera.lat, self.camera.lon) } else { (self.map.center_lat, self.map.center_lon) };
+-        Pose { lat, lon, distance_m: self.camera.distance_m, width_rad: self.map.width_rad }
++        let (lat, lon) = if self.view == ViewMode::Globe { (self.camera.lat, self.camera.lon) } else { self.map_middle() };
++        Pose { lat, lon, distance_m: self.camera.distance_m, width_rad: self.map.width_rad() }
+     }
+ 
+     /// The next step of a flight. Call before the view is drawn.
+@@ -684,7 +705,7 @@ impl RealmApp {
+         let p = f.at(t);
+         (self.camera.lat, self.camera.lon, self.camera.distance_m) = (p.lat, p.lon, p.distance_m.min(self.camera.max_distance()));
+         self.camera.tilt = self.camera.tilt.min(self.camera.max_tilt());
+-        (self.map.center_lat, self.map.center_lon, self.map.width_rad) = (p.lat, p.lon, p.width_rad.min(std::f64::consts::TAU));
++        self.map.look_at(p.lat, p.lon, p.width_rad, self.view_aspect);
+         if t >= 1.0 {
+             self.flight = None;
+         }
+@@ -775,7 +796,7 @@ impl RealmApp {
+             Command::ResetCamera => {
+                 self.flight = None;
+                 self.camera = EarthCamera::new(self.camera.radius_m);
+-                self.map = MapView::default();
++                self.map = FlatMap::new(self.map.kind());
+             }
+             Command::DrawMap => {
+                 let started = crate::finished_maps::draw(self);
+@@ -1238,6 +1259,7 @@ impl RealmApp {
+                 self.camera.tilt = self.camera.tilt.min(self.camera.max_tilt());
+             }
+         }
++        self.map.fit(self.view_aspect);
+         let r = self.renderer.as_mut()?;
+         let recreated = r.resize(&rs.device, size_px);
+         if self.view == ViewMode::Globe {
+diff --git a/crates/rg-app/src/ui/brush.rs b/crates/rg-app/src/ui/brush.rs
+index eaf6219..53c5ed3 100644
+--- a/crates/rg-app/src/ui/brush.rs
++++ b/crates/rg-app/src/ui/brush.rs
+@@ -4,7 +4,7 @@
+ use crate::app::RealmApp;
+ use egui::{Color32, Painter, Pos2, Rect};
+ use glam::DVec3;
+-use rg_render::ViewMode;
++use rg_render::{FlatView, ViewMode};
+ 
+ /// Add a point to a stroke if it is far enough from the last one: a fifth of the brush.
+ pub fn extend(path: &mut Vec<DVec3>, d: DVec3, radius_rad: f64) {
+@@ -25,17 +25,67 @@ pub struct Patchwork {
+ pub struct Canvas<'a> {
+     painter: Painter,
+     project: Box<dyn Fn(DVec3) -> Option<Pos2> + 'a>,
+-    /// On the map, an edge longer than this wraps around the antimeridian.
+-    max_jump: f32,
++    rect: Rect,
++    /// On a flat map, which has gaps and edges.
++    flat: Option<FlatView<'a>>,
+ }
+ 
++/// Corner of a shape: the place, and its share of the corners the shape was given with.
++type Corner = (DVec3, [f32; 4]);
++
+ impl<'a> Canvas<'a> {
+     pub fn new(app: &'a RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64) -> Self {
+-        Self { painter: ui.painter().with_clip_rect(rect), project: Box::new(projector(app, rect, aspect)), max_jump: rect.width() * 0.25 }
++        let flat = (app.view == ViewMode::Map).then(|| app.map.on(aspect));
++        Self { painter: ui.painter().with_clip_rect(rect), project: Box::new(projector(app, rect, aspect)), rect, flat }
++    }
++
++    /// Where a place is on screen.
++    pub fn at(&self, d: DVec3) -> Option<Pos2> {
++        (self.project)(d)
++    }
++
++    /// May something be drawn straight from one to the other?
++    fn joined(&self, a: (DVec3, Pos2), b: (DVec3, Pos2)) -> bool {
++        match &self.flat {
++            Some(view) => !view.parted(a.0, b.0),
++            None => (a.1.x - b.1.x).abs() < 0.25 * self.rect.width() && (a.1.y - b.1.y).abs() < 0.25 * self.rect.width(),
++        }
++    }
++
++    /// Give `emit` the corners of a triangle on screen. Where the map is cut through it, it goes into
++    /// smaller ones, and only the smallest at the cut are left out.
++    fn triangle(&self, t: [Corner; 3], finer: u32, emit: &mut dyn FnMut(Pos2, [f32; 4])) {
++        let at = t.map(|c| self.at(c.0));
++        if let [Some(p), Some(q), Some(r)] = at {
++            let [a, b, c] = [(t[0].0, p), (t[1].0, q), (t[2].0, r)];
++            if self.joined(a, b) && self.joined(b, c) && self.joined(a, c) {
++                return [0, 1, 2].into_iter().for_each(|k| emit([p, q, r][k], t[k].1));
++            }
++        }
++        if self.flat.is_none() || finer == 0 || at == [None; 3] {
++            return;
++        }
++        let half = |a: Corner, b: Corner| ((a.0 + b.0).normalize(), std::array::from_fn(|k| 0.5 * (a.1[k] + b.1[k])));
++        let [a, b, c] = t;
++        let [ab, bc, ca] = [half(a, b), half(b, c), half(c, a)];
++        for t in [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]] {
++            self.triangle(t, finer - 1, emit);
++        }
+     }
+ 
+-    fn ok(&self, p: Pos2, q: Pos2) -> bool {
+-        (p.x - q.x).abs() < self.max_jump && (p.y - q.y).abs() < self.max_jump
++    /// The same for a shape of four corners, whose places on screen are known.
++    pub fn cell(&self, corners: [(DVec3, Option<Pos2>); 4], emit: &mut dyn FnMut(Pos2, [f32; 4])) {
++        let share = |k: usize| std::array::from_fn(|i| if i == k { 1.0 } else { 0.0 });
++        let halves = [[0, 1, 2], [0, 2, 3]];
++        if let [(a, Some(p)), (b, Some(q)), (c, Some(r)), (d, Some(s))] = corners
++            && self.joined((a, p), (c, r))
++            && self.joined((b, q), (d, s))
++        {
++            return halves.into_iter().flatten().for_each(|k| emit([p, q, r, s][k], share(k)));
++        }
++        for t in halves {
++            self.triangle(t.map(|k| (corners[k].0, share(k))), 4, emit);
++        }
+     }
+ 
+     /// A brush stroke, `radius_rad` wide on each side.
+@@ -47,15 +97,10 @@ impl<'a> Canvas<'a> {
+         let band = band(path, radius_rad);
+         let mut mesh = egui::Mesh::default();
+         for t in &band.tris {
+-            let (Some(p0), Some(p1), Some(p2)) = ((self.project)(t[0]), (self.project)(t[1]), (self.project)(t[2])) else { continue };
+-            if !(self.ok(p0, p1) && self.ok(p1, p2) && self.ok(p0, p2)) {
+-                continue;
+-            }
+-            let i = mesh.vertices.len() as u32;
+-            for p in [p0, p1, p2] {
++            self.triangle(t.map(|d| (d, [0.0; 4])), 4, &mut |p, _| {
++                mesh.indices.push(mesh.vertices.len() as u32);
+                 mesh.colored_vertex(p, fill);
+-            }
+-            mesh.add_triangle(i, i + 1, i + 2);
++            });
+         }
+         self.painter.add(egui::Shape::mesh(mesh));
+         self.line(&band.ring, true, 1.2, Color32::from_rgba_unmultiplied(r, g, b, 220));
+@@ -63,10 +108,19 @@ impl<'a> Canvas<'a> {
+ 
+     /// Points joined by straight pieces on the screen.
+     pub fn line(&self, points: &[DVec3], closed: bool, width: f32, colour: Color32) {
+-        let at: Vec<Option<Pos2>> = points.iter().map(|&d| (self.project)(d)).collect();
++        if let Some(view) = &self.flat {
++            let again = points.first().filter(|_| closed);
++            for run in view.line(points.iter().chain(again).copied(), 0.1) {
++                let run = run.into_iter().map(|p| self.rect.min + egui::vec2(p[0] as f32, p[1] as f32) * self.rect.size()).collect();
++                self.painter.add(egui::Shape::line(run, egui::Stroke::new(width, colour)));
++            }
++            return;
++        }
++        let at: Vec<Option<Pos2>> = points.iter().map(|&d| self.at(d)).collect();
+         for k in 0..at.len().saturating_sub(usize::from(!closed)) {
+-            if let (Some(p), Some(q)) = (at[k], at[(k + 1) % at.len()])
+-                && self.ok(p, q)
++            let next = (k + 1) % at.len();
++            if let (Some(p), Some(q)) = (at[k], at[next])
++                && self.joined((points[k], p), (points[next], q))
+             {
+                 self.painter.line_segment([p, q], (width, colour));
+             }
+@@ -75,7 +129,7 @@ impl<'a> Canvas<'a> {
+ 
+     /// A few words beside a place.
+     pub fn text(&self, at: DVec3, text: &str) {
+-        if let Some(p) = (self.project)(at) {
++        if let Some(p) = self.at(at) {
+             let galley = self.painter.layout_no_wrap(text.to_string(), egui::FontId::proportional(13.0), Color32::WHITE);
+             let p = p + egui::vec2(14.0, -8.0 - galley.size().y);
+             self.painter.rect_filled(Rect::from_min_size(p, galley.size()).expand(4.0), 3.0, Color32::from_black_alpha(190));
+@@ -84,26 +138,22 @@ impl<'a> Canvas<'a> {
+     }
+ 
+     pub fn dot(&self, at: DVec3, radius: f32, colour: Color32) {
+-        if let Some(p) = (self.project)(at) {
++        if let Some(p) = self.at(at) {
+             self.painter.circle_filled(p, radius, colour);
+         }
+     }
+ 
+     /// Coloured cells of ground.
+     pub fn patchwork(&self, p: &Patchwork) {
+-        let at: Vec<Option<Pos2>> = p.dirs.iter().map(|&d| (self.project)(d)).collect();
++        let at: Vec<Option<Pos2>> = p.dirs.iter().map(|&d| self.at(d)).collect();
+         let mut mesh = egui::Mesh::default();
+         for cell in &p.cells {
+-            let [Some(a), Some(b), Some(c), Some(d)] = cell.map(|k| at[k as usize]) else { continue };
+-            if !(self.ok(a, c) && self.ok(b, d)) {
+-                continue;
+-            }
+-            let i = mesh.vertices.len() as u32;
+-            for (corner, k) in [a, b, c, d].into_iter().zip(cell) {
+-                mesh.colored_vertex(corner, p.colours[*k as usize]);
+-            }
+-            mesh.add_triangle(i, i + 1, i + 2);
+-            mesh.add_triangle(i, i + 2, i + 3);
++            let colours = cell.map(|k| p.colours[k as usize]);
++            self.cell(cell.map(|k| (p.dirs[k as usize], at[k as usize])), &mut |pos, share| {
++                let mix = |c: usize| (0..4).map(|k| share[k] * colours[k][c] as f32).sum::<f32>().round() as u8;
++                mesh.indices.push(mesh.vertices.len() as u32);
++                mesh.colored_vertex(pos, Color32::from_rgba_premultiplied(mix(0), mix(1), mix(2), mix(3)));
++            });
+         }
+         self.painter.add(egui::Shape::mesh(mesh));
+     }
+@@ -121,16 +171,12 @@ impl<'a> Canvas<'a> {
+ pub fn projector(app: &RealmApp, rect: Rect, aspect: f64) -> impl Fn(DVec3) -> Option<Pos2> + '_ {
+     let to_screen = move |fx: f64, fy: f64| egui::pos2(rect.left() + fx as f32 * rect.width(), rect.top() + fy as f32 * rect.height());
+     move |d: DVec3| {
+-        let lat = d.z.clamp(-1.0, 1.0).asin();
+-        let lon = d.y.atan2(d.x);
+         match app.view {
+-            ViewMode::Globe => rg_render::graticule::project_globe(&app.camera, aspect, lat, lon).map(|[fx, fy]| to_screen(fx, fy)),
+-            ViewMode::Map => {
+-                use std::f64::consts::{PI, TAU};
+-                let m = &app.map;
+-                let dlon = (lon - m.center_lon + PI).rem_euclid(TAU) - PI;
+-                Some(to_screen(0.5 + dlon / m.width_rad, 0.5 - (lat - m.center_lat) / (m.width_rad / aspect)))
++            ViewMode::Globe => {
++                let (lat, lon) = (d.z.clamp(-1.0, 1.0).asin(), d.y.atan2(d.x));
++                rg_render::graticule::project_globe(&app.camera, aspect, lat, lon).map(|[fx, fy]| to_screen(fx, fy))
+             }
++            ViewMode::Map => app.map.on(aspect).at(d).map(|[fx, fy]| to_screen(fx, fy)),
+         }
+     }
+ }
+diff --git a/crates/rg-app/src/ui/close_ups.rs b/crates/rg-app/src/ui/close_ups.rs
+index f4db5b2..d376d8c 100644
+--- a/crates/rg-app/src/ui/close_ups.rs
++++ b/crates/rg-app/src/ui/close_ups.rs
+@@ -138,8 +138,9 @@ fn look_at(app: &mut RealmApp, w: &Window) {
+     (camera.lat, camera.lon, camera.heading, camera.tilt) = (lat, lon, 0.0, 0.0);
+     camera.distance_m = w.size_m / (2.0 * (0.5 * camera.fov_y).tan() * PART);
+     let aspect = (app.view_rect.width() / app.view_rect.height().max(1.0)) as f64;
+-    (app.map.center_lat, app.map.center_lon) = (lat.clamp(-1.5, 1.5), lon);
+-    app.map.width_rad = (w.size_m / w.radius_m / PART * aspect.max(1.0 / lat.cos().max(0.1))).min(std::f64::consts::TAU);
++    let size = w.size_m / w.radius_m / PART;
++    let width = if app.map.plain().is_some() { size * aspect.max(1.0 / lat.cos().max(0.1)) } else { app.map.width_for(lat, lon, size * aspect.max(1.0)) };
++    app.map.look_at(lat, lon, width, aspect);
+ }
+ 
+ fn window_at(app: &RealmApp, lat: f64, lon: f64) -> Window {
+diff --git a/crates/rg-app/src/ui/coasts.rs b/crates/rg-app/src/ui/coasts.rs
+index 47cb348..85aa30c 100644
+--- a/crates/rg-app/src/ui/coasts.rs
++++ b/crates/rg-app/src/ui/coasts.rs
+@@ -164,7 +164,10 @@ const SOURCES: [&str; 3] = ["from mountains and plains", "from a coastline of it
+ pub fn view_centre_deg(app: &RealmApp) -> (f64, f64) {
+     match app.view {
+         rg_render::ViewMode::Globe => (app.camera.lat.to_degrees(), app.camera.lon.to_degrees()),
+-        rg_render::ViewMode::Map => (app.map.center_lat.to_degrees(), app.map.center_lon.to_degrees()),
++        rg_render::ViewMode::Map => {
++            let (lat, lon) = app.map_middle();
++            (lat.to_degrees(), lon.to_degrees())
++        },
+     }
+ }
+ 
+@@ -1086,10 +1089,8 @@ pub fn mask_overlay(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, aspect: f64
+         return;
+     }
+     let r_m = app.params.tectonics.radius_m;
+-    let project = projector(app, rect, aspect);
++    let canvas = Canvas::new(app, ui, rect, aspect);
+     let painter = ui.painter().with_clip_rect(rect);
+-    let max_jump = rect.width() * 0.25;
+-    let ok = |p: egui::Pos2, q: egui::Pos2| (p.x - q.x).abs() < max_jump && (p.y - q.y).abs() < max_jump;
+     let patch = matches!(m.place, Placement::Patch { .. });
+     let (w, h) = (m.w as f64, m.h as f64);
+     let (nx, ny) = if patch {
+@@ -1102,11 +1103,12 @@ pub fn mask_overlay(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, aspect: f64
+     let (crop_x, crop_y) = m.decode.crop.map_or((0.0, 0.0), |c| (c[0] as f32, c[1] as f32));
+     let (src_w, src_h) = app.coasts.thumb.as_ref().map_or((m.w as f32, m.h as f32), |t| (t.src_w as f32, t.src_h as f32));
+     let grid = |i: usize, j: usize| (-0.5 + i as f64 * w / nx as f64, -0.5 + j as f64 * h / ny as f64);
+-    let pts: Vec<Option<egui::Pos2>> = (0..=ny)
++    let pts: Vec<(DVec3, Option<egui::Pos2>)> = (0..=ny)
+         .flat_map(|j| (0..=nx).map(move |i| (i, j)))
+         .map(|(i, j)| {
+             let (x, y) = grid(i, j);
+-            project(m.dir_of_pixel(x, y, r_m))
++            let d = m.dir_of_pixel(x, y, r_m);
++            (d, canvas.at(d))
+         })
+         .collect();
+     let at = |i: usize, j: usize| pts[j * (nx + 1) + i];
+@@ -1115,20 +1117,18 @@ pub fn mask_overlay(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, aspect: f64
+         let tint = egui::Color32::from_white_alpha(if app.coasts.placing { 200 } else { 150 });
+         for j in 0..ny {
+             for i in 0..nx {
+-                let (Some(a), Some(b), Some(cc), Some(d)) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)) else { continue };
+-                if !(ok(a, b) && ok(b, cc) && ok(cc, d) && ok(d, a)) {
+-                    continue;
+-                }
+-                let k = mesh.vertices.len() as u32;
+-                for (p, (ii, jj)) in [(a, (i, j)), (b, (i + 1, j)), (cc, (i + 1, j + 1)), (d, (i, j + 1))] {
+-                    let (x, y) = grid(ii, jj);
++                let corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
++                let uv = corners.map(|(i, j)| {
++                    let (x, y) = grid(i, j);
+                     // Raster px → source px (a heightmap is downsampled by `step`, s07).
+                     let k = m.step as f32;
+-                    let uv = egui::pos2((crop_x + (x as f32 + 0.5) * k) / src_w, (crop_y + (y as f32 + 0.5) * k) / src_h);
+-                    mesh.vertices.push(egui::epaint::Vertex { pos: p, uv, color: tint });
+-                }
+-                mesh.add_triangle(k, k + 1, k + 2);
+-                mesh.add_triangle(k, k + 2, k + 3);
++                    egui::pos2((crop_x + (x as f32 + 0.5) * k) / src_w, (crop_y + (y as f32 + 0.5) * k) / src_h)
++                });
++                canvas.cell(corners.map(|(i, j)| at(i, j)), &mut |pos, share| {
++                    let uv = (0..4).fold(egui::Vec2::ZERO, |sum, k| sum + uv[k].to_vec2() * share[k]).to_pos2();
++                    mesh.indices.push(mesh.vertices.len() as u32);
++                    mesh.vertices.push(egui::epaint::Vertex { pos, uv, color: tint });
++                });
+             }
+         }
+         painter.add(egui::Shape::mesh(mesh));
+@@ -1155,15 +1155,9 @@ pub fn mask_overlay(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, aspect: f64
+         let t = k as f64 / per_side as f64;
+         ring.push((-0.5, (1.0 - t) * h - 0.5));
+     }
+-    let ring: Vec<Option<egui::Pos2>> = ring.iter().map(|&(x, y)| project(m.dir_of_pixel(x, y, r_m))).collect();
++    let ring: Vec<DVec3> = ring.iter().map(|&(x, y)| m.dir_of_pixel(x, y, r_m)).collect();
+     let col = if app.coasts.placing { egui::Color32::from_rgb(255, 220, 90) } else { egui::Color32::from_white_alpha(200) };
+-    for k in 0..ring.len() {
+-        if let (Some(p), Some(q)) = (ring[k], ring[(k + 1) % ring.len()])
+-            && ok(p, q)
+-        {
+-            painter.line_segment([p, q], (1.5, col));
+-        }
+-    }
++    canvas.line(&ring, true, 1.5, col);
+     if !app.coasts.placing {
+         return;
+     }
+@@ -1240,9 +1234,6 @@ fn layer_outline(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, aspect: f64, m
+         return;
+     }
+     let r_m = app.params.tectonics.radius_m;
+-    let project = projector(app, rect, aspect);
+-    let painter = ui.painter().with_clip_rect(rect);
+-    let max_jump = rect.width() * 0.25;
+     let (w, h) = (m.w as f64, m.h as f64);
+     let n = 32;
+     let mut ring = Vec::new();
+@@ -1258,15 +1249,8 @@ fn layer_outline(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, aspect: f64, m
+     for side in 0..4 {
+         lp.extend(ring.iter().skip(side).step_by(4));
+     }
+-    let pts: Vec<Option<egui::Pos2>> = lp.iter().map(|&(x, y)| project(m.dir_of_pixel(x, y, r_m))).collect();
+-    for k in 0..pts.len() {
+-        if let (Some(p), Some(q)) = (pts[k], pts[(k + 1) % pts.len()])
+-            && (p.x - q.x).abs() < max_jump
+-            && (p.y - q.y).abs() < max_jump
+-        {
+-            painter.line_segment([p, q], (1.2, col));
+-        }
+-    }
++    let ring: Vec<DVec3> = lp.iter().map(|&(x, y)| m.dir_of_pixel(x, y, r_m)).collect();
++    Canvas::new(app, ui, rect, aspect).line(&ring, true, 1.2, col);
+ }
+ 
+ /// The import layers, top to bottom in apply order (a later layer wins inside its patch):
+diff --git a/crates/rg-app/src/ui/mod.rs b/crates/rg-app/src/ui/mod.rs
+index 4577868..f3d17da 100644
+--- a/crates/rg-app/src/ui/mod.rs
++++ b/crates/rg-app/src/ui/mod.rs
+@@ -21,7 +21,7 @@ pub mod shell;
+ pub mod tabs;
+ pub mod theme;
+ mod top_bar;
+-mod view_bar;
++pub mod view_bar;
+ pub mod ways;
+ pub mod welcome;
+ pub mod widgets;
+@@ -184,17 +184,14 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState)
+     let aspect = (rect.width() / rect.height().max(1.0)) as f64;
+     let multi = ui.input(|i| i.multi_touch());
+     let touching = multi.is_some();
++    // Of the view: 0..1 from its left and top edge.
++    let share = |p: egui::Pos2| [((p.x - rect.left()) / rect.width()) as f64, ((p.y - rect.top()) / rect.height()) as f64];
+     // R3.3 brush: with a brush active, a primary drag paints instead of panning.
+     let lat_lon_at = |app: &RealmApp, p: egui::Pos2| -> Option<(f64, f64)> {
+-        let fx = ((p.x - rect.left()) / rect.width()) as f64;
+-        let fy = ((p.y - rect.top()) / rect.height()) as f64;
++        let [fx, fy] = share(p);
+         match app.view {
+             ViewMode::Globe => app.camera.pick(fx, fy, aspect),
+-            ViewMode::Map => {
+-                use std::f64::consts::{FRAC_PI_2, PI, TAU};
+-                let (lon, lat) = app.map.lonlat_at(fx, fy, aspect);
+-                (lat.abs() <= FRAC_PI_2).then(|| (lat, (lon + PI).rem_euclid(TAU) - PI))
+-            }
++            ViewMode::Map => app.map.on(aspect).ground([fx, fy]).map(|d| (d.z.clamp(-1.0, 1.0).asin(), d.y.atan2(d.x))),
+         }
+     };
+     let primary = response.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift);
+@@ -239,7 +236,10 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState)
+         match app.view {
+             ViewMode::Globe if rotate => app.camera.orbit(d.x as f64 * 0.006, -d.y as f64 * 0.006),
+             ViewMode::Globe => app.camera.pan(d.x as f64, d.y as f64, rect.height() as f64),
+-            ViewMode::Map => app.map.drag(d.x as f64, d.y as f64, rect.width() as f64),
++            ViewMode::Map => {
++                let at = response.interact_pointer_pos().unwrap_or(rect.center());
++                app.map.drag(share(at - d), share(at), aspect);
++            }
+         }
+     }
+     if response.hovered() {
+@@ -259,23 +259,11 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState)
+             app.flight = None;
+             match app.view {
+                 ViewMode::Globe => app.camera.zoom(factor),
+-                ViewMode::Map => app.map.zoom(factor),
++                ViewMode::Map => app.map.zoom(factor, share(response.hover_pos().unwrap_or(rect.center())), aspect),
+             }
+         }
+     }
+-    app.hover = response.hover_pos().and_then(|p| {
+-        let fx = ((p.x - rect.left()) / rect.width()) as f64;
+-        let fy = ((p.y - rect.top()) / rect.height()) as f64;
+-        let ll = match app.view {
+-            ViewMode::Globe => app.camera.pick(fx, fy, aspect),
+-            ViewMode::Map => {
+-                use std::f64::consts::{FRAC_PI_2, PI, TAU};
+-                let (lon, lat) = app.map.lonlat_at(fx, fy, aspect);
+-                (lat.abs() <= FRAC_PI_2).then(|| (lat, (lon + PI).rem_euclid(TAU) - PI))
+-            }
+-        };
+-        ll.and_then(|(lat, lon)| app.describe(lat, lon))
+-    });
++    app.hover = response.hover_pos().and_then(|p| lat_lon_at(app, p)).and_then(|(lat, lon)| app.describe(lat, lon));
+ 
+     app.view_rect = rect;
+     let ppp = ui.ctx().pixels_per_point();
+@@ -416,8 +404,8 @@ fn degree_labels(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, size_px: [u32;
+         }
+         placed.push(at);
+         let (pos, align) = match (app.view, l.kind) {
+-            (ViewMode::Map, LabelKind::Parallel) => (egui::pos2(rect.left() + 5.0, at.y - 1.0), egui::Align2::LEFT_BOTTOM),
+-            (ViewMode::Map, LabelKind::Meridian) => (egui::pos2(at.x + 3.0, rect.bottom() - 4.0), egui::Align2::LEFT_BOTTOM),
++            (ViewMode::Map, LabelKind::Parallel) => (egui::pos2(at.x + 5.0, at.y - 1.0), egui::Align2::LEFT_BOTTOM),
++            (ViewMode::Map, LabelKind::Meridian) => (egui::pos2(at.x + 3.0, at.y - 4.0), egui::Align2::LEFT_BOTTOM),
+             (_, LabelKind::Parallel) => (at + egui::vec2(4.0, -2.0), egui::Align2::LEFT_BOTTOM),
+             (_, LabelKind::Meridian) => (at + egui::vec2(3.0, 3.0), egui::Align2::LEFT_TOP),
+         };
+diff --git a/crates/rg-app/src/ui/nature.rs b/crates/rg-app/src/ui/nature.rs
+index 2f63ca9..ced9569 100644
+--- a/crates/rg-app/src/ui/nature.rs
++++ b/crates/rg-app/src/ui/nature.rs
+@@ -72,7 +72,14 @@ pub fn draw_rest(names: &mut Names, screen: &Screen, marks: &[NatureMark], km_pe
+             }
+             What::Mountains => {
+                 let ends = (screen.at(m.line[0]), screen.at(m.line[1]), screen.at(m.at));
+-                let (Some(a), Some(mut b), Some(p)) = ends else { continue };
++                let (Some(mut a), Some(mut b), Some(p)) = ends else { continue };
++                // Cut in two by the map: along the part with the middle.
++                match (screen.parted(m.line[0], m.at), screen.parted(m.at, m.line[1])) {
++                    (false, false) => {}
++                    (true, false) => a = p + (p - b),
++                    (false, true) => b = p + (p - a),
++                    (true, true) => continue,
++                }
+                 if let Some(around) = screen.around() {
+                     b.x = labels::short_way(a.x as f64, b.x as f64, around) as f32;
+                 }
+@@ -91,7 +98,8 @@ pub fn draw_rest(names: &mut Names, screen: &Screen, marks: &[NatureMark], km_pe
+ /// Written beside the straightest stretch that is long enough for the name.
+ fn along_river(names: &mut Names, screen: &Screen, m: &NatureMark, label: &Label) {
+     let width = names.width(label) as f64 * 1.15;
+-    let course: Vec<Option<Pos2>> = m.line.iter().map(|&s| screen.at(s).filter(|p| screen.rect.contains(*p) && screen.strength(s) > 0.3)).collect();
++    let shown = |s: Spot| screen.at(s).filter(|p| screen.rect.contains(*p) && screen.strength(s) > 0.3);
++    let course: Vec<Option<Pos2>> = (0..m.line.len()).map(|k| shown(m.line[k]).filter(|_| k == 0 || !screen.parted(m.line[k - 1], m.line[k]))).collect();
+     for run in course.split(|p| p.is_none()) {
+         let run: Vec<DVec2> = run.iter().flatten().map(|&p| point_of(p)).collect();
+         for (at, along) in labels::beside(&run, width, label.size as f64) {
+@@ -107,14 +115,8 @@ pub fn draw_course(painter: &egui::Painter, screen: &Screen, m: &NatureMark, ink
+     if !matches!(m.what, What::River | What::Fjord) {
+         return;
+     }
+-    let half = screen.rect.width() * 0.5;
+-    let points: Vec<Option<Pos2>> = m.line.iter().map(|&s| screen.at(s)).collect();
+-    for pair in points.windows(2) {
+-        if let [Some(a), Some(b)] = pair
+-            && (a.x - b.x).abs() < half
+-        {
+-            painter.add(Shape::line_segment([*a, *b], Stroke::new(2.2, ink)));
+-        }
++    for run in screen.runs(&m.line) {
++        painter.add(Shape::line(run, Stroke::new(2.2, ink)));
+     }
+ }
+ 
+diff --git a/crates/rg-app/src/ui/people.rs b/crates/rg-app/src/ui/people.rs
+index 65c0c9b..baa37c3 100644
+--- a/crates/rg-app/src/ui/people.rs
++++ b/crates/rg-app/src/ui/people.rs
+@@ -418,14 +418,41 @@ impl Screen<'_> {
+     pub fn at(&self, s: Spot) -> Option<Pos2> {
+         let [fx, fy] = match self.app.view {
+             ViewMode::Globe => self.globe.project(s.dir, s.height_m * self.exaggeration)?,
+-            ViewMode::Map => {
+-                let m = &self.app.map;
+-                let (lat, lon) = (s.dir.z.clamp(-1.0, 1.0).asin(), s.dir.y.atan2(s.dir.x));
+-                let dlon = (lon - m.center_lon + PI).rem_euclid(TAU) - PI;
+-                [0.5 + dlon / m.width_rad, 0.5 - (lat - m.center_lat) / (m.width_rad / self.aspect)]
+-            }
++            ViewMode::Map => self.app.map.on(self.aspect).at(s.dir)?,
+         };
+-        Some(self.rect.min + Vec2::new(fx as f32 * self.rect.width(), fy as f32 * self.rect.height()))
++        Some(self.pos([fx, fy]))
++    }
++
++    fn pos(&self, [fx, fy]: [f64; 2]) -> Pos2 {
++        self.rect.min + Vec2::new(fx as f32 * self.rect.width(), fy as f32 * self.rect.height())
++    }
++
++    /// The parts in view of a line through these places. On the flat map it ends where the map is cut.
++    pub fn runs(&self, line: &[Spot]) -> Vec<Vec<Pos2>> {
++        const NEAR: f32 = 40.0;
++        if self.app.view == ViewMode::Map {
++            let runs = self.app.map.on(self.aspect).line(line.iter().map(|s| s.dir), (NEAR / self.rect.size().min_elem()) as f64);
++            return runs.into_iter().map(|run| run.into_iter().map(|p| self.pos(p)).collect()).collect();
++        }
++        let near = self.rect.expand(NEAR);
++        let mut out = Vec::new();
++        let mut run: Vec<Pos2> = Vec::new();
++        for s in line {
++            let p = self.at(*s);
++            let joins = |a: &Pos2, b: Pos2| near.intersects(Rect::from_two_pos(*a, b));
++            if !p.is_some_and(|p| run.last().is_none_or(|a| joins(a, p))) {
++                // Most points are out of view: no new list for each of them.
++                if run.len() > 1 {
++                    out.push(std::mem::take(&mut run));
++                }
++                run.clear();
++            }
++            run.extend(p);
++        }
++        if run.len() > 1 {
++            out.push(run);
++        }
++        out
+     }
+ 
+     /// Ground size of a point, km.
+@@ -433,9 +460,15 @@ impl Screen<'_> {
+         self.app.people.km_per_pt
+     }
+ 
+-    /// On the flat map: how many points the whole world is wide.
++    /// On the plain grid: how many points the whole world is wide.
+     pub fn around(&self) -> Option<f64> {
+-        (self.app.view == ViewMode::Map).then(|| self.rect.width() as f64 * TAU / self.app.map.width_rad)
++        let grid = self.app.map.plain().filter(|_| self.app.view == ViewMode::Map);
++        grid.map(|m| self.rect.width() as f64 * TAU / m.width_rad)
++    }
++
++    /// Does the map have a gap between these two places?
++    pub fn parted(&self, a: Spot, b: Spot) -> bool {
++        self.app.view == ViewMode::Map && self.app.map.plain().is_none() && self.app.map.on(self.aspect).parted(a.dir, b.dir)
+     }
+ 
+     /// What is under a point of the screen.
+@@ -443,10 +476,7 @@ impl Screen<'_> {
+         let f = (p - self.rect.min) / self.rect.size();
+         let (lat, lon) = match self.app.view {
+             ViewMode::Globe => self.app.camera.pick(f.x as f64, f.y as f64, self.aspect)?,
+-            ViewMode::Map => {
+-                let (lon, lat) = self.app.map.lonlat_at(f.x as f64, f.y as f64, self.aspect);
+-                (lat.abs() <= PI / 2.0).then_some((lat, lon))?
+-            }
++            ViewMode::Map => return self.app.map.on(self.aspect).ground([f.x as f64, f.y as f64]),
+         };
+         Some(DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()))
+     }
+@@ -466,7 +496,7 @@ impl Screen<'_> {
+     /// or they would hang over the globe's edge into space.
+     pub fn strength(&self, s: Spot) -> f32 {
+         if self.app.view == ViewMode::Map {
+-            return 1.0;
++            return self.app.map.on(self.aspect).strength(s.dir) as f32;
+         }
+         let ground = s.dir * (self.app.camera.radius_m + s.height_m.max(0.0) * self.exaggeration);
+         let tilt = s.dir.angle_between(self.app.camera.eye() - ground).to_degrees();
+@@ -545,7 +575,8 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
+     let radius_km = app.style.radius_m / 1000.0;
+     app.people.km_per_pt = match app.view {
+         ViewMode::Globe => app.camera.metres_per_px(rect.height() as f64) / 1000.0,
+-        ViewMode::Map => app.map.width_rad * radius_km / rect.width() as f64,
++        ViewMode::Map if app.map.plain().is_some() => app.map.width_rad() * radius_km / rect.width() as f64,
++        ViewMode::Map => app.map.width_rad() / app.map.scale_at(app.map.on(aspect).middle()) * radius_km / rect.width() as f64,
+     };
+     app.people.written.clear();
+     let with_arms = app.people.shown && app.people.arms && kind_on(app.layer) == Kind::State;
+@@ -570,24 +601,21 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
+         Kind::Religion => &v.marks.religions,
+         _ => &v.marks.states,
+     };
+-    // On the map, a line across the seam opposite the centre would jump a whole world.
+-    let half_world = match app.view {
+-        ViewMode::Globe => f32::INFINITY,
+-        ViewMode::Map => (PI / app.map.width_rad) as f32 * rect.width(),
+-    };
+-    let (lat, lon, horizon) = match app.view {
++    let (centre, horizon) = match app.view {
+         // A little further than the horizon at sea level, for what is on mountains behind it.
+-        ViewMode::Globe => (app.camera.lat, app.camera.lon, (app.camera.radius_m / app.camera.eye().length()).min(1.0).acos() + 0.05),
+-        ViewMode::Map => (app.map.center_lat, app.map.center_lon, app.map.width_rad),
++        ViewMode::Globe => (rg_pipeline::layers::dir(app.camera.lat, app.camera.lon), (app.camera.radius_m / app.camera.eye().length()).min(1.0).acos() + 0.05),
++        ViewMode::Map => {
++            let view = app.map.on(aspect);
++            (view.middle(), view.reach())
++        }
+     };
+-    let centre = DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+     if v.roads || v.trade {
+-        v.marks.ways.draw(&painter, &screen, v.trade, centre, horizon, half_world);
++        v.marks.ways.draw(&painter, &screen, v.trade, centre, horizon);
+     }
+     let provinces = v.provinces && kind == Kind::State && v.km_per_pt <= labels::PROVINCE_KM;
+     if provinces {
+         for b in v.marks.provinces.borders.iter().filter(|b| !b.frontier && b.course.is_within(horizon, centre)) {
+-            for run in b.course.runs(&screen, half_world) {
++            for run in b.course.runs(&screen) {
+                 painter.extend(Shape::dashed_line(&run, Stroke::new(1.3, PROVINCE_LINE), 7.0, 3.0));
+             }
+         }
+@@ -595,17 +623,17 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
+     if v.borders {
+         for b in areas.borders.iter().filter(|b| b.course.is_within(horizon, centre)) {
+             let ink = b.stance.filter(|s| *s == Stance::War).map_or(INK, stance_ink);
+-            draw_border(&painter, &screen, b, ink, half_world);
++            draw_border(&painter, &screen, b, ink);
+         }
+         // The selected one's on top, in another colour.
+         let selected = v.selected.filter(|t| t.kind == kind).map(|t| t.id);
+         for b in areas.borders.iter().filter(|b| selected.is_some() && b.sides.contains(&selected)) {
+-            draw_border(&painter, &screen, b, b.stance.map_or(GOLD, stance_ink), half_world);
++            draw_border(&painter, &screen, b, b.stance.map_or(GOLD, stance_ink));
+         }
+     }
+     if let Some(Thing { kind: Kind::Region, id }) = v.selected {
+         for b in v.marks.provinces.borders.iter().filter(|b| b.sides.contains(&Some(id))) {
+-            for run in b.course.runs(&screen, half_world) {
++            for run in b.course.runs(&screen) {
+                 painter.add(Shape::line(run, Stroke::new(1.8, GOLD)));
+             }
+         }
+@@ -613,7 +641,7 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
+     if let Some(m) = v.marks.nature.iter().find(|m| v.selected == Some(m.thing)) {
+         nature::draw_course(&painter, &screen, m, GOLD);
+     }
+-    v.marks.ways.draw_journey(&painter, &screen, &v.journey, half_world, GOLD);
++    v.marks.ways.draw_journey(&painter, &screen, &v.journey, GOLD);
+     let mut taken = covered;
+     let mut towns: Vec<(&TownMark, Pos2)> = Vec::new();
+     if v.towns {
+@@ -736,8 +764,8 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
+     app.people.journey.clear(); // the card asks for it again as long as the pointer is there
+ }
+ 
+-fn draw_border(painter: &Painter, screen: &Screen, b: &BorderMark, ink: Color32, half_world: f32) {
+-    for run in b.course.runs(screen, half_world) {
++fn draw_border(painter: &Painter, screen: &Screen, b: &BorderMark, ink: Color32) {
++    for run in b.course.runs(screen) {
+         if b.frontier {
+             painter.extend(Shape::dashed_line(&run, Stroke::new(2.6, HALO), 5.0, 4.0));
+             painter.extend(Shape::dashed_line(&run, Stroke::new(1.2, ink), 5.0, 4.0));
+diff --git a/crates/rg-app/src/ui/view_bar.rs b/crates/rg-app/src/ui/view_bar.rs
+index 8d24e7c..44d699b 100644
+--- a/crates/rg-app/src/ui/view_bar.rs
++++ b/crates/rg-app/src/ui/view_bar.rs
+@@ -5,6 +5,7 @@ use super::{icons, measure, people, theme};
+ use crate::app::RealmApp;
+ use crate::commands::Command;
+ use egui::{Area, Id, Popup, PopupCloseBehavior, Rect, RichText};
++use rg_geo::ProjectionKind;
+ use rg_pipeline::Layer;
+ use rg_render::ViewMode;
+ 
+@@ -22,6 +23,9 @@ pub fn top(app: &mut RealmApp, ui: &egui::Ui, view: Rect) -> Rect {
+                 if segments(ui, &mut v, &[(ViewMode::Globe, &format!("{}  Globe", icons::GLOBE), "M"), (ViewMode::Map, &format!("{}  Map", icons::MAP), "M")]) {
+                     app.push(Command::SetView(v));
+                 }
++                if app.view == ViewMode::Map {
++                    projections(app, ui);
++                }
+                 colours(app, ui);
+                 shown(app, ui);
+                 let on = app.shell.measure.is_some();
+@@ -34,6 +38,33 @@ pub fn top(app: &mut RealmApp, ui: &egui::Ui, view: Rect) -> Rect {
+     r.response.rect
+ }
+ 
++/// Where egui's memory, which eframe keeps between starts, holds the kind of flat map.
++fn projection_id() -> Id {
++    Id::new("projection")
++}
++
++/// The kind of flat map chosen last.
++pub fn last_projection(ctx: &egui::Context) -> ProjectionKind {
++    let key = ctx.data_mut(|d| d.get_persisted::<String>(projection_id()));
++    key.and_then(|k| ProjectionKind::from_key(&k)).unwrap_or_default()
++}
++
++fn projections(app: &mut RealmApp, ui: &mut egui::Ui) {
++    let r = ui.button(format!("{}  {}", app.map.kind().label(), icons::DOWN)).on_hover_text("How the round planet is laid out flat");
++    Popup::menu(&r).show(|ui| {
++        ui.set_min_width(210.0);
++        for kind in ProjectionKind::ALL {
++            let choice = egui::Button::selectable(app.map.kind() == kind, kind.label()).wrap_mode(egui::TextWrapMode::Extend);
++            if ui.add(choice).on_hover_text(kind.good_for()).clicked() {
++                app.flight = None;
++                app.map.change(kind, app.view_aspect);
++                ui.data_mut(|d| d.insert_persisted(projection_id(), kind.key().to_string()));
++            }
++        }
++        theme::popup_edge(ui);
++    });
++}
++
+ fn colours(app: &mut RealmApp, ui: &mut egui::Ui) {
+     let r = ui.button(format!("{}  {}  {}", icons::LAYERS, app.layer.label(), icons::DOWN)).on_hover_text("What the colors show");
+     Popup::menu(&r).show(|ui| {
+@@ -81,7 +112,7 @@ pub fn corner(app: &mut RealmApp, ui: &egui::Ui, view: Rect) -> Rect {
+                 if let Some(f) = zoom {
+                     match app.view {
+                         ViewMode::Globe => app.camera.zoom(f),
+-                        ViewMode::Map => app.map.zoom(f),
++                        ViewMode::Map => app.map.zoom(f, [0.5, 0.5], app.view_aspect),
+                     }
+                 }
+                 if app.view == ViewMode::Globe && (app.camera.heading.abs() > 0.01 || app.camera.tilt > 0.01) && button(ui, icons::COMPASS, "North up, seen from above") {
+@@ -102,7 +133,10 @@ pub fn km_per_point(app: &RealmApp) -> f64 {
+     let radius_km = app.style.radius_m / 1000.0;
+     match app.view {
+         ViewMode::Globe => app.camera.metres_per_px(rect.height() as f64) / 1000.0,
+-        ViewMode::Map => app.map.width_rad * radius_km * app.map.center_lat.cos().max(0.02) / rect.width().max(1.0) as f64,
++        ViewMode::Map => match app.map.plain() {
++            Some(m) => m.width_rad * radius_km * m.center_lat.cos().max(0.02) / rect.width().max(1.0) as f64,
++            None => app.map.on(app.view_aspect).ground_across() * radius_km / rect.width().max(1.0) as f64,
++        },
+     }
+ }
+ 
+diff --git a/crates/rg-app/src/ui/ways.rs b/crates/rg-app/src/ui/ways.rs
+index d66fefc..40035bf 100644
+--- a/crates/rg-app/src/ui/ways.rs
++++ b/crates/rg-app/src/ui/ways.rs
+@@ -74,9 +74,9 @@ impl Course {
+         self.centre.angle_between(centre) <= far + self.reach
+     }
+ 
+-    /// The parts in view, as [`runs`].
+-    pub fn runs(&self, screen: &Screen, half_world: f32) -> Vec<Vec<Pos2>> {
+-        runs(screen, if screen.km_per_pt() > 2.5 { &self.coarse } else { &self.line }, half_world)
++    /// The parts in view.
++    pub fn runs(&self, screen: &Screen) -> Vec<Vec<Pos2>> {
++        screen.runs(if screen.km_per_pt() > 2.5 { &self.coarse } else { &self.line })
+     }
+ }
+ 
+@@ -94,10 +94,10 @@ pub fn ways(routes: &Routes, trade: &Trade, boats: &[Option<Vec<DVec3>>], terrai
+ impl Ways {
+     /// `horizon`: only what is at most this far (radians) from `centre` can be in view.
+     /// `trade`: as wide as their trade, and the busiest from any distance.
+-    pub fn draw(&self, painter: &Painter, screen: &Screen, trade: bool, centre: DVec3, horizon: f64, half_world: f32) {
++    pub fn draw(&self, painter: &Painter, screen: &Screen, trade: bool, centre: DVec3, horizon: f64) {
+         let km_per_pt = screen.km_per_pt();
+         if trade {
+-            return self.draw_trade(painter, screen, km_per_pt, centre, horizon, half_world);
++            return self.draw_trade(painter, screen, km_per_pt, centre, horizon);
+         }
+         // Small ones first, so that main roads end up on top.
+         for what in [What::Ship, What::Boat, What::Ferry, What::Road(RoadClass::Trail), What::Road(RoadClass::Side), What::Road(RoadClass::Main)] {
+@@ -107,12 +107,12 @@ impl Ways {
+             }
+             let near = (1.5 - km_per_pt / far).clamp(0.6, 1.3) as f32; // thinner from afar
+             for w in self.ways.iter().filter(|w| w.what == what && w.course.is_within(horizon, centre)) {
+-                w.draw(painter, screen, half_world, near, None);
++                w.draw(painter, screen, near, None);
+             }
+         }
+     }
+ 
+-    fn draw_trade(&self, painter: &Painter, screen: &Screen, km_per_pt: f64, centre: DVec3, horizon: f64, half_world: f32) {
++    fn draw_trade(&self, painter: &Painter, screen: &Screen, km_per_pt: f64, centre: DVec3, horizon: f64) {
+         // From far away only the great routes, or the map is a tangle.
+         let least = (km_per_pt as f32 * 0.004).min(0.08);
+         let mut shown: Vec<&Way> = self.ways.iter().filter(|w| w.busy > least && w.course.is_within(horizon, centre)).collect();
+@@ -123,7 +123,7 @@ impl Ways {
+                 _ => Color32::from_rgb(120, 200, 235),
+             };
+             let width = 0.6 + 8.0 * w.busy.powf(0.7);
+-            for run in w.course.runs(screen, half_world) {
++            for run in w.course.runs(screen) {
+                 painter.add(Shape::line(run.clone(), Stroke::new(width + 1.4, HALO)));
+                 painter.add(Shape::line(run, Stroke::new(width, ink)));
+             }
+@@ -150,21 +150,21 @@ impl Ways {
+     }
+ 
+     /// The ways of a journey, on top of everything else.
+-    pub fn draw_journey(&self, painter: &Painter, screen: &Screen, legs: &[Leg], half_world: f32, ink: Color32) {
++    pub fn draw_journey(&self, painter: &Painter, screen: &Screen, legs: &[Leg], ink: Color32) {
+         for leg in legs {
+             let k = match *leg {
+                 Leg::Road(k, _) => k as usize,
+                 Leg::Ship(k, _) => self.roads + k as usize,
+             };
+             if let Some(w) = self.ways.get(k) {
+-                w.draw(painter, screen, half_world, 1.4, Some(ink));
++                w.draw(painter, screen, 1.4, Some(ink));
+             }
+         }
+     }
+ }
+ 
+ impl Way {
+-    fn draw(&self, painter: &Painter, screen: &Screen, half_world: f32, thick: f32, ink: Option<Color32>) {
++    fn draw(&self, painter: &Painter, screen: &Screen, thick: f32, ink: Option<Color32>) {
+         let (own, width, dash) = match self.what {
+             What::Road(RoadClass::Main) => (Color32::from_rgb(226, 122, 74), 1.9, None),
+             What::Road(RoadClass::Side) => (Color32::from_rgb(222, 178, 124), 1.1, None),
+@@ -174,7 +174,7 @@ impl Way {
+             What::Ferry => (Color32::from_rgb(230, 238, 244), 1.2, Some((2.5, 2.5))),
+         };
+         let stroke = Stroke::new(width * thick, ink.unwrap_or(own));
+-        for run in self.course.runs(screen, half_world) {
++        for run in self.course.runs(screen) {
+             if let Some((on, off)) = dash {
+                 painter.extend(Shape::dashed_line(&run, stroke, on, off));
+             } else {
+@@ -185,30 +185,6 @@ impl Way {
+     }
+ }
+ 
+-/// The parts of a line that are in view, on the screen. `half_world`: on the flat map, a line across
+-/// the seam would jump further than this.
+-pub fn runs(screen: &Screen, line: &[Spot], half_world: f32) -> Vec<Vec<Pos2>> {
+-    let near = screen.rect.expand(40.0);
+-    let mut out = Vec::new();
+-    let mut run: Vec<Pos2> = Vec::new();
+-    for s in line {
+-        let p = screen.at(*s);
+-        let joins = |a: &Pos2, b: Pos2| (a.x - b.x).abs() < half_world && near.intersects(Rect::from_two_pos(*a, b));
+-        if !p.is_some_and(|p| run.last().is_none_or(|a| joins(a, p))) {
+-            // Most points are out of view: no new list for each of them.
+-            if run.len() > 1 {
+-                out.push(std::mem::take(&mut run));
+-            }
+-            run.clear();
+-        }
+-        run.extend(p);
+-    }
+-    if run.len() > 1 {
+-        out.push(run);
+-    }
+-    out
+-}
+-
+ /// A journey in a town's card.
+ pub struct Trip {
+     pub to: (String, Thing),
+diff --git a/crates/rg-geo/src/flatten.rs b/crates/rg-geo/src/flatten.rs
+index a7c5b8e..8652560 100644
+--- a/crates/rg-geo/src/flatten.rs
++++ b/crates/rg-geo/src/flatten.rs
+@@ -11,7 +11,7 @@
+ //! once around the paper map.
+ 
+ use crate::DetMath;
+-use crate::projection::{Cap, End, Projector};
++use crate::projection::{Cap, Cut, End, Projector};
+ use glam::{DVec2, DVec3};
+ use std::f64::consts::TAU;
+ 
+@@ -59,7 +59,7 @@ pub struct FlatLines {
+ 
+ impl Projector {
+     fn map_edge(&self) -> &MapEdge {
+-        self.edge.get_or_init(|| MapEdge::new(self))
++        self.edge.get_or_init(|| std::sync::Arc::new(MapEdge::new(self)))
+     }
+ 
+     /// The edge of the map as a ring, anticlockwise, first point not repeated.
+@@ -84,6 +84,13 @@ impl Projector {
+         FlatLines { rings, pieces: pieces.into_iter().map(|p| p.points).collect() }
+     }
+ 
++    /// Does the short way from `a` to `b` cross a cut? For short steps: then they lie on different
++    /// sides of a gap, however near they are on the planet. ([`Self::line`] finds the place.)
++    pub fn parted(&self, a: DVec3, b: DVec3) -> bool {
++        let (a, b) = (self.turned(a), self.turned(b));
++        self.cuts.iter().any(|c| crosses(c, a, b).is_some())
++    }
++
+     /// An area on the map: rings with the inside on their left, so holes run clockwise. `contains`
+     /// is asked about one place when no outline touches the map's edge: is the edge inside?
+     pub fn area(&self, rings: &[Vec<DVec3>], contains: &dyn Fn(DVec3) -> bool) -> Vec<Vec<DVec2>> {
+@@ -189,14 +196,8 @@ impl Pen<'_> {
+         let map = self.map;
+         let mut met: Vec<(f64, Meets)> = Vec::new();
+         for (k, c) in map.cuts.iter().enumerate() {
+-            let (da, db) = (a.dot(c.normal), b.dot(c.normal));
+-            if (da >= 0.0) != (db >= 0.0) {
+-                let at = a.lerp(b, da / (da - db));
+-                // Between the cut's ends, not elsewhere on its great circle? Without the first one:
+-                // on the equator one half of a meridian ends where the other starts.
+-                if c.normal.cross(c.from).dot(at) > 0.0 && c.to.cross(c.normal).dot(at) >= 0.0 {
+-                    met.push((da / (da - db), Meets::Cut(k)));
+-                }
++            if let Some(t) = crosses(c, a, b) {
++                met.push((t, Meets::Cut(k)));
+             }
+         }
+         for (k, c) in map.caps.iter().enumerate() {
+@@ -262,6 +263,19 @@ impl Pen<'_> {
+     }
+ }
+ 
++/// How far along from `a` to `b` (directions of the turned planet) a cut is crossed.
++fn crosses(c: &Cut, a: DVec3, b: DVec3) -> Option<f64> {
++    let (da, db) = (a.dot(c.normal), b.dot(c.normal));
++    if (da >= 0.0) == (db >= 0.0) {
++        return None;
++    }
++    let t = da / (da - db);
++    let at = a.lerp(b, t);
++    // Between the cut's ends, not elsewhere on its great circle? Without the first one: on the
++    // equator one half of a meridian ends where the other starts.
++    (c.normal.cross(c.from).dot(at) > 0.0 && c.to.cross(c.normal).dot(at) >= 0.0).then_some(t)
++}
++
+ /// Points between `a` and `b` where the line bends on the map.
+ fn bend(map: &Projector, a: (DVec3, DVec2), b: (DVec3, DVec2), depth: u32, out: &mut Vec<DVec2>) {
+     let q = (a.0 + b.0).normalize();
+diff --git a/crates/rg-geo/src/lib.rs b/crates/rg-geo/src/lib.rs
+index 8bbcf78..74483cc 100644
+--- a/crates/rg-geo/src/lib.rs
++++ b/crates/rg-geo/src/lib.rs
+@@ -18,5 +18,5 @@ pub use cube::{CubeFace, TileId};
+ pub use det::DetMath;
+ pub use field::CubeField;
+ pub use ellipsoid::Ellipsoid;
+-pub use projection::{MapProjection, ProjectionKind, Projector};
++pub use projection::{MapProjection, Patch, ProjectionKind, Projector};
+ pub use window::Window;
+diff --git a/crates/rg-geo/src/projection.rs b/crates/rg-geo/src/projection.rs
+index b417385..90ee27c 100644
+--- a/crates/rg-geo/src/projection.rs
++++ b/crates/rg-geo/src/projection.rs
+@@ -21,7 +21,7 @@ use crate::DetMath;
+ use glam::{DMat3, DVec2, DVec3};
+ use serde::{Deserialize, Serialize};
+ use std::f64::consts::{FRAC_PI_2, PI, SQRT_2, TAU};
+-use std::sync::OnceLock;
++use std::sync::{Arc, OnceLock};
+ 
+ /// The kinds of map. Files hold them as their [`ProjectionKind::key`].
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+@@ -205,7 +205,8 @@ pub struct Projector {
+     cone: Cone,
+     pub(crate) caps: Vec<Cap>,
+     pub(crate) cuts: Vec<Cut>,
+-    pub(crate) edge: OnceLock<crate::flatten::MapEdge>,
++    /// Shared by the copies: it doesn't depend on where the planet is turned to.
++    pub(crate) edge: OnceLock<Arc<crate::flatten::MapEdge>>,
+ }
+ 
+ #[derive(Clone, Copy, Debug, Default)]
+@@ -393,6 +394,17 @@ impl Projector {
+         p
+     }
+ 
++    /// The same map with another place in the middle. Quicker than a new one if lines were cut on
++    /// this one: the map's edge is taken over.
++    pub fn moved(&self, middle_deg: [f64; 2]) -> Self {
++        let mut p = Self::new(MapProjection { middle_deg, ..self.what });
++        // The cone's shape depends on the latitude of its middle.
++        if self.what.kind != ConformalConic || middle_deg[0] == self.what.middle_deg[0] {
++            p.edge = self.edge.clone();
++        }
++        p
++    }
++
+     /// Into the turned planet.
+     pub(crate) fn turned(&self, d: DVec3) -> DVec3 {
+         DVec3::new(d.dot(self.axes[0]), d.dot(self.axes[1]), d.dot(self.axes[2]))
+@@ -644,6 +656,25 @@ impl Projector {
+         }
+     }
+ 
++    /// As [`Self::patch_point`], by the shares `s` and `t` (0..1) of the way through u and v. Even
++    /// steps in them make cells that bend little, also at a rim and at poles, where u and v
++    /// themselves crowd together.
++    pub fn patch_share(&self, patch: &Patch, s: f64, t: f64) -> (DVec3, DVec2) {
++        let [u, v] = [(patch.u, s), (patch.v, t)].map(|([a, b], t)| a + (b - a) * t);
++        let [from, to] = patch.v;
++        let quarter = |t: f64| (FRAC_PI_2 * t).sin_det();
++        let v = match self.what.kind {
++            _ if t <= 0.0 => from,
++            _ if t >= 1.0 => to,
++            Orthographic | AzimuthalEqualArea => to * quarter(t),
++            Mollweide => to * quarter(2.0 * t - 1.0),
++            Goode if from >= GOODE_LAT => from + (to - from) * quarter(t),
++            Goode if to <= -GOODE_LAT => to + (from - to) * quarter(1.0 - t),
++            _ => v,
++        };
++        self.patch_point(patch, u, v)
++    }
++
+     /// The direction and the place on the map of a point (u, v) of a patch.
+     pub fn patch_point(&self, patch: &Patch, u: f64, v: f64) -> (DVec3, DVec2) {
+         let round = |lon: f64, sin: f64, cos: f64| {
+diff --git a/crates/rg-render/src/flat_map.rs b/crates/rg-render/src/flat_map.rs
+new file mode 100644
+index 0000000..3da4fcf
+--- /dev/null
++++ b/crates/rg-render/src/flat_map.rs
+@@ -0,0 +1,747 @@
++//! The flat map on screen, in any projection: which part of it the view shows, from the planet to
++//! the screen and back, moving and zooming, and the mesh the GPU draws it with.
++//!
++//! [`FlatMap`] is the state; [`FlatMap::on`] gives it a view of a certain shape, and that answers
++//! everything the app asks. Positions on screen are viewport fractions: 0..1, y down.
++//!
++//! The plain grid is a case of its own, as it was before there were others: its shader works out
++//! longitude and latitude for every pixel, it goes on beyond 180° in both directions, and its cut
++//! is always opposite the middle of the view. The other maps are drawn as a mesh
++//! (`docs/design/projections.md`).
++
++use crate::earth_camera::dir;
++use crate::MapView;
++use bytemuck::{Pod, Zeroable};
++use glam::{DVec2, DVec3};
++use rg_geo::{MapProjection, Patch, ProjectionKind, Projector};
++use std::f64::consts::{FRAC_PI_2, PI, TAU};
++
++/// Closest view: this much of the map from left to right, in planet radii.
++const NEAREST: f64 = 0.002;
++/// Around a whole map stays this much free, as a share of it.
++const ROOM: f64 = 0.05;
++
++/// How the view of a map moves.
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Moves {
++    /// The plain grid: over the paper, without end from west to east.
++    Endless,
++    /// From west to east the planet turns, and the view stays on the middle meridian, where north
++    /// is up. From south to north the view moves over the paper.
++    Turns,
++    /// The planet turns any way: the middle of the view is the middle of the map.
++    Rolls,
++    /// Maps with gaps: the planet turns while the whole map is in view; closer the view moves over
++    /// the paper, as the middle meridian runs through gaps.
++    Slides,
++}
++
++/// Which map, and what the view shows of it.
++#[derive(Clone, Debug)]
++pub struct FlatMap {
++    map: Projector,
++    /// Place on paper in the middle of the view, planet radii. On the plain grid longitude and
++    /// latitude.
++    centre: DVec2,
++    /// From the left to the right edge of the view, planet radii on paper.
++    width: f64,
++    /// Show the whole map, whatever shape the view has. Until the author zooms.
++    whole: bool,
++}
++
++impl Default for FlatMap {
++    fn default() -> Self {
++        MapView::default().into()
++    }
++}
++
++impl From<MapView> for FlatMap {
++    fn from(v: MapView) -> Self {
++        let map = MapProjection::new(ProjectionKind::PlateCarree).projector();
++        Self { map, centre: DVec2::new(v.center_lon, v.center_lat), width: v.width_rad, whole: false }
++    }
++}
++
++impl From<&MapView> for FlatMap {
++    fn from(v: &MapView) -> Self {
++        (*v).into()
++    }
++}
++
++impl From<&FlatMap> for FlatMap {
++    fn from(m: &FlatMap) -> Self {
++        m.clone()
++    }
++}
++
++impl FlatMap {
++    /// The whole world in this projection.
++    pub fn new(kind: ProjectionKind) -> Self {
++        if kind == ProjectionKind::PlateCarree {
++            return Self::default();
++        }
++        Self::of(MapProjection::new(kind))
++    }
++
++    /// The whole of this map. The plain grid only knows the longitude of its middle.
++    pub fn of(what: MapProjection) -> Self {
++        if what.kind == ProjectionKind::PlateCarree {
++            return MapView { center_lon: what.middle_deg[1].to_radians(), ..Default::default() }.into();
++        }
++        Self { map: what.projector(), centre: DVec2::ZERO, width: TAU, whole: true }
++    }
++
++    pub fn kind(&self) -> ProjectionKind {
++        self.map.what.kind
++    }
++
++    /// The plain grid's view; `None` for the other maps.
++    pub fn plain(&self) -> Option<MapView> {
++        (self.moves() == Moves::Endless).then_some(MapView { center_lon: self.centre.x, center_lat: self.centre.y, width_rad: self.width })
++    }
++
++    pub(crate) fn projector(&self) -> &Projector {
++        &self.map
++    }
++
++    fn moves(&self) -> Moves {
++        use ProjectionKind::*;
++        match self.kind() {
++            PlateCarree => Moves::Endless,
++            Mercator | WinkelTripel | Mollweide | Sinusoidal | ConformalConic => Moves::Turns,
++            Orthographic | AzimuthalEqualArea => Moves::Rolls,
++            Goode | Icosahedron => Moves::Slides,
++        }
++    }
++
++    /// In a view of this shape (width / height).
++    pub fn on(&self, aspect: f64) -> FlatView<'_> {
++        FlatView { map: self, half: DVec2::new(0.5, 0.5 / aspect.max(1e-3)) * self.width }
++    }
++
++    /// From the left to the right edge of the view, planet radii on paper.
++    pub fn width_rad(&self) -> f64 {
++        self.width
++    }
++
++    /// The width at which the whole map is in view.
++    fn whole_width(&self, aspect: f64) -> f64 {
++        if self.moves() == Moves::Endless {
++            return MapView::default().width_rad;
++        }
++        let (lo, hi) = self.map.bounds();
++        (hi.x - lo.x).max((hi.y - lo.y) * aspect) * (1.0 + ROOM)
++    }
++
++    fn widest(&self, aspect: f64) -> f64 {
++        self.whole_width(aspect) * 1.2 / (1.0 + ROOM)
++    }
++
++    /// Once per frame: a map that is shown whole stays so when the window changes.
++    pub fn fit(&mut self, aspect: f64) {
++        if self.whole {
++            self.width = self.whole_width(aspect);
++            let (lo, hi) = self.map.bounds();
++            self.centre = 0.5 * (lo + hi);
++        }
++    }
++
++    /// Another kind of map of what is in view now.
++    pub fn change(&mut self, kind: ProjectionKind, aspect: f64) {
++        if kind == self.kind() {
++            return;
++        }
++        let place = self.on(aspect).middle();
++        let (lat, lon) = lat_lon(place);
++        let far = self.width > 0.8 * self.whole_width(aspect);
++        let ground = self.width / self.scale_at(place);
++        *self = Self::of(MapProjection { middle_deg: [MapProjection::new(kind).middle_deg[0], lon.to_degrees()], ..MapProjection::new(kind) });
++        if !far {
++            self.look_at(lat, lon, 1.0, aspect);
++            self.look_at(lat, lon, ground * self.scale_at(place), aspect);
++        }
++        self.fit(aspect);
++    }
++
++    /// By how much the map is larger around a place than its scale says, 1 where it leaves the
++    /// place out. On the plain grid from west to east.
++    pub fn scale_at(&self, place: DVec3) -> f64 {
++        match self.moves() {
++            Moves::Endless => 1.0 / place.z.clamp(-1.0, 1.0).asin().cos().max(0.1),
++            _ => self.map.stretch(place).unwrap_or(1.0).clamp(0.05, 20.0),
++        }
++    }
++
++    /// The width with which the view shows `across` radians of ground around a place.
++    pub fn width_for(&self, lat: f64, lon: f64, across: f64) -> f64 {
++        let mut there = self.clone();
++        there.look_at(lat, lon, 1.0, 1.0);
++        across * there.scale_at(dir(lat, lon))
++    }
++
++    /// Bring a place to the middle, with this `width_rad`.
++    pub fn look_at(&mut self, lat: f64, lon: f64, width: f64, aspect: f64) {
++        let widest = if self.moves() == Moves::Endless { TAU } else { self.whole_width(aspect) };
++        self.width = width.clamp(NEAREST, widest);
++        self.whole = false;
++        let middle = self.map.what.middle_deg;
++        match self.moves() {
++            Moves::Endless => self.centre = DVec2::new(lon, lat.clamp(-1.5, 1.5)),
++            Moves::Rolls => (self.map, self.centre) = (self.map.moved([lat.to_degrees(), lon.to_degrees()]), DVec2::ZERO),
++            Moves::Turns => {
++                self.map = self.map.moved([middle[0], lon.to_degrees()]);
++                if self.kind() == ProjectionKind::ConformalConic && self.map.forward(dir(lat, lon)).is_none() {
++                    // It is on the other hemisphere's cone.
++                    self.map = self.map.moved([middle[0].abs().copysign(lat), lon.to_degrees()]);
++                }
++                // Mercator's map ends before the poles.
++                let on_map = |deg: f64| self.map.forward(dir(lat.clamp(-deg.to_radians(), deg.to_radians()), lon));
++                self.centre = DVec2::new(0.0, [90.0, 85.0, 70.0].into_iter().find_map(on_map).map_or(0.0, |p| p.y));
++            }
++            Moves::Slides => self.centre = self.map.forward(dir(lat, lon)).unwrap_or(DVec2::ZERO),
++        }
++        self.keep_in_view(aspect);
++    }
++
++    /// Not off the paper: with the whole map in view it stays in the middle, closer its edge can come
++    /// up to a quarter into the view.
++    fn keep_in_view(&mut self, aspect: f64) {
++        if matches!(self.moves(), Moves::Endless | Moves::Rolls) {
++            return;
++        }
++        let view = DVec2::new(self.width, self.width / aspect);
++        let (lo, hi) = self.map.bounds();
++        let more = |map: f64, view: f64| (0.5 * (map - view)).max(0.0) + 0.25 * view * ((map - view) / (0.2 * map)).clamp(0.0, 1.0);
++        let (size, middle) = (hi - lo, 0.5 * (lo + hi));
++        let room = DVec2::new(more(size.x, view.x), more(size.y, view.y));
++        self.centre = self.centre.clamp(middle - room, middle + room);
++        if self.moves() == Moves::Turns {
++            self.centre.x = 0.0;
++        }
++    }
++
++    /// Drag what is under one point of the view to another.
++    pub fn drag(&mut self, from: [f64; 2], to: [f64; 2], aspect: f64) {
++        let by = (DVec2::from(to) - DVec2::from(from)) * DVec2::new(self.width, -self.width / aspect);
++        match self.moves() {
++            Moves::Endless => {
++                self.centre.x = (self.centre.x - by.x + PI).rem_euclid(TAU) - PI;
++                self.centre.y = (self.centre.y - by.y).clamp(-1.5, 1.5);
++            }
++            Moves::Slides if self.width < 0.98 * self.whole_width(aspect) => {
++                self.centre -= by;
++                self.keep_in_view(aspect);
++            }
++            Moves::Slides => self.turn(-by.x),
++            Moves::Turns | Moves::Rolls => match self.on(aspect).ground(from) {
++                Some(place) => self.bring(place, to, aspect),
++                None if self.moves() == Moves::Turns => {
++                    self.turn(-by.x);
++                    self.centre.y -= by.y;
++                    self.keep_in_view(aspect);
++                }
++                None => self.roll(-by),
++            },
++        }
++    }
++
++    /// Closer (`factor` below 1) or farther. What is under `at` stays there.
++    pub fn zoom(&mut self, factor: f64, at: [f64; 2], aspect: f64) {
++        let place = self.on(aspect).ground(at);
++        let before = self.width;
++        let widest = if self.moves() == Moves::Endless { TAU * 1.2 } else { self.widest(aspect) };
++        self.width = (self.width * factor).clamp(NEAREST, widest);
++        self.whole = false;
++        let off = DVec2::new(at[0] - 0.5, (0.5 - at[1]) / aspect);
++        match self.moves() {
++            Moves::Endless => {
++                self.centre += off * (before - self.width);
++                self.centre.x = (self.centre.x + PI).rem_euclid(TAU) - PI;
++                self.centre.y = self.centre.y.clamp(-1.5, 1.5);
++            }
++            Moves::Slides => {
++                self.centre += off * (before - self.width);
++                self.keep_in_view(aspect);
++            }
++            Moves::Turns | Moves::Rolls => match place {
++                Some(place) => self.bring(place, at, aspect),
++                None => self.keep_in_view(aspect),
++            },
++        }
++    }
++
++    /// Turn the planet so that what is `by` radians east of the middle comes there.
++    fn turn(&mut self, by: f64) {
++        let [lat, lon] = self.map.what.middle_deg;
++        self.map = self.map.moved([lat, wrap(lon.to_radians() + by).to_degrees()]);
++    }
++
++    /// Turn the planet so that what is at `p` on paper comes to the middle, north up.
++    fn roll(&mut self, p: DVec2) {
++        // Not from too near the rim: there a step on paper is a leap on the planet.
++        let reach = self.map.bounds().1.x * 0.7;
++        if let Some((lat, lon)) = self.map.inverse(p.clamp_length_max(reach)).map(lat_lon) {
++            self.map = self.map.moved([lat.to_degrees().clamp(-90.0, 90.0), lon.to_degrees()]);
++        }
++    }
++
++    /// Turn the planet and move the view so that a place comes to `at`, or as near as it can.
++    fn bring(&mut self, place: DVec3, at: [f64; 2], aspect: f64) {
++        let off = DVec2::new(at[0] - 0.5, (0.5 - at[1]) / aspect) * self.width;
++        if self.moves() == Moves::Rolls {
++            // Around the middle, paper and planet move alike, so what is left soon gets small.
++            for _ in 0..24 {
++                let Some(p) = self.map.forward(place) else { return };
++                let left = p - off;
++                if left.length() < 1e-4 * self.width {
++                    break;
++                }
++                self.roll(left);
++            }
++            return;
++        }
++        let (lat, lon) = lat_lon(place);
++        let middle = self.map.what.middle_deg[1].to_radians();
++        let paper = |east: f64| self.map.forward(dir(lat, middle + east));
++        // How far east of the middle the place has to lie. Further east is further right (on the cone
++        // only until the meridians run level).
++        let far = if self.kind() == ProjectionKind::ConformalConic { 2.2 } else { PI - 1e-9 };
++        let (mut west, mut east) = (-far, far);
++        for _ in 0..50 {
++            let half = 0.5 * (west + east);
++            let Some(p) = paper(half) else { return };
++            if p.x < off.x { west = half } else { east = half }
++        }
++        let Some(p) = paper(west) else { return };
++        self.centre.y = p.y - off.y;
++        self.turn(lon - middle - west);
++        self.keep_in_view(aspect);
++    }
++}
++
++/// A [`FlatMap`] in a view of a certain shape.
++#[derive(Clone, Copy)]
++pub struct FlatView<'a> {
++    map: &'a FlatMap,
++    /// Half the view's size on paper.
++    half: DVec2,
++}
++
++impl FlatView<'_> {
++    fn on_screen(&self, p: DVec2) -> [f64; 2] {
++        let p = (p - self.map.centre) / self.half;
++        [0.5 + 0.5 * p.x, 0.5 - 0.5 * p.y]
++    }
++
++    /// Where a direction (length 1) is on screen, also outside the view. `None`: not on this map.
++    pub fn at(&self, d: DVec3) -> Option<[f64; 2]> {
++        let p = if self.map.moves() == Moves::Endless {
++            let (lat, lon) = lat_lon(d);
++            DVec2::new(self.map.centre.x + wrap(lon - self.map.centre.x), lat)
++        } else {
++            self.map.map.forward(d)?
++        };
++        Some(self.on_screen(p))
++    }
++
++    /// The direction under a point of the view, or `None` beside the map.
++    pub fn ground(&self, [fx, fy]: [f64; 2]) -> Option<DVec3> {
++        let p = self.map.centre + DVec2::new(2.0 * fx - 1.0, 1.0 - 2.0 * fy) * self.half;
++        if self.map.moves() == Moves::Endless {
++            return (p.y.abs() <= FRAC_PI_2).then(|| dir(p.y, p.x));
++        }
++        self.map.map.inverse(p)
++    }
++
++    /// Is there a gap on the map between two places next to each other? Nothing may be drawn from
++    /// one to the other then.
++    pub fn parted(&self, a: DVec3, b: DVec3) -> bool {
++        if self.map.moves() == Moves::Endless {
++            let [a, b] = [a, b].map(|d| wrap(d.y.atan2(d.x) - self.map.centre.x));
++            return (a - b).abs() > PI;
++        }
++        self.map.map.parted(a, b)
++    }
++
++    /// A line through places near each other, in parts: it ends at gaps and at the edge of the map.
++    /// Left out is what is further than `margin` (viewport fractions) out of view.
++    pub fn line(&self, points: impl IntoIterator<Item = DVec3>, margin: f64) -> Vec<Vec<[f64; 2]>> {
++        let near = |a: [f64; 2], b: [f64; 2]| (0..2).all(|k| a[k].max(b[k]) > -margin && a[k].min(b[k]) < 1.0 + margin);
++        let mut out: Vec<Vec<[f64; 2]>> = Vec::new();
++        let mut run: Vec<[f64; 2]> = Vec::new();
++        let mut lift = |run: &mut Vec<[f64; 2]>| {
++            if run.len() > 1 {
++                out.push(std::mem::take(run));
++            }
++            run.clear();
++        };
++        let mut last: Option<(DVec3, Option<[f64; 2]>)> = None;
++        for d in points {
++            let p = self.at(d);
++            let Some((from, before)) = last.replace((d, p)) else { continue };
++            let Some(shown) = before.or(p) else { continue };
++            if !near(before.unwrap_or(shown), p.unwrap_or(shown)) {
++                // On the plain grid a line across its seam is far out on both sides: never `near` alone.
++                if !self.parted(from, d) {
++                    lift(&mut run);
++                    continue;
++                }
++            }
++            if let (Some(a), Some(b)) = (before, p)
++                && !self.parted(from, d)
++            {
++                if run.is_empty() {
++                    run.push(a);
++                }
++                run.push(b);
++                continue;
++            }
++            if self.map.moves() == Moves::Endless {
++                lift(&mut run);
++                continue;
++            }
++            // Up to the edge, and on from there on the other side.
++            let pieces = self.map.map.line(&[from, d], false).pieces;
++            let count = pieces.len();
++            for (k, piece) in pieces.into_iter().enumerate() {
++                if k > 0 || before.is_none() {
++                    lift(&mut run);
++                }
++                run.extend(piece.into_iter().map(|q| self.on_screen(q)));
++                if k + 1 < count || p.is_none() {
++                    lift(&mut run);
++                }
++            }
++        }
++        lift(&mut run);
++        out
++    }
++
++    /// What lies in the middle of the view, or nearest to it.
++    pub fn middle(&self) -> DVec3 {
++        if let Some(d) = self.ground([0.5, 0.5]) {
++            return d;
++        }
++        let far = |p: &[f64; 2]| (p[0] - 0.5).powi(2) + (p[1] - 0.5).powi(2);
++        let mut all: Vec<[f64; 2]> = (0..289).map(|k| [(k % 17) as f64 / 16.0, (k / 17) as f64 / 16.0]).collect();
++        all.sort_by(|a, b| far(a).total_cmp(&far(b)));
++        let [lat, lon] = self.map.map.what.middle_deg;
++        all.into_iter().find_map(|p| self.ground(p)).unwrap_or(dir(lat.to_radians(), lon.to_radians()))
++    }
++
++    /// Everything in view is at most this far from [`Self::middle`], radians.
++    pub fn reach(&self) -> f64 {
++        if self.map.moves() == Moves::Endless {
++            return self.map.width;
++        }
++        let middle = self.middle();
++        let mut most = 0f64;
++        for k in 0..81 {
++            match self.ground([(k % 9) as f64 / 8.0, (k / 9) as f64 / 8.0]) {
++                Some(d) => most = most.max(d.angle_between(middle)),
++                None => return PI, // an edge is in view, and what is behind it can be anywhere
++            }
++        }
++        (1.15 * most).min(PI)
++    }
++
++    /// Ground from the left to the right edge of the view if all of it were as in the middle,
++    /// radians: from west to east.
++    pub fn ground_across(&self) -> f64 {
++        const STEP: f64 = 0.01;
++        match (self.ground([0.5 - STEP, 0.5]), self.ground([0.5 + STEP, 0.5])) {
++            (Some(a), Some(b)) if !self.parted(a, b) => a.angle_between(b) / (2.0 * STEP),
++            _ => self.map.width,
++        }
++    }
++
++    /// How strongly to write there: on the globe on paper, names fade out towards the rim, where
++    /// the ground turns away.
++    pub fn strength(&self, d: DVec3) -> f64 {
++        if self.map.kind() != ProjectionKind::Orthographic {
++            return 1.0;
++        }
++        let [lat, lon] = self.map.map.what.middle_deg.map(f64::to_radians);
++        ((75.0 - d.angle_between(dir(lat, lon)).to_degrees()) / 10.0).clamp(0.0, 1.0)
++    }
++}
++
++pub(crate) fn lat_lon(d: DVec3) -> (f64, f64) {
++    (d.z.clamp(-1.0, 1.0).asin(), d.y.atan2(d.x))
++}
++
++fn wrap(a: f64) -> f64 {
++    (a + PI).rem_euclid(TAU) - PI
++}
++
++// ---------------------------------------------------------------- the mesh
++
++/// The mesh is drawn in blocks of so many cells a side, all with the same indices.
++pub(crate) const BLOCK: u32 = 8;
++
++#[repr(C)]
++#[derive(Clone, Copy, Debug, Pod, Zeroable)]
++pub(crate) struct FlatVertex {
++    /// In the view: -1..1, y up.
++    at: [f32; 2],
++    up: [f32; 3],
++}
++
++#[derive(Default)]
++pub(crate) struct FlatMesh {
++    pub vertices: Vec<FlatVertex>,
++    /// For each block of `(BLOCK + 1)²` vertices: is it only the half below its diagonal?
++    pub halves: Vec<bool>,
++}
++
++/// Two triangles a cell, and for blocks on a triangle's long side only the cells below the diagonal.
++pub(crate) fn block_indices(half: bool) -> Vec<u16> {
++    let row = BLOCK as u16 + 1;
++    let mut out = Vec::new();
++    for j in 0..BLOCK as u16 {
++        for i in 0..BLOCK as u16 {
++            let a = j * row + i;
++            if !half || i + j < BLOCK as u16 {
++                out.extend([a, a + 1, a + row]);
++            }
++            if !half || i + j + 1 < BLOCK as u16 {
++                out.extend([a + 1, a + row + 1, a + row]);
++            }
++        }
++    }
++    out
++}
++
++/// The part of the map in view, `wide_px` pixels wide. All cells are of one level, so that there
++/// are no cracks between them.
++///
++/// Inside a cell the place is interpolated. A straight step of h on a ball is off by h²/8, so cells
++/// may cover more pixels the closer the view is.
++pub(crate) fn mesh(view: &FlatView, wide_px: f64) -> FlatMesh {
++    let (map, centre) = (view.map.projector(), view.map.centre);
++    let px_per_rad = wide_px / view.map.width;
++    let cell_px = (0.8 * px_per_rad).sqrt().clamp(8.0, 64.0);
++    let patches = map.patches();
++    let longest = |p: &Patch| {
++        let [nu, nv] = p.cells;
++        let at = |i: u32, j: u32| map.patch_share(p, i as f64 / nu as f64, j as f64 / nv as f64).1;
++        let sides = (0..nu).flat_map(|i| (0..nv).map(move |j| (i, j))).filter(|(i, j)| !p.triangle || i + j < nu);
++        sides.map(|(i, j)| at(i, j).distance(at(i + 1, j)).max(at(i, j).distance(at(i, j + 1)))).fold(0.0, f64::max)
++    };
++    let side = patches.iter().map(longest).fold(0.0, f64::max);
++    let level = (side * px_per_rad / cell_px).log2().ceil().clamp(BLOCK.ilog2() as f64, 26.0) as u32;
++    let mut out = FlatMesh::default();
++    for p in &patches {
++        let n = p.cells.map(|c| c << level);
++        let point = |i: u32, j: u32| map.patch_share(p, i as f64 / n[0] as f64, j as f64 / n[1] as f64);
++        // Squares of cells: the lower left one, and how many a side.
++        let mut open: Vec<[u32; 3]> = (0..p.cells[0]).flat_map(|i| (0..p.cells[1]).map(move |j| [i << level, j << level, 1 << level])).collect();
++        while let Some([i, j, size]) = open.pop() {
++            if p.triangle && i + j >= n[0] {
++                continue;
++            }
++            let (mut lo, mut hi) = (DVec2::INFINITY, DVec2::NEG_INFINITY);
++            for k in 0..9 {
++                let q = point(i + k % 3 * size / 2, j + k / 3 * size / 2).1;
++                (lo, hi) = (lo.min(q), hi.max(q));
++            }
++            // Room for sides that bulge between these points.
++            let room = 0.3 * (hi - lo).max_element();
++            if (lo - room - centre).cmpgt(view.half).any() || (hi + room - centre).cmplt(-view.half).any() {
++                continue;
++            }
++            if size > BLOCK {
++                let half = size / 2;
++                open.extend([[i, j, half], [i + half, j, half], [i, j + half, half], [i + half, j + half, half]]);
++                continue;
++            }
++            for b in 0..=BLOCK {
++                for a in 0..=BLOCK {
++                    let (d, q) = point(i + a, j + b);
++                    out.vertices.push(FlatVertex { at: ((q - centre) / view.half).as_vec2().to_array(), up: d.as_vec3().to_array() });
++                }
++            }
++            out.halves.push(p.triangle && i + j + BLOCK >= n[0]);
++        }
++    }
++    out
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const ASPECT: f64 = 1.6;
++
++    /// Every kind, whole and closer, in several places.
++    fn maps() -> Vec<FlatMap> {
++        let mut out = Vec::new();
++        for kind in ProjectionKind::ALL {
++            let mut m = FlatMap::new(kind);
++            m.fit(ASPECT);
++            out.push(m.clone());
++            for (lat, lon, width) in [(0.7, 2.0, 1.2), (-0.4, -3.1, 0.2), (0.2, 0.5, 0.003)] {
++                m.look_at(lat, lon, width, ASPECT);
++                out.push(m.clone());
++            }
++        }
++        out
++    }
++
++    fn off(a: [f64; 2], b: [f64; 2]) -> f64 {
++        (a[0] - b[0]).hypot((a[1] - b[1]) / ASPECT)
++    }
++
++    #[test]
++    fn from_the_screen_to_the_planet_and_back() {
++        for m in maps() {
++            let v = m.on(ASPECT);
++            let mut found = 0;
++            for k in 0..900 {
++                let p = [(k % 30) as f64 / 29.0, (k / 30) as f64 / 29.0];
++                if let Some(d) = v.ground(p) {
++                    found += 1;
++                    let q = v.at(d).unwrap();
++                    // The plain grid goes on after a whole turn.
++                    let turns = if m.plain().is_some() { ((p[0] - q[0]) * m.width / TAU).round() * TAU / m.width } else { 0.0 };
++                    // A billionth of the planet's radius is 6 mm.
++                    assert!(off(p, [q[0] + turns, q[1]]) * m.width < 1e-9, "{:?} {p:?} {q:?}", m.map.what);
++                }
++            }
++            assert!(found > 300, "{:?} at {:?}, {} wide: {found}", m.map.what, m.centre, m.width);
++        }
++    }
++
++    #[test]
++    fn a_place_looked_at_is_in_the_middle() {
++        for kind in ProjectionKind::ALL {
++            for (lat, lon) in [(0.7, 2.0), (-0.9, -3.1), (0.1, 0.0)] {
++                let mut m = FlatMap::new(kind);
++                m.look_at(lat, lon, 0.3, ASPECT);
++                let p = m.on(ASPECT).at(dir(lat, lon)).unwrap();
++                // Near an edge the maps with gaps don't centre it.
++                let most = if m.moves() == Moves::Slides { 0.5 } else { 1e-9 };
++                assert!(off(p, [0.5, 0.5]) <= most, "{kind:?} {lat} {lon}: {p:?}");
++            }
++        }
++    }
++
++    #[test]
++    fn zooming_keeps_what_is_under_the_pointer() {
++        for kind in ProjectionKind::ALL {
++            let mut m = FlatMap::new(kind);
++            m.fit(ASPECT);
++            // Past the zoom at which the map stops being held in the middle of the view.
++            m.zoom(0.45, [0.5, 0.5], ASPECT);
++            for at in [[0.55, 0.45], [0.35, 0.6]] {
++                let mut m = m.clone();
++                let place = m.on(ASPECT).ground(at).unwrap();
++                for _ in 0..30 {
++                    m.zoom(0.85, at, ASPECT);
++                    let p = m.on(ASPECT).at(place).unwrap();
++                    assert!(off(p, at) < 2e-4, "{kind:?} at {at:?}, {} wide: {p:?}", m.width);
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn dragging_moves_what_was_grabbed() {
++        for kind in ProjectionKind::ALL {
++            let mut m = FlatMap::new(kind);
++            m.fit(ASPECT);
++            m.zoom(0.3, [0.5, 0.5], ASPECT);
++            let place = m.on(ASPECT).ground([0.4, 0.5]).unwrap();
++            for k in 0..10 {
++                let x = 0.4 + 0.02 * k as f64;
++                m.drag([x, 0.5], [x + 0.02, 0.5], ASPECT);
++            }
++            let p = m.on(ASPECT).at(place).unwrap();
++            assert!(off(p, [0.6, 0.5]) < 2e-3, "{kind:?}: {p:?}");
++        }
++    }
++
++    #[test]
++    fn dragging_the_whole_map_turns_the_planet() {
++        for kind in ProjectionKind::ALL {
++            let mut m = FlatMap::new(kind);
++            m.fit(ASPECT);
++            let before = m.on(ASPECT).middle();
++            m.drag([0.5, 0.5], [0.4, 0.5], ASPECT);
++            let (_, lon) = lat_lon(m.on(ASPECT).middle());
++            assert!(m.on(ASPECT).middle().angle_between(before) > 0.2 && lon > 0.2, "{kind:?}: {lon}");
++        }
++    }
++
++    /// No part of a line runs across a gap: neighbouring points stay near each other on the planet.
++    #[test]
++    fn lines_break_at_the_edge() {
++        for m in maps() {
++            let v = m.on(ASPECT);
++            for tilt in [0.0, 0.4, 1.1] {
++                let ring = (0..=720).map(|k| {
++                    let (s, c) = (k as f64 * TAU / 720.0).sin_cos();
++                    DVec3::new(c, s * f64::cos(tilt), s * f64::sin(tilt))
++                });
++                for run in v.line(ring, 0.1) {
++                    for w in run.windows(2) {
++                        let long = off(w[0], w[1]) * m.width;
++                        assert!(long < 0.12, "{:?}: {long}", m.map.what);
++                        // Its middle is on the map, unless it runs along the edge.
++                        let half = [0.5 * (w[0][0] + w[1][0]), 0.5 * (w[0][1] + w[1][1])];
++                        let near = [(0.0, 0.0), (0.01, 0.0), (-0.01, 0.0), (0.0, 0.01), (0.0, -0.01)];
++                        assert!(near.iter().any(|n| v.ground([half[0] + n.0 / m.width, half[1] + n.1 / m.width]).is_some()), "{:?}", m.map.what);
++                    }
++                }
++            }
++        }
++    }
++
++    /// The mesh covers the map, and says of every point the place that `ground` says.
++    #[test]
++    fn the_mesh_is_the_map() {
++        const WIDE: f64 = 1600.0;
++        for m in maps().into_iter().filter(|m| m.plain().is_none()) {
++            let v = m.on(ASPECT);
++            let mesh = mesh(&v, WIDE);
++            let row = BLOCK as usize + 1;
++            let (mut worst, mut seen) = (0f64, 0);
++            for (b, half) in mesh.halves.iter().enumerate() {
++                let block = &mesh.vertices[b * row * row..][..row * row];
++                for t in block_indices(*half).chunks(3) {
++                    let [p, q, r] = [0, 1, 2].map(|k| block[t[k] as usize]);
++                    let mean = |f: &dyn Fn(&FlatVertex) -> f64| (f(&p) + f(&q) + f(&r)) / 3.0;
++                    let at = [0.5 + 0.5 * mean(&|v| v.at[0] as f64), 0.5 - 0.5 * mean(&|v| v.at[1] as f64)];
++                    let up = DVec3::new(mean(&|v| v.up[0] as f64), mean(&|v| v.up[1] as f64), mean(&|v| v.up[2] as f64)).normalize();
++                    if at.iter().all(|a| (0.0..=1.0).contains(a)) && v.ground(at).is_some() {
++                        seen += 1;
++                        if let Some(p) = v.at(up).filter(|_| !v.parted(up, v.ground(at).unwrap())) {
++                            worst = worst.max(off(p, at) * WIDE);
++                        }
++                    }
++                }
++            }
++            println!("{:?} {:.3} wide: {} blocks, {seen} triangles, {worst:.2} px off", m.kind(), m.width, mesh.halves.len());
++            assert!(worst < 0.8, "{:?} {} wide: {worst} px off", m.map.what, m.width);
++            assert!(mesh.halves.len() < 1200, "{:?} {} wide: {} blocks", m.map.what, m.width, mesh.halves.len());
++            // Every place in view is in some triangle.
++            let inside = |at: [f64; 2]| {
++                let p = DVec2::new(2.0 * at[0] - 1.0, 1.0 - 2.0 * at[1]);
++                mesh.halves.iter().enumerate().any(|(b, half)| {
++                    let block = &mesh.vertices[b * row * row..][..row * row];
++                    block_indices(*half).chunks(3).any(|t| {
++                        let [a, b, c] = [0, 1, 2].map(|k| DVec2::from(glam::Vec2::from(block[t[k] as usize].at).as_dvec2()));
++                        let s = [(a, b), (b, c), (c, a)].map(|(a, b)| (b - a).perp_dot(p - a));
++                        s.iter().all(|s| *s >= -1e-9) || s.iter().all(|s| *s <= 1e-9)
++                    })
++                })
++            };
++            for k in 0..120 {
++                let at = [(k % 12) as f64 / 11.0, (k / 12) as f64 / 9.0];
++                // A pixel inside the edge.
++                let on = [(0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)].iter().all(|n| v.ground([at[0] + n.0 / WIDE, at[1] + n.1 / WIDE]).is_some());
++                assert!(!on || inside(at), "{:?} {} wide: a hole at {at:?}", m.map.what, m.width);
++            }
++        }
++    }
++}
+diff --git a/crates/rg-render/src/graticule.rs b/crates/rg-render/src/graticule.rs
+index fc4aa2d..9fdcad0 100644
+--- a/crates/rg-render/src/graticule.rs
++++ b/crates/rg-render/src/graticule.rs
+@@ -6,7 +6,7 @@
+ 
+ use crate::earth_camera::dir;
+ use glam::{DMat4, DVec3};
+-use crate::{EarthCamera, MapView, ViewMode};
++use crate::{EarthCamera, FlatMap, MapView, ViewMode};
+ 
+ /// Allowed line spacings in degrees, coarse to fine. All divide 360, so the shader's
+ /// longitude wrap-around lands exactly on a line.
+@@ -27,22 +27,23 @@ pub fn pick_step_deg(px_per_deg: f64) -> f64 {
+ }
+ 
+ /// Spacing for the current view. `size_px` is the viewport in pixels.
+-pub fn step_deg(mode: ViewMode, cam: &EarthCamera, map: &MapView, size_px: [u32; 2]) -> f64 {
++pub fn step_deg(mode: ViewMode, cam: &EarthCamera, map: &FlatMap, size_px: [u32; 2]) -> f64 {
+     match mode {
+         ViewMode::Globe => {
+             // Metres per degree of arc, over ground metres per pixel at the view centre.
+             let mpp = cam.metres_per_px(size_px[1] as f64);
+             pick_step_deg(cam.radius_m.to_radians() / mpp)
+         }
+-        ViewMode::Map => pick_step_deg(size_px[0] as f64 / map.width_rad.to_degrees()),
++        ViewMode::Map => pick_step_deg(size_px[0] as f64 / map.width_rad().to_degrees()),
+     }
+ }
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum LabelKind {
+-    /// A line of latitude. On the map it sits on the left edge (`fx` is 0).
++    /// A line of latitude. On the map its label is at the left edge of the view or of the map.
+     Parallel,
+-    /// A line of longitude. On the map it sits on the bottom edge (`fy` is 1).
++    /// A line of longitude. On the map its label is at the bottom edge of the view, or where the line
++    /// crosses the middle if the map ends before.
+     Meridian,
+ }
+ 
+@@ -168,13 +169,70 @@ pub fn map_labels(map: &MapView, aspect: f64, step: f64) -> Vec<GraticuleLabel>
+     out
+ }
+ 
++/// Labels for the other maps, whose lines may be curves: found by walking along the left edge and
++/// along the bottom (or across the middle) and looking when a line is crossed.
++fn flat_labels(map: &FlatMap, aspect: f64, step: f64) -> Vec<GraticuleLabel> {
++    const STEPS: usize = 48;
++    let view = map.on(aspect);
++    let ground = |p: [f64; 2]| view.ground(p).map(crate::flat_map::lat_lon).map(|(lat, lon)| (lat.to_degrees() / step, lon.to_degrees() / step));
++    let mut out = Vec::new();
++    // The first place on the map in this row, from the left.
++    let left = |fy: f64| -> Option<([f64; 2], f64)> {
++        const ACROSS: usize = 24;
++        let first = (0..=ACROSS).find(|k| ground([*k as f64 / ACROSS as f64, fy]).is_some())?;
++        let (mut on, mut off) = (first as f64 / ACROSS as f64, first.saturating_sub(1) as f64 / ACROSS as f64);
++        for _ in 0..if first == 0 { 0 } else { 10 } {
++            let half = 0.5 * (on + off);
++            if ground([half, fy]).is_some() { on = half } else { off = half }
++        }
++        Some(([on, fy], ground([on, fy])?.0))
++    };
++    let mut last: Option<([f64; 2], f64)> = None;
++    for k in 0..=STEPS {
++        let here = left(k as f64 / STEPS as f64);
++        if let (Some((p, a)), Some((q, b))) = (last, here) {
++            for (line, t) in crossed(a, b) {
++                let deg = (line * step).round() as i32;
++                if deg.abs() < 90 {
++                    out.push(GraticuleLabel { kind: LabelKind::Parallel, text: format_lat(deg), fx: p[0] + (q[0] - p[0]) * t, fy: p[1] + (q[1] - p[1]) * t });
++                }
++            }
++        }
++        last = here;
++    }
++    let row = if (0..5).all(|k| view.ground([k as f64 / 4.0, 1.0]).is_some()) { 1.0 } else { 0.5 };
++    let mut last: Option<(f64, f64)> = None;
++    for k in 0..=STEPS {
++        let fx = k as f64 / STEPS as f64;
++        let here = ground([fx, row]).map(|g| (fx, g.1));
++        if let (Some((p, a)), Some((q, b))) = (last, here) {
++            // On from 180° east to 180° west.
++            let b = a + (b - a + 180.0 / step).rem_euclid(360.0 / step) - 180.0 / step;
++            for (line, t) in crossed(a, b).into_iter().filter(|_| (b - a).abs() * step < 45.0) {
++                out.push(GraticuleLabel { kind: LabelKind::Meridian, text: format_lon((line * step).round() as i32), fx: p + (q - p) * t, fy: row });
++            }
++        }
++        last = here;
++    }
++    out
++}
++
++/// The whole numbers between `a` and `b`, and how far along each is. Of the two ends only `b`.
++fn crossed(a: f64, b: f64) -> Vec<(f64, f64)> {
++    let (lo, hi) = if a < b { (a.floor() + 1.0, b.floor()) } else { (b.ceil(), a.ceil() - 1.0) };
++    (0..(hi - lo + 1.0).max(0.0) as usize).map(|k| lo + k as f64).map(|line| (line, (line - a) / (b - a))).collect()
++}
++
+ /// Labels for the current view at the spacing the shader uses.
+-pub fn labels(mode: ViewMode, cam: &EarthCamera, map: &MapView, size_px: [u32; 2]) -> Vec<GraticuleLabel> {
++pub fn labels(mode: ViewMode, cam: &EarthCamera, map: &FlatMap, size_px: [u32; 2]) -> Vec<GraticuleLabel> {
+     let step = step_deg(mode, cam, map, size_px);
+     let aspect = size_px[0] as f64 / (size_px[1] as f64).max(1.0);
+     match mode {
+         ViewMode::Globe => globe_labels(cam, aspect, step),
+-        ViewMode::Map => map_labels(map, aspect, step),
++        ViewMode::Map => match map.plain() {
++            Some(grid) => map_labels(&grid, aspect, step),
++            None => flat_labels(map, aspect, step),
++        },
+     }
+ }
+ 
+@@ -224,6 +282,31 @@ mod tests {
+         assert!(labels.iter().all(|l| (0.0..=1.0).contains(&l.fx) && (0.0..=1.0).contains(&l.fy)));
+     }
+ 
++    #[test]
++    fn labels_of_other_maps_are_on_their_lines() {
++        for kind in rg_geo::ProjectionKind::ALL {
++            let mut map = FlatMap::new(kind);
++            map.fit(1.6);
++            for closer in [1.0, 0.4, 0.1] {
++                map.zoom(closer, [0.5, 0.5], 1.6);
++                let view = map.on(1.6);
++                let labels = labels(ViewMode::Map, &EarthCamera::new(6.4e6), &map, [1600, 1000]);
++                assert!(labels.len() >= 4, "{kind:?}: {}", labels.len());
++                for l in labels.iter().filter(|_| map.plain().is_none()) {
++                    // Within a pixel or two inside the edge.
++                    let Some(d) = view.ground([l.fx + 0.002, l.fy]) else { continue };
++                    let (lat, lon) = crate::flat_map::lat_lon(d);
++                    let (deg, is_right) = match l.kind {
++                        LabelKind::Parallel => (lat.to_degrees().round() as i32, format_lat(lat.to_degrees().round() as i32) == l.text),
++                        LabelKind::Meridian => (lon.to_degrees().round() as i32, format_lon(lon.to_degrees().round() as i32) == l.text),
++                    };
++                    // (Near a pole or a rim two pixels are more than half a degree.)
++                    assert!(is_right || lat.abs() > 1.0 || closer == 1.0, "{kind:?}: {} at {deg}", l.text);
++                }
++            }
++        }
++    }
++
+     #[test]
+     fn map_labels_match_lonlat_at() {
+         let map = MapView { center_lon: 0.3, center_lat: 0.2, width_rad: 2.0 };
+diff --git a/crates/rg-render/src/lib.rs b/crates/rg-render/src/lib.rs
+index db9e684..37e2274 100644
+--- a/crates/rg-render/src/lib.rs
++++ b/crates/rg-render/src/lib.rs
+@@ -10,6 +10,7 @@
+ pub mod camera;
+ mod close_ups;
+ pub mod earth_camera;
++pub mod flat_map;
+ pub mod graticule;
+ pub mod mesh;
+ pub mod planet;
+@@ -18,6 +19,7 @@ pub mod terrain;
+ 
+ pub use camera::OrbitCamera;
+ pub use earth_camera::EarthCamera;
++pub use flat_map::{FlatMap, FlatView};
+ pub use mesh::{PlanetMesh, Vertex};
+ pub use terrain::{SelectView, Selection, TileCache, TileInstance, TileUpload, TileVertex};
+ pub use planet::{ClimateImage, CoastImage, GradientImage, HeightImage, LayerImage, LayerLook, MapView, PlanetRenderer, RenderStyle, RiverImage, ViewMode};
+diff --git a/crates/rg-render/src/planet.rs b/crates/rg-render/src/planet.rs
+index 29db9d9..13c596c 100644
+--- a/crates/rg-render/src/planet.rs
++++ b/crates/rg-render/src/planet.rs
+@@ -1,4 +1,4 @@
+-//! The planet renderer: a 3D globe or a 2D equirectangular map, drawn offscreen.
++//! The planet renderer: a 3D globe or a flat map (`flat_map.rs`), drawn offscreen.
+ //!
+ //! Both views sample the same **layer texture** (an equirectangular sRGB albedo image the
+ //! app bakes for the active layer: satellite, Köppen, plates…) and **height texture**
+@@ -6,10 +6,12 @@
+ 
+ use crate::terrain::{TileCache, TileInstance, TileVertex};
+ use crate::close_ups::{CloseUpImage, CloseUps};
+-use crate::rivers::{handover, LineView, RiverLines, RiverPoint};
++use crate::flat_map::{block_indices, FlatMap, FlatVertex, BLOCK};
++use crate::rivers::{handover, vertex_buffer, LineMode, LineView, RiverLines, RiverPoint};
+ use crate::EarthCamera;
+ use bytemuck::{Pod, Zeroable};
+ use glam::DVec3;
++use wgpu::util::DeviceExt;
+ 
+ pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+ /// What egui reads the picture as: the same bytes, taken as they are. (Reading them as sRGB made
+@@ -104,7 +106,7 @@ pub enum ViewMode {
+     Map,
+ }
+ 
+-/// The 2D map's viewport.
++/// The plain grid's viewport (longitude and latitude as x and y). For other maps see [`FlatMap`].
+ #[derive(Clone, Copy, Debug)]
+ pub struct MapView {
+     pub center_lon: f64,
+@@ -120,19 +122,6 @@ impl Default for MapView {
+ }
+ 
+ impl MapView {
+-    /// Pan by a screen delta in pixels.
+-    pub fn drag(&mut self, dx: f64, dy: f64, viewport_w: f64) {
+-        let rad_per_px = self.width_rad / viewport_w.max(1.0);
+-        self.center_lon = (self.center_lon - dx * rad_per_px + std::f64::consts::PI)
+-            .rem_euclid(std::f64::consts::TAU)
+-            - std::f64::consts::PI;
+-        self.center_lat = (self.center_lat + dy * rad_per_px).clamp(-1.5, 1.5);
+-    }
+-
+-    pub fn zoom(&mut self, factor: f64) {
+-        self.width_rad = (self.width_rad * factor).clamp(0.002, std::f64::consts::TAU * 1.2);
+-    }
+-
+     /// (lon, lat) radians under a point given in viewport fractions (0..1, y down).
+     pub fn lonlat_at(&self, fx: f64, fy: f64, aspect: f64) -> (f64, f64) {
+         let lon = self.center_lon + (fx - 0.5) * self.width_rad;
+@@ -156,6 +145,8 @@ pub struct RenderStyle {
+     pub river_rgb: [u8; 3],
+     /// Latitude/longitude grid (the degree labels are drawn by the UI).
+     pub graticule: bool,
++    /// Beside the flat map (sRGB).
++    pub background: [u8; 3],
+     /// Draw rivers as lines when zoomed in (`rivers.rs`). Off: the distance field at every zoom.
+     pub river_lines: bool,
+ }
+@@ -171,6 +162,7 @@ impl Default for RenderStyle {
+             map_exaggeration: 12.0,
+             river_rgb: [46, 96, 132],
+             graticule: true,
++            background: [4, 5, 9],
+             river_lines: true,
+         }
+     }
+@@ -193,7 +185,7 @@ struct Globals {
+     /// Strength of the river field (x) and of the river lines (y), metres per field texel (z),
+     /// field texels per screen pixel at the view centre (w).
+     river_lod: [f32; 4],
+-    /// See [`LayerLook`]: which one (x), and its colours (linear).
++    /// See [`LayerLook`]: which one (x), and its colours (linear). yzw: beside the flat map.
+     look: [f32; 4],
+     area_sea: [f32; 4],
+     area_lake: [f32; 4],
+@@ -225,9 +217,20 @@ struct Targets {
+     depth: wgpu::TextureView,
+ }
+ 
++/// The mesh of a flat map as the GPU has it.
++struct FlatDraw {
++    vertices: wgpu::Buffer,
++    /// Of a whole block, then of half a block.
++    indices: wgpu::Buffer,
++    /// What each block is, see `FlatMesh`.
++    halves: Vec<bool>,
++}
++
+ pub struct PlanetRenderer {
+     tile_pipeline: wgpu::RenderPipeline,
+     map_pipeline: wgpu::RenderPipeline,
++    flat_pipeline: wgpu::RenderPipeline,
++    flat: FlatDraw,
+     bgl: wgpu::BindGroupLayout,
+     globals: wgpu::Buffer,
+     sampler: wgpu::Sampler,
+@@ -391,6 +394,18 @@ impl PlanetRenderer {
+         };
+         let tile_pipeline = make_pipeline("tiles", "vs_tile", "fs_tile", &tile_buffers, true, Some(wgpu::Face::Back));
+         let map_pipeline = make_pipeline("map", "vs_map", "fs_map", &[], false, None);
++        let flat_attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x3];
++        let flat_buffer = Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<FlatVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &flat_attrs });
++        let flat_pipeline = make_pipeline("flat map", "vs_flat", "fs_flat", &[flat_buffer], false, None);
++        let flat = FlatDraw {
++            vertices: vertex_buffer(device, "flat map", 1),
++            indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
++                label: Some("flat map blocks"),
++                contents: bytemuck::cast_slice(&[block_indices(false), block_indices(true)].concat()),
++                usage: wgpu::BufferUsages::INDEX,
++            }),
++            halves: Vec::new(),
++        };
+ 
+         let (albedo, heights) = Self::make_textures(device, 1, 1, 1, 1);
+         let gradient = Self::make_face_texture(device, "surface gradient", wgpu::TextureFormat::Rg16Float, 1);
+@@ -412,6 +427,8 @@ impl PlanetRenderer {
+         let mut r = Self {
+             tile_pipeline,
+             map_pipeline,
++            flat_pipeline,
++            flat,
+             bgl,
+             globals,
+             sampler,
+@@ -762,10 +779,11 @@ impl PlanetRenderer {
+         cam: &EarthCamera,
+         clearance_m: f64,
+         exaggeration: f64,
+-        map: &MapView,
++        map: impl Into<FlatMap>,
+         style: &RenderStyle,
+     ) {
+         let Some(t) = &self.targets else { return };
++        let map: FlatMap = map.into();
+         let aspect = t.size[0] as f64 / t.size[1] as f64;
+         let eye = cam.eye();
+         let s = style.sun_dir.normalize();
+@@ -775,23 +793,42 @@ impl PlanetRenderer {
+         };
+         // Rivers: the distance field from afar, lines up close, judged at the view centre.
+         let field_rows = self.rivers.height();
++        let grid = map.plain();
++        // Radians of ground from left to right: at the equator of the plain grid, else in the middle.
++        let on = map.on(aspect);
++        let map_across = grid.map_or_else(|| map.width_rad() / map.scale_at(on.middle()), |g| g.width_rad);
++        let lines_as = match (mode, &grid) {
++            (ViewMode::Globe, _) => LineMode::Globe,
++            (ViewMode::Map, Some(g)) => LineMode::Grid(*g),
++            (ViewMode::Map, None) => LineMode::Flat { map: &map, size: t.size, m_per_px: map_across * style.radius_m / t.size[0] as f64 },
++        };
+         let texel_m = std::f64::consts::PI * style.radius_m / field_rows as f64;
+         let m_per_px = match mode {
+             ViewMode::Globe => cam.metres_per_px(t.size[1] as f64),
+-            ViewMode::Map => map.width_rad * style.radius_m / t.size[0] as f64,
++            ViewMode::Map => map_across * style.radius_m / t.size[0] as f64,
+         };
+         let texels_per_px = m_per_px / texel_m;
+         // (A 1×1 field means this layer shows no rivers.)
+         let has_lines = style.river_lines && field_rows > 1 && !self.river_lines.is_empty();
+         let (field_on, lines_on) = if has_lines { handover(texels_per_px) } else { (1.0, 0.0) };
+-        let view = LineView { mode, eye, view_proj: cam.view_proj_f64(aspect, clearance_m), exaggeration, map, aspect };
++        let view = LineView { mode: lines_as, eye, view_proj: cam.view_proj_f64(aspect, clearance_m), exaggeration, aspect };
+         if lines_on > 0.0 {
+-            self.river_lines.prepare(queue, &view);
++            self.river_lines.prepare(device, queue, &view);
+         }
+-        self.fjords.prepare(queue, &view);
++        self.fjords.prepare(device, queue, &view);
+         if field_rows > 1 {
+-            self.close_rivers.prepare(queue, &view);
++            self.close_rivers.prepare(device, queue, &view);
++        }
++        if mode == ViewMode::Map && grid.is_none() {
++            let mesh = crate::flat_map::mesh(&on, t.size[0] as f64);
++            let bytes: &[u8] = bytemuck::cast_slice(&mesh.vertices);
++            if self.flat.vertices.size() < bytes.len() as u64 {
++                self.flat.vertices = vertex_buffer(device, "flat map", bytes.len() + bytes.len() / 2);
++            }
++            queue.write_buffer(&self.flat.vertices, 0, bytes);
++            self.flat.halves = mesh.halves;
+         }
++        let beside = linear(style.background);
+         let (look, area_sea, area_lake) = match self.look {
+             LayerLook::Picture => (0.0, [0.0; 4], [0.0; 4]),
+             LayerLook::Areas { sea, lake } => (1.0, linear(sea), linear(lake)),
+@@ -799,19 +836,19 @@ impl PlanetRenderer {
+             LayerLook::Satellite { lake } => (3.0, [0.0; 4], linear(lake)),
+         };
+         let g = Globals {
+-            look: [look, 0.0, 0.0, 0.0],
++            look: [look, beside[0], beside[1], beside[2]],
+             area_sea,
+             area_lake,
+             view_proj: cam.view_proj(aspect, clearance_m).to_cols_array_2d(),
+             sun_dir: [s.x as f32, s.y as f32, s.z as f32, style.sea_floor],
+             eye: [eye.x as f32, eye.y as f32, eye.z as f32, 1.0],
+             params: [style.relief_shading, if style.ocean_specular { 1.0 } else { 0.0 }, style.radius_m as f32, w],
+-            map: [map.center_lon as f32, map.center_lat as f32, map.width_rad as f32, aspect as f32],
++            map: grid.map_or([0.0, 0.0, map_across as f32, aspect as f32], |g| [g.center_lon as f32, g.center_lat as f32, g.width_rad as f32, aspect as f32]),
+             lod: [
+                 (t.size[1] as f64 / (2.0 * (0.5 * cam.fov_y).tan())) as f32,
+                 (self.max_cell_px * 0.5) as f32,
+                 (self.max_cell_px * 0.35) as f32,
+-                if style.graticule { crate::graticule::step_deg(mode, cam, map, t.size) as f32 } else { 0.0 },
++                if style.graticule { crate::graticule::step_deg(mode, cam, &map, t.size) as f32 } else { 0.0 },
+             ],
+             river: {
+                 let lin = |c: u8| (c as f32 / 255.0).powf(2.2);
+@@ -834,7 +871,10 @@ impl PlanetRenderer {
+             ViewMode::Map => 0.0,
+         };
+         let mix = |a: f64, b: f64| a + (b - a) * t;
+-        let clear = wgpu::Color { r: mix(space[0], sky[0]), g: mix(space[1], sky[1]), b: mix(space[2], sky[2]), a: 1.0 };
++        let clear = match mode {
++            ViewMode::Globe => wgpu::Color { r: mix(space[0], sky[0]), g: mix(space[1], sky[1]), b: mix(space[2], sky[2]), a: 1.0 },
++            ViewMode::Map => wgpu::Color { r: beside[0] as f64, g: beside[1] as f64, b: beside[2] as f64, a: 1.0 },
++        };
+         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("planet") });
+         {
+             let t = self.targets.as_ref().unwrap();
+@@ -864,19 +904,29 @@ impl PlanetRenderer {
+                     pass.set_pipeline(&self.tile_pipeline);
+                     self.tiles.draw(device, queue, &mut pass);
+                 }
+-                ViewMode::Map => {
++                ViewMode::Map if grid.is_some() => {
+                     pass.set_pipeline(&self.map_pipeline);
+                     pass.draw(0..3, 0..1);
+                 }
++                ViewMode::Map => {
++                    pass.set_pipeline(&self.flat_pipeline);
++                    pass.set_vertex_buffer(0, self.flat.vertices.slice(..));
++                    pass.set_index_buffer(self.flat.indices.slice(..), wgpu::IndexFormat::Uint16);
++                    let (whole, corners) = (6 * BLOCK * BLOCK, (BLOCK + 1) * (BLOCK + 1));
++                    for (k, half) in self.flat.halves.iter().enumerate() {
++                        let of = if *half { whole..whole + 3 * BLOCK * BLOCK } else { 0..whole };
++                        pass.draw_indexed(of, (k as u32 * corners) as i32, 0..1);
++                    }
++                }
+             }
+             if lines_on > 0.0 {
+-                self.river_lines.draw(&mut pass, mode);
++                self.river_lines.draw(&mut pass);
+             }
+             if field_rows > 1 {
+-                self.close_rivers.draw(&mut pass, mode);
++                self.close_rivers.draw(&mut pass);
+             }
+             // Over the rivers that run where the water is now.
+-            self.fjords.draw(&mut pass, mode);
++            self.fjords.draw(&mut pass);
+         }
+         queue.submit([enc.finish()]);
+     }
+diff --git a/crates/rg-render/src/planet.wgsl b/crates/rg-render/src/planet.wgsl
+index 1efc660..9f976e8 100644
+--- a/crates/rg-render/src/planet.wgsl
++++ b/crates/rg-render/src/planet.wgsl
+@@ -1,4 +1,4 @@
+-// Planet renderer: a 3D globe and a 2D equirectangular map, sharing one layer texture.
++// Planet renderer: a 3D globe and flat maps, sharing one layer texture.
+ //
+ // Layer texture: equirectangular RGBA8 sRGB albedo (lon -180..180 left→right, lat +90 top).
+ // Height texture: equirectangular Rg32Float, metres above sea level and the noise of snow edges, read
+@@ -13,7 +13,7 @@ struct Globals {
+     lod: vec4<f32>,      // x: px per radian, y: cell px where tiles show their parent surface, z: morph range px, w: lat/lon grid spacing in degrees (0 = off)
+     river: vec4<f32>,    // xyz: river tint (linear), w: viewport width px
+     river_lod: vec4<f32>, // strength of x: the river field, y: river lines (rivers.wgsl); z: metres per field texel, w: field texels per px at the view centre
+-    look: vec4<f32>,     // x: 0 the layer is a picture, 1 areas of one colour each, 2 climate zones, 3 satellite
++    look: vec4<f32>,     // x: 0 the layer is a picture, 1 areas of one colour each, 2 climate zones, 3 satellite; yzw: beside the map (linear)
+     area_sea: vec4<f32>, // the colours of the sea and of lakes on a layer of areas (linear)
+     area_lake: vec4<f32>,
+ };
+@@ -166,9 +166,14 @@ fn close_map_shade(p: Inside) -> f32 {
+     return mix(1.0, slope_shade(close_ground_at(p, 0.0).xy, ex), g.params.x);
+ }
+ 
+-// Light from the north-west on a slope (rise to the east and to the north), 1.0 on flat ground.
++// Which way north is on the screen (x right, y up), of length 1: not up everywhere on every map.
++var<private> north: vec2<f32> = vec2<f32>(0.0, 1.0);
++
++// Light from the upper left (the north-west where north is up) on a slope (rise to the east and to
++// the north), 1.0 on flat ground.
+ fn slope_shade(slope: vec2<f32>, ex: f32) -> f32 {
+-    let n = normalize(vec3<f32>(-slope * ex, 1.0));
++    let on_screen = vec2<f32>(slope.x * north.y + slope.y * north.x, slope.y * north.y - slope.x * north.x);
++    let n = normalize(vec3<f32>(-on_screen * ex, 1.0));
+     let light = normalize(vec3<f32>(-0.6, 0.6, 0.7));
+     return clamp(dot(n, light) / light.z, 0.35, 1.6);
+ }
+@@ -896,13 +901,16 @@ fn fs_map(i: MapOut) -> @location(0) vec4<f32> {
+     let lon = g.map.x + i.ndc.x * 0.5 * width;
+     let lat = g.map.y + i.ndc.y * 0.5 * height;
+     let grid = graticule(lon, lat);
+-    let uv = lonlat_to_uv(lon, lat);
+     let at = on_cube(vec3<f32>(cos(lat) * cos(lon), cos(lat) * sin(lon), sin(lat)));
+     let cover = land_cover(at.xy, u32(at.z + 0.5));
+     if (abs(lat) > PI * 0.5) {
+-        return vec4<f32>(0.0045, 0.0056, 0.007, 1.0);
++        return vec4<f32>(g.look.yzw, 1.0);
+     }
+-    let p = close_up_map(lon, lat, map_pixel_m());
++    return map_colour(lon, lat, cover, close_up_map(lon, lat, map_pixel_m()), grid);
++}
++
++fn map_colour(lon: f32, lat: f32, cover: vec2<f32>, p: Inside, grid: f32) -> vec4<f32> {
++    let uv = lonlat_to_uv(lon, lat);
+     let colour = albedo(lon, lat, p);
+     var water = false;
+     if (p.weight > 0.5) {
+@@ -918,3 +926,33 @@ fn fs_map(i: MapOut) -> @location(0) vec4<f32> {
+     }
+     return vec4<f32>(mix(c, vec3<f32>(1.0), grid), 1.0);
+ }
++
++// ---------------------------------------------------------------- maps in other projections
++//
++// A mesh made on the CPU (flat_map.rs), with the place on the planet at every corner.
++
++struct FlatOut {
++    @builtin(position) clip: vec4<f32>,
++    @location(0) up: vec3<f32>,
++};
++
++@vertex
++fn vs_flat(@location(0) at: vec2<f32>, @location(1) up: vec3<f32>) -> FlatOut {
++    var o: FlatOut;
++    o.clip = vec4<f32>(at, 0.0, 1.0);
++    o.up = up;
++    return o;
++}
++
++@fragment
++fn fs_flat(i: FlatOut) -> @location(0) vec4<f32> {
++    let up = normalize(i.up);
++    let lon = atan2(up.y, up.x);
++    let lat = latitude(up);
++    let grid = graticule(lon, lat);
++    let climb = vec2<f32>(dpdx(lat), -dpdy(lat));
++    north = select(vec2<f32>(0.0, 1.0), climb / max(length(climb), 1e-12), length(climb) > 1e-12);
++    let at = on_cube(up);
++    let cover = land_cover(at.xy, u32(at.z + 0.5));
++    return map_colour(lon, lat, cover, close_up_globe(up, pixel_m(up)), grid);
++}
+diff --git a/crates/rg-render/src/rivers.rs b/crates/rg-render/src/rivers.rs
+index 8e28dfe..fc851c4 100644
+--- a/crates/rg-render/src/rivers.rs
++++ b/crates/rg-render/src/rivers.rs
+@@ -5,7 +5,8 @@
+ //! along the same courses, with a width set in screen pixels. The shader is `rivers.wgsl`.
+ 
+ use crate::terrain::{frustum_planes, occluded_by_horizon};
+-use crate::{MapView, ViewMode};
++use crate::flat_map::lat_lon;
++use crate::{FlatMap, MapView};
+ use bytemuck::{Pod, Zeroable};
+ use glam::{DMat4, DVec3};
+ use rg_geo::{CubeFace, TileId};
+@@ -68,6 +69,20 @@ struct GpuPoint {
+     seen_m: f32,
+ }
+ 
++/// One point of a line on a map that isn't the plain grid (`FlatRiverIn` in the shader).
++#[repr(C)]
++#[derive(Clone, Copy, Debug, Pod, Zeroable)]
++struct FlatPoint {
++    /// Pixels from the middle of the view, y up.
++    px: [f32; 2],
++    bonus: f32,
++    half_px: f32,
++    /// Longitude and latitude.
++    place: [f32; 2],
++    colour: [u8; 4],
++    seen_m: f32,
++}
++
+ struct Group {
+     /// Index into the shader's table of group centres.
+     slot: u32,
+@@ -76,22 +91,46 @@ struct Group {
+     max_height_m: f64,
+     /// Instances to draw.
+     pieces: std::ops::Range<u32>,
++    /// For maps other than the plain grid.
++    lines: Vec<Vec<RiverPoint>>,
++}
++
++/// On what the lines are drawn.
++#[derive(Clone, Copy)]
++pub(crate) enum LineMode<'a> {
++    Globe,
++    /// The plain grid.
++    Grid(MapView),
++    /// Another map, in so many pixels, and how much ground a pixel shows in the middle.
++    Flat { map: &'a FlatMap, size: [u32; 2], m_per_px: f64 },
+ }
+ 
+ /// What the renderer knows about the view when it draws the lines.
+ pub(crate) struct LineView<'a> {
+-    pub mode: ViewMode,
++    pub mode: LineMode<'a>,
+     pub eye: DVec3,
+     /// View-projection with the eye at the origin.
+     pub view_proj: DMat4,
+     pub exaggeration: f64,
+-    pub map: &'a MapView,
+     pub aspect: f64,
+ }
+ 
++#[derive(Clone, Copy)]
++enum Shown {
++    Globe,
++    Grid,
++    Flat,
++}
++
+ pub(crate) struct RiverLines {
+     globe: wgpu::RenderPipeline,
+     map: wgpu::RenderPipeline,
++    flat: wgpu::RenderPipeline,
++    /// This frame's points on a map other than the plain grid.
++    flat_points: wgpu::Buffer,
++    flat_count: u32,
++    /// Which of the three pipelines this frame needs.
++    shown_on: Shown,
+     centres: wgpu::Buffer,
+     bind_group: wgpu::BindGroup,
+     points: Option<wgpu::Buffer>,
+@@ -162,7 +201,7 @@ impl RiverLines {
+             })
+         };
+         let buffers = [slot(&before[..]), slot(&start[..]), slot(&end[..]), slot(&after[..])];
+-        let make = |label, vs, fs, compare| {
++        let make = |label, vs, fs, compare, buffers: &[Option<wgpu::VertexBufferLayout>]| {
+             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                 label: Some(label),
+                 layout: Some(&pipeline_layout),
+@@ -170,7 +209,7 @@ impl RiverLines {
+                     module: &shader,
+                     entry_point: Some(vs),
+                     compilation_options: Default::default(),
+-                    buffers: &buffers,
++                    buffers,
+                 },
+                 primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+                 depth_stencil: Some(wgpu::DepthStencilState {
+@@ -209,9 +248,19 @@ impl RiverLines {
+             })
+         };
+         // Reversed Z: nearer = larger depth. The map has no depth.
+-        let globe = make("river lines (globe)", "vs_river", "fs_river", wgpu::CompareFunction::Greater);
+-        let map = make("river lines (map)", "vs_river_map", "fs_river_map", wgpu::CompareFunction::Always);
+-        Self { globe, map, centres, bind_group, points: None, groups: Vec::new(), radius_m: 0.0, draws: Vec::new() }
++        let globe = make("river lines (globe)", "vs_river", "fs_river", wgpu::CompareFunction::Greater, &buffers);
++        let map = make("river lines (map)", "vs_river_map", "fs_river_map", wgpu::CompareFunction::Always, &buffers);
++        // The same in four slots. Bytes: 0 px, 8 bonus, 12 half_px, 16 place, 24 colour, 28 seen_m.
++        let attribute = |format, offset, shader_location| wgpu::VertexAttribute { format, offset, shader_location };
++        use wgpu::VertexFormat::{Float32, Float32x2, Unorm8x4};
++        let before = [attribute(Float32x2, 0, 0)];
++        let start = [attribute(Float32x2, 0, 1), attribute(Float32, 8, 4), attribute(Float32, 12, 6), attribute(Float32x2, 16, 8), attribute(Unorm8x4, 24, 10), attribute(Float32, 28, 11)];
++        let end = [attribute(Float32x2, 0, 2), attribute(Float32, 8, 5), attribute(Float32, 12, 7), attribute(Float32x2, 16, 9)];
++        let after = [attribute(Float32x2, 0, 3)];
++        let slot = |attributes| Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<FlatPoint>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes });
++        let flat = make("river lines (other maps)", "vs_river_flat", "fs_river_map", wgpu::CompareFunction::Always, &[slot(&before[..]), slot(&start[..]), slot(&end[..]), slot(&after[..])]);
++        let flat_points = vertex_buffer(device, "river points on the map", 32);
++        Self { globe, map, flat, flat_points, flat_count: 0, shown_on: Shown::Globe, centres, bind_group, points: None, groups: Vec::new(), radius_m: 0.0, draws: Vec::new() }
+     }
+ 
+     /// Replace all lines. The first and last point of each line are guides: they aren't drawn,
+@@ -246,7 +295,7 @@ impl RiverLines {
+             }
+             // Instance i draws from point i + 1 to i + 2, and reads up to i + 3.
+             let pieces = first..points.len() as u32 - 3;
+-            self.groups.push(Group { slot: slot as u32, centre, radius_m: radius, max_height_m: max_height, pieces });
++            self.groups.push(Group { slot: slot as u32, centre, radius_m: radius, max_height_m: max_height, pieces, lines: lines.iter().map(|l| l.to_vec()).collect() });
+         }
+         self.radius_m = radius_m;
+         self.draws.clear();
+@@ -264,25 +313,40 @@ impl RiverLines {
+     }
+ 
+     /// Pick the groups in view and send their centres. Call before `draw`.
+-    pub fn prepare(&mut self, queue: &wgpu::Queue, view: &LineView) {
++    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, view: &LineView) {
+         self.draws.clear();
++        self.shown_on = match view.mode {
++            LineMode::Globe => Shown::Globe,
++            LineMode::Grid(_) => Shown::Grid,
++            LineMode::Flat { map, size, m_per_px } => {
++                let points = self.on_flat(map, size, m_per_px);
++                self.flat_count = (points.len() as u32).saturating_sub(3);
++                let bytes: &[u8] = bytemuck::cast_slice(&points);
++                if self.flat_points.size() < bytes.len() as u64 {
++                    self.flat_points = vertex_buffer(device, "river points on the map", bytes.len() + bytes.len() / 2);
++                }
++                queue.write_buffer(&self.flat_points, 0, bytes);
++                self.shown_on = Shown::Flat;
++                return;
++            }
++        };
+         let mut centres = vec![[0f32; 4]; GROUPS];
+         for (i, group) in self.groups.iter().enumerate() {
+             match view.mode {
+-                ViewMode::Globe => {
+-                    if self.on_globe(group, view) {
+-                        self.draws.push((i, 0..4));
+-                    }
+-                    centres[group.slot as usize] = (group.centre - view.eye).as_vec3().extend(0.0).to_array();
+-                }
+-                ViewMode::Map => {
++                LineMode::Grid(map) => {
+                     for copy in 0..3u32 {
+-                        if self.on_map(group, view, copy as f64 - 1.0) {
++                        if self.on_map(group, &map, view.aspect, copy as f64 - 1.0) {
+                             self.draws.push((i, copy * 4..copy * 4 + 4));
+                         }
+                     }
+                     centres[group.slot as usize] = group.centre.as_vec3().extend(0.0).to_array();
+                 }
++                _ => {
++                    if self.on_globe(group, view) {
++                        self.draws.push((i, 0..4));
++                    }
++                    centres[group.slot as usize] = (group.centre - view.eye).as_vec3().extend(0.0).to_array();
++                }
+             }
+         }
+         if !self.draws.is_empty() {
+@@ -290,6 +354,73 @@ impl RiverLines {
+         }
+     }
+ 
++    /// The lines in view on a map that isn't the plain grid, cut where the map is.
++    fn on_flat(&self, map: &FlatMap, size: [u32; 2], m_per_px: f64) -> Vec<FlatPoint> {
++        let size = size.map(f64::from);
++        let on = map.on(size[0] / size[1]);
++        let (middle, reach) = (on.middle(), on.reach());
++        let px = |p: [f64; 2]| [((p[0] - 0.5) * size[0]) as f32, ((0.5 - p[1]) * size[1]) as f32];
++        // In the middle of the view the map's scale is this.
++        let scale = map.scale_at(middle);
++        let mut out: Vec<FlatPoint> = Vec::new();
++        for group in &self.groups {
++            let centre = group.centre.normalize();
++            let r = 2.0 * (0.5 * group.radius_m / self.radius_m).min(1.0).asin();
++            if centre.angle_between(middle) > reach + r {
++                continue;
++            }
++            let m_per_px = m_per_px * scale / map.scale_at(centre);
++            for line in &group.lines {
++                // Too small to show from here: they cost nothing then (`too_small` in the shader).
++                if line[1].close.is_some_and(|c| m_per_px >= c.seen_m as f64) {
++                    continue;
++                }
++                let point = |p: &RiverPoint, at: [f64; 2], guide: bool| {
++                    let (lat, lon) = lat_lon(p.dir);
++                    let half_m = p.water.map_or(p.close.map_or(0.0, |c| c.half_m), |w| w.half_m.max(1.0) * if w.fades { -1.0 } else { 1.0 });
++                    FlatPoint {
++                        px: px(at),
++                        bonus: if guide { -1.0 } else { p.bonus },
++                        half_px: (half_m as f64 / m_per_px) as f32,
++                        place: [lon as f32, lat as f32],
++                        colour: p.water.map_or([0; 4], |w| [w.rgb[0], w.rgb[1], w.rgb[2], 255]),
++                        seen_m: p.close.map_or(0.0, |c| c.seen_m),
++                    }
++                };
++                let last = line.len() - 1;
++                let mut before = on.at(line[0].dir);
++                if let Some(at) = before {
++                    out.push(point(&line[0], at, true));
++                }
++                for (k, pair) in line.windows(2).enumerate() {
++                    let guide = k + 1 == last;
++                    let here = on.at(pair[1].dir);
++                    if let (Some(_), Some(at)) = (before, here)
++                        && !on.parted(pair[0].dir, pair[1].dir)
++                    {
++                        out.push(point(&pair[1], at, guide));
++                    } else if before.is_some() || here.is_some() {
++                        // Up to the edge, and on from there on the other side. A guide point at each end.
++                        let is_piece = k > 0 && !guide;
++                        for part in on.line([pair[0].dir, pair[1].dir], f64::INFINITY).iter().filter(|p| p.len() > 1) {
++                            if before.is_none_or(|b| b != part[0]) {
++                                out.extend([true, !is_piece].map(|g| point(&pair[0], part[0], g)));
++                            }
++                            let end = part[part.len() - 1];
++                            if here == Some(end) {
++                                out.push(point(&pair[1], end, guide));
++                            } else {
++                                out.extend([!is_piece, true].map(|g| point(&pair[1], end, g)));
++                            }
++                        }
++                    }
++                    before = here;
++                }
++            }
++        }
++        out
++    }
++
+     /// The tile cache's visibility test, for a group.
+     fn on_globe(&self, group: &Group, view: &LineView) -> bool {
+         let lift = group.max_height_m * view.exaggeration;
+@@ -303,32 +434,44 @@ impl RiverLines {
+     }
+ 
+     /// Does a group show on the map, `copy` world-widths east of its place nearest the view?
+-    fn on_map(&self, group: &Group, view: &LineView, copy: f64) -> bool {
++    fn on_map(&self, group: &Group, map: &MapView, aspect: f64, copy: f64) -> bool {
+         let d = group.centre.normalize();
+         let (lat, lon) = (d.z.clamp(-1.0, 1.0).asin(), d.y.atan2(d.x));
+         // The group's angular radius, and how far that reaches in longitude at its latitude.
+         let r = 2.0 * (0.5 * group.radius_m / self.radius_m).min(1.0).asin();
+         let r_lon = if lat.abs() + r < FRAC_PI_2 - 1e-6 { (r.sin() / lat.cos()).min(1.0).asin() } else { PI };
+-        let (half_w, half_h) = (0.5 * view.map.width_rad, 0.5 * view.map.width_rad / view.aspect);
+-        let away = lon - view.map.center_lon;
++        let (half_w, half_h) = (0.5 * map.width_rad, 0.5 * map.width_rad / aspect);
++        let away = lon - map.center_lon;
+         let away = away - TAU * (away / TAU).round();
+         let shows = |x: f64| (x + copy * TAU).abs() < half_w + r_lon;
+         // The shader wraps each piece by itself, so a group across the wrap is in two places.
+         let split = (away + r_lon > PI && shows(away - TAU)) || (away - r_lon < -PI && shows(away + TAU));
+         (shows(away) || split)
+-            && (lat - view.map.center_lat).abs() < half_h + r
++            && (lat - map.center_lat).abs() < half_h + r
+     }
+ 
+     /// Record this frame's draws. The planet's bind group must be set as group 0.
+-    pub fn draw(&self, pass: &mut wgpu::RenderPass, mode: ViewMode) {
++    pub fn draw(&self, pass: &mut wgpu::RenderPass) {
+         let Some(points) = &self.points else { return };
++        let pipeline = match self.shown_on {
++            Shown::Globe => &self.globe,
++            Shown::Grid => &self.map,
++            Shown::Flat => {
++                if self.flat_count > 0 {
++                    pass.set_pipeline(&self.flat);
++                    pass.set_bind_group(1, &self.bind_group, &[]);
++                    for slot in 0..4 {
++                        pass.set_vertex_buffer(slot, self.flat_points.slice(slot as u64 * std::mem::size_of::<FlatPoint>() as u64..));
++                    }
++                    pass.draw(0..4, 0..self.flat_count);
++                }
++                return;
++            }
++        };
+         if self.draws.is_empty() {
+             return;
+         }
+-        pass.set_pipeline(match mode {
+-            ViewMode::Globe => &self.globe,
+-            ViewMode::Map => &self.map,
+-        });
++        pass.set_pipeline(pipeline);
+         pass.set_bind_group(1, &self.bind_group, &[]);
+         for slot in 0..4 {
+             pass.set_vertex_buffer(slot, points.slice(slot as u64 * std::mem::size_of::<GpuPoint>() as u64..));
+@@ -339,6 +482,16 @@ impl RiverLines {
+     }
+ }
+ 
++/// A buffer for vertices that are written anew as the view moves.
++pub(crate) fn vertex_buffer(device: &wgpu::Device, label: &str, bytes: usize) -> wgpu::Buffer {
++    device.create_buffer(&wgpu::BufferDescriptor {
++        label: Some(label),
++        size: bytes.next_multiple_of(4).max(256) as u64,
++        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
++        mapped_at_creation: false,
++    })
++}
++
+ fn group_of(dir: DVec3) -> usize {
+     let (face, u, v) = CubeFace::from_dir(dir);
+     let n = 1u32 << GROUP_LEVEL;
+diff --git a/crates/rg-render/src/rivers.wgsl b/crates/rg-render/src/rivers.wgsl
+index 333ab01..a1f25e8 100644
+--- a/crates/rg-render/src/rivers.wgsl
++++ b/crates/rg-render/src/rivers.wgsl
+@@ -315,3 +315,55 @@ fn fs_river_map(i: RiverOut) -> @location(0) vec4<f32> {
+     let c = select(g.river.xyz * shade, i.colour, is_wide);
+     return vec4<f32>(mix(c, vec3<f32>(1.0), grid), river_cover(i) * river_place(p, i.seen_m, is_wide));
+ }
++
++// ---------------------------------------------------------------- maps in other projections
++
++// The same four points of a line, which the CPU has put on the map and cut at its edges.
++struct FlatRiverIn {
++    // Pixels from the middle of the view, y up.
++    @location(0) before: vec2<f32>,
++    @location(1) start: vec2<f32>,
++    @location(2) end: vec2<f32>,
++    @location(3) after: vec2<f32>,
++    @location(4) start_bonus: f32,
++    @location(5) end_bonus: f32,
++    // Half-widths as in RiverIn, but in pixels.
++    @location(6) start_half: f32,
++    @location(7) end_half: f32,
++    // Longitude and latitude.
++    @location(8) start_place: vec2<f32>,
++    @location(9) end_place: vec2<f32>,
++    @location(10) colour: vec4<f32>,
++    @location(11) seen_m: f32,
++};
++
++@vertex
++fn vs_river_flat(v: FlatRiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
++    if (v.start_bonus < 0.0 || v.end_bonus < 0.0) {
++        return nowhere();
++    }
++    let px = array<vec2<f32>, 4>(v.before, v.start, v.end, v.after);
++    let which = corner_of(vi);
++    let at_end = which.x > 0.5;
++    let k = select(1, 2, at_end);
++    let tpp = g.river_lod.w;
++    let own = select(v.start_half, v.end_half, at_end);
++    let is_wide = v.colour.a > 0.5;
++    let half_px = select(max(river_half_px(select(v.start_bonus, v.end_bonus, at_end), tpp), abs(own)), water_half_px(abs(own), 1.0), is_wide);
++    let reach = half_px + 1.0;
++    let off = river_corner(px[k - 1], px[k], px[k + 1], reach) * which.y;
++
++    var o: RiverOut;
++    o.clip = vec4<f32>((px[k] + off) / (0.5 * viewport_px()), 0.0, 1.0);
++    o.across_px = reach * which.y;
++    o.half_px = half_px;
++    o.fade = select(clamp(1.5 / tpp, 0.35, 1.0) * river_strength(v.seen_m, tpp * g.river_lod.z), water_fade(own, 1.0), is_wide);
++    o.seen_m = v.seen_m;
++    let c = from_srgb(v.colour.rgb);
++    o.colour = select(vec3<f32>(-1.0), c, is_wide);
++    // Unwrapped next to the start point, for a piece across 180 degrees.
++    let lon = v.start_place.x + select(0.0, wrap_pi(v.end_place.x - v.start_place.x), at_end);
++    o.at = vec3<f32>(lon, select(v.start_place.y, v.end_place.y, at_end), 0.0);
++    o.up = vec3<f32>(0.0, 0.0, 1.0);
++    return o;
++}
