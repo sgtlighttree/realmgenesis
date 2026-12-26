@@ -2,6 +2,7 @@
 //! things grow. For maps; the model itself doesn't use any of it.
 
 use crate::water::thornthwaite_monthly_mm;
+use rg_geo::DetMath;
 
 const DAYS: [f32; 12] = [31.0, 28.0, 31.0, 30.0, 31.0, 30.0, 31.0, 31.0, 30.0, 31.0, 30.0, 31.0];
 
@@ -109,6 +110,20 @@ pub fn growing_days(temp_c: &[f32; 12], precip_mm: &[f32; 12], lat_rad: f64, til
     days
 }
 
+/// What wild plants grow in a year, tonnes of dry matter on a hectare: the "Miami model" (Lieth
+/// 1975, "Modeling the primary productivity of the world"; we took the numbers from the R package
+/// soilassessment, function `NPPmodel`, not from the book). Warmth and rain each allow so much, and
+/// the scarcer one decides. It knows neither soils nor watering, and is known to give too much where
+/// no trees grow.
+pub fn plant_growth_t_ha(temp_c: &[f32; 12], precip_mm: &[f32; 12]) -> f32 {
+    let warmth = temp_c.iter().sum::<f32>() / 12.0;
+    let rain: f32 = precip_mm.iter().sum();
+    let by_warmth = 3000.0 / (1.0 + (1.315 - 0.119 * warmth).exp_det());
+    let by_rain = 3000.0 * (1.0 - (-0.000664 * rain).exp_det());
+    // From grams on a square meter.
+    by_warmth.min(by_rain) / 100.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,6 +142,14 @@ mod tests {
         assert!((4.0..7.5).contains(&snow_months(&harsh)), "{}", snow_months(&harsh));
         assert_eq!(snow_months(&snow_on_ground_mm(&[-5.0; 12], &[30.0; 12], 3000.0)), 12.0);
         assert_eq!(snow_months(&snow_on_ground_mm(&HOT, &[200.0; 12], 0.0)), 0.0);
+    }
+
+    #[test]
+    fn plants_need_warmth_and_rain() {
+        assert!(plant_growth_t_ha(&HOT, &[3.0; 12]) < 1.0);
+        assert!(plant_growth_t_ha(&[-25.0; 12], &[60.0; 12]) < 1.0);
+        assert!((20.0..30.0).contains(&plant_growth_t_ha(&HOT, &[250.0; 12])));
+        assert!((8.0..15.0).contains(&plant_growth_t_ha(&COOL_WET, &[60.0; 12])));
     }
 
     #[test]

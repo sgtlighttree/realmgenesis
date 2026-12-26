@@ -35,6 +35,8 @@ pub enum Layer {
     Currents,
     /// Days of the year on which things grow without watering.
     GrowingSeason,
+    /// What wild plants grow in a year (`rg_climate::derived::plant_growth_t_ha`).
+    PlantGrowth,
     /// Rain against what could evaporate.
     Dryness,
     /// Land and water without colours, for other things on top.
@@ -100,7 +102,7 @@ macro_rules! named {
 
 impl Layer {
     /// Every layer once; those that have months as the year. [`Layer::at`] gives the months.
-    pub const ALL: [Layer; 17] = [
+    pub const ALL: [Layer; 18] = [
         Layer::Satellite,
         Layer::Elevation,
         Layer::Plates,
@@ -112,6 +114,7 @@ impl Layer {
         Layer::Wind(When::Year),
         Layer::Currents,
         Layer::GrowingSeason,
+        Layer::PlantGrowth,
         Layer::Dryness,
         Layer::Plain,
         Layer::HeightBands,
@@ -133,6 +136,7 @@ impl Layer {
             Layer::Wind(when) => named!(when, "Wind"),
             Layer::Currents => "Ocean currents",
             Layer::GrowingSeason => "Growing season",
+            Layer::PlantGrowth => "Plant growth",
             Layer::Dryness => "Dryness",
             Layer::Plain => "Plain",
             Layer::HeightBands => "Height bands · check",
@@ -327,7 +331,7 @@ const COAST_RES: u32 = 2048;
 const COAST_SPAN: f64 = 0.25;
 
 fn shows_lakes(layer: Layer) -> bool {
-    layer.is_people() || matches!(layer, Layer::Satellite | Layer::Elevation | Layer::Rain(_) | Layer::Snow(_) | Layer::GrowingSeason | Layer::Dryness | Layer::Plain)
+    layer.is_people() || matches!(layer, Layer::Satellite | Layer::Elevation | Layer::Rain(_) | Layer::Snow(_) | Layer::GrowingSeason | Layer::PlantGrowth | Layer::Dryness | Layer::Plain)
 }
 
 /// The colour of one place on a layer: the globe's picture and the close-ups share it. The rest is
@@ -371,7 +375,11 @@ fn ground_colour(world: &World, layer: Layer, (lat, lon): (f64, f64), h: f32, no
             let runs = |of: &[f32]| if of.is_empty() { 0.0 } else { between(c, lat, lon, |k| of[k]) };
             palette::ramp(&palette::CURRENT, length(runs(&c.current_u), runs(&c.current_v)))
         }
-        Layer::GrowingSeason | Layer::Dryness | Layer::Plain if h <= 0.0 => PLAIN_SEA,
+        Layer::GrowingSeason | Layer::PlantGrowth | Layer::Dryness | Layer::Plain if h <= 0.0 => PLAIN_SEA,
+        Layer::PlantGrowth => {
+            let c = climate();
+            palette::ramp(&palette::PLANTS, derived::plant_growth_t_ha(&c.t, &c.p))
+        }
         Layer::GrowingSeason => {
             let c = climate();
             palette::ramp(&palette::GROWING, derived::growing_days(&c.t, &c.p, lat, world.params.planet.axial_tilt_deg))
@@ -898,7 +906,7 @@ pub fn sea_color(world: &World, layer: Layer, d: glam::DVec3) -> Option<Rgb> {
         Layer::Satellite => Some(satellite(&sample(), depth, lat)),
         Layer::Elevation => Some(palette::elevation(depth)),
         Layer::Koppen => Some(if sample().sea_ice() { KOPPEN_SEA_ICE } else { KOPPEN_OCEAN }),
-        Layer::GrowingSeason | Layer::Dryness | Layer::Plain => Some(PLAIN_SEA),
+        Layer::GrowingSeason | Layer::PlantGrowth | Layer::Dryness | Layer::Plain => Some(PLAIN_SEA),
         _ if layer.is_people() => Some(PEOPLE_SEA),
         _ => None,
     }
@@ -918,7 +926,7 @@ pub fn river_color(layer: Layer) -> Rgb {
     match layer {
         Layer::Satellite => [46, 96, 132],
         Layer::States | Layer::Cultures | Layer::Religions => [58, 82, 108],
-        Layer::Rain(_) | Layer::GrowingSeason | Layer::Dryness | Layer::Plain => [44, 84, 124],
+        Layer::Rain(_) | Layer::GrowingSeason | Layer::PlantGrowth | Layer::Dryness | Layer::Plain => [44, 84, 124],
         _ => [60, 110, 200],
     }
 }
@@ -931,7 +939,7 @@ pub const RIVER_FIELD_BIAS: f64 = 2.0;
 
 /// Does this layer show rivers?
 pub fn layer_has_rivers(layer: Layer) -> bool {
-    layer.is_people() || matches!(layer, Layer::Satellite | Layer::Elevation | Layer::Rain(_) | Layer::GrowingSeason | Layer::Dryness | Layer::Plain)
+    layer.is_people() || matches!(layer, Layer::Satellite | Layer::Elevation | Layer::Rain(_) | Layer::GrowingSeason | Layer::PlantGrowth | Layer::Dryness | Layer::Plain)
 }
 
 /// Bake the rivers into a one-byte-per-texel equirect image (`w` × `h`, row 0 = north,

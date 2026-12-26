@@ -44,7 +44,7 @@ fn layers(world: &World, folder: &str, wide: u32) -> Result<(), String> {
     let all = [
         Layer::Temperature(When::Year), Layer::Temperature(jan), Layer::Rain(When::Year), Layer::Rain(jan), Layer::Rain(jul),
         Layer::Snow(When::Year), Layer::Snow(jan), Layer::Snow(jul), Layer::Wind(When::Year), Layer::Wind(jan), Layer::Wind(jul),
-        Layer::Currents, Layer::GrowingSeason, Layer::Dryness, Layer::Plain,
+        Layer::Currents, Layer::GrowingSeason, Layer::PlantGrowth, Layer::Dryness, Layer::Plain,
     ];
     for layer in all {
         let clock = Instant::now();

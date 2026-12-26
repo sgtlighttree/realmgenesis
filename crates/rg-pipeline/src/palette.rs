@@ -133,6 +133,17 @@ pub const GROWING: [(f32, Rgb); 7] = [
     (365.0, [28, 78, 39]),
 ];
 
+/// What plants grow in a year, tonnes on a hectare. 30 is the most that the formula gives.
+pub const PLANTS: [(f32, Rgb); 7] = [
+    (0.0, GROWING[0].1),
+    (3.0, GROWING[1].1),
+    (6.0, GROWING[2].1),
+    (10.0, GROWING[3].1),
+    (15.0, GROWING[4].1),
+    (20.0, GROWING[5].1),
+    (25.0, GROWING[6].1),
+];
+
 /// Rain against what could evaporate (`rg_climate::derived::aridity`). Its stops are the limits
 /// between the classes of the World Atlas of Desertification.
 pub const DRYNESS: [(f32, Rgb); 6] = [

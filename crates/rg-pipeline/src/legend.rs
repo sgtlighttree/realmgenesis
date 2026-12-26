@@ -41,6 +41,10 @@ pub fn legend(layer: Layer) -> Legend {
             Legend::Swatches { title: "Ocean currents, mean of the upper 500 m", items: speed.chain(lines.map(|(c, name)| (c, name.to_string()))).collect() }
         }
         Layer::GrowingSeason => Legend::Swatches { title: layer.label(), items: palette::GROWING.iter().map(|&(v, c)| (c, format!("{v} days"))).collect() },
+        Layer::PlantGrowth => Legend::Swatches {
+            title: "Wild plants, dry weight grown in a year",
+            items: palette::PLANTS.iter().map(|&(v, c)| (c, if v == 25.0 { "25 t/ha and more".into() } else { format!("{v} t/ha") })).collect(),
+        },
         Layer::Snow(when) => {
             let year = when == When::Year;
             let land: &[_] = if year { &palette::SNOW_MONTHS } else { &palette::SNOW };

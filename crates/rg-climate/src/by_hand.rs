@@ -204,7 +204,7 @@ pub fn dir_of([lat, lon]: [f64; 2]) -> DVec3 {
 
 /// Where the edge lies furthest out it is the radius divided by this; furthest in, by as much
 /// above 1.
-const NEAREST_EDGE: f64 = 0.82;
+const NEAREST_EDGE: f64 = 0.7;
 /// Noise stream for the edges of strokes.
 const STREAM_EDGE: u32 = 0xED6E;
 
@@ -230,7 +230,7 @@ impl Brush {
         // A segment can bulge out of the circle around its ends, by less than half its length.
         let bulge = points.windows(2).map(|w| w[0].angle_between(w[1])).fold(0.0, f64::max) / 2.0;
         let reach = (farthest + bulge + radius / NEAREST_EDGE).min(PI);
-        let edge = Fbm { octaves: 4, frequency: 1.3 / radius, lacunarity: 2.0, gain: 0.5 };
+        let edge = Fbm { octaves: 4, frequency: 1.6 / radius, lacunarity: 2.0, gain: 0.5 };
         Self { points, radius, edge, salt: salt(edit.id as u64, STREAM_EDGE), middle, reach, cos_reach: reach.cos_det() }
     }
 
@@ -253,7 +253,7 @@ impl Brush {
             }
         }
         // Full up to about half of the radius, then evenly down.
-        let wander = NEAREST_EDGE + (2.0 - 2.0 * NEAREST_EDGE) * (0.5 + 0.7 * self.edge.sample(d, self.salt)).clamp(0.0, 1.0);
+        let wander = NEAREST_EDGE + (2.0 - 2.0 * NEAREST_EDGE) * (0.5 + 1.4 * self.edge.sample(d, self.salt)).clamp(0.0, 1.0);
         let t = (2.0 * (1.0 - wander * best.0 / self.radius)).clamp(0.0, 1.0);
         ((t * t * (3.0 - 2.0 * t)) as f32, best.1)
     }
@@ -423,14 +423,14 @@ mod tests {
         let b = Brush::new(&e.edits[0], R);
         let km = |km: f64| dir_of([10.0 + km / 111.2, 170.0]);
         assert_eq!(b.at(km(0.0)).0, 1.0);
-        assert_eq!(b.at(km(420.0)).0, 1.0);
+        assert_eq!(b.at(km(380.0)).0, 1.0);
         assert!((0.1..0.9).contains(&b.at(km(750.0)).0), "{:?}", b.at(km(750.0)));
-        assert_eq!(b.at(km(1230.0)).0, 0.0);
+        assert_eq!(b.at(km(1430.0)).0, 0.0);
         // The edge wanders, but the stroke is as wide as asked, on average.
         let half_way = |lon: f64| (0..130).find(|k| b.at(dir_of([10.0 + *k as f64 / 11.12, lon])).0 < 0.5).unwrap() as f64 * 10.0;
         let edges: Vec<f64> = (0..20).map(|k| half_way(170.0 + k as f64)).collect();
         let (mean, spread) = (edges.iter().sum::<f64>() / 20.0, edges.iter().copied().fold(0.0, f64::max) - edges.iter().copied().fold(9e9, f64::min));
-        assert!((mean - 750.0).abs() < 90.0 && spread > 40.0, "{edges:?}");
+        assert!((mean - 750.0).abs() < 90.0 && spread > 80.0, "{edges:?}");
         // Across the date line, and it runs east.
         let (c, along) = b.at(dir_of([10.0, 180.0]));
         assert!(c == 1.0 && along.dot(DVec3::new(0.0, -1.0, 0.0)) > 0.98, "{along}");
