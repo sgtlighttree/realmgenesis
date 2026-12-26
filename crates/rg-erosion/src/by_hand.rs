@@ -7,12 +7,13 @@ use glam::DVec3;
 use rg_geo::DetMath;
 use rg_tectonics::by_hand::relief::{Shaped, Work};
 use rg_noise::salt;
+use rg_tectonics::by_hand::lake::{self, LakeCells};
 use rg_tectonics::by_hand::river::{self, Ground};
-use rg_tectonics::by_hand::{Age, ByHand, ReliefKind};
+use rg_tectonics::by_hand::{Age, ByHand, Lake, ReliefKind};
 use rg_tectonics::grid::Grid;
 use rg_tectonics::util::{lerp, par_map, smoothstep};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 /// Uplift of drawn mountains, plateaus and basins on one grid.
 ///
@@ -24,7 +25,11 @@ pub struct Raised {
     strokes: Vec<Stroke>,
     /// Drawn rivers ([`Raised::lay_rivers`]).
     pub rivers: Vec<Vec<u32>>,
+    pub lakes: Vec<LakeCells>,
 }
+
+/// Salt of the noise in the shores of drawn lakes.
+pub const SHORES: u32 = 91;
 
 /// Water of a drawn river's own at its source, as the runoff of this much average land, m². Rivers
 /// show on the map from 20,000 km² on, and it needs strength to cut its valley.
@@ -40,16 +45,51 @@ pub const LIKE_LARGER: f64 = 20.0;
 /// Sends the water down the drawn `rivers`. Every other cell runs down to the sea or into one of
 /// them, so nothing can go round in a circle, except where a river ends on land that drains back
 /// into it: then it keeps its natural course. The network is stacked afterwards.
-pub fn follow_drawn(net: &mut Network, rivers: &[Vec<u32>]) {
+pub fn follow_drawn(grid: &Grid, net: &mut Network, rivers: &[Vec<u32>], lakes: &[LakeCells]) {
     let natural = net.receiver.clone();
     for step in rivers.iter().flat_map(|r| r.windows(2)) {
         net.receiver[step[0] as usize] = step[1];
+    }
+    // A lake with a drawn river in it drains into that. (Others find their way out by themselves:
+    // see `sink_lakes`.)
+    for l in lakes.iter().filter(|_| !rivers.is_empty()) {
+        let mut left: BTreeSet<u32> = l.cells.iter().copied().collect();
+        let mut todo: Vec<u32> = channels(rivers).map(|c| c as u32).filter(|c| left.remove(c)).collect();
+        let mut at = 0;
+        while at < todo.len() {
+            for &j in grid.neighbors(todo[at] as usize) {
+                if left.remove(&j) {
+                    net.receiver[j as usize] = todo[at];
+                    todo.push(j);
+                }
+            }
+            at += 1;
+        }
     }
     net.build_stack();
     if net.stack.len() < natural.len() {
         net.receiver = natural;
         net.build_stack();
     }
+}
+
+/// Lowers `ground` under the lakes below everything around them, for the routing: once it is filled
+/// up again, all of a lake's water leaves in one place, the lowest of its shore.
+pub fn sink_lakes(grid: &Grid, lakes: &[LakeCells], ground: &mut [f64]) {
+    for l in lakes {
+        let shore = l.cells.iter().flat_map(|&c| grid.neighbors(c as usize)).map(|&j| ground[j as usize]);
+        let low = shore.fold(l.level(ground), f64::min) - 1.0;
+        l.cells.iter().for_each(|&c| ground[c as usize] = low);
+    }
+}
+
+/// The number of the lake at each node, from 1; 0 = none.
+pub fn lake_at(n: usize, lakes: &[LakeCells]) -> Vec<u16> {
+    let mut at = vec![0; n];
+    for (k, l) in lakes.iter().enumerate() {
+        l.cells.iter().for_each(|&c| at[c as usize] = k as u16 + 1);
+    }
+    at
 }
 
 /// Every cell of the rivers but the last: ground that stays open.
@@ -203,7 +243,7 @@ impl Raised {
                 (ReliefKind::Basin, _) => (g[0], g[2]) = (g[0] * (1.0 - share as f32), g[2] * (1.0 - share as f32)),
             }
         });
-        if strokes.is_empty() && by_hand.rivers(seed).next().is_none() {
+        if strokes.is_empty() && by_hand.rivers(seed).next().is_none() && by_hand.lakes(seed).next().is_none() {
             return None;
         }
         for (s, (_, r)) in strokes.iter_mut().zip(by_hand.reliefs(seed)) {
@@ -220,16 +260,19 @@ impl Raised {
                 .clamp(MOST_DOWN_M, MOST_UP_M);
             }
         }
-        Some(Self { strokes, rivers: Vec::new() })
+        Some(Self { strokes, rivers: Vec::new(), lakes: Vec::new() })
     }
 
-    /// Lays the drawn rivers over the world as it is without the drawings. Returns their lines to
-    /// where they end, for finer presets.
+    /// Lays the drawn rivers and lakes over the world as it is without the drawings. Returns their lines to
+    /// where they end, for finer presets. The solver doesn't change closed plateaus and inland seas
+    /// for a lake; the water is added to them at the end.
     #[allow(clippy::too_many_arguments)]
     pub fn lay_rivers(&mut self, grid: &Grid, by_hand: &ByHand, seed: u64, radius_m: f64, ocean: &[bool], held: &[bool], before: &Transient) -> Vec<Vec<DVec3>> {
         let mut lines: Vec<Vec<DVec3>> = by_hand.rivers(seed).map(|r| r.path.clone()).collect();
         let inland: Vec<bool> = (0..grid.n).map(|i| before.closed[i] || before.inland_sea_m[i].is_finite()).collect();
         let ground = Ground { ocean, inland: &inland, held, height_m: &before.height_m };
+        let lakes: Vec<Lake> = by_hand.lakes(seed).cloned().collect();
+        self.lakes = lake::fill(grid, &lakes, radius_m, ocean, held, salt(seed, SHORES));
         self.rivers = river::lay(grid, &lines, radius_m, &ground, salt(seed, 90));
         for (line, cells) in lines.iter_mut().zip(&self.rivers) {
             let (Some(&first), Some(&last)) = (cells.first(), cells.last()) else { line.clear(); continue };
@@ -326,6 +369,7 @@ impl Raised {
                 opened[whole[i] as usize] = true;
             }
         }
+        self.lakes.iter().flat_map(|l| &l.cells).for_each(|&c| touched[end[c as usize] as usize] = true);
         // An opened end overflows along the lowest way to the ocean, through others if need be.
         let over = if todo.is_empty() { Vec::new() } else { overflow(grid, ocean, &before.height_m) };
         while let Some(mut i) = todo.pop() {

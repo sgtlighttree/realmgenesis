@@ -148,6 +148,7 @@ fn history_from(f: &WorldFile) -> CrustHistory {
             inland_sea_m: floats("inland_sea_m"),
             bare_m: floats("bare_m"),
             rivers: Vec::new(),
+            lakes: Vec::new(),
         },
         runoff: CubeField { res: f.header["runoff_res"].as_u64().unwrap() as u32, data: floats("runoff") },
     }

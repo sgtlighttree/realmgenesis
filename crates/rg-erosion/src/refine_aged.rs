@@ -46,6 +46,7 @@ pub struct AgedLand {
     pub bare_m: Vec<f32>,
     /// Drawn rivers, from the source to where they end (`by_hand::Raised::lay_rivers`).
     pub rivers: Vec<Vec<DVec3>>,
+    pub lakes: Vec<rg_tectonics::by_hand::Lake>,
 }
 
 /// Width of the rock bands along belts, m, and how much they change the rock's hardness (in
@@ -272,6 +273,9 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     for i in crate::by_hand::channels(&rivers) {
         (drawn[i], closed[i], sea_m[i], late[i]) = (true, false, f32::NAN, 0.0);
     }
+    let drawn_lakes = if c.lakes.is_empty() { Vec::new() } else { rg_tectonics::by_hand::lake::fill(&grid, &c.lakes, radius_m, &ocean, &held, salt(p.seed, crate::by_hand::SHORES)) };
+    let lake_at = crate::by_hand::lake_at(n, &drawn_lakes);
+    let on_water = |i: usize, next: usize| lake_at[i] > 0 && lake_at[i] == lake_at[next];
     rivers.iter().filter_map(|r| r.first()).for_each(|&c| wet[c as usize] += crate::by_hand::SPRING_M2);
     let ranges_m = |i: usize| {
         // Crests 0.7-1 over most of a range, 0.2-0.5 between them.
@@ -325,6 +329,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         // Where a divide is a wall, the low side's rivers cut back into the high side. Cell by
         // cell that takes hundreds of rounds, so the routing sees the wall already fallen in.
         crate::transient::landslides_by(&grid, &mut ground, &fixed, radius_m, &|i| CAPTURE_M * weak[i] as f64);
+        crate::by_hand::sink_lakes(&grid, &drawn_lakes, &mut ground);
         priority_flood_fill_to(&grid, &mut ground, &base, Some(&base_h));
         drop(base_h);
         net.route(&grid, &ground, &ocean);
@@ -332,10 +337,10 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         for i in (0..n).filter(|&i| ends[i]) {
             net.receiver[i] = i as u32;
         }
-        crate::by_hand::follow_drawn(&mut net, &rivers);
+        crate::by_hand::follow_drawn(&grid, &mut net, &rivers, &drawn_lakes);
         net.accumulate(&wet, &ocean);
         let length = |i: usize| ((grid.dir[i] - grid.dir[net.receiver[i] as usize]).length() * radius_m).max(1.0);
-        let mut link: Vec<f64> = par_map(n, |i| if fixed[i] { 0.0 } else { length(i) / (k[i] * net.area[i].powf_det(m[i])) / if drawn[i] { crate::by_hand::CUTS_FASTER } else { 1.0 } });
+        let mut link: Vec<f64> = par_map(n, |i| if fixed[i] || on_water(i, net.receiver[i] as usize) { 0.0 } else { length(i) / (k[i] * net.area[i].powf_det(m[i])) / if drawn[i] { crate::by_hand::CUTS_FASTER } else { 1.0 } });
         // Rims of provinces the rivers reached only lately stand high (see `solve_history`).
         let mut reached = vec![0.0; n];
         for &i in &net.stack {
@@ -363,9 +368,9 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
             let r = net.receiver[i] as usize;
             inland[i] = inland[r];
             let slope = if inland[i] { crate::transient::INLAND_PLAIN } else { 1.0 } * a.plain_slope;
-            let plain = if ocean[r] { 0.0 } else { h[r] } + plain_fall(slope, if drawn[i] { crate::by_hand::LIKE_LARGER } else { 1.0 } * net.area[i]) * length(i);
+            let plain = if ocean[r] { 0.0 } else { h[r] } + if on_water(i, r) { 0.0 } else { plain_fall(slope, if drawn[i] { crate::by_hand::LIKE_LARGER } else { 1.0 } * net.area[i]) * length(i) };
             h[i] = crust_holds(bed[i]).max(plain);
-            mean[i] = crust_holds(average[i]).max(h[i]);
+            mean[i] = if lake_at[i] > 0 { h[i] } else { crust_holds(average[i]).max(h[i]) };
         }
         for (i, by) in crate::transient::down_to_shore(&grid, &ocean, &h, &|i| sea_m[i].is_finite().then(|| sea_m[i] as f64)) {
             sea_m[i] -= by as f32;
@@ -400,6 +405,10 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     }
     let keep: Vec<bool> = (0..n).map(|i| ends[i] || held[i]).collect();
     drain_along(&net.stack, &net.receiver, &ocean, &keep, &mut mean);
+    for l in &drawn_lakes {
+        let water = l.level(&mean);
+        l.cells.iter().map(|&c| c as usize).filter(|&c| !keep[c]).for_each(|c| mean[c] = water);
+    }
     let mut h = mean;
     for v in h.iter_mut().zip(&ocean).filter(|(_, o)| !**o).map(|(v, _)| v) {
         *v = v.max(1.0);
@@ -452,6 +461,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     net.accumulate(&wet, &sink);
     let mut depth: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else { (level[i] - bed[i].max(h[i])).max(0.0) }).collect();
     crate::condition::add_map_lakes(&grid, import.and_then(|m| m.map_lake), valley.as_deref(), &ocean, &mut h, &mut depth);
+    drawn_lakes.iter().for_each(|l| l.dig(&mut h, &mut depth));
     let bed_m = (0..n).map(|i| (h[i] - hidden[i] as f64) as f32).collect();
     Some(Refined { bed_m: Some(bed_m), ..Refined::new(&grid, &h, &depth, &ocean, &net, p) })
 }

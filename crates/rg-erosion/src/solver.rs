@@ -838,6 +838,7 @@ pub fn erode_climate_with_progress(
     let mut budget = MassBudget::default();
     // Land with ages, where it can be used (see `LandModel::Ages`).
     let mut aged: Option<(crate::transient::Transient, crate::transient::History)> = None;
+    let mut drawn_lakes = Vec::new();
     let (mut drawn_rivers, mut springs): (Vec<Vec<glam::DVec3>>, Vec<u32>) = Default::default();
     if let Some((tp, plates)) = plates.filter(|_| ages && (pin.is_none() || imported.is_some())) {
         let (mut hist, _) = crate::transient::history(tp, &grid, tectonic, plates, &ocean, &p.ages);
@@ -868,6 +869,7 @@ pub fn erode_climate_with_progress(
                 let held: Vec<bool> = (0..n).map(|i| given.is_some_and(|g| g.holds(i))).collect();
                 drawn_rivers = raised.lay_rivers(&grid, &tp.by_hand, tp.seed, radius_m, &ocean, &held, &before);
                 springs = raised.rivers.iter().filter_map(|r| r.first().copied()).collect();
+                drawn_lakes.clone_from(&raised.lakes);
                 let crate::by_hand::Reach { free, sinks } = raised.reach(&grid, &sea, &before);
                 let walls: Vec<bool> = (0..n).map(|i| !free[i] && !sinks[i]).collect();
                 let level = |i: usize| if before.inland_sea_m[i].is_finite() { before.inland_sea_m[i] } else { before.height_m[i] };
@@ -1097,6 +1099,7 @@ pub fn erode_climate_with_progress(
         f
     };
     crate::condition::add_map_lakes(&grid, tectonic.map_lake.as_ref(), valley.as_deref(), &ocean, &mut h, &mut lake);
+    drawn_lakes.iter().for_each(|l| l.dig(&mut h, &mut lake));
     let delta: Vec<f64> = (0..n).map(|i| h[i] - h0[i]).collect();
     let delta_f = to_field(&delta);
     let height_m = if res >= tectonic_h.res {
@@ -1194,6 +1197,7 @@ pub fn erode_climate_with_progress(
             inland_sea_m: f32s(&t.inland_sea_m),
             bare_m: f32s(&t.bare_m),
             rivers: drawn_rivers,
+            lakes: plates.map(|(tp, _)| tp.by_hand.lakes(tp.seed).cloned().collect()).unwrap_or_default(),
             ocean,
         }
     });

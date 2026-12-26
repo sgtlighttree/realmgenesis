@@ -82,6 +82,7 @@ fn world() -> World {
             inland_sea_m: vec![f32::NAN; n],
             bare_m: h.iter().map(|&h| h as f32).collect(),
             rivers: Vec::new(),
+            lakes: Vec::new(),
             ocean,
             edges_yr,
         },

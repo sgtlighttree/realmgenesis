@@ -5,6 +5,7 @@
 //! crate only knows the shapes and a rough version of the result, for the first climate, for Draft
 //! and for the preview while drawing.
 
+pub mod lake;
 pub mod line;
 pub mod relief;
 pub mod river;
@@ -42,6 +43,7 @@ fn yes() -> bool {
 pub enum Shape {
     Relief(Relief),
     River(River),
+    Lake(Lake),
 }
 
 impl Shape {
@@ -49,6 +51,7 @@ impl Shape {
         match self {
             Shape::Relief(r) => &r.path,
             Shape::River(r) => &r.path,
+            Shape::Lake(l) => &l.path,
         }
     }
 }
@@ -94,6 +97,21 @@ pub enum Age {
     Old,
 }
 
+/// A lake along a line. It is always full and flows out, however dry the climate is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Lake {
+    pub path: Vec<DVec3>,
+    pub width_km: f64,
+    /// In its middle, m.
+    pub depth_m: f64,
+}
+
+/// Smaller lakes than this hardly have a cell of their own, and maps leave them out.
+pub const NARROWEST_LAKE_KM: f64 = 80.0;
+pub const WIDEST_LAKE_KM: f64 = 1000.0;
+/// Lake Baikal is 1,640 m deep.
+pub const DEEPEST_LAKE_M: f64 = 2000.0;
+
 /// The highest a range or plateau can be asked to stand, m. As an average over a whole cell the
 /// crust model holds no more (`rg_erosion::transient::crust_holds`).
 pub const HIGHEST_M: f64 = 6000.0;
@@ -120,8 +138,19 @@ impl Edit {
         if long > 60.0 {
             return Err("The stroke is longer than ten times around the globe.".into());
         }
-        let Shape::Relief(r) = &self.shape else {
-            return if path.len() > 1 { Ok(()) } else { Err("A river needs at least two points.".into()) };
+        let r = match &self.shape {
+            Shape::Relief(r) => r,
+            Shape::River(_) if path.len() < 2 => return Err("A river needs at least two points.".into()),
+            Shape::River(_) => return Ok(()),
+            Shape::Lake(l) => {
+                if !(NARROWEST_LAKE_KM..=WIDEST_LAKE_KM).contains(&l.width_km) {
+                    return Err(format!("The width of a lake has to be between {NARROWEST_LAKE_KM} and {WIDEST_LAKE_KM} km."));
+                }
+                if !(5.0..=DEEPEST_LAKE_M).contains(&l.depth_m) {
+                    return Err(format!("The depth of a lake has to be between 5 and {DEEPEST_LAKE_M} m."));
+                }
+                return Ok(());
+            }
         };
         if !(NARROWEST_KM..=WIDEST_KM).contains(&r.width_km) {
             return Err(format!("The width has to be between {NARROWEST_KM} and {WIDEST_KM} km."));
@@ -166,7 +195,7 @@ impl ByHand {
     pub fn reliefs(&self, seed: u64) -> impl Iterator<Item = (u32, &Relief)> {
         self.on(seed).filter_map(|e| match &e.shape {
             Shape::Relief(r) => Some((e.id, r)),
-            Shape::River(_) => None,
+            _ => None,
         })
     }
 
@@ -174,7 +203,15 @@ impl ByHand {
     pub fn rivers(&self, seed: u64) -> impl Iterator<Item = &River> {
         self.on(seed).filter_map(|e| match &e.shape {
             Shape::River(r) => Some(r),
-            Shape::Relief(_) => None,
+            _ => None,
+        })
+    }
+
+    /// Lakes on this world, in the order they were drawn.
+    pub fn lakes(&self, seed: u64) -> impl Iterator<Item = &Lake> {
+        self.on(seed).filter_map(|e| match &e.shape {
+            Shape::Lake(l) => Some(l),
+            _ => None,
         })
     }
 }

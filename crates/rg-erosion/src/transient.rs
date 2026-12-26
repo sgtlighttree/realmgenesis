@@ -34,6 +34,7 @@
 //! (ground that would sink below its river is filled to a river plain's slope), and any change
 //! of the river network over time (today's network is used for the whole history).
 
+use rg_tectonics::by_hand::lake::LakeCells;
 use rg_geo::DetMath;
 use crate::by_hand::Raised;
 use crate::solver::{lithology, priority_flood_fill_to, ErosionParams, Network};
@@ -624,6 +625,9 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
     let area: Vec<f64> = grid.weight.iter().map(|&w| w as f64 * 4.0 * std::f64::consts::PI * radius_m * radius_m).collect();
     let mut wet: Vec<f64> = (0..n).map(|i| area[i] * runoff.map_or(1.0, |r| r[i])).collect();
     let rivers: Vec<Vec<u32>> = raised.as_ref().map(|r| r.rivers.clone()).unwrap_or_default();
+    let lakes: Vec<LakeCells> = raised.as_ref().map(|r| r.lakes.clone()).unwrap_or_default();
+    let lake_at = crate::by_hand::lake_at(n, &lakes);
+    let on_water = |i: usize, next: usize| lake_at[i] > 0 && lake_at[i] == lake_at[next];
     rivers.iter().filter_map(|r| r.first()).for_each(|&c| wet[c as usize] += crate::by_hand::SPRING_M2);
     let epochs = hist.uplift.len();
     let dt: Vec<f64> = hist.edges_yr.windows(2).map(|w| w[1] - w[0]).collect();
@@ -756,12 +760,13 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             for i in (0..n).filter(|&i| !base[i]) {
                 ground[i] += uneven[i];
             }
+            crate::by_hand::sink_lakes(grid, &lakes, &mut ground);
             priority_flood_fill_to(grid, &mut ground, &base, Some(&base_h));
             net.route(grid, &ground, ocean);
             for i in (0..n).filter(|&i| ends(i)) {
                 net.receiver[i] = i as u32;
             }
-            crate::by_hand::follow_drawn(&mut net, &rivers);
+            crate::by_hand::follow_drawn(grid, &mut net, &rivers, &lakes);
             net.accumulate(&wet, ocean);
             let mut catchment = area.clone(); // plain area; `net.area` is weighted by runoff
             for &i in net.stack.iter().rev() {
@@ -785,7 +790,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             }
         };
         let length: Vec<f64> = (0..n).map(|i| ((grid.dir[i] - grid.dir[net.receiver[i] as usize]).length() * radius_m).max(1.0)).collect();
-        let mut link: Vec<f64> = (0..n).map(|i| if ocean[i] { 0.0 } else { length[i] / (k[i] * net.area[i].powf_det(m[i])) / if drawn[i] { crate::by_hand::CUTS_FASTER } else { 1.0 } }).collect();
+        let mut link: Vec<f64> = (0..n).map(|i| if ocean[i] || on_water(i, net.receiver[i] as usize) { 0.0 } else { length[i] / (k[i] * net.area[i].powf_det(m[i])) / if drawn[i] { crate::by_hand::CUTS_FASTER } else { 1.0 } }).collect();
         // Ground the sea's rivers reached only lately still stands about as high as if they had
         // not (uplift at a steady rate began twice its mean age ago). So a province's edge climbs
         // to its rim instead of ending in a cliff.
@@ -899,13 +904,13 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             }
             inland[i] = inland[rcv];
             let slope = if inland[i] { INLAND_PLAIN } else { 1.0 } * p.plain_slope;
-            let floor = if ocean[rcv] { 0.0 } else { h[rcv] } + plain_fall(slope, fall_area(i, net.area[i])) * length[i];
+            let floor = if ocean[rcv] { 0.0 } else { h[rcv] } + if on_water(i, rcv) { 0.0 } else { plain_fall(slope, fall_area(i, net.area[i])) * length[i] };
             plain[i] = z[i] <= floor;
             sag[i] = (floor - z[i]).max(0.0);
             let new = z[i].max(floor);
             change += (new - h[i]).abs() * area[i];
             h[i] = new;
-            mean_h[i] = mean[i].max(new);
+            mean_h[i] = if lake_at[i] > 0 { new } else { mean[i].max(new) };
             response[i] = link[i] * 1.0e-6 + if ocean[rcv] { 0.0 } else { response[rcv] };
         }
         wear_rims(grid, &mut mean_h, &closed, ocean, p.rim_slope * radius_m);
@@ -1059,6 +1064,10 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
     }
     let keep: Vec<bool> = (0..n).map(|i| closed[i] || held[i] || is_sea(i)).collect();
     drain_along(&net.stack, &net.receiver, ocean, &keep, &mut mean_h);
+    for l in &lakes {
+        let water = l.level(&mean_h);
+        l.cells.iter().map(|&c| c as usize).filter(|&c| !keep[c]).for_each(|c| mean_h[c] = water);
+    }
     // A river from low imported land could end up below the sea.
     for i in (0..n).filter(|&i| !ocean[i] && !held[i]) {
         mean_h[i] = mean_h[i].max(1.0);

@@ -5,8 +5,8 @@ use crate::World;
 use glam::DVec3;
 use rg_geo::{CubeFace, CubeField};
 use rg_tectonics::by_hand::rough::Rough;
-use rg_tectonics::by_hand::Line;
-pub use rg_tectonics::by_hand::{Age, ByHand, Edit, HIGHEST_M, NARROWEST_KM, Relief, ReliefKind, River, Shape, WIDEST_KM};
+use rg_tectonics::by_hand::{Line, lake};
+pub use rg_tectonics::by_hand::{Age, ByHand, Edit, HIGHEST_M, NARROWEST_KM, DEEPEST_LAKE_M, Lake, NARROWEST_LAKE_KM, Relief, ReliefKind, River, Shape, WIDEST_KM, WIDEST_LAKE_KM};
 use rg_tectonics::grid::Grid;
 use rg_tectonics::util::par_map;
 
@@ -46,6 +46,30 @@ fn samples_near(height: &CubeField<f32>, rough: &Rough, radius_m: f64) -> Vec<(u
         out
     });
     rows.concat()
+}
+
+/// The samples of the shown world that drawn lakes would cover.
+pub fn covers(world: &World, lakes: &[&Lake]) -> Vec<u32> {
+    let t = &world.params.tectonics;
+    let height = &world.tectonics.height_m;
+    let salt = rg_noise::salt(t.seed, rg_erosion::by_hand::SHORES);
+    let lines: Vec<Line> = lakes.iter().map(|l| Line::new(&l.path, t.radius_m, 100.0 * l.width_km)).collect();
+    let rows = par_map(6 * (height.res as usize + 1), |row| {
+        let edge = height.res + 1;
+        let (face, j) = (CubeFace::ALL[row / edge as usize], row as u32 % edge);
+        let wet = |d: DVec3| lakes.iter().zip(&lines).any(|(l, line)| lake::across(l, line, t.radius_m, salt, d).is_some());
+        (0..edge).filter(|&i| height.data[height.index(face, i, j)] > 0.0 && wet(height.sample_dir(face, i, j))).map(|i| height.index(face, i, j) as u32).collect::<Vec<u32>>()
+    });
+    rows.concat()
+}
+
+/// How deep the water of a drawn lake is in its middle; None if it isn't there.
+pub fn depth_of(world: &World, lake: &Lake) -> Option<f64> {
+    let line = Line::new(&lake.path, world.params.tectonics.radius_m, 10_000.0);
+    let depth = &world.hydrology.as_ref()?.lake_depth_m;
+    let steps = 20;
+    let along = (0..=steps).map(|k| depth.sample(line.at(line.length_m() * k as f64 / steps as f64)) as f64);
+    Some(along.fold(0.0, f64::max)).filter(|&d| d > 2.0)
 }
 
 /// Is a drawn river there: does water run by most of the land under its line?
@@ -243,6 +267,30 @@ mod tests {
         assert!(source < before + 300.0, "the source stands at {source:.0} m, before at {before:.0} m");
         let file = crate::file::from_file(&crate::file::to_file(&w)).unwrap();
         assert_eq!(file.params.tectonics.by_hand, p.tectonics.by_hand);
+    }
+
+    /// A lake in the middle of the land is level and as deep as asked, and its water gets out: no
+    /// shore cell is lower than the water without being the way out.
+    #[test]
+    fn a_lake_is_full_and_level() {
+        let at = inland(&generate(&params()));
+        let mut p = params();
+        let lake = Lake { path: vec![at], width_km: 700.0, depth_m: 60.0 };
+        p.tectonics.by_hand.add(Shape::Lake(lake.clone()), 1).unwrap();
+        let w = generate(&p);
+        let (h, depth) = (&w.tectonics.height_m, &w.hydrology.as_ref().unwrap().lake_depth_m);
+        let wet: Vec<usize> = covers(&w, &[&lake]).into_iter().map(|k| k as usize).filter(|&k| depth.data[k] > 0.0).collect();
+        assert!(wet.len() > 15, "{} samples with water", wet.len());
+        let level = |k: usize| h.data[k] + depth.data[k];
+        let (low, high) = wet.iter().fold((f32::MAX, f32::MIN), |(a, b), &k| (a.min(level(k)), b.max(level(k))));
+        assert!(high - low < 0.5, "from {low} to {high} m");
+        assert!((depth_of(&w, &lake).unwrap() - 60.0).abs() < 15.0);
+        // Land below the water next to it is where the river leaves: one place.
+        let grid = Grid::new(h.res);
+        let of = |a: usize| grid.node_sample[a] as usize;
+        let shore: std::collections::BTreeSet<usize> =
+            (0..grid.n).filter(|&a| wet.contains(&of(a))).flat_map(|a| grid.neighbors(a).iter().map(|&b| b as usize)).filter(|&b| depth.data[of(b)] <= 0.0 && h.data[of(b)] < low).collect();
+        assert!((1..=3).contains(&shore.len()), "{} ways out", shore.len());
     }
 
     #[test]
