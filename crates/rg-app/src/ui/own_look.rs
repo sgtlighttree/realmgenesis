@@ -43,8 +43,11 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) -> bool {
     if !drawn {
         ui.label(note(if app.finished_maps.drawing() { "The map is being drawn. After that it follows your changes." } else { "Draw a map, and it follows your changes." }));
         let can = !app.finished_maps.drawing() && crate::finished_maps::plan(app).is_some();
-        if ui.add_enabled(can, egui::Button::new(format!("{}  Draw the map", icons::MAP))).on_disabled_hover_text("Zoom in first, or choose the whole world under Done").clicked() {
+        if ui.add_enabled(can, egui::Button::new(format!("{}  Draw the map", icons::MAP))).clicked() {
             app.push(Command::DrawMap);
+        }
+        if !can && !app.finished_maps.drawing() {
+            ui.label(note("Zoom in first: this shows too much for one flat map. Or choose the whole world under Done."));
         }
     }
 

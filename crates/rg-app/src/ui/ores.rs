@@ -1,13 +1,13 @@
 //! What lies in the ground (`rg_pipeline::rocks`): marks on the planet, and why each is there.
-//! They follow from the world, so nothing is stored; they are worked out when somebody wants to see them.
+//! A world with people has them stored, because its trade uses them; else they are worked out when
+//! somebody wants to see them.
 
 use super::brush::Canvas;
 use super::theme;
 use super::widgets::note;
 use crate::app::RealmApp;
 use egui::{Color32, Rect, RichText};
-use rg_pipeline::rocks::finds::{find, Deposit, Ore, Size};
-use rg_pipeline::rocks::Rocks;
+use rg_pipeline::rocks::finds::{self, Deposit, Ore, Size};
 
 #[derive(Default)]
 pub struct Ores {
@@ -60,7 +60,7 @@ fn ready(app: &mut RealmApp, ctx: &egui::Context) -> bool {
         return true;
     }
     let Some(world) = app.world.clone().filter(|_| !app.generating()) else { return false };
-    let search = move || find(&Rocks::of(&world));
+    let search = move || finds::of(&world);
     #[cfg(target_arch = "wasm32")]
     {
         let _ = ctx;

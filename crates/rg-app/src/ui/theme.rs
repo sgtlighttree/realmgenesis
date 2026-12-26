@@ -96,6 +96,9 @@ pub fn apply(ctx: &egui::Context) {
     // The palette above is dark-only. egui otherwise follows the OS appearance, and in
     // macOS light mode this style never applied (s02: green status text on light grey).
     ctx.set_theme(egui::Theme::Dark);
+    // egui drops clicks that last over 0.8 s, and it counts the wait for a slow frame. On a busy
+    // computer buttons would then do nothing now and then.
+    ctx.options_mut(|o| o.input_options.max_click_duration = f64::INFINITY);
     let mut style = (*ctx.global_style()).clone();
     let v = &mut style.visuals;
     *v = egui::Visuals::dark();
