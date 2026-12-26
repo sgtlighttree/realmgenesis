@@ -871,7 +871,10 @@ fn shade_ground(colour: vec3<f32>, up: vec3<f32>, ground: GroundAt, rel: vec3<f3
     // covers the limb). Fade it in below ~3% of the radius in altitude.
     let altitude = length(g.eye.xyz) - g.params.z;
     let near_ground = 1.0 - smoothstep(0.004 * g.params.z, 0.03 * g.params.z, altitude);
-    let haze = (1.0 - exp(-dist / (g.params.z * 0.02))) * near_ground;
+    // Nearly all air lies in the lowest 8 km (of the Earth's 6371): a look down crosses little of
+    // it from any height, a look along the ground a lot.
+    let air = min(dist, 0.0013 * g.params.z / max(dot(up, view), 0.01));
+    let haze = (1.0 - exp(-air / (g.params.z * 0.02))) * near_ground;
     lit = mix(lit, sky, clamp(haze, 0.0, 1.0) * 0.6);
     return mix(lit, vec3<f32>(1.0), grid);
 }
