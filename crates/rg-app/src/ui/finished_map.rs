@@ -1,17 +1,17 @@
 //! Finished maps in the Map tab: how the map shall look, and the sheet once it is drawn.
 
 use super::widgets::{decode_png, glass, main_button, note, segments, Slide};
-use super::{icons, theme};
+use super::{icons, own_look, theme};
 use crate::app::RealmApp;
 use crate::commands::Command;
 use crate::finished_maps::{one_side, plan, Drawn, FinishedMaps, Shows, Wishes, MOST_ACROSS, SCREEN};
-use crate::my_maps;
+use crate::{my_looks, my_maps};
 use egui::{vec2, Sense};
 use rg_geo::ProjectionKind;
 use rg_pipeline::grid::{Cells, SIZES_KM};
 use glam::DVec2;
 use rg_pipeline::looks::by_hand::{Change, NameId, Style, MOST_BEND_DEG, SIZES};
-use rg_pipeline::looks::{Extent, MapPlan, Paper};
+use rg_pipeline::looks::{Extent, Look, MapPlan, Paper};
 
 /// The looks in the order of `Look::built_in()`, and a sample of each: the same coast.
 const LOOKS: [(&str, &[u8]); 3] = [
@@ -27,6 +27,10 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
     }
     if app.shell.looks.is_empty() {
         app.shell.looks = LOOKS.iter().map(|(name, png)| Some(ui.ctx().load_texture(*name, decode_png(png)?, egui::TextureOptions::LINEAR))).collect();
+    }
+    my_looks::load(app);
+    if own_look::section(app, ui) {
+        return;
     }
     kept(app, ui);
     looks(app, ui);
@@ -173,30 +177,70 @@ fn flattened(ui: &mut egui::Ui, w: &mut Wishes) {
     }
 }
 
-/// The looks side by side.
+/// The looks side by side, and the author's own below them.
 fn looks(app: &mut RealmApp, ui: &mut egui::Ui) {
+    let now = app.finished_maps.wishes.look.clone();
+    let built_in = Look::built_in();
+    let mut own: Vec<Look> = app.my_looks.all().cloned().collect();
+    let theirs = own.contains(&now);
+    // A kept map may wear a look that was changed or deleted since, or comes from another computer.
+    let only_here = !theirs && !built_in.contains(&now);
+    if only_here {
+        own.push(now.clone());
+    }
+    let count = own.len();
+    let all: Vec<(Look, Option<usize>, &str)> = built_in.into_iter().enumerate().map(|(k, l)| (l, Some(k), "")).chain(own.into_iter().enumerate().map(|(k, l)| (l, None, if only_here && k + 1 == count { "Only this map has it" } else { "Your own look" }))).collect();
+    let width = (ui.available_width() - 16.0) / 3.0;
+    let picture = vec2(width, width * 0.7);
+    for row in all.chunks(3) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            for (look, k, tip) in row {
+                let (rect, r) = ui.allocate_exact_size(picture + vec2(0.0, 20.0), Sense::click());
+                let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+                let r = if tip.is_empty() { r } else { r.on_hover_text(format!("{}\n{tip}", look.name)) };
+                let (chosen, over) = (*look == now, r.hovered() || r.has_focus());
+                let place = egui::Rect::from_min_size(rect.min, picture);
+                match k {
+                    Some(k) => {
+                        if let Some(Some(t)) = app.shell.looks.get(*k) {
+                            egui::Image::new(t).corner_radius(theme::ROUND).paint_at(ui, place);
+                        }
+                    }
+                    None => own_look::sample(ui, place, look),
+                }
+                let line = if chosen { egui::Stroke::new(2.0, theme::ACCENT) } else { egui::Stroke::new(1.0, if over { theme::MUTED } else { theme::LINE }) };
+                ui.painter().rect_stroke(place, theme::ROUND, line, egui::StrokeKind::Outside);
+                let ink = if chosen { theme::ACCENT } else { theme::TEXT };
+                let mut name = egui::text::LayoutJob::simple_singleline(look.name.clone(), egui::FontId::proportional(12.5), ink);
+                name.wrap = egui::text::TextWrapping::truncate_at_width(width);
+                let name = ui.painter().layout_job(name);
+                ui.painter().galley(egui::pos2(rect.center().x - name.size().x * 0.5, rect.max.y - name.size().y), name, ink);
+                r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, chosen, look.name.as_str()));
+                if r.clicked() {
+                    app.finished_maps.wishes.look = look.clone();
+                }
+            }
+        });
+    }
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let width = (ui.available_width() - 16.0) / 3.0;
-        let picture = vec2(width, width * 0.7);
-        for (i, (name, _)) in LOOKS.iter().enumerate() {
-            let (rect, r) = ui.allocate_exact_size(picture + vec2(0.0, 20.0), Sense::click());
-            let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-            let (chosen, over) = (app.finished_maps.wishes.look == i, r.hovered() || r.has_focus());
-            let place = egui::Rect::from_min_size(rect.min, picture);
-            if let Some(Some(t)) = app.shell.looks.get(i) {
-                egui::Image::new(t).corner_radius(theme::ROUND).paint_at(ui, place);
+        if theirs {
+            if ui.button(format!("{}  Change it", icons::PALETTE)).on_hover_text("Colors, letters, drawings, borders and frame").clicked() {
+                my_looks::change(app, &now.name);
             }
-            let line = if chosen { egui::Stroke::new(2.0, theme::ACCENT) } else { egui::Stroke::new(1.0, if over { theme::MUTED } else { theme::LINE }) };
-            ui.painter().rect_stroke(place, theme::ROUND, line, egui::StrokeKind::Outside);
-            let ink = if chosen { theme::ACCENT } else { theme::TEXT };
-            ui.painter().text(rect.center_bottom(), egui::Align2::CENTER_BOTTOM, name, egui::FontId::proportional(12.5), ink);
-            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, chosen, *name));
-            if r.clicked() {
-                app.finished_maps.wishes.look = i;
+            if ui.button("Copy").on_hover_text("Another look of your own that begins like this one").clicked() {
+                my_looks::make_mine(app);
             }
+        } else if ui.button(format!("{}  Make it mine", icons::PALETTE)).on_hover_text("A copy with its own name. Give it other colors, letters, drawings, borders and another frame, and use it in every world").clicked() {
+            my_looks::make_mine(app);
+        }
+        if let Some(name) = app.my_looks.removed().map(str::to_owned)
+            && ui.button(format!("{}  Bring back", icons::UNDO)).on_hover_text(name).clicked()
+        {
+            my_looks::bring_back(app);
         }
     });
+    ui.add_space(4.0);
 }
 
 /// The drawn map in place of the planet. Drag and zoom as on the planet; the names can be moved.
@@ -210,7 +254,7 @@ pub fn sheet(app: &mut RealmApp, ui: &mut egui::Ui) {
     let zoom = if seen.is_positive() { area.width() / seen.width() } else { 1.0 };
     let mut hand = None;
     let r = egui::Scene::new().zoom_range(0.1..=3.0).scroll_zooms(true).show(ui, &mut seen, |ui| {
-        let picture = ui.image(egui::load::SizedTexture::from_handle(&map.picture));
+        let picture = ui.image(egui::load::SizedTexture::new(map.picture.id(), map.size()));
         hand = names(ui, map, &picture, zoom, maps.chosen, maps.under, maps.held);
     });
     let hand = hand.unwrap_or_default();
@@ -449,7 +493,7 @@ mod tests {
     /// The sample that is clicked is the look that is drawn.
     #[test]
     fn the_samples_are_the_looks() {
-        let looks = rg_pipeline::looks::Look::built_in();
+        let looks = Look::built_in();
         assert_eq!(looks.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), LOOKS.map(|l| l.0));
         assert!(LOOKS.iter().all(|(_, png)| decode_png(png).is_some()));
     }

@@ -5,7 +5,7 @@ use crate::app::RealmApp;
 use rg_geo::{MapProjection, ProjectionKind};
 use rg_pipeline::grid::{Cells, Grid};
 use rg_pipeline::looks::by_hand::{Change, Name, NameId};
-use rg_pipeline::looks::{self, ByHand, Extent, Look, MapPlan, Paper, Sheet};
+use rg_pipeline::looks::{self, ByHand, Extent, Ground, Layout, Look, MapPlan, Paper, Sheet};
 use rg_pipeline::World;
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -13,6 +13,8 @@ use std::sync::Arc;
 
 /// Pixels along the longer side of the map as it is shown.
 const SHOWN: u32 = 2600;
+/// The same while its look is being changed: quick, and drawn again in full after a pause.
+const DRAFT: u32 = 1100;
 
 /// What the next map shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,8 +29,7 @@ pub enum Shows {
 pub struct Wishes {
     /// Empty: a title that fits.
     pub title: String,
-    /// Place in `Look::built_in()`.
-    pub look: usize,
+    pub look: Look,
     pub shows: Shows,
     /// How the whole world is flattened.
     pub kind: ProjectionKind,
@@ -56,7 +57,7 @@ pub const SCREEN: Paper = Paper::Pixels { width: 3840, height: 2160 };
 
 impl Default for Wishes {
     fn default() -> Self {
-        Self { title: String::new(), look: 0, shows: Shows::View, kind: ProjectionKind::WinkelTripel, centred: false, middle_deg: None, paper: Paper::A3, upright: false, compass: true, scale: true, legend: true, grid: None, cell_km: None, numbers: true, names: ByHand::default() }
+        Self { title: String::new(), look: Look::parchment(), shows: Shows::View, kind: ProjectionKind::WinkelTripel, centred: false, middle_deg: None, paper: Paper::A3, upright: false, compass: true, scale: true, legend: true, grid: None, cell_km: None, numbers: true, names: ByHand::default() }
     }
 }
 
@@ -64,6 +65,9 @@ impl Default for Wishes {
 pub struct Drawn {
     pub plan: MapPlan,
     pub sheet: Arc<Sheet>,
+    /// To draw another look on: which world they come from, and the ground and places in it.
+    parts: Option<Parts>,
+    draft: bool,
     /// Without the names: those lie on it one by one, so that they can be moved.
     pub picture: egui::TextureHandle,
     pub names: Vec<(Name, egui::TextureHandle)>,
@@ -72,9 +76,14 @@ pub struct Drawn {
 }
 
 impl Drawn {
-    /// Pixels of `picture` for a point of the page.
+    /// How large the map is shown, whatever its picture has.
+    pub fn size(&self) -> egui::Vec2 {
+        shown_size(&self.sheet)
+    }
+
+    /// Units of [`Self::size`] for a point of the page.
     fn scale(&self) -> f64 {
-        self.picture.size_vec2().max_elem() as f64 / self.sheet.page.size.max_element()
+        SHOWN as f64 / self.sheet.page.size.max_element()
     }
 
     /// Show a name as `by_hand` has it now.
@@ -117,8 +126,20 @@ fn picture_of(name: &Name, scale: f64) -> Result<egui::ColorImage, String> {
     Ok(egui::ColorImage::from_rgba_unmultiplied([width, p.pixels.len() / 4 / width], &p.pixels))
 }
 
+fn shown_size(sheet: &Sheet) -> egui::Vec2 {
+    let page = sheet.page.size * (SHOWN as f64 / sheet.page.size.max_element());
+    egui::vec2(page.x as f32, page.y as f32)
+}
+
+/// What a second look at the same map needs. The number is the address of the world: holding the
+/// world itself would keep others from changing it.
+type Parts = (usize, Arc<Ground>, Arc<Layout>);
+
 struct Done {
     plan: MapPlan,
+    parts: Parts,
+    draft: bool,
+    quiet: bool,
     sheet: Sheet,
     picture: egui::ColorImage,
     names: Vec<(Name, egui::ColorImage)>,
@@ -151,6 +172,9 @@ pub struct FinishedMaps {
     pub(crate) to_keep: bool,
     /// A map that was just taken off the list.
     pub removed: Option<looks::KeptMap>,
+    /// `wishes.look` in the last frame, and when it changed, seconds.
+    look: Option<Look>,
+    look_changed_at: f64,
     /// The world changed under the map.
     stale: bool,
     /// Drawing these names failed: not again until they change.
@@ -167,9 +191,18 @@ impl FinishedMaps {
         (self.drawn, self.job, self.chosen, self.held) = (None, None, None, None);
     }
 
-    /// Whether names were changed that the drawn map doesn't have yet.
+    /// Whether names or the look were changed, and the drawn map doesn't have it yet.
     pub fn changed(&self) -> bool {
-        self.drawn.as_ref().is_some_and(|d| d.plan.names != self.wishes.names)
+        self.drawn.as_ref().is_some_and(|d| d.plan.names != self.wishes.names) || self.look_changed()
+    }
+
+    fn look_changed(&self) -> bool {
+        self.drawn.as_ref().is_some_and(|d| d.plan.look != self.wishes.look)
+    }
+
+    /// The map with this plan, with the names and the look as they are now.
+    pub fn wanted(&self, plan: &MapPlan) -> MapPlan {
+        MapPlan { names: self.wishes.names.clone(), look: self.wishes.look.clone(), ..plan.clone() }
     }
 
     /// Give a name a new place, shape or size. `done`: this is one step to undo.
@@ -228,6 +261,13 @@ impl FinishedMaps {
         self.stale = self.drawn.is_some() || self.drawing();
     }
 
+    /// The world changed, so what is known of it no longer serves for another drawing.
+    pub fn forget_ground(&mut self) {
+        if let Some(d) = &mut self.drawn {
+            d.parts = None;
+        }
+    }
+
     /// What was changed since the last finished step becomes a step to undo.
     fn finish_step(&mut self) {
         if self.settled != self.wishes.names {
@@ -282,7 +322,7 @@ pub fn one_side(kind: ProjectionKind) -> bool {
 /// The map as it is asked for now. `None`: the view shows too much for one flat map.
 pub fn plan(app: &RealmApp) -> Option<MapPlan> {
     let w = &app.finished_maps.wishes;
-    let look = Look::built_in().into_iter().nth(w.look)?;
+    let look = w.look.clone();
     let extent = match w.shows {
         Shows::World => Extent::World,
         Shows::Place { middle_deg, width_km } => Extent::Region { middle_deg, width_km },
@@ -325,24 +365,71 @@ pub fn draw(app: &mut RealmApp) -> Result<String, String> {
         crate::my_maps::begin_another(app); // it was a map of another world
     }
     let plan = plan(app).ok_or("zoom in first: the view shows too much for one flat map")?;
-    start(app, world, plan)
+    start(app, world, plan, None, false)
 }
 
-pub(crate) fn start(app: &mut RealmApp, world: Arc<World>, plan: MapPlan) -> Result<String, String> {
+/// Draw on a thread. `known`: parts of the map that is shown, if this one differs only in what
+/// `MapPlan` holds besides its place and paper. `draft`: quick and coarse.
+pub(crate) fn start(app: &mut RealmApp, world: Arc<World>, plan: MapPlan, known: Option<Parts>, draft: bool) -> Result<String, String> {
     let (tx, rx) = channel();
+    let quiet = known.is_some();
     let work = move || {
-        let sheet = looks::sheet(&world, &plan)?;
+        let address = Arc::as_ptr(&world) as usize;
+        let (ground, layout) = match known.filter(|k| k.0 == address) {
+            Some((_, ground, layout)) => (ground, Some(layout)),
+            None => (Arc::new(Ground::new(&world, &plan)?), None),
+        };
+        let layout = layout.filter(|l| l.fits(&plan)).unwrap_or_else(|| Arc::new(Layout::new(&world, &ground, &plan)));
+        let sheet = looks::sheet_on(&world, &ground, &layout, &plan)?;
+        let pixels = if draft { DRAFT } else { SHOWN };
         let mut png = Vec::new();
-        looks::png(&sheet.bare(), SHOWN, &mut png)?;
+        looks::png(&sheet.bare(), pixels, &mut png)?;
         let picture = crate::ui::widgets::decode_png(&png).ok_or("the picture of the map is broken")?;
-        let scale = SHOWN as f64 / sheet.page.size.max_element();
+        let scale = pixels as f64 / sheet.page.size.max_element();
         let names = sheet.names(&plan.names).into_iter().map(|n| picture_of(&n, scale).map(|p| (n, p))).collect::<Result<_, _>>()?;
-        Ok(Done { plan, sheet, picture, names })
+        Ok(Done { plan, parts: (address, ground, layout), draft, quiet, sheet, picture, names })
     };
     let thread = std::thread::Builder::new().name("finished-map".into());
     thread.spawn(move || drop(tx.send(work()))).map_err(|e| e.to_string())?;
     (app.finished_maps.job, app.finished_maps.stale) = (Some(rx), false);
     Ok("Drawing the map, about 10 seconds".into())
+}
+
+/// A change of the look shows at once, first coarse and after a pause in full.
+fn follow_look(app: &mut RealmApp, ctx: &egui::Context) {
+    const PAUSE_S: f64 = 0.7;
+    let now = ctx.input(|i| i.time);
+    let m = &mut app.finished_maps;
+    // Another name alone needs no drawing.
+    if let Some(d) = &mut m.drawn {
+        let other = Look { name: d.plan.look.name.clone(), ..m.wishes.look.clone() };
+        if other == d.plan.look && d.plan.look.name != m.wishes.look.name {
+            d.plan.look.name = m.wishes.look.name.clone();
+            m.to_keep |= m.kept.is_some();
+        }
+    }
+    if m.look.as_ref() != Some(&m.wishes.look) {
+        m.look = Some(m.wishes.look.clone());
+        (m.look_changed_at, m.gave_up) = (now, false);
+    }
+    // A stale map is drawn from the beginning anyway.
+    if m.drawing() || m.gave_up || m.stale || m.held.is_some() {
+        return;
+    }
+    let Some(d) = &m.drawn else { return };
+    let draft = m.look_changed();
+    if !draft && !d.draft {
+        return;
+    }
+    if !draft && now - m.look_changed_at < PAUSE_S {
+        return ctx.request_repaint_after(std::time::Duration::from_secs_f64(PAUSE_S));
+    }
+    let (plan, parts) = (m.wanted(&d.plan), d.parts.clone());
+    if let Some(world) = app.world.clone()
+        && let Err(e) = start(app, world, plan, parts, draft)
+    {
+        app.tell(Err(e));
+    }
 }
 
 /// Show the map once it is ready.
@@ -352,6 +439,7 @@ pub fn poll(app: &mut RealmApp, ctx: &egui::Context) {
     if app.finished_maps.held.is_none() && !ctx.egui_wants_keyboard_input() && !ctx.input(|i| i.pointer.any_down()) {
         app.finished_maps.finish_step();
     }
+    follow_look(app, ctx);
     let m = &app.finished_maps;
     if (m.changed() || m.stale && m.drawn.is_some()) && !m.gave_up && !m.drawing() && m.held.is_none() {
         // Mountains and woods make room for the names, once the user pauses.
@@ -361,8 +449,8 @@ pub fn poll(app: &mut RealmApp, ctx: &egui::Context) {
             return ctx.request_repaint_after(std::time::Duration::from_secs_f64((PAUSE_S - waited).max(0.3)));
         }
         if let (Some(world), Some(d)) = (app.world.clone(), &app.finished_maps.drawn) {
-            let plan = MapPlan { names: app.finished_maps.wishes.names.clone(), ..d.plan.clone() };
-            if let Err(e) = start(app, world, plan) {
+            let plan = app.finished_maps.wanted(&d.plan);
+            if let Err(e) = start(app, world, plan, None, false) {
                 app.tell(Err(e));
             }
         }
@@ -375,19 +463,20 @@ pub fn poll(app: &mut RealmApp, ctx: &egui::Context) {
     };
     app.finished_maps.job = None;
     app.finished_maps.gave_up = result.is_err();
-    let told = result.map(|Done { plan, sheet, picture, names }| {
+    let told = result.map(|Done { plan, parts, draft, quiet, sheet, picture, names }| {
         let options = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
         // The same part of the sheet as before, if the sheet has the same shape.
-        let seen = app.finished_maps.drawn.take().filter(|d| d.picture.size() == picture.size).map_or(egui::Rect::ZERO, |d| d.seen);
+        let seen = app.finished_maps.drawn.take().filter(|d| d.size() == shown_size(&sheet)).map_or(egui::Rect::ZERO, |d| d.seen);
         let picture = ctx.load_texture("finished map", picture, options);
         let names = names.into_iter().map(|(n, p)| (n, ctx.load_texture("name on the map", p, egui::TextureOptions::LINEAR))).collect();
-        let mut drawn = Drawn { plan, sheet: Arc::new(sheet), picture, names, seen };
+        let mut drawn = Drawn { plan, parts: Some(parts), draft, sheet: Arc::new(sheet), picture, names, seen };
         // What was changed while it was drawn.
         let now = &app.finished_maps.wishes.names;
         differ(&drawn.plan.names, now).into_iter().for_each(|id| drawn.show_again(id, now, ctx));
         app.finished_maps.drawn = Some(drawn);
         app.finished_maps.to_keep |= app.finished_maps.kept.is_some();
-        "The map is drawn. It isn't saved yet.".into()
+        // Nobody asked for a drawing that follows a change of the look.
+        if quiet { String::new() } else { "The map is drawn. It isn't saved yet.".into() }
     });
     app.tell(told);
 }

@@ -26,3 +26,5 @@ pub const INFO: &str = "\u{e2ce}";
 pub const DOWNLOAD: &str = "\u{e20c}";
 pub const TRASH: &str = "\u{e4a6}";
 pub const TEXT: &str = "\u{e48a}";
+pub const PALETTE: &str = "\u{e6c8}";
+pub const CHECK: &str = "\u{e182}";

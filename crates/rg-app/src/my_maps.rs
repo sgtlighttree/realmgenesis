@@ -8,7 +8,7 @@
 use crate::app::RealmApp;
 use crate::finished_maps::{self, one_side, Shows, Wishes};
 use rg_pipeline::grid::Grid;
-use rg_pipeline::looks::{Extent, KeptMap, Look, MapPlan};
+use rg_pipeline::looks::{Extent, KeptMap, MapPlan};
 use std::sync::Arc;
 
 fn seed(app: &RealmApp) -> Option<u64> {
@@ -32,7 +32,7 @@ pub fn keep(app: &mut RealmApp) {
     let Some(seed) = seed(app) else { return };
     let (maps, all) = (&mut app.finished_maps, &mut app.params.maps);
     let Some(drawn) = &maps.drawn else { return };
-    let plan = MapPlan { names: maps.wishes.names.clone(), ..drawn.plan.clone() };
+    let plan = maps.wanted(&drawn.plan);
     match all.iter_mut().find(|m| Some(m.id) == maps.kept && m.seed == seed) {
         Some(m) => m.plan = plan,
         None => {
@@ -72,7 +72,7 @@ fn wishes(plan: &MapPlan) -> Wishes {
     let kind = plan.projection.kind;
     let mut w = Wishes {
         title: plan.title.clone(),
-        look: Look::built_in().iter().position(|l| l.name == plan.look.name).unwrap_or(0),
+        look: plan.look.clone(),
         shows: Shows::World,
         kind,
         centred: !one_side(kind) && plan.projection.middle_deg[1] != 0.0,
@@ -110,7 +110,7 @@ pub fn open(app: &mut RealmApp, id: u32) -> Result<String, String> {
     }
     maps.begin_names(map.plan.names.clone());
     maps.kept = Some(id);
-    finished_maps::start(app, world, map.plan)
+    finished_maps::start(app, world, map.plan, None, false)
 }
 
 /// Leave the kept map as it is; what is drawn next is a new one.
@@ -150,14 +150,15 @@ mod tests {
     use super::*;
     use rg_geo::{MapProjection, ProjectionKind};
     use rg_pipeline::grid::Cells;
+    use rg_pipeline::looks::Look;
 
     #[test]
     fn a_kept_map_opens_as_it_was() {
-        let look = Look::built_in().remove(1);
+        let look = Look { sea: [1, 2, 3], ..Look::atlas() };
         let mut region = MapPlan::new("The North", Extent::Region { middle_deg: [60.0, 12.0], width_km: 900.0 }, look.clone());
         region.grid = Some(Grid { size_km: 50.0, ..Grid::fitting(Cells::Squares, 900.0) });
         let w = wishes(&region);
-        assert_eq!((w.look, w.shows, w.grid, w.cell_km), (1, Shows::Place { middle_deg: [60.0, 12.0], width_km: 900.0 }, Some(Cells::Squares), Some(50.0)));
+        assert_eq!((w.look, w.shows, w.grid, w.cell_km), (look.clone(), Shows::Place { middle_deg: [60.0, 12.0], width_km: 900.0 }, Some(Cells::Squares), Some(50.0)));
         let mut world = MapPlan::new("All", Extent::World, look);
         world.projection = MapProjection { kind: ProjectionKind::Orthographic, middle_deg: [20.0, -40.0], turn_deg: 0.0 };
         let w = wishes(&world);

@@ -80,7 +80,9 @@ impl<'a> Slide<'a> {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let (zero, decimals) = (self.zero, self.decimals);
-                    let mut number = DragValue::new(value).range(self.range.clone()).clamp_existing_to_range(false).fixed_decimals(decimals).suffix(self.suffix).update_while_editing(false);
+                    // "none", not "none%".
+                    let suffix = if zero.is_some() && *value == 0.0 { "" } else { self.suffix };
+                    let mut number = DragValue::new(value).range(self.range.clone()).clamp_existing_to_range(false).fixed_decimals(decimals).suffix(suffix).update_while_editing(false);
                     number = number.speed((self.range.end() - self.range.start()) / 400.0);
                     if let Some(word) = zero {
                         number = number.custom_formatter(move |n, _| if n == 0.0 { word.to_string() } else { format!("{n:.decimals$}") });

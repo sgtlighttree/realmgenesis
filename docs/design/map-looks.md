@@ -39,4 +39,18 @@ See "State" in `docs/swarm/map-looks.md`.
 
 ## Maps that stay with the world (2026-12-26)
 
-`WorldParams.maps` holds `KeptMap { id, seed, plan }`; the file has them in its header. The app side is `rg-app/src/my_maps.rs`. A map becomes a kept one with the first change to a name on it or when it is saved as a picture; plain looking around leaves nothing behind. The whole look is stored, so a map is drawn the same when a built-in look changes later. Next: the author's own looks (the plan can already hold them; the app finds a look by its name among the built-in ones), a small picture in the list.
+`WorldParams.maps` holds `KeptMap { id, seed, plan }`; the file has them in its header. The app side is `rg-app/src/my_maps.rs`. A map becomes a kept one with the first change to a name on it or when it is saved as a picture; plain looking around leaves nothing behind. The whole look is stored, so a map is drawn the same when a built-in look changes later. Next: a small picture in the list.
+
+## Own looks, "Make it mine" (2026-12-26)
+
+A copy of any look with its own name, changed under Finished map (`ui/own_look.rs`): colors, lettering, drawings, borders and roads, coast and frame. Undo, redo, "Back to the original" (keeps the name), delete and "Bring back".
+
+- **Core:** `looks/own.rs`. `Part` moves every color that belongs to a thing (ink moves all pen lines), `Letters` and `Stroke` do the same for names and lines. `OwnLook` holds the look and the original it came from.
+- **Where they are:** `~/RealmGenesis/looks/<name>.json`, one file a look, so every world has them (`rg-app/src/my_looks.rs`). Kept maps carry their whole look, so deleting or changing a look leaves them alone.
+- **Preview:** a map is `Ground` (coast, rivers, borders: slow), `Layout` (where names and drawings go) and the sheet. `sheet_on` reuses the first two; `Layout::fits` says if it can. A change draws a 1100 px draft at once and the full picture after a pause of 0.7 s. Measured on a busy machine: ground 4-7 s, layout 0.5-1.5 s, sheet about 1 s, draft picture about 1 s, full picture about 3 s.
+- Whoever changes a world in place must call `finished_maps.forget_ground()`, or the next preview uses the old ground.
+
+**Checked** in the running app (cloud, software renderer): make a copy of Parchment and of Atlas, change the sea color with the drawn map following, find both looks again after a restart, "Back to the original". The core test compares a recolored map with one drawn from the beginning.
+**Not tried in the running app:** fonts and sizes, drawings on a copy of Atlas, borders, frame, undo and redo, renaming, delete and "Bring back", a kept map with an own look.
+**Not explained:** in the later runs many scripted clicks did nothing, among them four on "Draw the map" in the editor (it worked in one earlier run) and one on "Change it". Twice the main thread was found waiting inside the software Vulkan driver. That may be the test setup, but it isn't proven: click "Change it", then "Draw the map" on a real GPU first.
+**Next:** that check, then the untried list, then a color picker in plain words (egui's shows "U8" and R G B).

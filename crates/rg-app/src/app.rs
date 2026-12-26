@@ -291,6 +291,7 @@ pub struct RealmApp {
     /// Maps being written on a background thread (native only; see `exporting.rs`).
     pub(crate) export_job: Option<ExportJob>,
     pub finished_maps: crate::finished_maps::FinishedMaps,
+    pub my_looks: crate::my_looks::MyLooks,
     pub game: crate::ui::game::Game,
     renderer: Option<PlanetRenderer>,
     feeder: TileFeeder,
@@ -363,6 +364,7 @@ impl RealmApp {
             people_history: Default::default(),
             export_job: None,
             finished_maps: Default::default(),
+            my_looks: Default::default(),
             game: Default::default(),
             renderer: None,
             feeder: TileFeeder::new(),
@@ -990,6 +992,7 @@ impl RealmApp {
     }
 
     pub fn world_mut(&mut self, change: impl FnOnce(&mut World)) {
+        self.finished_maps.forget_ground();
         if let Some(w) = &mut self.world {
             change(Arc::make_mut(w));
         }
@@ -1431,6 +1434,7 @@ impl eframe::App for RealmApp {
         };
         self.poll_generation(&rs, ui.ctx());
         self.poll_export(ui.ctx());
+        crate::my_looks::poll(self, ui.ctx());
         crate::finished_maps::poll(self, ui.ctx());
         self.poll_people(&rs, ui.ctx());
         crate::close_ups::poll(self, &rs, ui.ctx());

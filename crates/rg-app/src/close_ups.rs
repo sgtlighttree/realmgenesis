@@ -113,6 +113,7 @@ pub fn start(app: &mut RealmApp, window: Window) {
 }
 
 pub fn remove(app: &mut RealmApp, rs: &egui_wgpu::RenderState, id: u32) {
+    app.finished_maps.forget_ground();
     let Some(world) = &mut app.world else { return };
     Arc::make_mut(world).close_ups.retain(|c| c.id != id);
     app.close_ups.painted.remove(&id); // the next one can get the same id
@@ -148,6 +149,7 @@ pub fn poll(app: &mut RealmApp, rs: &egui_wgpu::RenderState, ctx: &egui::Context
         return app.log(if cancelled { "Close-up stopped.".into() } else { format!("⚠ The close-up couldn't be made ({why}).") });
     };
     app.close_ups.prepared = Some(made.prepared);
+    app.finished_maps.forget_ground();
     Arc::make_mut(world).close_ups.push(Arc::new(made.close_up));
     app.log(format!("Close-up ready in {:.0} s", now_s() - started));
     app.after_close_ups_changed(rs);

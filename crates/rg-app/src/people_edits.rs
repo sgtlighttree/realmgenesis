@@ -218,6 +218,7 @@ pub fn step(app: &mut RealmApp, redo: bool) {
         Some(false) => crate::ui::coasts::history_step(app, redo),
         Some(true) if app.generating() => app.log("A world is being generated; try again once that's done."),
         Some(true) => {
+            app.finished_maps.forget_ground();
             let Some(w) = &mut app.world else { return };
             let edits = &mut app.params.alive.edits;
             app.people_history.step(Arc::make_mut(w), edits, redo);
@@ -259,6 +260,7 @@ pub fn apply(app: &mut RealmApp, c: Command) {
     if busy(app) {
         return;
     }
+    app.finished_maps.forget_ground();
     let Some(w) = &mut app.world else { return };
     let w = Arc::make_mut(w);
     let (h, edits) = (&mut app.people_history, &mut app.params.alive.edits);
@@ -350,6 +352,7 @@ pub fn edit_landmark(app: &mut RealmApp, e: LandmarkEdit) {
     if busy(app) {
         return;
     }
+    app.finished_maps.forget_ground();
     let Some(w) = &mut app.world else { return };
     let mut result = Ok(None);
     let done = app.people_history.edit(Arc::make_mut(w), &mut app.params.alive.edits, |w| {

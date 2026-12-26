@@ -12,6 +12,7 @@ mod export_tab;
 pub mod layers;
 pub mod mountains;
 mod finished_map;
+mod own_look;
 pub mod game;
 pub mod ores;
 pub mod icons;
@@ -40,6 +41,7 @@ use rg_render::ViewMode;
 pub const TOOL_BAR: egui::Vec2 = egui::vec2(10.0, 60.0);
 
 pub fn draw(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) {
+    own_look::keys(app, ui);
     finished_map::keys(app, ui);
     shortcuts(app, ui);
     top_bar::show(app, ui);
@@ -121,6 +123,8 @@ fn shortcuts(app: &mut RealmApp, ui: &mut egui::Ui) {
     if ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t == "?"))) {
         app.shell.shortcuts = !app.shell.shortcuts;
     }
+    // Escape closes an open list or palette, and nothing else.
+    let popup = egui::Popup::is_any_open(ui.ctx());
     let keys = ui.input(|i| {
         let mut v = Vec::new();
         // Of the press itself: in a slow frame the ⌘ of ⌘R can be up again by now.
@@ -131,7 +135,7 @@ fn shortcuts(app: &mut RealmApp, ui: &mut egui::Ui) {
         if pressed(egui::Key::R) {
             v.push(Command::RandomizeSeed);
         }
-        if pressed(egui::Key::Escape) && !tool {
+        if pressed(egui::Key::Escape) && !tool && !popup {
             // First the tool in hand (`people_tools::keys`), then the open card, then the work in the background.
             v.push(if app.finished_maps.drawn.is_some() { Command::CloseMap } else if selected { Command::Select(None) } else { Command::CancelGeneration });
         }
