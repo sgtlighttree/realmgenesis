@@ -10,6 +10,8 @@ R1-R5, the climate and the whole alive world are built. Next: seven steps to be 
 
 Log: `docs/session-logs/2026-12-26-s12-friendlier-app.md` (its end says what is still unchecked). Design: `docs/design/ui.md`. Five agents' states are in `docs/swarm/*.md` and `docs/design/terrain-by-hand.md`; next, tell or do: each feature gets its panel in the new window (one file, one line in `ui/tabs.rs`).
 
+**In the app since:** finished maps (Map tab; Parchment, Atlas, Ink; `docs/design/map-looks.md`). **Next:** mountains by hand (`docs/design/terrain-by-hand.md` lists its faults; the patch is `docs/swarm/hand-terrain-wip.patch`), then projections, climate by hand, games.
+
 ## Punch list: "until you're satisfied with the product" (Matt, 2026-12-25; goal cleared by Matt the same day)
 
 Use the app as Matt would; fix what is ugly or broken. Done: blocky coasts, climate zones, rock in snow, state colours, rivers that stop short of lakes.

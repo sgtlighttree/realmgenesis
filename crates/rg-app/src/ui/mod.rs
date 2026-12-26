@@ -8,6 +8,7 @@ pub mod close_ups;
 pub mod coasts;
 mod developer;
 mod export_tab;
+mod finished_map;
 pub mod icons;
 pub mod measure;
 pub mod nature;
@@ -48,7 +49,13 @@ pub fn draw(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
             egui::Panel::left("controls").resizable(true).default_size(336.0).size_range(290.0..=460.0).show(ui, |ui| tabs::panel(app, ui));
         }
         egui::Panel::bottom("status").show(ui, |ui| view_bar::status(app, ui));
-        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::BG)).show(ui, |ui| viewport(app, ui, rs));
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::BG)).show(ui, |ui| {
+            if app.finished_maps.drawn.is_some() {
+                finished_map::sheet(app, ui);
+            } else {
+                viewport(app, ui, rs);
+            }
+        });
     }
     top_bar::shortcuts_window(app, ui);
     developer::window(app, ui);
@@ -103,6 +110,7 @@ fn shortcuts(app: &mut RealmApp, ui: &mut egui::Ui) {
     let slash = |e: &egui::Event| matches!(e, egui::Event::Text(t) if t == "/");
     if ui.input_mut(|i| { let there = i.events.iter().any(slash); i.events.retain(|e| !slash(e)); there }) {
         app.shell.search.focus = true;
+        return; // what was typed right after it is for the search, not a key
     }
     if ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t == "?"))) {
         app.shell.shortcuts = !app.shell.shortcuts;
@@ -119,7 +127,7 @@ fn shortcuts(app: &mut RealmApp, ui: &mut egui::Ui) {
         }
         if pressed(egui::Key::Escape) && !tool {
             // First the tool in hand (`people_tools::keys`), then the open card, then the work in the background.
-            v.push(if selected { Command::Select(None) } else { Command::CancelGeneration });
+            v.push(if app.finished_maps.drawn.is_some() { Command::CloseMap } else if selected { Command::Select(None) } else { Command::CancelGeneration });
         }
         if pressed(egui::Key::B) {
             v.push(Command::TogglePeople);

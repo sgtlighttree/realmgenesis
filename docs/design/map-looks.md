@@ -1,6 +1,6 @@
 # Map looks and finished maps
 
-**Not in the code yet:** it is in `docs/swarm/map-looks.patch` (see "State" in `docs/swarm/map-looks.md`).
+**In the app:** the Map tab, "Finished map" (`rg-app/src/finished_maps.rs`, `ui/finished_map.rs`). The map is drawn on a thread (about 10 s), shown in place of the planet, and written only with "Save this map", into a folder of its own that never replaces an older one.
 
 Code: `crates/rg-pipeline/src/looks/`. Pictures: `cargo run -p rg-pipeline --release --example finished_map -- <world.rgworld | seed> <folder> <lat,lon,width_km | world> [look | all] [pixels] [title]`.
 
@@ -17,7 +17,7 @@ Everything is measured in **points on the page** (1/72 inch), so a symbol, a let
 1. `page.rs`: where the map lies on the paper, and the projection. It goes through `vector::project`.
 2. `survey.rs`: height, slopes, climate and distance to the coast on a fine grid over the page.
 3. `draw.rs` marks lines, then puts things down in order of importance. `marks.rs` remembers what is taken: coast, rivers, borders, roads, title box, towns, names of states and seas, town names, mountains, names of ranges and rivers, woods. Each keeps clear of those before it.
-4. `place.rs`: mountains are put on the real high points, highest first, size by height above the surroundings; hills where the land is rough but low; woods, marsh, dunes and grass by the climate. All are drawn from north to south, so nearer rows cover farther ones.
+4. `place.rs`: mountains are put on the real high points (at most 22% of the land, or a map of the world is nothing but mountains), highest first, size by height above the surroundings; hills where the land is rough but low; woods, marsh, dunes and grass by the climate. All are drawn from north to south, so nearer rows cover farther ones.
 5. `names.rs`: a name for a state or a sea looks for the place, angle, bend and size at which all its letters lie inside and little is hidden. Ranges get a curve along the crest, rivers a line beside their course.
 6. `sheet.rs`: title box in the corner with the least land, scale, legend with only what is on this map, compass on empty sea, frame, degrees, old paper.
 

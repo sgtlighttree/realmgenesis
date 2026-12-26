@@ -17,6 +17,8 @@ pub struct Shell {
     pub measure: Option<Measure>,
     /// The worlds of the first screen, once it was shown (`welcome.rs`).
     pub pictures: Vec<Option<egui::TextureHandle>>,
+    /// The samples of the map looks (`finished_map.rs`).
+    pub looks: Vec<Option<egui::TextureHandle>>,
     /// Is the legend open: on the satellite view, whose colours speak for themselves, and on the others?
     pub legend_open: [bool; 2],
     /// What floated over the view in the last frame: names keep clear of it.
@@ -29,6 +31,6 @@ pub struct Shell {
 
 impl Default for Shell {
     fn default() -> Self {
-        Self { tab: Tab::World, welcome: false, developer: false, shortcuts: false, search: Search::default(), measure: None, pictures: Vec::new(), legend_open: [false, true], over_view: Vec::new(), recent: Vec::new(), copies: Vec::new() }
+        Self { tab: Tab::World, welcome: false, developer: false, shortcuts: false, search: Search::default(), measure: None, pictures: Vec::new(), looks: Vec::new(), legend_open: [false, true], over_view: Vec::new(), recent: Vec::new(), copies: Vec::new() }
     }
 }

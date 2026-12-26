@@ -21,21 +21,15 @@ Works for the regional map (`export_region`) first, then the world map. Another 
 
 ## State
 
-**Landed:** only this file, `docs/design/map-looks.md` (how it works, what the app calls) and `docs/swarm/map-looks.patch` (all code and fonts, made on `bb2bed0`). No code is in the crates yet.
+**Landed 2026-12-26 (s12), with its panel in the Map tab.** All three looks were looked at, a region (3400 km) in each and the world in Parchment; the second round of changes did fix what the first pictures showed. Fixed on landing: too many mountains on a map of the world, the legend over the frame on a 16:9 sheet, an invalid line end in the SVG.
 
-**What the patch has:** `rg-pipeline/src/looks/` with three looks (Atlas, Parchment, Ink), drawn symbols, curved names, title box, scale, legend, compass, frame, old paper; SVG with named groups and texts as texts; PNG up to 16384 pixels, drawn in strips; fonts under the OFL; example `finished_map`.
+Also fixed: the small bends folded the map when zoomed in (finer waves are gentler now), and mountains went missing on maps under about 2000 km.
 
-**Checked:** all of the patch compiles without warnings (on `bb2bed0`). The first version drew region 38,14 (3400 km wide) of seed 7 in all three looks on A3, 7 to 9 s each at 2000 pixels. They look like finished maps already.
+**Known:** below about 1000 km, low ranges still get few mountains; small inlets of the coast look like knots in the line.
 
-**Not checked:** a second round of changes drew the region in Parchment and the world map in Atlas and Parchment (2 to 3 s each), but **nobody has looked at those pictures**. No test, clippy or `world_hash` comparison has been run on any of it, and neither the 16k PNG nor the SVG in Illustrator has been tried.
+**Not tried:** the SVG in Illustrator (Matt), a PNG of 16k.
 
-**The second round tries to fix what the first pictures showed:** a stray coast line across the open sea at the lower left (`Path::blob`), last letters missing on bent names (`Out::label`), hills like the scales of a fish and too few mountains (`place.rs`), state edges along the map's edge, empty rows in the legend box. It also adds volcanoes with their names.
-
-**Next steps, in this order:**
-1. In the worktree: `git am --3way docs/swarm/map-looks.patch`, then remove the patch file and the "Not in the code yet" line in the design note.
-2. `slot.sh cargo build --release -p rg-pipeline --example finished_map`, fix what no longer compiles on the newer branch.
-3. `finished_map <world-7.rgworld> <folder> 38,14,3400 all 2000 "The Eastern Reaches"`, and once with `world`. Look at them, check the list above.
-4. Tests of `rg-pipeline`, clippy with `-D warnings`, `world_hash -- --same` before and after; land.
-5. Own changes to names (move, bend, resize, hide) and free text: `HandLabel` and `HandText` in `AliveEdits` (serde default, skipped when empty), copied in `set_names`, found again with `AliveEdits::find`; `looks::labels(world, plan)` returns what was placed so that the app can pick one. Test: they survive a file and "Generate".
-6. PDF. Plan: write it from the `usvg` tree (paths, clips, opacity, pictures), so that no second `usvg` is needed; `svg2pdf` and `krilla-svg` were behind our version on 2026-12-25.
-7. Saving own looks and finished maps in the world; the app's panel once the new shell is in.
+**Next steps:**
+1. Own changes to names (move, bend, resize, hide) and free text: `HandLabel` and `HandText` in `AliveEdits` (serde default, skipped when empty), copied in `set_names`, found again with `AliveEdits::find`; `looks::labels(world, plan)` returns what was placed so that the app can pick one. Test: they survive a file and "Generate".
+2. PDF. Plan: write it from the `usvg` tree (paths, clips, opacity, pictures), so that no second `usvg` is needed; `svg2pdf` and `krilla-svg` were behind our version on 2026-12-25.
+3. Saving own looks and finished maps in the world.

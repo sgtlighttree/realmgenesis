@@ -110,7 +110,7 @@ pub fn finish(plan: &MapPlan, page: &Page, ground: &Survey, mut panel: Panel, us
     let boxed = |out: &mut Out, grow: f64, width: f64| {
         let mut p = Path::default();
         p.polygon(&everything(a, b, grow));
-        out.path(&p, &pen(&Line::new(ink, width)).replace("round", "miter"));
+        out.path(&p, &pen(&Line::new(ink, width)).replace("linejoin=\"round\"", "linejoin=\"miter\"").replace("linecap=\"round\"", "linecap=\"butt\""));
     };
     match look.frame {
         FrameStyle::Lines => {

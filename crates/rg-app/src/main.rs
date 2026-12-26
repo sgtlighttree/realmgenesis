@@ -14,6 +14,7 @@ mod console;
 mod documents;
 mod exporting;
 mod files;
+mod finished_maps;
 mod history;
 #[cfg(target_os = "macos")]
 mod mac;

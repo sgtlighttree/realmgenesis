@@ -100,7 +100,7 @@ impl Grid {
         let point = |edge: usize| {
             let k = edge / 2;
             let (x, y) = (k % cols, k / cols);
-            let (x2, y2) = if edge % 2 == 0 { (x + 1, y) } else { (x, y + 1) };
+            let (x2, y2) = if edge.is_multiple_of(2) { (x + 1, y) } else { (x, y + 1) };
             let (a, b) = (value(x, y), value(x2, y2));
             // The part of the way at which the value passes the level.
             let t = if a.is_infinite() { 1.0 } else if b.is_infinite() { 0.0 } else { (a / (a - b)) as f64 };

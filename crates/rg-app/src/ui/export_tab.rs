@@ -6,6 +6,8 @@ use crate::app::RealmApp;
 use crate::commands::Command;
 
 pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
+    #[cfg(not(target_arch = "wasm32"))]
+    group(ui, "Finished map", |ui| super::finished_map::section(app, ui));
     group(ui, "Export", |ui| export(app, ui));
 }
 
@@ -28,7 +30,7 @@ fn export(app: &mut RealmApp, ui: &mut egui::Ui) {
         app.push(Command::SaveScreenshot);
     }
     let region = app.shown_region().is_some();
-    let r = action(ui, world && idle && region, icons::MAP, "Map of this view", "SVG for Illustrator: coasts, borders, towns, roads, names. About 15 seconds");
+    let r = action(ui, world && idle && region, icons::MAP, "Plain map of this view", "SVG for Illustrator: coasts, borders, towns, roads, names. About 15 seconds");
     if r.on_disabled_hover_text("Zoom in first: this shows too much for one flat map.").clicked() {
         app.push(Command::ExportView);
     }

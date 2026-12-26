@@ -4,6 +4,7 @@
 use rg_pipeline::World;
 use rg_pipeline::export_close_up::export_close_up;
 use rg_pipeline::export_raster::export_rasters;
+use rg_pipeline::looks::{self, Look};
 use rg_pipeline::vector::{RegionalMap, VectorOptions, export_region, export_vectors};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -45,6 +46,12 @@ impl ExportJob {
             let close_up = world.close_ups.iter().find(|c| c.id == id).ok_or("this close-up is gone")?;
             Ok(export_close_up(&world, close_up, &dir, &name)?.len())
         })
+    }
+
+    /// Write a finished map that is already drawn, with a picture `pixels` along its longer side.
+    pub fn finished_map(svg: Arc<str>, look: Look, pixels: u32, folder: PathBuf, name: String) -> Result<Self, String> {
+        let dir = folder.clone();
+        Self::run(folder, move |_| Ok(looks::write(&svg, &look, Some(pixels), &dir, &name)?.len()))
     }
 
     /// Run `work` on a thread. It reports the finished share, stops when told `false`, and gives back

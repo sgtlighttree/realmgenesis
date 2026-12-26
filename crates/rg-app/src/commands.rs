@@ -54,6 +54,12 @@ pub enum Command {
     ExportMaps,
     /// Write what the view shows as a map for Illustrator (SVG).
     ExportView,
+    /// Draw the finished map as it is set (`finished_maps.rs`) and show it. It isn't written yet.
+    DrawMap,
+    /// Write the shown map: PNG, SVG and its fonts.
+    SaveMap,
+    /// Back to the planet.
+    CloseMap,
     /// Write a part of the world down for a story: towns, travel times, climate (JSON).
     ExportGazetteer(rg_pipeline::alive::Scope),
     /// Show or hide borders, towns and names together (B).

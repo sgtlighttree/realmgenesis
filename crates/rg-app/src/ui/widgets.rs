@@ -189,3 +189,16 @@ pub fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, choices: &[(T, 
 pub fn glass() -> egui::Frame {
     egui::Frame::new().fill(theme::PANEL.gamma_multiply(0.93)).stroke(egui::Stroke::new(1.0, theme::LINE)).corner_radius(9).inner_margin(4)
 }
+
+/// A PNG with 8 bits per channel, with or without transparency.
+pub fn decode_png(png: &[u8]) -> Option<egui::ColorImage> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().ok()?;
+    let mut pixels = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut pixels).ok()?;
+    let size = [info.width as usize, info.height as usize];
+    match info.color_type {
+        png::ColorType::Rgba => Some(egui::ColorImage::from_rgba_unmultiplied(size, &pixels)),
+        png::ColorType::Rgb => Some(egui::ColorImage::from_rgb(size, &pixels)),
+        _ => None,
+    }
+}

@@ -283,6 +283,7 @@ pub struct RealmApp {
     pub people_history: crate::people_edits::PeopleHistory,
     /// Maps being written on a background thread (native only; see `exporting.rs`).
     pub(crate) export_job: Option<ExportJob>,
+    pub finished_maps: crate::finished_maps::FinishedMaps,
     renderer: Option<PlanetRenderer>,
     feeder: TileFeeder,
     /// Terrain sampler for the current world (camera clearance, hover heights).
@@ -348,6 +349,7 @@ impl RealmApp {
             people_params: Default::default(),
             people_history: Default::default(),
             export_job: None,
+            finished_maps: Default::default(),
             renderer: None,
             feeder: TileFeeder::new(),
             terrain: None,
@@ -635,6 +637,9 @@ impl RealmApp {
             let (what, share) = crate::close_ups::progress(job);
             return Some(Work { what: format!("Close-up: {what} · {:.0} s", now_s - job.started_s), share: Some(share), stops: true });
         }
+        if self.finished_maps.drawing() {
+            return Some(Work { what: "Drawing the map".into(), share: None, stops: false });
+        }
         if let Some(job) = &self.export_job {
             return Some(Work { what: "Exporting".into(), share: Some(job.percent() as f32 / 100.0), stops: false });
         }
@@ -643,6 +648,7 @@ impl RealmApp {
 
     /// Turn the view to a place, showing about `km` around it (0: as much as now).
     pub fn fly_to(&mut self, to: glam::DVec3, km: f64) {
+        self.finished_maps.close(); // it covers the view
         let (lat, lon) = (to.z.clamp(-1.0, 1.0).asin().clamp(-1.5, 1.5), to.y.atan2(to.x));
         let radius_km = self.camera.radius_m / 1000.0;
         let aspect = self.view_aspect.max(0.2);
@@ -758,6 +764,11 @@ impl RealmApp {
                 self.camera = EarthCamera::new(self.camera.radius_m);
                 self.map = MapView::default();
             }
+            Command::DrawMap => {
+                let started = crate::finished_maps::draw(self);
+                self.tell(started);
+            }
+            Command::CloseMap => self.finished_maps.close(),
             Command::SaveScreenshot => {
                 #[cfg(not(target_arch = "wasm32"))]
                 match crate::files::shot_path() {
@@ -765,7 +776,7 @@ impl RealmApp {
                     Err(e) => self.log(format!("⚠ {e}")),
                 }
             }
-            Command::SaveWorld | Command::SaveWorldAs | Command::OpenWorld(_) | Command::ExportMaps | Command::ExportView | Command::ExportCloseUp(_) | Command::ExportGazetteer(_) | Command::ExportArms(_) => {
+            Command::SaveWorld | Command::SaveWorldAs | Command::OpenWorld(_) | Command::ExportMaps | Command::ExportView | Command::SaveMap | Command::ExportCloseUp(_) | Command::ExportGazetteer(_) | Command::ExportArms(_) => {
                 crate::files::handle(self, c, rs);
             }
         }
@@ -944,6 +955,7 @@ impl RealmApp {
     /// Re-derive everything shown from the current world.
     pub fn after_world_changed(&mut self, rs: &egui_wgpu::RenderState, heights_changed: bool) {
         let Some(world) = self.world.as_ref() else { return };
+        self.finished_maps.close(); // it shows the world as it was
         self.style.radius_m = world.params.tectonics.radius_m;
         if heights_changed || self.equirect.is_none() {
             let t0 = web_time::Instant::now();
@@ -1336,6 +1348,7 @@ impl eframe::App for RealmApp {
         };
         self.poll_generation(&rs, ui.ctx());
         self.poll_export(ui.ctx());
+        crate::finished_maps::poll(self, ui.ctx());
         self.poll_people(&rs, ui.ctx());
         crate::close_ups::poll(self, &rs, ui.ctx());
         if self.world.is_some() && let Some(window) = self.close_ups.at_start.take() {

@@ -83,17 +83,21 @@ pub fn png(svg: &str, long_side: u32, out: impl Write) -> Result<(), String> {
 /// Write `<name>.svg`, its fonts in a folder `<name> fonts` (install them before opening the SVG in
 /// another program), and `<name>.png` when `long_side` asks for one. Returns the files.
 pub fn export(world: &World, plan: &MapPlan, long_side: Option<u32>, dir: &Path, name: &str) -> Result<Vec<PathBuf>, String> {
-    let text = svg(world, plan)?;
+    write(&svg(world, plan)?, &plan.look, long_side, dir, name)
+}
+
+/// [`export`] for a map that is already drawn (`text`, from [`svg`]) in `look`.
+pub fn write(text: &str, look: &Look, long_side: Option<u32>, dir: &Path, name: &str) -> Result<Vec<PathBuf>, String> {
     let folder = dir.join(format!("{name} fonts"));
     std::fs::create_dir_all(&folder).map_err(|e| format!("can't create {}: {e}", folder.display()))?;
     let put = |path: PathBuf, bytes: &[u8]| std::fs::write(&path, bytes).map(|()| path.clone()).map_err(|e| format!("can't write {}: {e}", path.display()));
     let mut out = vec![put(dir.join(format!("{name}.svg")), text.as_bytes())?];
     if let Some(long_side) = long_side {
         let mut bytes = Vec::new();
-        png(&text, long_side, &mut bytes)?;
+        png(text, long_side, &mut bytes)?;
         out.push(put(dir.join(format!("{name}.png")), &bytes)?);
     }
-    let l = &plan.look.letters;
+    let l = &look.letters;
     let families: Vec<String> = [&l.title, &l.state, &l.sea, &l.water, &l.mountains, &l.town, &l.seat, &l.small].map(|l| l.font.family.clone()).to_vec();
     for (file, bytes) in fonts::files_of(&families) {
         out.push(put(folder.join(file), bytes)?);
@@ -117,7 +121,10 @@ mod tests {
             for part in ["id=\"Sea\"", "id=\"Towns\"", "id=\"State_names\"", "id=\"Frame\"", "A &amp; B"] {
                 assert!(text.contains(part), "{part} in {}", plan.look.name);
             }
-            assert!(!text.contains("NaN") && !text.contains("inf"));
+            // Not in the pictures inside it, whose letters mean nothing.
+            let words: String = text.split("base64,").enumerate().map(|(k, part)| if k == 0 { part } else { part.split_once('"').map_or("", |p| p.1) }).collect();
+            assert!(!words.contains("NaN") && !words.contains("inf"));
+            assert!(!text.contains("linecap=\"miter\""), "no such line end");
             assert_eq!(text, svg(&w, &plan).unwrap(), "the same again");
             let mut file = Vec::new();
             png(&text, 400, &mut file).unwrap();

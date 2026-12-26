@@ -17,3 +17,6 @@ Matt: "Go for it, your items first, then summon a bunch of subagents… And of c
 - The agents' landings changed no world: the fingerprints of `same worlds` for `501f407` and `3af7aee` are identical.
 - **To watch:** the app crashed five times here in the flat map, always at the same instruction inside `llvmpipe` (this container's software graphics driver). We have no unsafe code there and destroy nothing by hand. If the flat map ever crashes on a real graphics card, start here.
 - **Next:** map looks (`docs/swarm/map-looks.md`, `git am --3way docs/swarm/map-looks.patch`), then mountains by hand (`docs/design/terrain-by-hand.md`).
+- **Map looks are in the app** (Map tab, "Finished map"): Parchment, Atlas, Ink; this view or the whole world; screen, A4, A3, A2. Drawn in about 10 s, shown in place of the planet, saved when liked. `docs/design/map-looks.md`.
+- "same worlds" on `fcba324` was red only because GitHub had no free Mac within 15 minutes (no step ran). `8d3eb5a`, with the new continent recipe, compared the same on all three.
+- What is typed in the same frame as "/" no longer counts as keys ("r" made a new world).

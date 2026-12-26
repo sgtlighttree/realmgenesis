@@ -5,6 +5,7 @@ use crate::vector::extract::Region;
 use crate::vector::project::Projection;
 use crate::vector::svg_out::Sheet;
 use glam::{DVec2, DVec3};
+use rg_geo::DetMath;
 use serde::{Deserialize, Serialize};
 
 /// Points in a millimetre.
@@ -70,7 +71,9 @@ impl Bends {
         let mut waves = Vec::new();
         let mut long = 2.4 * cell_km;
         while long > 3.2 * km_per_pt && waves.len() < 7 {
-            waves.push((radius_km / long, 0.17 * long / radius_km));
+            // Finer waves are gentler. All as steep as the first, they would fold the map.
+            let steep = 0.15 * 0.7f64.powi_det(waves.len() as i32);
+            waves.push((radius_km / long, steep * long / radius_km));
             long *= 0.52;
         }
         Self { seed: rg_noise::salt(world.params.tectonics.seed, 0xBE4D), waves, windows: world.close_ups.iter().map(|c| c.window).collect() }
@@ -109,6 +112,7 @@ pub struct Page {
     pub map: [DVec2; 2],
     pub sheet: Sheet,
     pub km_per_pt: f64,
+    radius_km: f64,
     bends: Bends,
 }
 
@@ -121,9 +125,11 @@ impl Page {
         let mut room = map[1] - map[0];
         let projection = match extent {
             Extent::World => {
-                // Twice as wide as high, in the middle, a little up: the legend stands below.
-                let wide = room.x.min(room.y * 2.0);
-                let corner = DVec2::new((size.x - wide) * 0.5, margin + (room.y - wide * 0.5) * 0.42);
+                // Twice as wide as high, between the title above and the scale and legend below.
+                const TITLE: f64 = 58.0;
+                const LEGEND: f64 = 122.0;
+                let wide = room.x.min((size.y - TITLE - LEGEND).max(size.y * 0.5) * 2.0);
+                let corner = DVec2::new((size.x - wide) * 0.5, TITLE + (size.y - TITLE - LEGEND - wide * 0.5).max(0.0) * 0.42);
                 map = [corner, corner + DVec2::new(wide, wide * 0.5)];
                 room = map[1] - map[0];
                 Projection::Equirect
@@ -133,7 +139,7 @@ impl Page {
         projection.check()?;
         let sheet = Sheet { projection, long_side: room.max_element(), ocean: None, line: 1.0, halo: None };
         let km_per_pt = sheet.km_per_unit(radius_km);
-        Ok(Self { size, map, sheet, km_per_pt, bends: Bends::new(world, km_per_pt) })
+        Ok(Self { size, map, sheet, km_per_pt, radius_km, bends: Bends::new(world, km_per_pt) })
     }
 
     pub fn is_world(&self) -> bool {
@@ -153,9 +159,15 @@ impl Page {
     pub fn unplace(&self, p: DVec2) -> DVec3 {
         let seen = self.sheet.unplace(p - self.map[0]);
         let mut d = seen;
-        // The bends are gentle: a few steps find what was moved to here.
-        for _ in 0..if self.bends.waves.is_empty() { 0 } else { 4 } {
-            d = (seen - self.bends.by(d)).normalize();
+        // The bends are gentle: a few steps find what was moved to here, to a tenth of a point.
+        let near = 0.1 * self.km_per_pt / self.radius_km;
+        for _ in 0..if self.bends.waves.is_empty() { 0 } else { 20 } {
+            let next = (seen - self.bends.by(d)).normalize();
+            let moved = next.distance(d);
+            d = next;
+            if moved < near {
+                break;
+            }
         }
         d
     }

@@ -70,7 +70,10 @@ impl Survey {
             let dy = v(x, (y + 4).min(calm.rows - 1)) - v(x, y.saturating_sub(4));
             (dx * dx + dy * dy).sqrt()
         });
-        let rough = mean.map(|k| mean.data[k].max(0.0).sqrt() + 0.35 * slope.data[k]);
+        // Over fewer kilometres the same mountains differ less in height. Not at the water, where the
+        // drop to the sea would become a fence of mountains.
+        let closer = (3.0 / page.km_per_pt).powf_det(0.6).clamp(1.0, 3.0) as f32 - 1.0;
+        let rough = mean.map(|k| (1.0 + closer * ((inland.data[k] - 12.0) / 24.0).clamp(0.0, 1.0)) * (mean.data[k].max(0.0).sqrt() + 0.35 * slope.data[k]));
         let coarse = Grid::fill(from, to, COARSE, |_| 0.0);
         let people = world.alive.as_ref().map(|a| &a.society.rural_per_km2);
         let cover = rg_tectonics::util::par_map(coarse.data.len(), |k| {

@@ -71,12 +71,28 @@ fn hills_at(s: &Survey, p: DVec2) -> f32 {
     step(60.0, 170.0, rough)
 }
 
+/// How rough land must be at least to get mountains, so that they cover at most `MOST` of it. A point
+/// of a map of the world holds whole ranges, and nearly all of it would count as mountains.
+fn mountain_bar(page: &Page, s: &Survey) -> f32 {
+    const MOST: f64 = 0.22;
+    let [nx, ny] = ((page.map[1] - page.map[0]) / 4.0).to_array().map(|v| v as usize);
+    let land: Vec<DVec2> = (0..nx * ny).map(|k| page.map[0] + DVec2::new((k % nx) as f64 + 0.5, (k / nx) as f64 + 0.5) * 4.0).filter(|&p| s.is_land(p)).collect();
+    let mut rough: Vec<f32> = land.iter().filter(|&&p| mountains_at(s, p) > 0.3).map(|&p| s.rough.get(p)).collect();
+    let most = (land.len() as f64 * MOST) as usize;
+    if rough.len() <= most {
+        return 0.0;
+    }
+    rough.sort_by(|a, b| b.total_cmp(a));
+    rough[most]
+}
+
 /// Mountains and hills, from north to south so that those in front cover those behind. They are
 /// marked as taken.
 pub fn heights(world: &World, volcanoes: &[DVec2], page: &Page, s: &Survey, style: &SymbolStyle, marks: &mut Marks) -> Vec<Symbol> {
     let mut out: Vec<Symbol> = Vec::new();
     // Every place that may get one, the most important first.
     let mut wanted: Vec<(f32, DVec2, Kind)> = Vec::new();
+    let bar = mountain_bar(page, s);
     let step_pt = 2.0;
     let [nx, ny] = ((page.map[1] - page.map[0]) / step_pt).to_array().map(|v| v as usize);
     for k in 0..nx * ny {
@@ -86,7 +102,7 @@ pub fn heights(world: &World, volcanoes: &[DVec2], page: &Page, s: &Survey, styl
             continue;
         }
         let m = mountains_at(s, p);
-        if m > 0.3 {
+        if m > 0.3 && s.rough.get(p) >= bar {
             wanted.push((1.0e4 + s.height.get(p) + m * 500.0, p, Kind::Mountain));
         } else if hills_at(s, p) > 0.3 + 0.55 * patches(world, page, p, 46.0, 0x4111) {
             // Not in order of height: hills in rows would look like the scales of a fish.
@@ -150,13 +166,16 @@ fn patches(world: &World, page: &Page, p: DVec2, long: f64, stream: u32) -> f32 
     ((at(1.0) + 0.5 * at(2.1) + 0.25 * at(4.3)) * 0.9 + 0.5).clamp(0.0, 1.0) as f32
 }
 
+/// What grows at a place, if anything.
+type Choose<'a> = &'a dyn Fn(DVec2, &mut Dice) -> Option<(Kind, Shape)>;
+
 /// Trees, reeds, dunes and grass, where nothing else is.
 pub fn growth(world: &World, page: &Page, s: &Survey, style: &SymbolStyle, marks: &Marks) -> Vec<Symbol> {
     let mut out = Vec::new();
     let taken = marks::RIVER | marks::ROAD | marks::TOWN | marks::NAME | marks::PEAK | marks::HILL | marks::BOX | marks::COAST | marks::LANDMARK;
     let pen = style.pen;
     // Rows of places, every other one moved by half a step.
-    let mut rows = |step: DVec2, salt: u64, choose: &dyn Fn(DVec2, &mut Dice) -> Option<(Kind, Shape)>| {
+    let mut rows = |step: DVec2, salt: u64, choose: Choose| {
         let step = step * style.size;
         let [nx, ny] = ((page.map[1] - page.map[0]) / step).to_array().map(|v| v as i64);
         for y in 0..=ny {
@@ -199,7 +218,7 @@ pub fn growth(world: &World, page: &Page, s: &Survey, style: &SymbolStyle, marks
     });
     rows(DVec2::new(17.0, 10.0), 14, &|p, dice| {
         let some = s.cover(p).grass > 0.4 && s.rough.get(p) < 90.0 && patches(world, page, p, 45.0, 0x68A) > 0.55;
-        (some && dice.chance(0.6)).then(|| (Kind::Grass, Shape { size: 4.6 * style.size, height: 3.4 * style.size, line: pen * 0.7 }))
+        (some && dice.chance(0.6)).then_some((Kind::Grass, Shape { size: 4.6 * style.size, height: 3.4 * style.size, line: pen * 0.7 }))
     });
     // Dunes and reeds don't stand among trees.
     let mut crowd = Crowd::new(page, 24.0);

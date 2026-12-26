@@ -1,7 +1,7 @@
 //! The first screen: kinds of worlds to begin with, and worlds from before.
 
 use super::tabs::Tab;
-use super::widgets::note;
+use super::widgets::{decode_png, note};
 use super::{icons, theme};
 use crate::app::RealmApp;
 use crate::commands::{Command, Open};
@@ -118,7 +118,7 @@ pub fn show(app: &mut RealmApp, ui: &mut egui::Ui) {
     // Decoded when the screen is first shown.
     if app.shell.pictures.is_empty() {
         let options = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
-        app.shell.pictures = Kind::ALL.iter().map(|k| Some(ui.ctx().load_texture(k.words().0, decode(k.picture())?, options))).collect();
+        app.shell.pictures = Kind::ALL.iter().map(|k| Some(ui.ctx().load_texture(k.words().0, decode_png(k.picture())?, options))).collect();
     }
     let pictures = app.shell.pictures.clone();
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -159,14 +159,6 @@ pub fn show(app: &mut RealmApp, ui: &mut egui::Ui) {
             });
         });
     });
-}
-
-/// An RGBA picture of 8 bits.
-fn decode(png: &[u8]) -> Option<egui::ColorImage> {
-    let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().ok()?;
-    let mut pixels = vec![0; reader.output_buffer_size()?];
-    let info = reader.next_frame(&mut pixels).ok()?;
-    (info.color_type == png::ColorType::Rgba).then(|| egui::ColorImage::from_rgba_unmultiplied([info.width as usize, info.height as usize], &pixels))
 }
 
 /// A world to choose: its picture, its name, what it is like.
@@ -243,7 +235,7 @@ mod tests {
     fn every_kind_has_its_picture() {
         for (i, k) in Kind::ALL.into_iter().enumerate() {
             assert_eq!(k as usize, i);
-            assert!(decode(k.picture()).is_some_and(|p| p.width() == p.height()), "{k:?}");
+            assert!(decode_png(k.picture()).is_some_and(|p| p.width() == p.height()), "{k:?}");
         }
     }
 
