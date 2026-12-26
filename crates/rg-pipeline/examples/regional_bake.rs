@@ -9,7 +9,7 @@
 //! - `<out>.json`: place, scale and statistics.
 //!
 //! Options (environment): `RG_RES` and the other world overrides (`common/mod.rs`; 896 = Ultra),
-//! `RG_WORLD=<file.rgworld>` bakes a saved world instead of a seed, `RG_ROUNDS`, `RG_RIVERS=0`
+//! `RG_WORLD=<file.rgworld>` bakes a saved world instead of a seed, `RG_RIVERS=0`
 //! hides rivers, `RG_FABRIC=0` gives even rock without layers and faults, `RG_ICE=0` leaves out the glaciers, `RG_CACHE=<dir>` keeps the generated world and its history between runs
 //! (delete it after changing the generator).
 #[path = "common/mod.rs"]
@@ -45,16 +45,13 @@ fn main() {
     if let Some(f) = env("RG_FABRIC") {
         p.fabric = f;
     }
-    if let Some(r) = env("RG_ROUNDS") {
-        p.rounds = r;
-    }
     let b = bake(&planet, &window, &p, &|_, _| true).expect("never stopped");
     let seconds = t1.elapsed().as_secs_f64();
 
     let n = window.n;
     let flat: Vec<f32> = (0..n * n).map(|i| planet.surface.macro_height(window.dir((i % n) as f64, (i / n) as f64)) as f32).collect();
     let s = stats(&b, &flat);
-    eprintln!("baked in {seconds:.1} s, change per round {:.0?} m, corrected {:.0} m\n{s:#}", b.change_m, b.corrected_m);
+    eprintln!("baked in {seconds:.1} s, corrected {:.0} m\n{s:#}", b.corrected_m);
     let rivers = env::<u8>("RG_RIVERS").is_none_or(|v| v != 0);
     write_shade(&format!("{out}.png"), &b, &b.height_m, rivers);
     write_shade(&format!("{out}_planet.png"), &b, &flat, false);
@@ -67,7 +64,7 @@ fn main() {
     let sidecar = serde_json::json!({
         "projection": "gnomonic, north up, first sample = north-west corner",
         "lat": lat, "lon": lon, "size_km": size_km, "n": n, "cell_m": window.cell_m(), "radius_m": window.radius_m,
-        "seed": world.params.tectonics.seed, "rounds": p.rounds, "edge_band_km": b.band_m / 1000.0,
+        "seed": world.params.tectonics.seed, "edge_band_km": b.band_m / 1000.0,
         "height": { "offset_m": low, "step_m": step, "sea_level_m": 0.0 },
         "bake_seconds": seconds, "stats": s,
     });
@@ -216,9 +213,6 @@ fn stats(b: &Bake, planet: &[f32]) -> serde_json::Value {
     let (ax, ay) = points.iter().fold((0.0, 0.0), |s, p| (s.0 + p.0 / m, s.1 + p.1 / m));
     let (xx, xy) = points.iter().fold((0.0, 0.0), |s, p| (s.0 + (p.0 - ax).powi_det(2), s.1 + (p.0 - ax) * (p.1 - ay)));
 
-    let mut scales: Vec<f32> = land.iter().map(|&i| b.scale[i]).collect();
-    scales.sort_by(f32::total_cmp);
-    let scale = |q: f64| scales.get(((scales.len() as f64 - 1.0) * q).max(0.0) as usize);
     serde_json::json!({
         "land_share": land.len() as f64 / (n * n) as f64,
         "mean_m": mean(&|i| b.height_m[i] as f64), "planet_mean_m": mean(&|i| planet[i] as f64),
@@ -227,7 +221,6 @@ fn stats(b: &Bake, planet: &[f32]) -> serde_json::Value {
         "relief_10km_m": { "p50": relief.get(relief.len() / 2), "p90": relief.get(relief.len() * 9 / 10) },
         "hack_exponent": xy / xx,
         "straight_river_share": straight as f64 / all.max(1) as f64,
-        "uplift_scale": { "p10": scale(0.1), "p50": scale(0.5), "p90": scale(0.9) },
         "corrected_rms_m": b.corrected_m,
     })
 }

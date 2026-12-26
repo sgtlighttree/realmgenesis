@@ -9,8 +9,6 @@ use rg_geo::DetMath;
 use rg_noise::salt;
 use rg_tectonics::grid::Grid;
 use rg_tectonics::util::{par_map, smoothstep};
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
 
 /// Half the width of the floor, m, for an upstream area in km². The upper Rhône and the Inn have
 /// floors 2-3 km wide at some 5,000 km².
@@ -51,46 +49,6 @@ pub fn young_valleys(net: &Network, given: &[bool], length_m: &dyn Fn(usize) -> 
     up
 }
 
-/// Lower the ground beside rivers to their floor. Cells in `given` stay as they are.
-pub fn widen(grid: &Grid, net: &Network, given: &[bool], half_m: &[f64], radius: f64, h: &mut [f64]) {
-    // Best first by the height of the floor, so each cell gets its lowest.
-    let mut heap: BinaryHeap<Reverse<(i64, u32, u32)>> = BinaryHeap::new(); // height mm, cell, metres left
-    let key = |h: f64| (h * 1.0e3) as i64;
-    let mut floor = vec![i64::MAX; h.len()];
-    for i in (0..h.len()).filter(|&i| !given[i] && half_m[i] > 0.0 && net.receiver[i] != i as u32) {
-        heap.push(Reverse((key(h[i]), i as u32, half_m[i] as u32)));
-    }
-    while let Some(Reverse((z, i, left))) = heap.pop() {
-        let i = i as usize;
-        if floor[i] <= z {
-            continue;
-        }
-        floor[i] = z;
-        for &j in grid.neighbors(i) {
-            let j = j as usize;
-            let far = (grid.dir[i] - grid.dir[j]).length() * radius;
-            let to = z + key(RISE * far);
-            // The last step reaches a cell only in part; without that floors would grow in whole cells.
-            let part = ((left as f64) / far).min(1.0);
-            // Only ground that drains to this river: beyond a divide the next river would need a slot
-            // to get out again.
-            let own = floor[net.receiver[j] as usize] != i64::MAX;
-            if given[j] || !own || part < 0.15 || to >= floor[j] || key(h[j]) <= to {
-                continue;
-            }
-            if part < 1.0 {
-                let z = to as f64 * 1.0e-3;
-                h[j] = h[j].min(z + (h[j] - z) * (1.0 - part));
-            } else {
-                heap.push(Reverse((to, j as u32, (left as f64 - far) as u32)));
-            }
-        }
-    }
-    for i in (0..h.len()).filter(|&i| floor[i] != i64::MAX) {
-        h[i] = h[i].min(floor[i] as f64 * 1.0e-3);
-    }
-}
-
 /// How high the ground stands `r` cells from cell `i`, above it, m: the usual side of a valley, not
 /// where the river itself runs.
 pub fn walls_m(side: usize, h: &[f64], i: usize, r: f64) -> f64 {
@@ -108,7 +66,7 @@ pub fn walls_m(side: usize, h: &[f64], i: usize, r: f64) -> f64 {
 }
 
 /// Fill valleys with gravel up to a floor about `2 * half_m` wide. Its edge follows the hillsides.
-pub fn fill(grid: &Grid, side: usize, cell_m: f64, net: &Network, given: &[bool], half_m: &[f64], h: &mut [f64]) {
+pub fn fill(side: usize, cell_m: f64, net: &Network, given: &[bool], half_m: &[f64], h: &mut [f64]) {
     let n = h.len();
     let river = |i: usize| !given[i] && half_m[i] > 0.0 && net.receiver[i] != i as u32;
     // How high the ground stands where the floor should end.
@@ -166,20 +124,6 @@ pub fn fill(grid: &Grid, side: usize, cell_m: f64, net: &Network, given: &[bool]
             h[i] = if over >= 1.0 { h[i] } else if over <= -1.0 { z } else { z + soft * 0.25 * (over + 1.0) * (over + 1.0) };
         }
     }
-    let _ = grid;
-}
-
-/// The solve gives the height of points; an elevation model gives the average of a cell. Without
-/// this, steep ground is speckled where neighbouring samples belong to different slopes.
-pub fn average(grid: &Grid, given: &[bool], h: &mut [f64]) {
-    let new = par_map(h.len(), |i| {
-        if given[i] {
-            return h[i];
-        }
-        let next = grid.neighbors(i);
-        0.5 * h[i] + 0.5 * next.iter().map(|&j| h[j as usize].max(0.0)).sum::<f64>() / next.len() as f64
-    });
-    h.copy_from_slice(&new);
 }
 
 /// Where a river runs on across the corner of two cells, the two cells beside that corner come down

@@ -4,11 +4,12 @@
 use rg_geo::DetMath;
 use crate::fabric::Fabric;
 use crate::floors;
-use crate::ice::{carve, hollows, Ground};
+use crate::evolve::{coarser, evolve, finer, Rules};
+use crate::ice::{hollows, thickness, Ground};
 use crate::planet::{roughness, Crossing, Planet};
 use rg_geo::Window;
 use glam::DVec3;
-use rg_erosion::transient::{bends, crust_holds, landslides_by, plain_fall, uneven_ground, Walk, STEEPEST_M};
+use rg_erosion::transient::{landslides_by, uneven_ground, STEEPEST_M};
 use rg_erosion::Network;
 use rg_noise::salt;
 use rg_tectonics::grid::Grid;
@@ -18,8 +19,6 @@ use std::collections::BinaryHeap;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct BakeParams {
-    /// Rounds of "route rivers, then compute heights".
-    pub rounds: u32,
     /// Width of the edge band in which the window fades to the planet, in planet cells (but at
     /// most an eighth of the window).
     pub band_cells: f64,
@@ -31,7 +30,7 @@ pub struct BakeParams {
 
 impl Default for BakeParams {
     fn default() -> Self {
-        Self { rounds: 8, band_cells: 1.0, agree_cells: 1.0, fabric: 1.0 }
+        Self { band_cells: 1.0, agree_cells: 1.0, fabric: 1.0 }
     }
 }
 
@@ -52,10 +51,6 @@ pub struct Bake {
     pub crossings: Vec<Crossing>,
     /// Width of the edge band, m.
     pub band_m: f64,
-    /// Mean height change between rounds, m: shows whether the rivers have settled.
-    pub change_m: Vec<f64>,
-    /// How much the uplift had to be scaled to agree with the planet (1 = not at all).
-    pub scale: Vec<f32>,
     /// Root mean square of what was left to correct at the end, m (smoothed heights).
     pub corrected_m: f64,
 }
@@ -72,12 +67,9 @@ impl Bake {
 pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, u32) -> bool) -> Option<Bake> {
     let grid = crate::window::grid(w);
     let n = grid.n;
-    let ages = &planet.input.erosion.ages;
     let seed = planet.input.erosion.seed;
     let radius = w.radius_m;
     let cell = w.cell_m();
-    let edges = &planet.input.history.edges_yr;
-    let epochs = edges.len() - 1;
 
     // --- The planet under the window ---
     let band_m = (p.band_cells * planet.cell_m()).min(w.size_m / 8.0);
@@ -146,26 +138,16 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         [(p.fabric * f.soft) as f32, (p.fabric * f.lift).exp_det() as f32, (p.fabric * f.head).exp_det() as f32]
     });
     let k: Vec<f64> = par_map(n, |i| k[i] * (fabric[i][0] as f64).exp_det());
-    let start_m: Vec<f32> = par_map(n, |i| planet.start_m(under[i]) as f32);
-    let late: Vec<f32> = par_map(n, |i| planet.late_yr(under[i]) as f32);
     let uneven: Vec<f32> = par_map(n, |i| uneven_ground(grid.dir[i], radius, cell, seed) as f32);
     // Above the stream heads nothing cuts deeper than the smallest stream would.
-    let head = if p.fabric > 0.0 { 0.6 } else { 1.0 } * ages.stream_head_km2 * 1.0e6;
-    // Slopes that carry no stream are evened out this often before water picks its way, over the same
-    // distance at every cell size. Else each step between cells becomes a gully.
-    let soil = if p.fabric > 0.0 { (4.0 * (300.0 / cell).powi_det(2)).round().clamp(1.0, 16.0) as u32 } else { 0 };
-    let gather_finest_m = if p.fabric > 0.0 { (2.0 * cell).max(1_200.0) } else { 2.0 * cell };
-
+    let head_m2: Vec<f64> = (0..n).map(|i| HEAD_M2 * fabric[i][2] as f64).collect();
     // Hard rock stands in steeper walls: about 27 degrees between samples 300 m apart in clay, 40 in
     // granite.
-    let steepest = |i: usize| STEEPEST_M * if p.fabric > 0.0 { 1.7 * (-0.22 * fabric[i][0] as f64).exp_det().clamp(0.7, 1.3) } else { 1.0 };
+    let steepest = |i: usize| 1.7 * STEEPEST_M * (-0.22 * fabric[i][0] as f64).exp_det().clamp(0.7, 1.3);
 
-    // --- Rounds ---
+    // --- The land wears down ---
     // How hard flat ground is to cross, 1/8 to 8: rivers wind through the easy parts.
     let rough: Vec<f32> = par_map(n, |i| 8f64.powf_det(2.0 * roughness(grid.dir[i], radius, 12_000.0, 2.0 * cell, salt(seed, 79)) - fabric[i][0] as f64) as f32);
-    // Small unevenness, −1..1. On an even slope water would run in parallel threads that never
-    // meet, and the slope would stay a smooth plane; real slopes gather it into valleys.
-    let uneven_slope: Vec<f32> = par_map(n, |i| roughness(grid.dir[i], radius, GATHER_M, gather_finest_m, salt(seed, 81)) as f32 - 0.9 * fabric[i][0]);
     // The first rivers already prefer soft rock and faults, else they keep the lazy angles of an even
     // slope for good. The planet's own rivers stay the lowest ground around: hard rock is raised.
     let uneven_rock: Vec<f64> = (0..n).map(|i| surface[i] + p.fabric * (0.12 * surface[i]).clamp(0.0, 150.0) * (3.0 - fabric[i][0] as f64).max(0.0)).collect();
@@ -174,9 +156,6 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
     let mut h: Vec<f64> = (0..n).map(|i| if given[i] { stands[i] } else { guided[i].max(0.5) }).collect();
     drop(guided);
     let mut net = Network::new(n);
-    net.steer = Some(bends(&grid, &given, radius, cell, seed));
-    // How much the uplift is scaled so that the window agrees with the planet.
-    let mut scale = vec![1.0f64; n];
     let agree = p.agree_cells * planet.cell_m() / cell;
     let free: Vec<f64> = given.iter().map(|&g| !g as u8 as f64).collect();
     let free_share = smooth(w.n, &free, agree);
@@ -185,8 +164,6 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         smooth(w.n, &masked, agree).iter().zip(&free_share).map(|(v, s)| v / s.max(1e-3)).collect()
     };
     let half_widths = |net: &Network| par_map(n, |i| if sea[i] { 0.0 } else { floors::half_width_m(net.area[i] * 1.0e-6, fabric[i][0] as f64, cell) });
-    let mut change_m = Vec::new();
-    let mut river_m_yr = vec![0.0f64; n]; // how fast rivers cut per slope
     // Fill hollows and let all water run down over `ground`.
     let find_way = |net: &mut Network, ground: &mut [f64]| {
         flood(&grid, ground, &sink, &stands, &rough);
@@ -197,136 +174,51 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         net.build_stack();
         net.accumulate(&wet, &sea);
     };
-    for round in 0..p.rounds {
-        if !on_round(round + 1, p.rounds) {
-            return None;
-        }
-        // From the second round on: as high as the slope falls over a share of GATHER_M, and
-        // less every round, so that the rivers settle.
-        let steps = if round > 0 { GATHER * GATHER_M / cell * (1.0 - round as f64 / p.rounds as f64) } else { 0.0 };
-        let mut even = h.clone();
-        if round > 0 {
-            let keep: Vec<bool> = (0..n).map(|i| given[i] || net.area[i] > head * fabric[i][2] as f64).collect();
-            for _ in 0..soil {
-                floors::average(&grid, &keep, &mut even);
-            }
-        }
-        let mut ground: Vec<f64> = (0..n)
-            .map(|i| {
-                if given[i] {
-                    return stands[i];
-                }
-                let fall = (h[i] - h[net.receiver[i] as usize].max(0.0)).max(0.0);
-                even[i] + uneven[i] as f64 + steps * fall * uneven_slope[i] as f64
-            })
-            .collect();
-        find_way(&mut net, &mut ground);
-        let length = |i: usize| length_m(&grid, &net, i, radius);
-        let mut link: Vec<f64> = par_map(n, |i| if given[i] { 0.0 } else { length(i) / (k[i] * cutting(fed(net.area[i], head * fabric[i][2] as f64, p.fabric > 0.0), m[i], p.fabric > 0.0)) });
-        // Ground the sea's rivers reached only lately (see `solve_history`). The planet knows this
-        // per 31 km cell; here the delay goes into the rivers, in proportion to their own travel
-        // times, so the front runs up the valleys first instead of being one smooth ramp.
-        let slower = delays(&net, &given, &link, &late, &|i| if is_mouth(i) { mouths[mouth_of[i] as usize].reached_yr } else { late[i] as f64 }, &averaged);
-        let mut foot = vec![0.0f64; n]; // the height at the end of each cell's river
-        for &i in &net.stack {
-            let i = i as usize;
-            if given[i] {
-                foot[i] = stands[i];
-                continue;
-            }
-            link[i] *= slower[i];
-            river_m_yr[i] = length(i) / link[i];
-            foot[i] = foot[net.receiver[i] as usize];
-        }
-        let floor = |i: usize, out: &mut Vec<f64>| {
-            if is_mouth(i) {
-                out.extend(&mouths[mouth_of[i] as usize].past_m);
-            } else if !sea[i] {
-                out.resize(epochs + 1, stands[i]);
-            }
+    // Coarse first: large valleys take the most steps to find their places. `stages`: samples to a
+    // block, and steps.
+    let coarsest = (COARSEST_M / cell).log2().round().max(0.0) as u32;
+    let stages: Vec<(usize, u32)> = (0..=coarsest).rev().map(|k| (1 << k, STEPS[((cell * (1 << k) as f64 / COARSEST_M).log2().round().abs() as usize).min(STEPS.len() - 1)])).collect();
+    let all: u32 = stages.iter().map(|s| s.1).sum();
+    let mut done = 0;
+    let mut risen = Vec::new(); // how fast the ground rises, m/yr
+    let lift: Vec<f64> = (0..n).map(|i| fabric[i][1] as f64).collect();
+    let walls: Vec<f64> = (0..n).map(|i| (-0.1 * fabric[i][0] as f64).exp_det()).collect();
+    for &(b, steps) in &stages {
+        let c = w.n.div_ceil(b);
+        let mean = |v: &[f64]| coarser(w.n, b, v, false);
+        // A block counts as sea or lake if any of it is.
+        let fixed: Vec<f64> = coarser(w.n, b, &(0..n).map(|i| given[i] as u8 as f64).collect::<Vec<_>>(), true);
+        let level = coarser(w.n, b, &(0..n).map(|i| if given[i] { stands[i] } else { 0.0 }).collect::<Vec<_>>(), true);
+        let mut now = mean(&h);
+        (0..c * c).filter(|&i| fixed[i] > 0.0).for_each(|i| now[i] = level[i] / fixed[i]);
+        let rules = Rules {
+            n: c,
+            cell_m: cell * b as f64,
+            given: &fixed.iter().map(|&g| g > 0.0).collect::<Vec<_>>(),
+            surface_m: &mean(&surface),
+            agree: agree / b as f64,
+            lift: &mean(&lift),
+            k: &mean(&k),
+            m: &mean(&m),
+            head_m2: &mean(&head_m2),
+            wet_m2: &coarser(w.n, b, &wet, true),
+            steepest: &mean(&walls),
         };
-        let uplift = |i: usize, out: &mut [f64]| {
-            planet.uplift(under[i], band[i] as f64, surface[i], out);
-            out.iter_mut().for_each(|u| *u *= scale[i] * fabric[i][1] as f64);
-        };
-        let start: Vec<f64> = (0..n).map(|i| start_m[i] as f64 * scale[i] * fabric[i][1] as f64).collect();
-        let nothing = vec![0.0; n]; // a cell this small has no hilltops of its own
-        let (bed, _, _) = Walk { receiver: &net.receiver, base: &given, floor: &floor, link_yr: &link, inside_yr: &nothing, edges_yr: edges, uplift: &uplift, start_m: &start }.heights(false);
-        let before = h.clone();
-        for &i in &net.stack {
-            let i = i as usize;
-            if !given[i] {
-                let r = net.receiver[i] as usize;
-                h[i] = crust_holds(bed[i]).max(h[r].max(0.0) + plain_fall(ages.plain_slope, net.area[i]) * length(i));
-            }
-        }
-        landslides_by(&grid, &mut h, &given, radius, &steepest);
-        if p.fabric > 0.0 && round >= 1 {
-            // In here, so that a valley that grows into its neighbour's can take over its river.
-            floors::widen(&grid, &net, &given, &half_widths(&net), radius, &mut h);
-            landslides_by(&grid, &mut h, &given, radius, &steepest);
-        }
-        change_m.push((0..n).map(|i| (h[i] - before[i]).abs()).sum::<f64>() / n as f64);
-        if round + 1 < p.rounds {
-            // Relief above the river's end, wanted against solved.
-            let (solved, wanted) = (averaged(&|i| h[i] - foot[i]), averaged(&|i| surface[i] - foot[i]));
-            scale = par_map(n, |i| {
-                let ratio = (wanted[i].max(5.0) / solved[i].max(5.0)).powf_det(0.7).clamp(0.5, 2.0);
-                (scale[i] * ratio).clamp(0.05, 20.0)
-            });
-        }
-    }
-
-    let ev = |k: &str, d: f64| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
-    let evo = ev("RG_EVO", 0.0) > 0.0;
-    let mut risen: Vec<f64> = Vec::new();
-    if evo {
-        use crate::evolve::{coarser, evolve, finer, Rules};
-        let t0 = std::time::Instant::now();
-        let lift: Vec<f64> = (0..n).map(|i| fabric[i][1] as f64).collect();
-        let soft = ev("RG_SOFT", 1.0);
-        let k: Vec<f64> = (0..n).map(|i| k[i] * ((soft - 1.0) * fabric[i][0] as f64).exp_det()).collect();
-        let steep: Vec<f64> = (0..n).map(|i| ev("RG_STEEP", 0.7) * (-0.1 * fabric[i][0] as f64).exp_det()).collect();
-        let hd = ev("RG_HEAD", 0.5) * 1.0e6;
-        let law = |a: f64, m: f64| cutting(a.max(hd), m, true);
-        for (b, steps) in [(4usize, ev("RG_S4", 100.0) as usize), (2, ev("RG_S2", 60.0) as usize), (1, ev("RG_S1", 30.0) as usize)] {
-            let c = w.n / b;
-            let f = |v: &[f64]| coarser(w.n, b, v);
-            let is: Vec<f64> = given.iter().map(|&g| g as u8 as f64).collect();
-            let stand: Vec<f64> = (0..n).map(|i| if given[i] { stands[i] } else { 0.0 }).collect();
-            let (is, stand) = (f(&is), f(&stand));
-            let fixed: Vec<bool> = is.iter().map(|&g| g > 0.0).collect();
-            let mut now = f(&h);
-            for i in 0..c * c {
-                if fixed[i] {
-                    now[i] = stand[i] / is[i];
-                }
-            }
-            let wet: Vec<f64> = f(&wet).iter().map(|v| v * (b * b) as f64).collect();
-            let (surf, k, m, lift, steep) = (f(&surface), f(&k), f(&m), f(&lift), f(&steep));
-            let r = Rules { n: c, cell: cell * b as f64, given: &fixed, surface: &surf, agree: agree / b as f64, lift: &lift, k: &k, m: &m, wet: &wet, steepest: &steep, river_law: &law };
-            let start = now.clone();
-            let rise = evolve(&r, &mut now, steps, seed ^ b as u64);
-            if b == 1 {
-                risen = rise;
-            }
-            // What changed goes onto the finer land; at the start the finer land has nothing of its own.
-            let up = finer(c, &now, w.n);
-            let _ = start;
-            for i in (0..n).filter(|&i| !given[i]) {
-                h[i] = up[i].max(0.5) + if b > 1 { 0.3 * uneven[i] as f64 } else { 0.0 };
-            }
-            eprintln!("evolve {b}: {:.1} s", t0.elapsed().as_secs_f64());
-        }
-        let mut ground = h.clone();
-        find_way(&mut net, &mut ground);
+        risen = evolve(&rules, &mut now, steps, seed ^ b as u64, &mut || {
+            done += 1;
+            on_round(done, all)
+        })?;
+        let up = finer(c, b, &now, w.n);
         for i in (0..n).filter(|&i| !given[i]) {
-            h[i] = ground[i];
-            river_m_yr[i] = k[i] * law(net.area[i], m[i]);
+            // Something for the smaller streams to start in.
+            h[i] = up[i].max(0.5) + if b > 1 { 0.3 * uneven[i] as f64 } else { 0.0 };
         }
     }
+    let mut ground = h.clone();
+    find_way(&mut net, &mut ground);
+    (0..n).filter(|&i| !given[i]).for_each(|i| h[i] = ground[i]);
 
-    if p.fabric > 0.0 && !evo {
+    if p.fabric > 0.0 {
         // Mountains have deeper valleys than these already.
         let middle = averaged(&|i| h[i]);
         let hilly = averaged(&|i| (h[i] - middle[i]).abs());
@@ -366,15 +258,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         for c in crossings.iter().filter(|c| c.to.is_none() && !given[c.at]) {
             ice_in[c.at] += planet.ice_m2(c.from, grid.dir[c.at], age);
         }
-        let now = |i: usize| {
-            if evo {
-                return risen[i] / planet.ice_speed(under[i]);
-            }
-            let mut u = vec![0.0; epochs];
-            planet.uplift(under[i], band[i] as f64, surface[i], &mut u);
-            u[0] * scale[i] * fabric[i][1] as f64 / planet.ice_speed(under[i])
-        };
-        let rises = par_map(n, now);
+        let rises: Vec<f64> = par_map(n, |i| risen[i] / planet.ice_speed(under[i]));
         let ground = Ground {
             side: w.n,
             grid: &grid,
@@ -383,14 +267,11 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
             given: &given,
             sea: &sea,
             leaves: &(0..n).map(is_mouth).collect::<Vec<_>>(),
-            // The solve's rivers had the glaciers' help. Here the ice cuts on its own account; with
-            // the uplift slowed as much, the rivers' valleys stay as they are.
-            river_m_yr: &par_map(n, |i| river_m_yr[i] / planet.ice_speed(under[i])),
-            uplift_m_yr: &rises,
             rain: &par_map(n, |i| planet.runoff(grid.dir[i])),
             ice_in_m2: &ice_in,
         };
-        let by = if evo { crate::ice::thickness(planet, w, &ground, age).map(|t| (0..n).map(|i| t[i].min(h[i] + 0.89 * t[i])).collect()) } else { carve(planet, w, &ground, age) };
+        // Where the sea lifts the ice off the ground it stops digging.
+        let by = thickness(planet, w, &ground, age).map(|t| (0..n).map(|i| t[i].min(h[i] + FLOATS * t[i])).collect::<Vec<_>>());
         by.map(|by| (by, rises, age.fjords))
     });
     if let Some((by, rises, fjords)) = ice {
@@ -443,13 +324,9 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         }
     }
 
-    if p.fabric > 0.0 && ev("RG_WIDEN", 1.0) > 0.0 {
-        if evo {
-            let wet: Vec<bool> = (0..n).map(|i| given[i] || fjord[i] || level[i].is_finite()).collect();
-            floors::fill(&grid, w.n, cell, &net, &wet, &half_widths(&net), &mut h);
-        } else {
-            floors::widen(&grid, &net, &given, &half_widths(&net), radius, &mut h);
-        }
+    {
+        let wet: Vec<bool> = (0..n).map(|i| given[i] || fjord[i] || level[i].is_finite()).collect();
+        floors::fill(w.n, cell, &net, &wet, &half_widths(&net), &mut h);
         // Undercut walls slide. Side rivers come down to the new floor.
         let lakes: Vec<bool> = (0..n).map(|i| given[i] || fjord[i] || level[i].is_finite()).collect();
         landslides_by(&grid, &mut h, &lakes, radius, &steepest);
@@ -504,8 +381,6 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         fjord,
         crossings,
         band_m,
-        change_m,
-        scale: scale.iter().map(|&s| s as f32).collect(),
         corrected_m,
     })
 }
@@ -522,31 +397,6 @@ fn keep_falling(net: &Network, given: &[bool], lowest: &[f64], sill: Option<&[u3
             top[next] = top[next].min(top[i] - LEAST_FALL_M).max(lowest[next]);
         }
     }
-}
-
-/// Per-node values in, their averages over about a planet cell out.
-type Averaged<'a> = dyn Fn(&dyn Fn(usize) -> f64) -> Vec<f64> + 'a;
-
-/// By how much each link's travel time is stretched so that, on average, changes arrive as late
-/// as the planet says. `from_yr`: arrival at a river's end.
-fn delays(net: &Network, given: &[bool], link: &[f64], late: &[f32], from_yr: &dyn Fn(usize) -> f64, averaged: &Averaged) -> Vec<f64> {
-    let n = link.len();
-    if late.iter().all(|&l| l <= 0.0) {
-        return vec![1.0; n];
-    }
-    let (mut own, mut from) = (vec![0.0; n], vec![0.0; n]);
-    for &i in &net.stack {
-        let i = i as usize;
-        if given[i] {
-            from[i] = from_yr(i);
-        } else {
-            let r = net.receiver[i] as usize;
-            own[i] = own[r] + link[i];
-            from[i] = from[r];
-        }
-    }
-    let (usual, wanted) = (averaged(&|i| own[i]), averaged(&|i| (late[i] as f64 - from[i]).max(0.0)));
-    (0..n).map(|i| (wanted[i] / usual[i].max(1.0e4)).clamp(1.0, 50.0)).collect()
 }
 
 /// Fill hollows so that every cell drains to a sink (Priority-Flood, Barnes et al. 2014, as
@@ -577,39 +427,30 @@ fn flood(grid: &Grid, h: &mut [f64], sink: &[bool], stands: &[f64], rough: &[f32
     }
 }
 
-/// Longest wave of the unevenness that gathers water into valleys, m, and its height as a share
-/// of the slope's own fall over that length.
-const GATHER_M: f64 = 8_000.0;
-const GATHER: f64 = 0.3;
+/// The land takes shape on cells about this large first, m, then on cells half as large, and so on.
+const COARSEST_M: f64 = 1_200.0;
+/// Steps on each of these sizes of cells. By then the valleys no longer move.
+const STEPS: [u32; 4] = [100, 60, 30, 16];
+
+/// Land that feeds the smallest stream, m², in usual rock.
+const HEAD_M2: f64 = 65_000.0;
+
+/// Share of the ice that hangs in the water where the sea carries it.
+const FLOATS: f64 = 0.89;
 
 /// How far aside rock and uplift are read, m, at most.
 const ASIDE_M: f64 = 25_000.0;
-
-/// The upstream area that sets the slope. On hillsides above the first stream slopes go on getting
-/// steeper up to the crest, only less so than along rivers (Alps: 11 degrees where 2 km² flow
-/// together, 24 at the top). With one slope for all of them ridges were flat-topped and valleys
-/// faded out uphill like the veins of a fern.
-fn fed(area: f64, head: f64, steeper: bool) -> f64 {
-    if area >= head {
-        area
-    } else if steeper {
-        // Nearly the same slope all over a hillside: broad faces instead of gullies side by side.
-        head * (0.2 + 0.8 * (area / head).powi_det(2))
-    } else {
-        head
-    }
-}
 
 /// How fast water cuts per slope, for an upstream area in m². Rivers follow a power law. The steep
 /// valleys above them are scoured by debris flows, and their slope depends far less on how much land
 /// they drain (Stock & Dietrich 2003, 2006). With the rivers' law all the way up, side valleys were half
 /// as steep as real ones and the height was all in the last kilometre below the crest: the same small
 /// ridge everywhere, standing on flat valleys.
-fn cutting(area: f64, m: f64, debris: bool) -> f64 {
+pub(crate) fn cutting(area: f64, m: f64) -> f64 {
     /// From here on it is a river, m².
     const RIVER: f64 = 200.0e6;
     const DEBRIS: f64 = 0.25;
-    if debris && area < RIVER && DEBRIS < m {
+    if area < RIVER && DEBRIS < m {
         RIVER.powf_det(m) * (area / RIVER).powf_det(DEBRIS)
     } else {
         area.powf_det(m)

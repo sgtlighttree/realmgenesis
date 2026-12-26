@@ -679,8 +679,6 @@ pub(crate) mod tests {
                 lake_level_m,
                 crossings: Vec::new(),
                 band_m: 11_000.0,
-                change_m: Vec::new(),
-                scale: Vec::new(),
                 corrected_m: 0.0,
             },
         )

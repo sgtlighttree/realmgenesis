@@ -116,7 +116,7 @@ fn with_lake() -> Window {
 }
 
 fn baked(p: &Planet, w: Window) -> Bake {
-    bake(p, &w, &BakeParams { rounds: 5, ..Default::default() }, &|_, _| true).unwrap()
+    bake(p, &w, &BakeParams::default(), &|_, _| true).unwrap()
 }
 
 /// The planet's displayed surface at every sample of the window.
