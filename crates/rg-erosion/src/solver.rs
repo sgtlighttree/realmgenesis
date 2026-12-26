@@ -1343,6 +1343,17 @@ impl Network {
 /// and the network stays a tree.
 fn steer_receivers(grid: &Grid, h: &[f64], ocean: &[bool], steer: &[f64], receiver: &mut [u32]) {
     let level = |j: usize| if ocean[j] { h[j].min(0.0) } else { h[j] };
+    // Along the target direction and across it.
+    let aim: Vec<Option<[DVec3; 2]>> = par_map(grid.n, |i| {
+        if ocean[i] || !steer[i].is_finite() {
+            return None;
+        }
+        // Filled flats keep the flood's own routes.
+        let (target, _) = downhill(grid, i, &level).filter(|d| d.1 > 3.0 * FLAT_EPS_PER_RAD)?;
+        let (sin, cos) = steer[i].sin_cos_det();
+        let along = target * cos + grid.dir[i].cross(target) * sin;
+        Some([along, grid.dir[i].cross(along)])
+    });
     // Upstream before downstream: a receiver is always lower than its donors.
     let mut order: Vec<u32> = (0..grid.n as u32).filter(|&i| !ocean[i as usize]).collect();
     // `+ 0.0`: see `OrdF` in lakes.rs.
@@ -1357,14 +1368,8 @@ fn steer_receivers(grid: &Grid, h: &[f64], ocean: &[bool], steer: &[f64], receiv
     for &i in &order {
         let i = i as usize;
         let mut new_offset = 0.0;
-        if steer[i].is_finite()
-            && let Some((target, slope)) = downhill(grid, i, &level)
-            && slope > 3.0 * FLAT_EPS_PER_RAD // filled flats keep the flood's own routes
-        {
+        if let Some([along, across]) = aim[i] {
             let up = grid.dir[i];
-            let (sin, cos) = steer[i].sin_cos_det();
-            let along = target * cos + up.cross(target) * sin;
-            let across = up.cross(along);
             let mut best: Option<(f64, f64, u32)> = None;
             for &j in grid.neighbors(i) {
                 let step = grid.dir[j as usize] - up;

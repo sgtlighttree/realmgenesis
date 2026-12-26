@@ -316,7 +316,7 @@ impl Ridges {
         }
         // How far each stretch is, on a coarse grid: only the shares come from it.
         let coarse = Grid::new(128);
-        let far: Vec<Vec<f32>> = par_map(self.stretches.len(), |i| {
+        let far: Vec<Vec<f32>> = par_map_heavy(self.stretches.len(), |i| {
             let own: Vec<u32> = self.points.iter().filter(|q| q.1 == i as u32).map(|q| coarse.nearest_node(q.0) as u32).collect();
             let near = coarse.nearest_source(&own, PI as f32);
             coarse.sample_node.iter().map(|&node| near.dist_rad[node as usize] * r as f32).collect()

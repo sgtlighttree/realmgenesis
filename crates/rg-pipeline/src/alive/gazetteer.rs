@@ -393,7 +393,7 @@ pub fn gazetteer(w: &World, scope: Scope, north_deg: f64) -> Result<String, Stri
         }
     };
     towns.sort_by_key(|t| t.id);
-    let places: Vec<Place> = rg_tectonics::util::par_map(towns.len(), |k| Some(g.place(towns[k]))).into_iter().flatten().collect();
+    let places: Vec<Place> = rg_tectonics::util::par_map_heavy(towns.len(), |k| Some(g.place(towns[k]))).into_iter().flatten().collect();
 
     // The states, cultures and features that the places speak of.
     let all = scope == Scope::World;

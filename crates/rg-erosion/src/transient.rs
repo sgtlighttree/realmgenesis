@@ -1331,14 +1331,15 @@ pub fn landslides(grid: &Grid, h: &mut [f64], keep: &[bool], radius_m: f64, most
 }
 
 /// [`landslides`] with a limit for each cell.
-pub fn landslides_by(grid: &Grid, h: &mut [f64], keep: &[bool], radius_m: f64, most_m: &dyn Fn(usize) -> f64) {
+pub fn landslides_by(grid: &Grid, h: &mut [f64], keep: &[bool], radius_m: f64, most_m: &(dyn Fn(usize) -> f64 + Sync)) {
     let most_above = |i: usize, j: usize| {
         let far = (grid.dir[i] - grid.dir[j]).length() * radius_m;
         most_m(j) * (far / 11_000.0).powf_det(0.6)
     };
     let ground = |h: &[f64], i: usize| h[i].max(0.0); // sea cliffs count from the water
+    let steep = par_map(grid.n, |i| grid.neighbors(i).iter().any(|&j| h[j as usize] > ground(h, i) + most_above(i, j as usize)));
     let mut heap: BinaryHeap<Reverse<(u64, u32)>> = (0..grid.n)
-        .filter(|&i| grid.neighbors(i).iter().any(|&j| h[j as usize] > ground(h, i) + most_above(i, j as usize)))
+        .filter(|&i| steep[i])
         .map(|i| Reverse(((ground(h, i) * 1.0e3) as u64, i as u32)))
         .collect();
     // Lowest first, so each cell is lowered to its final height the first time.

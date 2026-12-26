@@ -9,7 +9,7 @@ use rg_tectonics::by_hand::rough::Rough;
 use rg_tectonics::by_hand::{Line, lake};
 pub use rg_tectonics::by_hand::{Age, ByHand, Edit, HIGHEST_M, NARROWEST_KM, DEEPEST_LAKE_M, Lake, NARROWEST_LAKE_KM, Relief, ReliefKind, River, Shape, WIDEST_KM, WIDEST_LAKE_KM};
 use rg_tectonics::grid::Grid;
-use rg_tectonics::util::par_map;
+use rg_tectonics::util::{par_map, par_map_heavy};
 use std::collections::BTreeMap;
 
 /// How a world would roughly look with `wanted` instead of its own edits: the samples of
@@ -36,7 +36,7 @@ fn samples_near(height: &CubeField<f32>, rough: &Rough, radius_m: f64) -> Vec<(u
     let edge = height.res + 1;
     // A cell is widest in the middle of a face: 2 / res.
     let half_m = PIECE as f64 / height.res as f64 * radius_m;
-    let rows = par_map(6 * edge as usize, |row| {
+    let rows = par_map_heavy(6 * edge as usize, |row| {
         let (face, j) = (CubeFace::ALL[row / edge as usize], row as u32 % edge);
         let mut out = Vec::new();
         for start in (0..edge).step_by(PIECE as usize) {
@@ -56,7 +56,7 @@ pub fn covers(world: &World, lakes: &[&Lake]) -> Vec<u32> {
     let height = &world.tectonics.height_m;
     let salt = rg_noise::salt(t.seed, rg_erosion::by_hand::SHORES);
     let lines: Vec<Line> = lakes.iter().map(|l| Line::new(&l.path, t.radius_m, 100.0 * l.width_km)).collect();
-    let rows = par_map(6 * (height.res as usize + 1), |row| {
+    let rows = par_map_heavy(6 * (height.res as usize + 1), |row| {
         let edge = height.res + 1;
         let (face, j) = (CubeFace::ALL[row / edge as usize], row as u32 % edge);
         let wet = |d: DVec3| lakes.iter().zip(&lines).any(|(l, line)| lake::across(l, line, t.radius_m, salt, d).is_some());

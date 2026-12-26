@@ -10,7 +10,7 @@ use super::rg_settle::{Settlement, Society};
 use rg_climate::{ClimateFields, Koppen};
 use rg_geo::CubeField;
 use rg_tectonics::grid::Grid;
-use rg_tectonics::util::{fbm01, par_map, smoothstep};
+use rg_tectonics::util::{fbm01, par_map, par_map_heavy, smoothstep};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
@@ -227,7 +227,7 @@ pub(super) fn trade(input: &Input) -> Trade {
     let net = Net::new(input.routes);
     let knot_of: BTreeMap<u32, usize> = input.routes.knots.iter().enumerate().filter_map(|(k, n)| Some((n.town?, k))).collect();
     let knots: Vec<Option<usize>> = towns.iter().map(|t| knot_of.get(&t.id.0).copied()).collect();
-    let bought = par_map(towns.len(), |t| knots[t].map(|k| net.buy(towns[t].population as f64, &has[t], k, &sellers, &knots)));
+    let bought = par_map_heavy(towns.len(), |t| knots[t].map(|k| net.buy(towns[t].population as f64, &has[t], k, &sellers, &knots)));
 
     let mut through = vec![0.0f64; net.legs.len()];
     let mut at = vec![0.0f64; towns.len()];
@@ -329,7 +329,7 @@ fn strengths(input: &Input) -> Vec<[f64; COUNT]> {
     let salt = (input.seed ^ (input.seed >> 32)) as u32 ^ 0x7A4D_E000;
     let cells = par_map(grid.n, |a| yields(input, &grid, salt, a));
     let towns = &input.society.settlements;
-    par_map(towns.len(), |t| {
+    par_map_heavy(towns.len(), |t| {
         let (at, here) = (towns[t].dir, grid.nearest_node(towns[t].dir));
         // The cell and two rings around it, as far as they are near enough.
         let mut near = vec![here];

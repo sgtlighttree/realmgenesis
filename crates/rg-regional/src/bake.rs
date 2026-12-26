@@ -12,7 +12,7 @@ use rg_erosion::transient::{bends, crust_holds, landslides_by, plain_fall, uneve
 use rg_erosion::Network;
 use rg_noise::salt;
 use rg_tectonics::grid::Grid;
-use rg_tectonics::util::{par_map, smoothstep};
+use rg_tectonics::util::{par_map, par_map_heavy, smoothstep};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
@@ -270,10 +270,10 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         if round + 1 < p.rounds {
             // Relief above the river's end, wanted against solved.
             let (solved, wanted) = (averaged(&|i| h[i] - foot[i]), averaged(&|i| surface[i] - foot[i]));
-            for i in 0..n {
+            scale = par_map(n, |i| {
                 let ratio = (wanted[i].max(5.0) / solved[i].max(5.0)).powf_det(0.7).clamp(0.5, 2.0);
-                scale[i] = (scale[i] * ratio).clamp(0.05, 20.0);
-            }
+                (scale[i] * ratio).clamp(0.05, 20.0)
+            });
         }
     }
 
@@ -737,7 +737,7 @@ pub(crate) fn smooth(n: usize, v: &[f64], sigma: f64) -> Vec<f64> {
     for _ in 0..3 {
         for _axis in 0..2 {
             // Average along rows and write transposed, so two passes do both directions.
-            let rows: Vec<Vec<f64>> = par_map(n, |y| {
+            let rows: Vec<Vec<f64>> = par_map_heavy(n, |y| {
                 let row = &now[y * n..(y + 1) * n];
                 let mut sum: f64 = row[..r.min(n)].iter().sum();
                 (0..n)
@@ -752,11 +752,7 @@ pub(crate) fn smooth(n: usize, v: &[f64], sigma: f64) -> Vec<f64> {
                     })
                     .collect()
             });
-            for (y, row) in rows.iter().enumerate() {
-                for (x, v) in row.iter().enumerate() {
-                    now[x * n + y] = *v;
-                }
-            }
+            now = par_map(n * n, |i| rows[i % n][i / n]);
         }
     }
     now
