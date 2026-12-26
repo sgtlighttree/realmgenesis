@@ -616,6 +616,10 @@ impl Before<'_> {
     }
 }
 
+/// How far the place where a people began can move when people settle again, for it to stay the
+/// same people.
+const HEARTH_MOVES_M: f64 = 600_000.0;
+
 /// The one place where things get their names. In this order: the names given by hand; what
 /// had a generated name in the same language keeps it; the rest get new ones. Some provinces are
 /// called after their seat, some landmarks after a town or river, and old beliefs after their people.
@@ -652,12 +656,28 @@ fn give_names(seed: u64, radius_m: f64, edits: &AliveEdits, realms: &Realms, lan
         }
     }
     if let Some(b) = before {
+        // Nobody renames a town because it rains more: a culture is known by the cell where it began, so
+        // a little more rain can make it another one. Only a language that the user changed brings
+        // new names.
+        let sounds = |e: &AliveEdits| e.sounds.iter().filter(|s| s.seed == seed).cloned().collect::<Vec<_>>();
+        let all = sounds(b.edits) == sounds(edits);
         let same: Vec<u32> = cultures.iter().map(|c| c.id.0).filter(|&c| b.same_language(c, cultures, tongues)).collect();
         let not_generated: Vec<(Kind, u64)> = b.edits.placed(seed, b.names, radius_m).iter().chain(&by_hand).map(|p| p.1).collect();
         for n in rows.iter().filter(|n| !borrowed(n)) {
             let id = (n.kind, n.id);
             let Ok(i) = b.names.binary_search_by_key(&id, |o| (o.kind, o.id)) else { continue };
-            if b.names[i].culture == n.culture && same.contains(&n.culture) && !not_generated.contains(&id) {
+            if (all || b.names[i].culture == n.culture && same.contains(&n.culture)) && !not_generated.contains(&id) {
+                book.restore(n.key(), b.names[i].name.clone());
+            }
+        }
+        // A people whose hearth moved a little is still that people.
+        let mut gone: Vec<&Culture> = b.cultures.iter().filter(|o| cultures.iter().all(|c| c.id != o.id)).collect();
+        for c in cultures.iter().filter(|c| all && b.cultures.iter().all(|o| o.id != c.id)) {
+            let far_m = |k: usize| gone[k].hearth.distance(c.hearth) * radius_m;
+            let Some(k) = (0..gone.len()).min_by(|&i, &j| far_m(i).total_cmp(&far_m(j))).filter(|&k| far_m(k) < HEARTH_MOVES_M) else { continue };
+            let was = (Kind::People, gone.swap_remove(k).id.0 as u64);
+            let row = rows.iter().find(|n| (n.kind, n.id) == (Kind::People, c.id.0 as u64));
+            if let (Some(n), Ok(i)) = (row.filter(|n| !by_hand.iter().any(|h| h.1 == (n.kind, n.id))), b.names.binary_search_by_key(&was, |o| (o.kind, o.id))) {
                 book.restore(n.key(), b.names[i].name.clone());
             }
         }

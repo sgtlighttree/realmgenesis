@@ -206,7 +206,7 @@ fn says(change: &Change, came: &CameOut) -> Option<String> {
 
 fn from_to(h: &Here) -> String {
     let ([t0, t1], [r0, r1]) = (h.temp_c, h.rain_mm);
-    let warm = if (t1 - t0).abs() < 0.5 { format!("{t1:.0} °C") } else { format!("{t0:.0} → {t1:.0} °C") };
+    let warm = if t0.round() == t1.round() { format!("{t1:.0} °C") } else { format!("{t0:.0} → {t1:.0} °C") };
     let round = |mm: f32| thousands(10.0 * (mm as f64 / 10.0).round());
     let rain = if (r1 - r0).abs() < 15.0 { format!("{} mm of rain", round(r1)) } else { format!("{} → {} mm of rain", round(r0), round(r1)) };
     format!("{warm}, {rain}")

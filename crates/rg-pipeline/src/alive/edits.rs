@@ -1352,13 +1352,13 @@ mod tests {
         unname(&mut w, Kind::Settlement, first.society.settlements[1].id.0);
         assert!(w.alive.as_ref().unwrap().names == now.names);
 
-        // More towns: those that were there keep their names, unless their culture changed.
+        // More towns: those that were there keep their names.
         let mut denser = w.params.alive.clone();
         denser.settle.settlement_density = 1.5;
         let more = settle_again(&w, &denser, &|_| true).unwrap();
         assert!(more.names.len() > now.names.len());
         for n in &now.names {
-            let Some(m) = more.named(n.kind, n.id as u32).filter(|m| m.culture == n.culture) else { continue };
+            let Some(m) = more.named(n.kind, n.id as u32) else { continue };
             // A province's name tells what it is, and that can change with its borders. A bridge can
             // have a new town beside it, and its name.
             assert!(m.name.text == n.name.text || matches!(n.kind, Kind::Region | Kind::Landmark), "{:?}: {} was {}", n.kind, m.name.text, n.name.text);
@@ -1373,6 +1373,29 @@ mod tests {
         assert!(last.tongues == first.tongues);
         let same = last.names.iter().zip(&first.names).filter(|(a, b)| a == b).count();
         assert!(same * 100 >= first.names.len() * 97, "{same} of {} names the same", first.names.len());
+    }
+
+    #[test]
+    fn a_wetter_climate_renames_nobody() {
+        use crate::climate_by_hand::{Change, apply};
+        let mut w = peopled_world();
+        let before = w.alive.clone().unwrap();
+        let mut strokes = crate::climate_by_hand::ClimateEdits::default();
+        let rain = Change::Paint { warmer_c: 4.0, rain: 3.0, season: Default::default() };
+        for t in before.society.settlements.iter().step_by(before.society.settlements.len() / 4 + 1) {
+            strokes.add(vec![t.dir], 4000.0, rain, w.params.tectonics.seed).unwrap();
+        }
+        let planet = w.params.planet;
+        apply(&mut w, &planet, &strokes);
+        let after = settle_again(&w, &w.params.alive, &|_| true).unwrap();
+        assert!(after.realms.cultures.iter().any(|c| before.realms.cultures.iter().all(|b| b.id != c.id)), "no people began elsewhere, so this tests nothing");
+        let mut still_there = 0;
+        for n in before.names.iter().filter(|n| matches!(n.kind, Kind::Settlement | Kind::State | Kind::People | Kind::River)) {
+            let Some(m) = after.named(n.kind, n.id as u32) else { continue };
+            assert_eq!(m.name.text, n.name.text, "{:?}", n.kind);
+            still_there += 1;
+        }
+        assert!(still_there > 20);
     }
 
     /// Borders, states and towns by hand, on a real (small) world and through the file.
