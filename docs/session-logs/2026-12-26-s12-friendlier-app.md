@@ -29,4 +29,6 @@ Matt: "Go for it, your items first, then summon a bunch of subagents… And of c
 - 10:07: 37% of the 5 hours used, until 11:30; Matt allows one or two agents. One runs: projections for pictures and SVG (`docs/swarm/projections.md`), not the app.
 - **Rivers by hand are in the app** (Land tab, "Mountains and rivers"; `terrain-by-hand.md` 14). Seen in the app: drawn, applied, named, with a border along it.
 - **Lakes by hand are in the app** (`terrain-by-hand.md` 15). Seen in the app: drawn, applied, named.
-- The subagent landed projections for SVG, pictures, finished maps and image export (`docs/design/projections.md`). Not in the app yet.
+- The subagent landed projections for SVG, pictures, finished maps and image export (`docs/design/projections.md`).
+- **Projections are in the app** (Map tab): under "Whole world" a list of ten, with what each is good for, and "What I'm looking at in the middle". Whole-world maps are now Winkel Tripel unless chosen otherwise. "The world on paper" exports SVG and pictures in the same projection. Seen in the app: the die, drawn and exported (6 files, 28 s). The map view on screen is still plate carrée.
+- Driving the app with xdotool: `mousedown 1 mouseup 1` in one go. With a pause between, slow software-drawn frames swallow half the clicks.

@@ -2,6 +2,7 @@
 //! the planet; written only when the user likes them. Native only (the module compiles everywhere).
 
 use crate::app::RealmApp;
+use rg_geo::{MapProjection, ProjectionKind};
 use rg_pipeline::looks::{self, Extent, Look, MapPlan, Paper};
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -17,6 +18,10 @@ pub struct Wishes {
     /// Place in `Look::built_in()`.
     pub look: usize,
     pub whole_world: bool,
+    /// How the whole world is flattened.
+    pub kind: ProjectionKind,
+    /// The place in the middle of the view goes into the middle of the map.
+    pub centred: bool,
     pub paper: Paper,
     pub upright: bool,
     pub compass: bool,
@@ -28,7 +33,7 @@ pub const SCREEN: Paper = Paper::Pixels { width: 3840, height: 2160 };
 
 impl Default for Wishes {
     fn default() -> Self {
-        Self { title: String::new(), look: 0, whole_world: false, paper: Paper::A3, upright: false, compass: true, scale: true, legend: true }
+        Self { title: String::new(), look: 0, whole_world: false, kind: ProjectionKind::WinkelTripel, centred: false, paper: Paper::A3, upright: false, compass: true, scale: true, legend: true }
     }
 }
 
@@ -81,6 +86,20 @@ impl FinishedMaps {
     }
 }
 
+/// How a map of the whole world is flattened now. Maps of one side of the planet always show the
+/// side that is in view; on the others only the longitude moves, so that the equator stays level.
+pub fn projection(app: &RealmApp) -> MapProjection {
+    let w = &app.finished_maps.wishes;
+    let [lat, lon] = app.looking_at();
+    let middle_deg = if one_side(w.kind) { [lat, lon] } else { [0.0, if w.centred { lon } else { 0.0 }] };
+    MapProjection { kind: w.kind, middle_deg, turn_deg: 0.0 }
+}
+
+/// Made for one side of the planet, or a part of it.
+pub fn one_side(kind: ProjectionKind) -> bool {
+    matches!(kind, ProjectionKind::Orthographic | ProjectionKind::AzimuthalEqualArea | ProjectionKind::ConformalConic)
+}
+
 /// The map as it is asked for now. `None`: the view shows too much for one flat map.
 pub fn plan(app: &RealmApp) -> Option<MapPlan> {
     let w = &app.finished_maps.wishes;
@@ -100,6 +119,9 @@ pub fn plan(app: &RealmApp) -> Option<MapPlan> {
     };
     let mut plan = MapPlan::new(title, extent, look);
     (plan.paper, plan.upright, plan.compass, plan.scale, plan.legend) = (w.paper, w.upright, w.compass, w.scale, w.legend);
+    if w.whole_world {
+        plan.projection = projection(app);
+    }
     Some(plan)
 }
 

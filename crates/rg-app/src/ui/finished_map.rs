@@ -4,8 +4,9 @@ use super::widgets::{decode_png, glass, main_button, note, segments};
 use super::{icons, theme};
 use crate::app::RealmApp;
 use crate::commands::Command;
-use crate::finished_maps::{plan, SCREEN};
+use crate::finished_maps::{one_side, plan, Wishes, SCREEN};
 use egui::{vec2, Sense};
+use rg_geo::ProjectionKind;
 use rg_pipeline::looks::Paper;
 
 /// The looks in the order of `Look::built_in()`, and a sample of each: the same coast.
@@ -27,6 +28,9 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
     let w = &mut app.finished_maps.wishes;
     ui.add(egui::TextEdit::singleline(&mut w.title).hint_text("Title of the map").desired_width(f32::INFINITY));
     segments(ui, &mut w.whole_world, &[(false, "This view", "What you see now, as wide and as high"), (true, "Whole world", "")]);
+    if w.whole_world {
+        flattened(ui, w);
+    }
     segments(ui, &mut w.paper, &[(SCREEN, "Screen", "3840 × 2160 pixels"), (Paper::A4, "A4", "At 300 dots per inch"), (Paper::A3, "A3", "At 300 dots per inch"), (Paper::A2, "A2", "At 300 dots per inch. More names and symbols fit on it")]);
     ui.horizontal_wrapped(|ui| {
         ui.checkbox(&mut w.legend, "Legend");
@@ -46,6 +50,21 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
     }
     if wanted.is_none() {
         ui.label(note("Zoom in first: this shows too much for one flat map. Or take the whole world."));
+    }
+}
+
+/// How the round world is laid flat.
+fn flattened(ui: &mut egui::Ui, w: &mut Wishes) {
+    egui::ComboBox::from_id_salt("projection").width(ui.available_width()).height(400.0).selected_text(w.kind.label()).show_ui(ui, |ui| {
+        for kind in ProjectionKind::ALL {
+            ui.selectable_value(&mut w.kind, kind, kind.label()).on_hover_text(kind.good_for());
+        }
+    });
+    ui.label(note(w.kind.good_for()));
+    if one_side(w.kind) {
+        ui.label(note("In the middle: what you are looking at."));
+    } else {
+        ui.checkbox(&mut w.centred, "What I'm looking at in the middle").on_hover_text("Turns the planet from west to east. Use it when an edge or a cut runs through land.");
     }
 }
 

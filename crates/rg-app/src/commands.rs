@@ -54,6 +54,8 @@ pub enum Command {
     ExportMaps,
     /// Write what the view shows as a map for Illustrator (SVG).
     ExportView,
+    /// Write the whole world as SVG and pictures, flattened as chosen for the finished map.
+    ExportFlat,
     /// Draw the finished map as it is set (`finished_maps.rs`) and show it. It isn't written yet.
     DrawMap,
     /// Write the shown map: PNG, SVG and its fonts.

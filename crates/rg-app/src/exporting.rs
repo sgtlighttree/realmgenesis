@@ -1,11 +1,12 @@
 //! Map export on a background thread: images of 8192 px and the vector maps take about 30 s, and the app must keep
 //! drawing meanwhile. Native only, like `worldgen.rs` (the module compiles everywhere).
 
+use rg_geo::MapProjection;
 use rg_pipeline::World;
 use rg_pipeline::export_close_up::export_close_up;
-use rg_pipeline::export_raster::export_rasters;
+use rg_pipeline::export_raster::{export_projected, export_rasters};
 use rg_pipeline::looks::{self, Look};
-use rg_pipeline::vector::{RegionalMap, VectorOptions, export_region, export_vectors};
+use rg_pipeline::vector::{RegionalMap, VectorOptions, export_region, export_vectors, export_world_map};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -30,6 +31,15 @@ impl ExportJob {
             let images = export_rasters(&world, width, &dir, &name, &|share| report(share * 0.75))?;
             let vectors = export_vectors(&world, &vector, &[], &dir, &name, &|share| report(0.75 + share * 0.25))?;
             Ok(images.len() + vectors.len())
+        })
+    }
+
+    /// Write the whole world, flattened as `what` says: a vector map and pictures.
+    pub fn flat(world: Arc<World>, what: MapProjection, folder: PathBuf, name: String) -> Result<Self, String> {
+        let dir = folder.clone();
+        Self::run(folder, move |report| {
+            export_world_map(&world, what, Some(15.0), &dir, &name, &|share| report(share * 0.5))?;
+            Ok(1 + export_projected(&world, what, WIDTH, &dir, &name, &|share| report(0.5 + share * 0.5))?.len())
         })
     }
 

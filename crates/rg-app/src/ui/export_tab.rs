@@ -38,6 +38,11 @@ fn export(app: &mut RealmApp, ui: &mut egui::Ui) {
     if action(ui, world && idle, icons::LAYERS, "The whole world", "Layers for Blender and After Effects, and SVG maps").on_hover_text(hint).clicked() {
         app.push(Command::ExportMaps);
     }
+    let flat = app.finished_maps.wishes.kind.label();
+    let hint = "SVG with a grid, and pictures of heights and colour, 8192 pixels wide. Choose another kind of map under Finished map, Whole world.";
+    if action(ui, world && idle, icons::GLOBE, "The world on paper", &format!("Laid flat as chosen above: {flat}")).on_hover_text(hint).clicked() {
+        app.push(Command::ExportFlat);
+    }
     let hint = "States, towns, travel times, climate and rivers as text (JSON). Made to be read by a language model that helps you write. A town's or state's card writes one for its surroundings.";
     if action(ui, people, icons::PEOPLE, "Facts for stories", "A gazetteer of the whole world").on_hover_text(hint).clicked() {
         app.push(Command::ExportGazetteer(rg_pipeline::alive::Scope::World));

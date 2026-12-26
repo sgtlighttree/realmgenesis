@@ -53,6 +53,20 @@ fn run(app: &mut RealmApp, c: &Command, rs: &egui_wgpu::RenderState) -> Result<S
             app.export_job = Some(crate::exporting::ExportJob::region(w.clone(), region, folder, name)?);
             Ok(msg)
         }
+        Command::ExportFlat => {
+            if app.export_job.is_some() {
+                return Err("an export is still running".into());
+            }
+            let w = app.world.as_ref().ok_or("nothing to export yet")?;
+            let seed = w.params.tectonics.seed;
+            let what = crate::finished_maps::projection(app);
+            let [lat, lon] = what.middle_deg;
+            let folder = dir.join(format!("export-{seed}"));
+            let name = format!("world-{seed}_{}_{lat:.0}_{lon:.0}", what.kind.key());
+            let msg = format!("Writing {}", folder.join(format!("{name}.svg")).display());
+            app.export_job = Some(crate::exporting::ExportJob::flat(w.clone(), what, folder, name)?);
+            Ok(msg)
+        }
         Command::SaveMap => {
             if app.export_job.is_some() {
                 return Err("an export is still running".into());

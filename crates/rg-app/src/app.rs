@@ -588,6 +588,16 @@ impl RealmApp {
         self.export_job.is_some()
     }
 
+    /// Latitude and longitude in the middle of the view, whole degrees.
+    pub fn looking_at(&self) -> [f64; 2] {
+        let (lat, lon) = match self.view {
+            ViewMode::Globe => (self.camera.lat, self.camera.lon),
+            ViewMode::Map => (self.map.center_lat, self.map.center_lon),
+        };
+        let lon = lon - (lon / std::f64::consts::TAU).round() * std::f64::consts::TAU;
+        [lat.to_degrees().round(), lon.to_degrees().round()]
+    }
+
     /// What the view shows, for a flat map. `None` when that is more than about a continent.
     pub fn shown_region(&self) -> Option<rg_pipeline::vector::RegionalMap> {
         const LARGEST_KM: f64 = 8000.0;
@@ -779,7 +789,7 @@ impl RealmApp {
                     Err(e) => self.log(format!("⚠ {e}")),
                 }
             }
-            Command::SaveWorld | Command::SaveWorldAs | Command::OpenWorld(_) | Command::ExportMaps | Command::ExportView | Command::SaveMap | Command::ExportCloseUp(_) | Command::ExportGazetteer(_) | Command::ExportArms(_) => {
+            Command::SaveWorld | Command::SaveWorldAs | Command::OpenWorld(_) | Command::ExportMaps | Command::ExportView | Command::ExportFlat | Command::SaveMap | Command::ExportCloseUp(_) | Command::ExportGazetteer(_) | Command::ExportArms(_) => {
                 crate::files::handle(self, c, rs);
             }
         }
