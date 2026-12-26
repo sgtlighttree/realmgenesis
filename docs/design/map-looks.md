@@ -36,3 +36,7 @@ IM Fell English, Alegreya Sans and Almendra, all under the SIL Open Font License
 ## Open
 
 See "State" in `docs/swarm/map-looks.md`.
+
+## Maps that stay with the world (2026-12-26)
+
+`WorldParams.maps` holds `KeptMap { id, seed, plan }`; the file has them in its header. The app side is `rg-app/src/my_maps.rs`. A map becomes a kept one with the first change to a name on it or when it is saved as a picture; plain looking around leaves nothing behind. The whole look is stored, so a map is drawn the same when a built-in look changes later. Next: the author's own looks (the plan can already hold them; the app finds a look by its name among the built-in ones), a small picture in the list.

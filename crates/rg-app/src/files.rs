@@ -78,6 +78,7 @@ fn run(app: &mut RealmApp, c: &Command, rs: &egui_wgpu::RenderState) -> Result<S
             let drawn = (!app.finished_maps.changed()).then(|| map.sheet.clone());
             let plan = rg_pipeline::looks::MapPlan { names: app.finished_maps.wishes.names.clone(), ..map.plan.clone() };
             app.export_job = Some(crate::exporting::ExportJob::finished_map(world, plan, drawn, map.pixels(), dir.join(&name), name)?);
+            crate::my_maps::keep(app);
             Ok(msg)
         }
         Command::ExportCloseUp(id) => {

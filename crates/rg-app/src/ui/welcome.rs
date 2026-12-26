@@ -95,6 +95,8 @@ pub fn begin(app: &mut RealmApp, kind: Kind) {
     app.people_history.clear();
     app.coasts.opened(&app.params.tectonics);
     (app.mountains, app.climate) = Default::default();
+    app.finished_maps.removed = None;
+    crate::my_maps::begin_another(app);
     app.show_panel = Some(true);
     app.shell.tab = if matches!(kind, Kind::Blank | Kind::MyMap) { Tab::Land } else { Tab::World };
     if kind == Kind::Blank {

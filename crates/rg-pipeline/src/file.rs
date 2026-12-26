@@ -26,6 +26,7 @@ use serde_json::json;
 /// 8: `eroded_under` and `close_ups` in the header, `close_up.*` chunks. Both optional.
 /// 9: `by_hand` in the header (mountains drawn by the author). Optional.
 /// 10: `climate_by_hand` and `eroded_by_hand` in the header (climate painted by the author),
+/// `maps` in the header (finished maps the author keeps),
 /// chunks `climate.current_u/v` (empty currents when absent) and `climate.unpainted_*`. Optional.
 pub const WORLD_SCHEMA: u32 = 10;
 
@@ -75,6 +76,9 @@ pub fn to_file(w: &World) -> WorldFile {
         if *edits != Default::default() {
             header[name] = serde_json::to_value(edits).expect("plain numbers");
         }
+    }
+    if !w.params.maps.is_empty() {
+        header["maps"] = serde_json::to_value(&w.params.maps).expect("plain numbers");
     }
     header["alive"] = serde_json::to_value(&w.params.alive).expect("plain numbers");
     // A file without people has settings and edits too, so they carry the version themselves.
@@ -205,6 +209,11 @@ pub fn from_file(f: &WorldFile) -> Result<World, String> {
         Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("climate by hand: {e}")),
         None => Ok(rg_climate::by_hand::ClimateEdits::default()),
     };
+    let mut maps: Vec<crate::looks::KeptMap> = match h.get("maps") {
+        Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("finished maps: {e}"))?,
+        None => Vec::new(),
+    };
+    maps.retain(|m| m.is_sound());
     let planet = read_planet(&h["planet"], tectonics.radius_m)?;
     // Not written before schema 8: then the climate wasn't changed later, most likely.
     let eroded_under = h.get("eroded_under").map_or(Ok(planet), |v| read_planet(v, tectonics.radius_m))?;
@@ -314,7 +323,7 @@ pub fn from_file(f: &WorldFile) -> Result<World, String> {
         eroded_under,
         eroded_by_hand: climate_edits("eroded_by_hand")?,
         close_ups: crate::close_up::from_file(f, tectonics.radius_m)?,
-        params: WorldParams { tectonics, erosion, planet, alive: alive_params, climate_by_hand: climate_edits("climate_by_hand")? },
+        params: WorldParams { tectonics, erosion, planet, alive: alive_params, climate_by_hand: climate_edits("climate_by_hand")?, maps },
         tectonics: snapshot,
         climate_heights,
         climate,
@@ -402,10 +411,15 @@ mod tests {
         let mut params = WorldParams::default();
         params.tectonics.res = 32;
         params.tectonics.seed = 7;
+        let look = crate::looks::Look::built_in().remove(0);
+        let mut plan = crate::looks::MapPlan::new("The North", crate::looks::Extent::Region { middle_deg: [60.0, 12.0], width_km: 900.0 }, look);
+        plan.names.write("Here be dragons", crate::looks::by_hand::Style::Sea, [61.0, 13.5]).unwrap();
+        params.maps.push(crate::looks::KeptMap { id: 3, seed: 7, plan });
         let w = crate::generate(&params);
         let mut a = Vec::new();
         to_file(&w).write_to(&mut a).unwrap();
         let loaded = from_file(&WorldFile::read_from(&a[..]).unwrap()).unwrap();
+        assert_eq!(loaded.params.maps, params.maps);
         let mut b = Vec::new();
         to_file(&loaded).write_to(&mut b).unwrap();
         if let Some(i) = a.iter().zip(&b).position(|(x, y)| x != y) {

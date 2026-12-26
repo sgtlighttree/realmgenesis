@@ -4,7 +4,8 @@ use super::widgets::{decode_png, glass, main_button, note, segments, Slide};
 use super::{icons, theme};
 use crate::app::RealmApp;
 use crate::commands::Command;
-use crate::finished_maps::{one_side, plan, Drawn, FinishedMaps, Wishes, MOST_ACROSS, SCREEN};
+use crate::finished_maps::{one_side, plan, Drawn, FinishedMaps, Shows, Wishes, MOST_ACROSS, SCREEN};
+use crate::my_maps;
 use egui::{vec2, Sense};
 use rg_geo::ProjectionKind;
 use rg_pipeline::grid::{Cells, SIZES_KM};
@@ -27,11 +28,16 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
     if app.shell.looks.is_empty() {
         app.shell.looks = LOOKS.iter().map(|(name, png)| Some(ui.ctx().load_texture(*name, decode_png(png)?, egui::TextureOptions::LINEAR))).collect();
     }
+    kept(app, ui);
     looks(app, ui);
     let w = &mut app.finished_maps.wishes;
     ui.add(egui::TextEdit::singleline(&mut w.title).hint_text("Title of the map").desired_width(f32::INFINITY));
-    segments(ui, &mut w.whole_world, &[(false, "This view", "What you see now, as wide and as high"), (true, "Whole world", "")]);
-    if w.whole_world {
+    let mut choices = vec![(Shows::View, "This view", "What you see now, as wide and as high"), (Shows::World, "Whole world", "")];
+    if let Shows::Place { .. } = w.shows {
+        choices.insert(0, (w.shows, "Its place", "The map keeps showing the same place, wherever you look"));
+    }
+    segments(ui, &mut w.shows, &choices);
+    if w.shows == Shows::World {
         flattened(ui, w);
     }
     segments(ui, &mut w.paper, &[(SCREEN, "Screen", "3840 × 2160 pixels"), (Paper::A4, "A4", "At 300 dots per inch"), (Paper::A3, "A3", "At 300 dots per inch"), (Paper::A2, "A2", "At 300 dots per inch. More names and symbols fit on it")]);
@@ -45,7 +51,7 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
         w.upright = false;
     }
     let wanted = plan(app);
-    if !app.finished_maps.wishes.whole_world {
+    if app.finished_maps.wishes.shows != Shows::World {
         grid(ui, &mut app.finished_maps.wishes, wanted.as_ref());
     }
     let wanted = plan(app);
@@ -60,7 +66,7 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
         let own = names.changes.iter().filter(|c| matches!(c.0, NameId::Own(_)) && !c.1.hidden).count();
         let moved = names.changes.iter().filter(|c| !matches!(c.0, NameId::Own(_))).count();
         ui.horizontal(|ui| {
-            ui.label(note(format!("By hand: {moved} names, {own} texts")));
+            ui.label(note(format!("By hand: {moved} {}, {own} {}", if moved == 1 { "name" } else { "names" }, if own == 1 { "text" } else { "texts" })));
             if ui.small_button("Forget them").on_hover_text("All names where the map puts them, and no words of yours. Undo brings them back").clicked() {
                 app.finished_maps.forget_names(ui.ctx());
             }
@@ -68,6 +74,53 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
     }
     if wanted.is_none() {
         ui.label(note("Zoom in first: this shows too much for one flat map. Or take the whole world."));
+    }
+}
+
+/// The maps that stay with this world.
+fn kept(app: &mut RealmApp, ui: &mut egui::Ui) {
+    let all: Vec<(u32, String, String)> = my_maps::of_this_world(app).map(|m| (m.id, m.plan.title.clone(), format!("{}, {}", m.plan.look.name, if m.plan.extent == Extent::World { "whole world" } else { "a region" }))).collect();
+    let open = app.finished_maps.kept;
+    if all.is_empty() && app.finished_maps.removed.is_none() {
+        return;
+    }
+    let (mut show, mut gone) = (None, None);
+    for (id, title, what) in all {
+        let size = vec2(ui.available_width(), ui.spacing().interact_size.y);
+        ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button(icons::TRASH).on_hover_text("Take this map out of the world. Pictures you saved stay").clicked() {
+                gone = Some(id);
+            }
+            ui.label(note(what));
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let row = egui::Button::selectable(open == Some(id), title).truncate();
+                if ui.add_enabled(!app.finished_maps.drawing(), row).on_hover_text("Show this map").clicked() {
+                    show = Some(id);
+                }
+            });
+        });
+    }
+    let removed = app.finished_maps.removed.as_ref().map(|m| m.plan.title.clone());
+    let buttons = |ui: &mut egui::Ui| {
+        if open.is_some() && ui.button(format!("{}  Another map", icons::PLUS)).on_hover_text("Leave this one as it is, and make a new one").clicked() {
+            my_maps::begin_another(app);
+        }
+        if let Some(title) = &removed
+            && ui.button(format!("{}  Bring back", icons::UNDO)).on_hover_text(title).clicked()
+        {
+            my_maps::bring_back(app);
+        }
+    };
+    if open.is_some() || removed.is_some() {
+        ui.horizontal(buttons);
+    }
+    ui.add_space(4.0);
+    if let Some(id) = gone {
+        my_maps::remove(app, id);
+    }
+    if let Some(id) = show {
+        let told = my_maps::open(app, id);
+        app.tell(told);
     }
 }
 
@@ -96,13 +149,24 @@ fn grid(ui: &mut egui::Ui, w: &mut Wishes, wanted: Option<&MapPlan>) {
 
 /// How the round world is laid flat.
 fn flattened(ui: &mut egui::Ui, w: &mut Wishes) {
+    let before = w.kind;
     egui::ComboBox::from_id_salt("projection").width(ui.available_width()).height(400.0).selected_text(w.kind.label()).show_ui(ui, |ui| {
         for kind in ProjectionKind::ALL {
             ui.selectable_value(&mut w.kind, kind, kind.label()).on_hover_text(kind.good_for());
         }
     });
+    if one_side(w.kind) != one_side(before) {
+        w.middle_deg = None; // a side of the planet has another middle than all of it
+    }
     ui.label(note(w.kind.good_for()));
-    if one_side(w.kind) {
+    if w.middle_deg.is_some() {
+        ui.horizontal(|ui| {
+            ui.label(note("Its middle stays where it was."));
+            if ui.small_button("Take my view").on_hover_text("What you are looking at goes into the middle").clicked() {
+                (w.middle_deg, w.centred) = (None, true);
+            }
+        });
+    } else if one_side(w.kind) {
         ui.label(note("In the middle: what you are looking at."));
     } else {
         ui.checkbox(&mut w.centred, "What I'm looking at in the middle").on_hover_text("Turns the planet from west to east. Use it when an edge or a cut runs through land.");

@@ -24,11 +24,12 @@ pub struct Work {
     /// world was made with yet aren't work.)
     land: (rg_pipeline::TectonicsParams, rg_pipeline::ErosionParams),
     close_ups: Vec<rg_geo::Window>,
+    maps: Vec<rg_pipeline::looks::KeptMap>,
 }
 
 impl PartialEq for Work {
     fn eq(&self, o: &Work) -> bool {
-        same_edits(&self.coasts, &o.coasts) && self.mountains == o.mountains && self.climate == o.climate && self.planet == o.planet && self.people == o.people && self.land == o.land && self.close_ups == o.close_ups
+        same_edits(&self.coasts, &o.coasts) && self.mountains == o.mountains && self.climate == o.climate && self.planet == o.planet && self.people == o.people && self.land == o.land && self.close_ups == o.close_ups && self.maps == o.maps
     }
 }
 
@@ -45,6 +46,7 @@ impl Work {
             people: params.alive.clone(),
             land: (ground, erosion),
             close_ups: world.map_or(Vec::new(), |w| w.close_ups.iter().map(|c| c.window).collect()),
+            maps: params.maps.clone(),
         }
     }
 }
@@ -231,15 +233,18 @@ fn save_to(app: &mut RealmApp, path: PathBuf) -> Result<String, String> {
 fn with_edits(app: &RealmApp, world: &Arc<World>) -> (Arc<World>, bool) {
     // Edits that the people haven't followed yet go into the file too. Loading works them out.
     let waiting = world.alive.is_some() && !world.params.alive.edits.same_places(&app.params.alive.edits);
-    if !waiting {
+    if !waiting && world.params.maps == app.params.maps {
         return (Arc::clone(world), false);
     }
     let mut w = World::clone(world);
-    w.params.alive = app.params.alive.clone();
-    if let Some(a) = &mut w.alive {
-        a.behind = true;
+    w.params.maps = app.params.maps.clone();
+    if waiting {
+        w.params.alive = app.params.alive.clone();
+        if let Some(a) = &mut w.alive {
+            a.behind = true;
+        }
     }
-    (Arc::new(w), true)
+    (Arc::new(w), waiting)
 }
 
 /// The world if it holds work that no file has, and what that is.
@@ -301,6 +306,8 @@ fn open_now(app: &mut RealmApp, which: Open, rs: &egui_wgpu::RenderState) -> Res
     app.people_history.clear();
     app.coasts.opened(&app.params.tectonics);
     (app.mountains, app.climate) = Default::default();
+    app.finished_maps.removed = None;
+    crate::my_maps::begin_another(app);
     app.after_world_changed(rs, true);
     // Saved before the people had followed the last edits.
     let edits = &app.params.alive.edits;

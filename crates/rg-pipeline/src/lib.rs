@@ -52,6 +52,8 @@ pub struct WorldParams {
     pub alive: alive::AliveParams,
     /// Warmer, colder, wetter, drier: what the author painted, and the currents they drew.
     pub climate_by_hand: ClimateEdits,
+    /// Finished maps that the author keeps with the world. Nothing in the world follows from them.
+    pub maps: Vec<looks::KeptMap>,
 }
 
 /// Wall-clock timings of the last run of each stage, for the HUD.

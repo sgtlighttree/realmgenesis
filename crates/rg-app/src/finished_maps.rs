@@ -14,17 +14,28 @@ use std::sync::Arc;
 /// Pixels along the longer side of the map as it is shown.
 const SHOWN: u32 = 2600;
 
+/// What the next map shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shows {
+    View,
+    World,
+    /// The place of a kept map, wherever the user looks.
+    Place { middle_deg: [f64; 2], width_km: f64 },
+}
+
 /// What the next map will be.
 pub struct Wishes {
     /// Empty: a title that fits.
     pub title: String,
     /// Place in `Look::built_in()`.
     pub look: usize,
-    pub whole_world: bool,
+    pub shows: Shows,
     /// How the whole world is flattened.
     pub kind: ProjectionKind,
     /// The place in the middle of the view goes into the middle of the map.
     pub centred: bool,
+    /// The middle of a kept map of the whole world. `None`: from the view.
+    pub middle_deg: Option<[f64; 2]>,
     pub paper: Paper,
     pub upright: bool,
     pub compass: bool,
@@ -45,7 +56,7 @@ pub const SCREEN: Paper = Paper::Pixels { width: 3840, height: 2160 };
 
 impl Default for Wishes {
     fn default() -> Self {
-        Self { title: String::new(), look: 0, whole_world: false, kind: ProjectionKind::WinkelTripel, centred: false, paper: Paper::A3, upright: false, compass: true, scale: true, legend: true, grid: None, cell_km: None, numbers: true, names: ByHand::default() }
+        Self { title: String::new(), look: 0, shows: Shows::View, kind: ProjectionKind::WinkelTripel, centred: false, middle_deg: None, paper: Paper::A3, upright: false, compass: true, scale: true, legend: true, grid: None, cell_km: None, numbers: true, names: ByHand::default() }
     }
 }
 
@@ -134,8 +145,12 @@ pub struct FinishedMaps {
     redo: Vec<ByHand>,
     /// When a name was last changed, seconds.
     changed_at: f64,
-    /// The world these names belong to.
-    seed: Option<u64>,
+    /// The kept map (`my_maps.rs`) that is worked on.
+    pub kept: Option<u32>,
+    /// Something was finished that a kept map should have.
+    pub(crate) to_keep: bool,
+    /// A map that was just taken off the list.
+    pub removed: Option<looks::KeptMap>,
 }
 
 impl FinishedMaps {
@@ -182,6 +197,7 @@ impl FinishedMaps {
         if done && self.settled != self.wishes.names {
             self.undo.push(std::mem::replace(&mut self.settled, self.wishes.names.clone()));
             self.redo.clear();
+            self.to_keep = true;
         }
     }
 
@@ -197,9 +213,18 @@ impl FinishedMaps {
         let ids = differ(&self.wishes.names, &names);
         self.wishes.names = names;
         self.follow(&ids, false, ctx);
+        self.to_keep = true;
         if self.drawn.as_ref().is_none_or(|d| !d.names.iter().any(|n| Some(n.0.id) == self.chosen)) {
             self.chosen = None;
         }
+    }
+
+    /// Names of another map: the steps back belong to the last one.
+    pub(crate) fn begin_names(&mut self, names: ByHand) {
+        (self.undo, self.redo) = (Vec::new(), Vec::new());
+        self.settled = names.clone();
+        self.wishes.names = names;
+        self.chosen = None;
     }
 
     /// All names as the map found them, and no own words.
@@ -226,7 +251,8 @@ fn differ(a: &ByHand, b: &ByHand) -> Vec<NameId> {
 pub fn projection(app: &RealmApp) -> MapProjection {
     let w = &app.finished_maps.wishes;
     let [lat, lon] = app.looking_at();
-    let middle_deg = if one_side(w.kind) { [lat, lon] } else { [0.0, if w.centred { lon } else { 0.0 }] };
+    let seen = if one_side(w.kind) { [lat, lon] } else { [0.0, if w.centred { lon } else { 0.0 }] };
+    let middle_deg = w.middle_deg.unwrap_or(seen);
     MapProjection { kind: w.kind, middle_deg, turn_deg: 0.0 }
 }
 
@@ -239,16 +265,18 @@ pub fn one_side(kind: ProjectionKind) -> bool {
 pub fn plan(app: &RealmApp) -> Option<MapPlan> {
     let w = &app.finished_maps.wishes;
     let look = Look::built_in().into_iter().nth(w.look)?;
-    let extent = if w.whole_world {
-        Extent::World
-    } else {
-        let view = app.shown_region()?;
-        // As much as the view shows, both ways.
-        let page = w.paper.size(w.upright);
-        Extent::Region { middle_deg: view.centre_deg, width_km: view.size_km[0].max(view.size_km[1] * page.x / page.y) }
+    let extent = match w.shows {
+        Shows::World => Extent::World,
+        Shows::Place { middle_deg, width_km } => Extent::Region { middle_deg, width_km },
+        Shows::View => {
+            let view = app.shown_region()?;
+            // As much as the view shows, both ways.
+            let page = w.paper.size(w.upright);
+            Extent::Region { middle_deg: view.centre_deg, width_km: view.size_km[0].max(view.size_km[1] * page.x / page.y) }
+        }
     };
     let title = match w.title.trim() {
-        "" if w.whole_world => "The World",
+        "" if w.shows == Shows::World => "The World",
         "" => "The Known Lands",
         t => t,
     };
@@ -275,18 +303,14 @@ pub fn draw(app: &mut RealmApp) -> Result<String, String> {
         return Err("the last map is still being drawn".into());
     }
     let world = app.world.clone().ok_or("there is no world yet")?;
-    let maps = &mut app.finished_maps;
-    if maps.seed.replace(world.params.tectonics.seed) != Some(world.params.tectonics.seed) {
-        // These were names of another world.
-        maps.wishes.names = ByHand::default();
-        maps.settled = ByHand::default();
-        (maps.undo, maps.redo) = (Vec::new(), Vec::new());
+    if app.finished_maps.kept.is_some() && crate::my_maps::current(app).is_none() {
+        crate::my_maps::begin_another(app); // it was a map of another world
     }
     let plan = plan(app).ok_or("zoom in first: the view shows too much for one flat map")?;
     start(app, world, plan)
 }
 
-fn start(app: &mut RealmApp, world: Arc<World>, plan: MapPlan) -> Result<String, String> {
+pub(crate) fn start(app: &mut RealmApp, world: Arc<World>, plan: MapPlan) -> Result<String, String> {
     let (tx, rx) = channel();
     let work = move || {
         let sheet = looks::sheet(&world, &plan)?;
@@ -305,6 +329,7 @@ fn start(app: &mut RealmApp, world: Arc<World>, plan: MapPlan) -> Result<String,
 
 /// Show the map once it is ready.
 pub fn poll(app: &mut RealmApp, ctx: &egui::Context) {
+    crate::my_maps::follow(app);
     if app.finished_maps.changed() && !app.finished_maps.drawing() && app.finished_maps.held.is_none() {
         // Mountains and woods make room for the names, once the user pauses.
         const PAUSE_S: f64 = 2.5;
@@ -337,6 +362,7 @@ pub fn poll(app: &mut RealmApp, ctx: &egui::Context) {
         let now = &app.finished_maps.wishes.names;
         differ(&drawn.plan.names, now).into_iter().for_each(|id| drawn.show_again(id, now, ctx));
         app.finished_maps.drawn = Some(drawn);
+        app.finished_maps.to_keep |= app.finished_maps.kept.is_some();
         "The map is drawn. It isn't saved yet.".into()
     });
     app.tell(told);

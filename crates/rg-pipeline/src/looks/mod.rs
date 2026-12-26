@@ -59,6 +59,31 @@ impl MapPlan {
     }
 }
 
+/// A finished map that stays with its world: its plan, from which it is drawn again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KeptMap {
+    pub id: u32,
+    /// The world it shows. The names on it mean nothing in another one.
+    pub seed: u64,
+    pub plan: MapPlan,
+}
+
+impl KeptMap {
+    /// Could this be drawn? A damaged file may hold anything.
+    pub fn is_sound(&self) -> bool {
+        let paper = match self.plan.paper {
+            Paper::Pixels { width, height } => [width, height].iter().all(|v| (16..=16384).contains(v)),
+            _ => true,
+        };
+        let place = |p: [f64; 2]| p[0].abs() <= 90.0 && p[1].abs() <= 360.0;
+        let extent = match self.plan.extent {
+            Extent::World => true,
+            Extent::Region { middle_deg, width_km } => place(middle_deg) && width_km > 0.0 && width_km < 1e6,
+        };
+        paper && extent && place(self.plan.projection.middle_deg)
+    }
+}
+
 /// The map as an SVG document.
 pub fn svg(world: &World, plan: &MapPlan) -> Result<String, String> {
     Ok(draw::draw(world, plan)?.svg)
