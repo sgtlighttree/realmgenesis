@@ -1,6 +1,8 @@
 # Rocks, ores and what the land could feed
 
-State: **design, being built** (2026-12-26, task `rocks-ores`). Code: `crates/rg-pipeline/src/rocks.rs` (rocks), `rocks/finds.rs` (deposits), `rocks/food.rs`. World Orogen showed how useful this is; its code is GPL and was not opened.
+State (2026-12-26, task `rocks-ores`): **rocks with their layer and deposits are built; food is only described; the app shows the layer in its menu but no deposits yet.** Code: `crates/rg-pipeline/src/rocks.rs` (rocks, `Layer::Rocks`), `rocks/finds.rs` (deposits). Pictures and counts: `cargo run -p rg-pipeline --release --example rocks -- <seed> <folder> [wide] [lat lon km]`.
+
+World Orogen showed how useful this is; its code is GPL and was not opened.
 
 ## What for
 A world builder asks: why is there a town here, who has the iron, what is the war about? The world already knows its plates, old and young mountains, volcanoes, rivers and climate. This turns them into (1) a rock for every place, (2) single deposits with a place, a size and a reason, (3) people per km² that the land could feed.
@@ -21,6 +23,8 @@ GLiM's shares are of all land; 10% is ice and water.
 
 **Borders like a geologist's map, not blobs.** Layers of rock lie on each other like a stack of blankets, bent into wide domes and basins and cut off by erosion. So there is one smooth number per place, *how deep the land is cut into the stack* (slow noise, the old belts of the erosion model, less in basins), and the classes are steps of it: shield, sandstone, limestone, sandstone and shale. That gives rings around domes and basins. In mountain belts the number is folded along the strike, which gives long parallel ribs. Valleys cut deeper than the hills beside them, so borders follow valleys. Young sediment, volcanic rock and granite lie over or cut through that.
 
+**Measured** (seed 3 at Normal; seeds 1 and 2 were near it before the last changes to the young sediment): run the example for today's shares. Folded rock is above Earth's metamorphic share because old belts are wide here and nothing hides under it; loose sediment is below Earth's 25%, since blown sand and glacier rubble are missing. The numbers behind all this (`LAYERS`, `RIB_KM`, `mud`) are our own, set by eye and by these shares.
+
 **Same everywhere.** Everything is read from Normal's ground (`World::normal`, or the world itself at Normal), on the 39 km society grid, and interpolated: the same rocks at every preset. All maths through `DetMath`.
 
 ## Deposits
@@ -39,11 +43,11 @@ Iron, copper, tin, gold, silver, coal, salt, gems, building stone, clay. Each ki
 | Building stone | limestone, marble, granite in hills | common; our choice |
 | Clay | river plains | common; our choice |
 
-**How many.** USGS lists 691 porphyry copper deposits (S6), about 5 per million km² of land, and in well-explored volcanic belts 4 or more per 100,000 km² in nine areas of ten (S5). A map of a planet can't show that. Numbers here are **our own choice**: a few per million km² of land for each kind, so that a realm of 500,000 km² has some things and lacks others. Sizes: about one in twenty is *great* (known across the world), one in five *large*, the rest *small*.
+**How many.** USGS lists 691 porphyry copper deposits (S6), about 5 per million km² of land, and in well-explored volcanic belts 4 or more per 100,000 km² in nine areas of ten (S5). A map of a planet can't show that. Numbers here are **our own choice**: a few per million km² of land for each kind, so that a realm of 500,000 km² has some things and lacks others. The first count on seed 3 gave 1,214 deposits (gold was then cut by almost half, clay and bog iron doubled). Sizes: about one in twenty is *great* (known across the world), one in five *large*, the rest *small*.
 
-## What the land could feed
-People per km² with the farming of the world's technology (`TechLevel`): what perfect land feeds (`rg_settle`: 60 with medieval farming) × plant growth (`plant_growth_t_ha`, full from 12 t/ha) × length of the season × slope × soil. Soil: river plains and volcanic rock good; sandstone and shields poor; wet tropics leached except on those two (S14, S15). Big rivers water the plains in dry country.
-It is a **map to look at**. Settlements keep their own `habitability`.
+## What the land could feed (not built)
+A second layer and a number for the card of a place. People per km² with the farming of the world's technology (`TechLevel`): what perfect land feeds (`rg_settle`: 60 with medieval farming) × plant growth (`plant_growth_t_ha`, full from 12 t/ha) × length of the season × slope × soil. Soil: river plains and volcanic rock good; sandstone and shields poor; wet tropics leached except on those two (S14, S15). Big rivers water the plains in dry country.
+It will be a **map to look at**. Settlements keep their own `habitability`.
 
 ## Stored or worked out again?
 **Worked out again, for now** (ARCHITECTURE §5): a pure function of what is stored (Normal's heights, plates, rivers, climate, seed). Nothing committed depends on it, the world file doesn't grow, old worlds get it too. The price: a later version of the rules may move a mine in a saved world. So the moment something committed reads them (trade, names, "Mine" landmarks) or the author can edit them, **deposits must be stored** beside the people, as landmarks are: found ones plus the author's changes, by a key of kind and cell (`Deposit::key` is made for that). Rocks and food can stay unstored.
@@ -51,7 +55,16 @@ It is a **map to look at**. Settlements keep their own `habitability`.
 ## Later: trade (not done)
 `alive/trade.rs::yields` invents ore with noise (`found(5..8)`). Instead: for each town, sum over deposits within `AROUND_KM` the size (small 0.3, large 0.7, great 1) into `has[Stone, Iron, Copper, Silver]`; Salt becomes the larger of today's pans and the deposits; new goods Tin, Gold, Gems, Coal, Clay at the **end** of `Good` (order is stored). A great deposit should sell farther than its town's population says: today a seller's weight is `share × population`; multiply it by the size for ores. Then deposits must be stored (above), every world's trade changes, and `alive::VERSION` goes up. Also: a named mine town beside great deposits, and food into `habitability`.
 
+## How to go on
+Checked: the tests of `rocks`, `layers` and `legend`, clippy, and `world_hash --same` (every fingerprint as before; run for the rocks, before the deposits, which nothing calls). Not checked: the whole test suite of `rg-pipeline`, a build of `rg-app`, and pictures after the last change of numbers (mud, gold, clay, bog iron): look at them first.
+
+1. App: marks on the map by `Ore::colour`, larger for larger `Size`, small ones only from near by; a card with ore, size, rock and `why`; a filter by ore. Call `Rocks::of(&world)` once per world (about a second), then `finds::find(&rocks)` (0.2 s) and `rocks.at(dir)` for the card of a place.
+2. Food as above: `Layer::Food`, in `rocks/food.rs`.
+3. Store deposits, let the author add, move and remove them, then trade.
+
 ## Open questions
+- Mud in mountain valleys shows as small patches at close range, because the rocks see only Normal's ground.
+- The volcanic strip behind a trench is narrow and rather even.
 - Lead, sulfur, jade, obsidian, amber? Easy to add: one rule each.
 - Fantasy ores (mithril) as the author's own kind, when deposits can be edited.
 - Ice sheets hide the rock; the layer shows what is under them.

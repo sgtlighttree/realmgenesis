@@ -22,6 +22,7 @@ pub mod looks;
 pub mod picture;
 pub mod regional;
 pub mod river_lines;
+pub mod rocks;
 pub mod masks;
 mod palette;
 pub mod svg;

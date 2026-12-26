@@ -3,6 +3,7 @@
 
 use crate::layers::{self, Layer, When};
 use crate::palette::{self, Rgb};
+use crate::rocks::Rock;
 use rg_climate::Koppen;
 
 #[derive(Clone, Debug)]
@@ -80,6 +81,7 @@ pub fn legend(layer: Layer) -> Legend {
                 ],
             }
         }
+        Layer::Rocks => Legend::Swatches { title: "Rocks", items: Rock::ALL.map(|r| (r.colour(), r.label().to_string())).to_vec() },
         Layer::Plain => Legend::Caption("Land and water without colors, for other things on top."),
         Layer::Koppen => {
             let mut items: Vec<(Rgb, String)> =
