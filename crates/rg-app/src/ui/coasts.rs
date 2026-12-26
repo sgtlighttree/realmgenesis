@@ -823,7 +823,7 @@ pub fn handle_keys(app: &mut RealmApp, ctx: &egui::Context) {
     if app.coasts.placing {
         if esc {
             if let Some(mark) = app.coasts.move_mark.take() {
-                let mut cur = Snapshot::of(&app.params.tectonics, &app.coasts.file_name);
+                let mut cur = Snapshot::of(&app.params, &app.coasts.file_name);
                 app.coasts.history.cancel_to(mark, &mut cur);
                 apply_snapshot(app, cur);
             }
@@ -842,6 +842,8 @@ pub fn handle_keys(app: &mut RealmApp, ctx: &egui::Context) {
         app.coasts.drawing.clear();
     } else if esc && super::mountains::wants_escape(app) {
         super::mountains::escape(app);
+    } else if esc && super::climate::wants_escape(app) {
+        super::climate::escape(app);
     } else if esc && app.shell.measure.is_some() {
         super::measure::escape(app);
     } else if app.people.tool.is_some() {
@@ -857,7 +859,7 @@ pub fn history_step(app: &mut RealmApp, redo: bool) {
         app.coasts.history.generated.as_ref().is_some_and(|g| crate::history::same_drawing(g, &app.params.tectonics))
     };
     let was_in_sync = in_sync(app);
-    let mut cur = Snapshot::of(&app.params.tectonics, &app.coasts.file_name);
+    let mut cur = Snapshot::of(&app.params, &app.coasts.file_name);
     let moved = if redo { app.coasts.history.redo(&mut cur) } else { app.coasts.history.undo(&mut cur) };
     if moved {
         apply_snapshot(app, cur);
@@ -870,7 +872,7 @@ pub fn history_step(app: &mut RealmApp, redo: bool) {
             app.coasts.msg = if redo { "Redone" } else { "Undone" }.to_string() + " · regenerating";
             app.push(crate::commands::Command::Regenerate);
         } else {
-            app.coasts.msg = if redo { "Redone" } else { "Undone" }.to_string() + " · press Apply changes";
+            app.coasts.msg = if redo { "Redone" } else { "Undone" }.to_string() + if super::world_tab::up_to_date(app) { "" } else { " · press Apply changes" };
         }
     }
 }
@@ -879,6 +881,7 @@ pub fn history_step(app: &mut RealmApp, redo: bool) {
 fn apply_snapshot(app: &mut RealmApp, snap: Snapshot) {
     app.params.tectonics.conditioning = snap.cond;
     app.params.tectonics.by_hand = snap.by_hand;
+    app.params.climate_by_hand = snap.climate;
     app.coasts.file_name = snap.file_name;
     app.coasts.sync_from_mask(&app.params.tectonics.conditioning);
 }

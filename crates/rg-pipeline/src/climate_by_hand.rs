@@ -32,6 +32,19 @@ pub fn apply(world: &mut World, planet: &PlanetParams, edits: &ClimateEdits) -> 
     false
 }
 
+/// Give the world the climate of `made`, the same world after [`apply`] on another thread.
+pub fn take(world: &mut World, made: World) {
+    (world.params.planet, world.params.climate_by_hand) = (made.params.planet, made.params.climate_by_hand);
+    (world.climate_heights, world.climate) = (made.climate_heights, made.climate);
+    world.timings.climate_ms = made.timings.climate_ms;
+    if let (Some(n), Some(m)) = (&mut world.normal, made.normal) {
+        (n.climate_heights, n.climate) = (m.climate_heights, m.climate);
+    }
+    if let Some(a) = &mut world.alive {
+        a.behind = true;
+    }
+}
+
 /// Do strokes wait that should shape the land, or did the land get some that are gone? Only a new
 /// "Generate" brings the two together.
 pub fn land_is_behind(world: &World) -> bool {

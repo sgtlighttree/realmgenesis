@@ -30,7 +30,7 @@ pub fn take(app: &mut RealmApp, on: bool) {
     if on {
         super::people_tools::take(app, None);
         super::close_ups::take(app, false);
-        (app.coasts.brush, app.coasts.placing, app.mountains.tool) = (None, false, None);
+        (app.coasts.brush, app.coasts.placing, app.mountains.tool, app.climate.tool) = (None, false, None, None);
     }
     app.shell.measure = on.then(Measure::default);
 }

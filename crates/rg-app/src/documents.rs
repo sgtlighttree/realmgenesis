@@ -17,6 +17,7 @@ pub const EXTENSION: &str = "rgworld";
 pub struct Work {
     coasts: rg_pipeline::mask::Conditioning,
     mountains: rg_pipeline::by_hand::ByHand,
+    climate: rg_pipeline::climate_by_hand::ClimateEdits,
     planet: rg_pipeline::PlanetParams,
     people: rg_pipeline::alive::AliveParams,
     /// What the shown world was made with, without its seed, size and coasts. (Sliders that no
@@ -27,7 +28,7 @@ pub struct Work {
 
 impl PartialEq for Work {
     fn eq(&self, o: &Work) -> bool {
-        same_edits(&self.coasts, &o.coasts) && self.mountains == o.mountains && self.planet == o.planet && self.people == o.people && self.land == o.land && self.close_ups == o.close_ups
+        same_edits(&self.coasts, &o.coasts) && self.mountains == o.mountains && self.climate == o.climate && self.planet == o.planet && self.people == o.people && self.land == o.land && self.close_ups == o.close_ups
     }
 }
 
@@ -39,6 +40,7 @@ impl Work {
         Work {
             coasts: params.tectonics.conditioning.clone(),
             mountains: params.tectonics.by_hand.clone(),
+            climate: params.climate_by_hand.clone(),
             planet: planet(params),
             people: params.alive.clone(),
             land: (ground, erosion),
@@ -298,7 +300,7 @@ fn open_now(app: &mut RealmApp, which: Open, rs: &egui_wgpu::RenderState) -> Res
     }
     app.people_history.clear();
     app.coasts.opened(&app.params.tectonics);
-    app.mountains = Default::default();
+    (app.mountains, app.climate) = Default::default();
     app.after_world_changed(rs, true);
     // Saved before the people had followed the last edits.
     let edits = &app.params.alive.edits;

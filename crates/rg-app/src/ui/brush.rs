@@ -61,6 +61,19 @@ impl<'a> Canvas<'a> {
         self.line(&band.ring, true, 1.2, Color32::from_rgba_unmultiplied(r, g, b, 220));
     }
 
+    /// A line that ends in an arrow head, `size_rad` long.
+    pub fn arrow(&self, path: &[DVec3], size_rad: f64, [r, g, b]: [u8; 3]) {
+        let colour = Color32::from_rgb(r, g, b);
+        self.line(path, false, 2.5, colour);
+        let Some(&tip) = path.last() else { return };
+        // Where it comes from: a little way back, or the hand's last tremble would turn the head.
+        let Some(from) = path.iter().rev().find(|p| p.angle_between(tip) > 0.5 * size_rad).or(path.first().filter(|p| **p != tip)) else { return };
+        let back = (*from - tip * tip.dot(*from)).normalize_or_zero();
+        let side = tip.cross(back);
+        let wing = |s: f64| (tip + (back + side * s) * 0.7 * size_rad).normalize();
+        self.line(&[wing(0.7), tip, wing(-0.7)], false, 2.5, colour);
+    }
+
     /// Points joined by straight pieces on the screen.
     pub fn line(&self, points: &[DVec3], closed: bool, width: f32, colour: Color32) {
         let at: Vec<Option<Pos2>> = points.iter().map(|&d| (self.project)(d)).collect();

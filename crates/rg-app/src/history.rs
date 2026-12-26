@@ -1,5 +1,5 @@
 //! Edit history (s06, Matt: "edits need to be reversible and non-destructive"): undo/redo of
-//! the edits of the land (coasts, imports, placement, the land test, mountains), one entry per gesture.
+//! the edits of the land (coasts, imports, placement, the land test, mountains, climate), one entry per gesture.
 //!
 //! An entry is a snapshot of the whole `Conditioning` and `ByHand`. That's cheap: the rasters sit behind
 //! `Arc`s, so a snapshot shares them. What can grow is the set of *distinct* rasters (each
@@ -7,7 +7,9 @@
 //! is capped by those bytes as well as by count.
 
 use rg_pipeline::TectonicsParams;
+use rg_pipeline::WorldParams;
 use rg_pipeline::by_hand::ByHand;
+use rg_pipeline::climate_by_hand::ClimateEdits;
 use rg_pipeline::mask::{Conditioning, RasterMask};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,12 +23,14 @@ pub struct Snapshot {
     pub cond: Conditioning,
     /// Mountains, plateaus and lowlands.
     pub by_hand: ByHand,
+    pub climate: ClimateEdits,
     pub file_name: String,
 }
 
 impl Snapshot {
-    pub fn of(t: &TectonicsParams, file_name: &str) -> Self {
-        Self { cond: t.conditioning.clone(), by_hand: t.by_hand.clone(), file_name: file_name.to_string() }
+    pub fn of(p: &WorldParams, file_name: &str) -> Self {
+        let t = &p.tectonics;
+        Self { cond: t.conditioning.clone(), by_hand: t.by_hand.clone(), climate: p.climate_by_hand.clone(), file_name: file_name.to_string() }
     }
 }
 
@@ -49,9 +53,10 @@ pub struct EditHistory {
     skip_track: bool,
     /// The edits the shown world was generated from, to tell when it's out of date.
     pub generated: Option<TectonicsParams>,
-    /// The mountains as they were at the end of the last frame, for [`Self::checkpoint`]: it is
-    /// called by the tools for coasts, which don't change them.
+    /// The mountains and the climate as they were at the end of the last frame, for
+    /// [`Self::checkpoint`]: it is called by the tools for coasts, which don't change them.
     by_hand: ByHand,
+    climate: ClimateEdits,
 }
 
 /// The same coasts and mountains by hand.
@@ -87,7 +92,7 @@ impl EditHistory {
     /// Record `cur` as an undo point now (before an import, or entering "Move patch").
     /// Returns the entry's index, for [`Self::cancel_to`].
     pub fn checkpoint(&mut self, cur: &Conditioning, file_name: &str) -> usize {
-        self.undo.push((next_edit(), Snapshot { cond: cur.clone(), by_hand: self.by_hand.clone(), file_name: file_name.to_string() }));
+        self.undo.push((next_edit(), Snapshot { cond: cur.clone(), by_hand: self.by_hand.clone(), climate: self.climate.clone(), file_name: file_name.to_string() }));
         self.redo.clear();
         self.skip_track = true;
         self.gesture_open = false;
@@ -97,7 +102,11 @@ impl EditHistory {
 
     /// End-of-frame tracking: if the edits changed this frame, the state before the change
     /// becomes an undo entry (once per gesture).
-    pub fn track(&mut self, before: &Snapshot, after: &TectonicsParams, pointer_down: bool) {
+    pub fn track(&mut self, before: &Snapshot, after: &WorldParams, pointer_down: bool) {
+        let (climate, after) = (&after.climate_by_hand, &after.tectonics);
+        if self.climate != *climate {
+            self.climate = climate.clone();
+        }
         if self.by_hand != after.by_hand {
             self.by_hand = after.by_hand.clone();
         }
@@ -105,7 +114,7 @@ impl EditHistory {
             self.gesture_open = false;
             return;
         }
-        if !same_edits(&before.cond, &after.conditioning) || before.by_hand != after.by_hand {
+        if !same_edits(&before.cond, &after.conditioning) || before.by_hand != after.by_hand || before.climate != *climate {
             if !self.gesture_open {
                 self.undo.push((next_edit(), before.clone()));
                 self.redo.clear();
@@ -189,8 +198,8 @@ mod tests {
         Snapshot::of(&params(c), "")
     }
 
-    fn params(c: &Conditioning) -> TectonicsParams {
-        TectonicsParams { conditioning: c.clone(), ..Default::default() }
+    fn params(c: &Conditioning) -> WorldParams {
+        WorldParams { tectonics: TectonicsParams { conditioning: c.clone(), ..Default::default() }, ..Default::default() }
     }
 
     fn stroke() -> Stroke {
@@ -229,17 +238,30 @@ mod tests {
     fn mountains_are_undone_too_and_outlive_a_cancelled_import() {
         use rg_pipeline::by_hand::{Age, Relief, ReliefKind, Shape};
         let mut h = EditHistory::default();
-        let before = TectonicsParams::default();
+        let before = WorldParams::default();
         let mut after = before.clone();
         let range = Relief { kind: ReliefKind::Range, path: vec![glam::DVec3::X], width_km: 300.0, height_m: 4000.0, age: Age::Young };
-        after.by_hand.add(Shape::Relief(range), 1).unwrap();
+        after.tectonics.by_hand.add(Shape::Relief(range), 1).unwrap();
         h.track(&Snapshot::of(&before, ""), &after, false);
-        let mark = h.checkpoint(&after.conditioning, "");
+        let mark = h.checkpoint(&after.tectonics.conditioning, "");
         let mut cur = Snapshot::of(&after, "");
         h.cancel_to(mark, &mut cur);
         assert_eq!(cur.by_hand.edits.len(), 1);
         assert!(h.undo(&mut cur) && cur.by_hand.is_empty());
-        assert!(h.redo(&mut cur) && cur.by_hand == after.by_hand);
+        assert!(h.redo(&mut cur) && cur.by_hand == after.tectonics.by_hand);
+    }
+
+    #[test]
+    fn climate_strokes_are_undone_too() {
+        use rg_pipeline::climate_by_hand::Change;
+        let mut h = EditHistory::default();
+        let before = WorldParams::default();
+        let mut after = before.clone();
+        after.climate_by_hand.add(vec![glam::DVec3::X], 900.0, Change::Paint { warmer_c: 5.0, rain: 1.0, season: Default::default() }, 1).unwrap();
+        h.track(&Snapshot::of(&before, ""), &after, false);
+        let mut cur = Snapshot::of(&after, "");
+        assert!(h.undo(&mut cur) && cur.climate.is_empty());
+        assert!(h.redo(&mut cur) && cur.climate == after.climate_by_hand);
     }
 
     #[test]

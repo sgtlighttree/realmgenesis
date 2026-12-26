@@ -54,7 +54,7 @@ pub fn take(app: &mut RealmApp, placing: bool) {
     if placing {
         super::people_tools::take(app, None);
         app.coasts.brush = None;
-        app.mountains.tool = None;
+        (app.mountains.tool, app.climate.tool) = (None, None);
         app.coasts.placing = false;
     }
     app.close_up_tool.placing = placing;

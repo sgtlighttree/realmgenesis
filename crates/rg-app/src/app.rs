@@ -232,6 +232,8 @@ pub struct RealmApp {
     pub coasts: crate::ui::coasts::CoastUi,
     /// Mountains by hand.
     pub mountains: crate::ui::mountains::Mountains,
+    pub climate: crate::ui::climate::Climate,
+    pub climate_jobs: crate::climate_job::ClimateJobs,
     /// Borders, towns and names over the planet.
     pub people: crate::ui::people::PeopleView,
     /// Where the legend was drawn in the last frame.
@@ -325,6 +327,8 @@ impl RealmApp {
             flight: None,
             coasts: Default::default(),
             mountains: Default::default(),
+            climate: Default::default(),
+            climate_jobs: Default::default(),
             people: Default::default(),
             legend_rect: None,
             world_history: Vec::new(),
@@ -642,6 +646,9 @@ impl RealmApp {
             let part = if p.steps > 0 { p.step as f32 / p.steps as f32 } else { 0.0 };
             return Some(Work { what: what.into(), share: Some(from + (to - from) * part), stops: true });
         }
+        if self.climate_jobs.running() {
+            return Some(Work { what: "Wind and rain".into(), share: None, stops: false });
+        }
         if let Some(job) = &self.people_job {
             let (what, from, _) = job.latest.map_or(("People settle", 0.85, 0.9), |p| step(p.stage));
             return Some(Work { what: what.into(), share: Some(((from - 0.85) / 0.15).max(0.0)), stops: true });
@@ -706,7 +713,7 @@ impl RealmApp {
     fn apply(&mut self, c: Command, rs: &egui_wgpu::RenderState) {
         match c {
             // Enforced here, not only by disabled buttons: the G/R shortcuts bypass buttons.
-            Command::Regenerate | Command::RandomizeSeed | Command::RerunClimate | Command::OpenWorld(_)
+            Command::Regenerate | Command::RandomizeSeed | Command::OpenWorld(_)
                 if self.generating() =>
             {
                 self.log("Busy generating a world; that will have to wait until it's done.");
@@ -714,12 +721,6 @@ impl RealmApp {
             #[cfg(not(target_arch = "wasm32"))]
             Command::Regenerate | Command::RandomizeSeed if crate::documents::ask_before(self, &c) => {}
             Command::Regenerate | Command::RandomizeSeed => self.start_generation(c),
-            // Slow commands: show the busy message this frame, run next frame.
-            Command::RerunClimate if self.busy.is_none() => {
-                self.busy = Some("Simulating climate and people…");
-                self.deferred.push(c);
-            }
-            Command::RerunClimate => self.deferred.push(c),
             Command::SetLayer(l) => {
                 self.layer = l;
                 self.bake_layer(rs);
@@ -941,20 +942,23 @@ impl RealmApp {
     }
 
     fn run_deferred(&mut self, c: Command, rs: &egui_wgpu::RenderState) {
-        match c {
-            Command::Regenerate => self.regenerate(rs),
-            Command::RerunClimate => {
-                self.people_job = None;
-                if let Some(w) = &mut self.world {
-                    rg_pipeline::rerun_climate(Arc::make_mut(w), &self.params.planet);
-                }
-                self.after_world_changed(rs, false);
-                // People follow the climate, a few seconds later.
-                if self.world.as_ref().is_some_and(|w| rg_pipeline::alive::can_populate(w)) {
-                    self.update_people(rs);
-                }
-            }
-            _ => {}
+        if let Command::Regenerate = c {
+            self.regenerate(rs);
+        }
+    }
+
+    pub fn world_mut(&mut self, change: impl FnOnce(&mut World)) {
+        if let Some(w) = &mut self.world {
+            change(Arc::make_mut(w));
+        }
+    }
+
+    /// The shown world has another climate now. People follow it, a few seconds later.
+    pub fn climate_changed(&mut self, rs: &egui_wgpu::RenderState) {
+        self.people_job = None;
+        self.after_world_changed(rs, false);
+        if self.world.as_ref().is_some_and(|w| rg_pipeline::alive::can_populate(w)) {
+            self.update_people(rs);
         }
     }
 
@@ -971,6 +975,8 @@ impl RealmApp {
         self.finished_maps.close(); // it shows the world as it was
         self.style.radius_m = world.params.tectonics.radius_m;
         if heights_changed || self.equirect.is_none() {
+            self.climate_jobs.forget();
+            self.climate.came_out.clear();
             let t0 = web_time::Instant::now();
             let (lw, lh) = layer_size(world.tectonics.height_m.res);
             let eq = Equirect::new(world, lw, lh);
@@ -1395,7 +1401,7 @@ impl eframe::App for RealmApp {
         let elevation = 40f64.to_radians();
         self.style.sun_dir = up * elevation.sin() + north_west * elevation.cos();
         // Coast edits made this frame (panel or viewport) become one undo entry per gesture.
-        let before = crate::history::Snapshot::of(&self.params.tectonics, &self.coasts.file_name);
+        let before = crate::history::Snapshot::of(&self.params, &self.coasts.file_name);
         ui::draw(self, ui, &rs);
         #[cfg(not(target_arch = "wasm32"))]
         if !self.close_requested {
@@ -1415,7 +1421,9 @@ impl eframe::App for RealmApp {
         if !self.pending.is_empty() {
             ui.ctx().request_repaint(); // commands run at the start of a frame
         }
-        self.coasts.history.track(&before, &self.params.tectonics, pointer_down);
+        self.coasts.history.track(&before, &self.params, pointer_down);
+        let typing = ui.ctx().memory(|m| m.focused().is_some());
+        crate::climate_job::follow(self, &rs, ui.ctx(), !pointer_down && !typing);
         self.people_history.see_coast_edit(self.coasts.history.undo_at());
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((path, part)) = self.ui_shot_due.take() {

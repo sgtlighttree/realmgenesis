@@ -75,6 +75,7 @@ pub fn take(app: &mut RealmApp, tool: Option<Tool>) {
         super::people_tools::take(app, None);
         super::close_ups::take(app, false);
         super::measure::take(app, false);
+        (app.climate.tool, app.climate.chosen) = (None, None);
         (app.coasts.brush, app.coasts.placing) = (None, false);
         app.mountains.chosen = None;
     }
@@ -295,7 +296,7 @@ pub fn paint(app: &mut RealmApp, dragging: bool, released: bool, clicked: bool, 
 }
 
 /// Is the planet in the view the one that strokes are for?
-fn on_its_planet(app: &RealmApp) -> bool {
+pub fn on_its_planet(app: &RealmApp) -> bool {
     !app.generating() && app.world.as_ref().is_some_and(|w| w.params.tectonics.seed == app.params.tectonics.seed)
 }
 

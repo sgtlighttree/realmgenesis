@@ -2,7 +2,7 @@
 //! `pub fn section(app, ui)` and one line here.**
 
 use super::widgets::{group, note};
-use super::{close_ups, coasts, export_tab, mountains, people_card, theme, world_tab};
+use super::{climate, close_ups, coasts, export_tab, mountains, people_card, theme, world_tab};
 use crate::app::RealmApp;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -39,7 +39,7 @@ impl Tab {
     pub fn what(self) -> &'static str {
         match self {
             Tab::World => "The planet as a whole: how much land, which mountains, how warm.",
-            Tab::Land => "Change the ground by hand: draw coasts, bring your own map, work a region out in detail.",
+            Tab::Land => "Change the ground by hand: draw coasts, mountains, rivers and climate, bring your own map, work a region out in detail.",
             Tab::Peoples => "Who lives here: towns, states, cultures, roads.",
             Tab::Map => "Take it away: pictures, maps for Illustrator, layers for Blender and After Effects.",
         }
@@ -94,6 +94,7 @@ pub fn panel(app: &mut RealmApp, ui: &mut egui::Ui) {
             Tab::Land => {
                 group(ui, "Coasts", |ui| coasts(app, ui));
                 group(ui, "Mountains and water", |ui| mountains::section(app, ui));
+                group(ui, "Climate here and there", |ui| climate::section(app, ui));
                 close_ups::section(app, ui);
             }
             Tab::Peoples => people_card::section(app, ui),

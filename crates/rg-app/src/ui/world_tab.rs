@@ -111,29 +111,27 @@ fn rivers_and_ice(app: &mut RealmApp, ui: &mut egui::Ui) {
 /// These work on the world that is there, in a few seconds.
 fn climate(app: &mut RealmApp, ui: &mut egui::Ui) {
     let p = &mut app.params.planet;
-    let mut done = false;
-    done |= Slide::new("Temperature", -15.0..=15.0).suffix(" °C").decimals(1).ends("ice age", "hothouse").tip("Warmer or colder than Earth today.").show(ui, &mut p.global_temp_offset_c).done;
-    done |= Slide::new("Rain", 0.3..=2.5).suffix(" ×").decimals(1).ends("dry", "wet").show(ui, &mut p.global_precip_mult).done;
+    Slide::new("Temperature", -15.0..=15.0).suffix(" °C").decimals(1).ends("ice age", "hothouse").tip("Warmer or colder than Earth today.").show(ui, &mut p.global_temp_offset_c);
+    Slide::new("Rain", 0.3..=2.5).suffix(" ×").decimals(1).ends("dry", "wet").show(ui, &mut p.global_precip_mult);
     more(ui, |ui| {
-        let mut show = |slide: Slide, v: &mut f64| done |= slide.show(ui, v).done;
+        let mut show = |slide: Slide, v: &mut f64| {
+            slide.show(ui, v);
+        };
         show(Slide::new("Tilt of the axis", 0.0..=60.0).suffix("°").ends("no seasons", "strong seasons").tip("Earth: 23°."), &mut p.axial_tilt_deg);
         show(Slide::new("Length of a day", 6.0..=96.0).suffix(" h").tip("A slow planet has broad bands of wind and other deserts; a fast one has many narrow ones."), &mut p.rotation_hours);
         show(Slide::new("Sunlight", 0.7..=1.3).suffix(" ×").decimals(2).tip("Earth: 1."), &mut p.solar_constant_rel);
     });
     if app.world.is_some() {
-        ui.label(note("Climate changes show at once, without a new world."));
-        if done {
-            app.push(Command::RerunClimate);
-        }
+        ui.label(note("Climate changes show at once, without a new world. Under Land you can paint it where you like."));
     }
 }
 
 /// Do the sliders and the coasts still say what the shown world was made from?
 pub fn up_to_date(app: &RealmApp) -> bool {
-    app.world.as_ref().is_some_and(|w| same_ground(&w.params, &app.params))
+    app.world.as_ref().is_some_and(|w| same_ground(&w.params, &app.params) && w.eroded_by_hand.on(w.params.tectonics.seed).eq(app.params.climate_by_hand.for_land().on(w.params.tectonics.seed)))
 }
 
-/// The climate isn't compared: it is applied at once.
+/// The climate isn't compared, as it is applied at once: only the strokes the rivers should feel.
 fn same_ground(a: &rg_pipeline::WorldParams, b: &rg_pipeline::WorldParams) -> bool {
     let ground = |p: &rg_pipeline::WorldParams| {
         let t = &p.tectonics;

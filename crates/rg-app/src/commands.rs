@@ -24,7 +24,6 @@ pub enum Command {
     /// Pick a new random seed, then regenerate.
     RandomizeSeed,
     /// Re-run only the climate with the current planet parameters.
-    RerunClimate,
     SetLayer(Layer),
     SetView(ViewMode),
     ResetCamera,

@@ -7,6 +7,7 @@
 mod app;
 #[cfg(not(target_arch = "wasm32"))]
 mod autosave;
+mod climate_job;
 mod close_ups;
 mod commands;
 mod console;
