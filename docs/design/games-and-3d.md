@@ -83,3 +83,13 @@ Godot has no terrain of its own. [Terrain3D](https://terrain3d.readthedocs.io/en
 - Clouds are worked out once on the processor from rain, wind and storms into one grey picture of the whole globe (about 4096 × 2048), city lights into another from the towns.
 - One see-through pass after the rivers: the ray meets the shell of air and the shell of clouds. It gives the edge of the sky, the clouds, the night and its lights. The clouds' shadow and the sun's glint on the sea belong in `shade_ground` (`planet.wgsl`).
 - Clouds fade out near the ground. Everything is off by default, so that maps and the pictures the tests compare stay as they are.
+
+## State and next steps (2026-12-26)
+
+Built in the core and on the shared branch: grid (in the app), masks, export for engines, mesh. Not started: the planet as a picture, and the planet as tiles.
+
+Tests of `rg-pipeline` passed before the last rebase, except those under `alive::`, which were left out for lack of time.
+
+1. The app's panel: `export_game::export` on a worker thread. Offer a close-up first: a square of the planet without one is smooth, with points 30 km apart (at 320 cells).
+2. Follow the READMEs once in Unity 6 and Unreal 5, and open the `.glb` in Blender.
+3. Clouds, sky, glint and night lights, as planned above.
