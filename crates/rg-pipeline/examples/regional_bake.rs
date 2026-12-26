@@ -147,6 +147,7 @@ fn history_from(f: &WorldFile) -> CrustHistory {
             grain: floats("grain").chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect(),
             inland_sea_m: floats("inland_sea_m"),
             bare_m: floats("bare_m"),
+            rivers: Vec::new(),
         },
         runoff: CubeField { res: f.header["runoff_res"].as_u64().unwrap() as u32, data: floats("runoff") },
     }
