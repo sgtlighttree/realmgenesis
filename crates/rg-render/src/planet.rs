@@ -1,4 +1,4 @@
-//! The planet renderer: a 3D globe or a 2D equirectangular map, drawn offscreen.
+//! The planet renderer: a 3D globe or a flat map (`flat_map.rs`), drawn offscreen.
 //!
 //! Both views sample the same **layer texture** (an equirectangular sRGB albedo image the
 //! app bakes for the active layer: satellite, Köppen, plates…) and **height texture**
@@ -6,10 +6,12 @@
 
 use crate::terrain::{TileCache, TileInstance, TileVertex};
 use crate::close_ups::{CloseUpImage, CloseUps};
-use crate::rivers::{handover, LineView, RiverLines, RiverPoint};
+use crate::flat_map::{block_indices, FlatMap, FlatVertex, BLOCK};
+use crate::rivers::{handover, vertex_buffer, LineMode, LineView, RiverLines, RiverPoint};
 use crate::EarthCamera;
 use bytemuck::{Pod, Zeroable};
 use glam::DVec3;
+use wgpu::util::DeviceExt;
 
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// What egui reads the picture as: the same bytes, taken as they are. (Reading them as sRGB made
@@ -127,7 +129,7 @@ pub enum ViewMode {
     Map,
 }
 
-/// The 2D map's viewport.
+/// The plain grid's viewport (longitude and latitude as x and y). For other maps see [`FlatMap`].
 #[derive(Clone, Copy, Debug)]
 pub struct MapView {
     pub center_lon: f64,
@@ -143,19 +145,6 @@ impl Default for MapView {
 }
 
 impl MapView {
-    /// Pan by a screen delta in pixels.
-    pub fn drag(&mut self, dx: f64, dy: f64, viewport_w: f64) {
-        let rad_per_px = self.width_rad / viewport_w.max(1.0);
-        self.center_lon = (self.center_lon - dx * rad_per_px + std::f64::consts::PI)
-            .rem_euclid(std::f64::consts::TAU)
-            - std::f64::consts::PI;
-        self.center_lat = (self.center_lat + dy * rad_per_px).clamp(-1.5, 1.5);
-    }
-
-    pub fn zoom(&mut self, factor: f64) {
-        self.width_rad = (self.width_rad * factor).clamp(0.002, std::f64::consts::TAU * 1.2);
-    }
-
     /// (lon, lat) radians under a point given in viewport fractions (0..1, y down).
     pub fn lonlat_at(&self, fx: f64, fy: f64, aspect: f64) -> (f64, f64) {
         let lon = self.center_lon + (fx - 0.5) * self.width_rad;
@@ -179,6 +168,8 @@ pub struct RenderStyle {
     pub river_rgb: [u8; 3],
     /// Latitude/longitude grid (the degree labels are drawn by the UI).
     pub graticule: bool,
+    /// Beside the flat map (sRGB).
+    pub background: [u8; 3],
     /// Draw rivers as lines when zoomed in (`rivers.rs`). Off: the distance field at every zoom.
     pub river_lines: bool,
     /// How strong each overlay is (see [`PlanetRenderer::set_overlays`]), 0 to 1.
@@ -196,6 +187,7 @@ impl Default for RenderStyle {
             map_exaggeration: 12.0,
             river_rgb: [46, 96, 132],
             graticule: true,
+            background: [4, 5, 9],
             river_lines: true,
             overlays: [1.0; OVERLAYS],
         }
@@ -219,7 +211,7 @@ struct Globals {
     /// Strength of the river field (x) and of the river lines (y), metres per field texel (z),
     /// field texels per screen pixel at the view centre (w).
     river_lod: [f32; 4],
-    /// See [`LayerLook`]: which one (x), and its colours (linear).
+    /// See [`LayerLook`]: which one (x), and its colours (linear). yzw: beside the flat map.
     look: [f32; 4],
     area_sea: [f32; 4],
     area_lake: [f32; 4],
@@ -254,9 +246,20 @@ struct Targets {
     depth: wgpu::TextureView,
 }
 
+/// The mesh of a flat map as the GPU has it.
+struct FlatDraw {
+    vertices: wgpu::Buffer,
+    /// Of a whole block, then of half a block.
+    indices: wgpu::Buffer,
+    /// What each block is, see `FlatMesh`.
+    halves: Vec<bool>,
+}
+
 pub struct PlanetRenderer {
     tile_pipeline: wgpu::RenderPipeline,
     map_pipeline: wgpu::RenderPipeline,
+    flat_pipeline: wgpu::RenderPipeline,
+    flat: FlatDraw,
     bgl: wgpu::BindGroupLayout,
     globals: wgpu::Buffer,
     sampler: wgpu::Sampler,
@@ -426,6 +429,18 @@ impl PlanetRenderer {
         };
         let tile_pipeline = make_pipeline("tiles", "vs_tile", "fs_tile", &tile_buffers, true, Some(wgpu::Face::Back));
         let map_pipeline = make_pipeline("map", "vs_map", "fs_map", &[], false, None);
+        let flat_attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x3];
+        let flat_buffer = Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<FlatVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &flat_attrs });
+        let flat_pipeline = make_pipeline("flat map", "vs_flat", "fs_flat", &[flat_buffer], false, None);
+        let flat = FlatDraw {
+            vertices: vertex_buffer(device, "flat map", 1),
+            indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("flat map blocks"),
+                contents: bytemuck::cast_slice(&[block_indices(false), block_indices(true)].concat()),
+                usage: wgpu::BufferUsages::INDEX,
+            }),
+            halves: Vec::new(),
+        };
 
         let (albedo, heights) = Self::make_textures(device, 1, 1, 1, 1);
         let gradient = Self::make_face_texture(device, "surface gradient", wgpu::TextureFormat::Rg16Float, 1);
@@ -448,6 +463,8 @@ impl PlanetRenderer {
         let mut r = Self {
             tile_pipeline,
             map_pipeline,
+            flat_pipeline,
+            flat,
             bgl,
             globals,
             sampler,
@@ -830,10 +847,11 @@ impl PlanetRenderer {
         cam: &EarthCamera,
         clearance_m: f64,
         exaggeration: f64,
-        map: &MapView,
+        map: impl Into<FlatMap>,
         style: &RenderStyle,
     ) {
         let Some(t) = &self.targets else { return };
+        let map: FlatMap = map.into();
         let aspect = t.size[0] as f64 / t.size[1] as f64;
         let eye = cam.eye();
         let s = style.sun_dir.normalize();
@@ -843,24 +861,43 @@ impl PlanetRenderer {
         };
         // Rivers: the distance field from afar, lines up close, judged at the view centre.
         let field_rows = self.rivers.height();
+        let grid = map.plain();
+        // Radians of ground from left to right: at the equator of the plain grid, else in the middle.
+        let on = map.on(aspect);
+        let map_across = grid.map_or_else(|| map.width_rad() / map.scale_at(on.middle()), |g| g.width_rad);
+        let lines_as = match (mode, &grid) {
+            (ViewMode::Globe, _) => LineMode::Globe,
+            (ViewMode::Map, Some(g)) => LineMode::Grid(*g),
+            (ViewMode::Map, None) => LineMode::Flat { map: &map, size: t.size, m_per_px: map_across * style.radius_m / t.size[0] as f64 },
+        };
         let texel_m = std::f64::consts::PI * style.radius_m / field_rows as f64;
         let m_per_px = match mode {
             ViewMode::Globe => cam.metres_per_px(t.size[1] as f64),
-            ViewMode::Map => map.width_rad * style.radius_m / t.size[0] as f64,
+            ViewMode::Map => map_across * style.radius_m / t.size[0] as f64,
         };
         let texels_per_px = m_per_px / texel_m;
         // (A 1×1 field means this layer shows no rivers.)
         let has_lines = style.river_lines && field_rows > 1 && !self.river_lines.is_empty();
         let (field_on, lines_on) = if has_lines { handover(texels_per_px) } else { (1.0, 0.0) };
-        let view = LineView { mode, eye, view_proj: cam.view_proj_f64(aspect, clearance_m), exaggeration, map, aspect };
+        let view = LineView { mode: lines_as, eye, view_proj: cam.view_proj_f64(aspect, clearance_m), exaggeration, aspect };
         if lines_on > 0.0 {
-            self.river_lines.prepare(queue, &view);
+            self.river_lines.prepare(device, queue, &view);
         }
-        self.fjords.prepare(queue, &view);
+        self.fjords.prepare(device, queue, &view);
         if field_rows > 1 {
-            self.close_rivers.prepare(queue, &view);
+            self.close_rivers.prepare(device, queue, &view);
         }
         let none = [0.0; 4];
+        if mode == ViewMode::Map && grid.is_none() {
+            let mesh = crate::flat_map::mesh(&on, t.size[0] as f64);
+            let bytes: &[u8] = bytemuck::cast_slice(&mesh.vertices);
+            if self.flat.vertices.size() < bytes.len() as u64 {
+                self.flat.vertices = vertex_buffer(device, "flat map", bytes.len() + bytes.len() / 2);
+            }
+            queue.write_buffer(&self.flat.vertices, 0, bytes);
+            self.flat.halves = mesh.halves;
+        }
+        let beside = linear(style.background);
         let (look, area_sea, area_lake) = match self.look {
             LayerLook::Picture => (0.0, none, none),
             LayerLook::Areas { sea, lake } => (1.0, linear(sea), linear(lake)),
@@ -878,7 +915,7 @@ impl PlanetRenderer {
             };
         }
         let g = Globals {
-            look: [look, 0.0, 0.0, 0.0],
+            look: [look, beside[0], beside[1], beside[2]],
             area_sea,
             area_lake,
             over_strength,
@@ -887,12 +924,12 @@ impl PlanetRenderer {
             sun_dir: [s.x as f32, s.y as f32, s.z as f32, style.sea_floor],
             eye: [eye.x as f32, eye.y as f32, eye.z as f32, 1.0],
             params: [style.relief_shading, if style.ocean_specular { 1.0 } else { 0.0 }, style.radius_m as f32, w],
-            map: [map.center_lon as f32, map.center_lat as f32, map.width_rad as f32, aspect as f32],
+            map: grid.map_or([0.0, 0.0, map_across as f32, aspect as f32], |g| [g.center_lon as f32, g.center_lat as f32, g.width_rad as f32, aspect as f32]),
             lod: [
                 (t.size[1] as f64 / (2.0 * (0.5 * cam.fov_y).tan())) as f32,
                 (self.max_cell_px * 0.5) as f32,
                 (self.max_cell_px * 0.35) as f32,
-                if style.graticule { crate::graticule::step_deg(mode, cam, map, t.size) as f32 } else { 0.0 },
+                if style.graticule { crate::graticule::step_deg(mode, cam, &map, t.size) as f32 } else { 0.0 },
             ],
             river: {
                 let lin = |c: u8| (c as f32 / 255.0).powf(2.2);
@@ -915,7 +952,10 @@ impl PlanetRenderer {
             ViewMode::Map => 0.0,
         };
         let mix = |a: f64, b: f64| a + (b - a) * t;
-        let clear = wgpu::Color { r: mix(space[0], sky[0]), g: mix(space[1], sky[1]), b: mix(space[2], sky[2]), a: 1.0 };
+        let clear = match mode {
+            ViewMode::Globe => wgpu::Color { r: mix(space[0], sky[0]), g: mix(space[1], sky[1]), b: mix(space[2], sky[2]), a: 1.0 },
+            ViewMode::Map => wgpu::Color { r: beside[0] as f64, g: beside[1] as f64, b: beside[2] as f64, a: 1.0 },
+        };
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("planet") });
         {
             let t = self.targets.as_ref().unwrap();
@@ -945,19 +985,29 @@ impl PlanetRenderer {
                     pass.set_pipeline(&self.tile_pipeline);
                     self.tiles.draw(device, queue, &mut pass);
                 }
-                ViewMode::Map => {
+                ViewMode::Map if grid.is_some() => {
                     pass.set_pipeline(&self.map_pipeline);
                     pass.draw(0..3, 0..1);
                 }
+                ViewMode::Map => {
+                    pass.set_pipeline(&self.flat_pipeline);
+                    pass.set_vertex_buffer(0, self.flat.vertices.slice(..));
+                    pass.set_index_buffer(self.flat.indices.slice(..), wgpu::IndexFormat::Uint16);
+                    let (whole, corners) = (6 * BLOCK * BLOCK, (BLOCK + 1) * (BLOCK + 1));
+                    for (k, half) in self.flat.halves.iter().enumerate() {
+                        let of = if *half { whole..whole + 3 * BLOCK * BLOCK } else { 0..whole };
+                        pass.draw_indexed(of, (k as u32 * corners) as i32, 0..1);
+                    }
+                }
             }
             if lines_on > 0.0 {
-                self.river_lines.draw(&mut pass, mode);
+                self.river_lines.draw(&mut pass);
             }
             if field_rows > 1 {
-                self.close_rivers.draw(&mut pass, mode);
+                self.close_rivers.draw(&mut pass);
             }
             // Over the rivers that run where the water is now.
-            self.fjords.draw(&mut pass, mode);
+            self.fjords.draw(&mut pass);
         }
         queue.submit([enc.finish()]);
     }

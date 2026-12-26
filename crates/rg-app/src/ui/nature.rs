@@ -72,7 +72,14 @@ pub fn draw_rest(names: &mut Names, screen: &Screen, marks: &[NatureMark], km_pe
             }
             What::Mountains => {
                 let ends = (screen.at(m.line[0]), screen.at(m.line[1]), screen.at(m.at));
-                let (Some(a), Some(mut b), Some(p)) = ends else { continue };
+                let (Some(mut a), Some(mut b), Some(p)) = ends else { continue };
+                // Cut in two by the map: along the part with the middle.
+                match (screen.parted(m.line[0], m.at), screen.parted(m.at, m.line[1])) {
+                    (false, false) => {}
+                    (true, false) => a = p + (p - b),
+                    (false, true) => b = p + (p - a),
+                    (true, true) => continue,
+                }
                 if let Some(around) = screen.around() {
                     b.x = labels::short_way(a.x as f64, b.x as f64, around) as f32;
                 }
@@ -91,7 +98,8 @@ pub fn draw_rest(names: &mut Names, screen: &Screen, marks: &[NatureMark], km_pe
 /// Written beside the straightest stretch that is long enough for the name.
 fn along_river(names: &mut Names, screen: &Screen, m: &NatureMark, label: &Label) {
     let width = names.width(label) as f64 * 1.15;
-    let course: Vec<Option<Pos2>> = m.line.iter().map(|&s| screen.at(s).filter(|p| screen.rect.contains(*p) && screen.strength(s) > 0.3)).collect();
+    let shown = |s: Spot| screen.at(s).filter(|p| screen.rect.contains(*p) && screen.strength(s) > 0.3);
+    let course: Vec<Option<Pos2>> = (0..m.line.len()).map(|k| shown(m.line[k]).filter(|_| k == 0 || !screen.parted(m.line[k - 1], m.line[k]))).collect();
     for run in course.split(|p| p.is_none()) {
         let run: Vec<DVec2> = run.iter().flatten().map(|&p| point_of(p)).collect();
         for (at, along) in labels::beside(&run, width, label.size as f64) {
@@ -107,14 +115,8 @@ pub fn draw_course(painter: &egui::Painter, screen: &Screen, m: &NatureMark, ink
     if !matches!(m.what, What::River | What::Fjord) {
         return;
     }
-    let half = screen.rect.width() * 0.5;
-    let points: Vec<Option<Pos2>> = m.line.iter().map(|&s| screen.at(s)).collect();
-    for pair in points.windows(2) {
-        if let [Some(a), Some(b)] = pair
-            && (a.x - b.x).abs() < half
-        {
-            painter.add(Shape::line_segment([*a, *b], Stroke::new(2.2, ink)));
-        }
+    for run in screen.runs(&m.line) {
+        painter.add(Shape::line(run, Stroke::new(2.2, ink)));
     }
 }
 

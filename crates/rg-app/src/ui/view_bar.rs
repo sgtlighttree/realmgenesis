@@ -5,6 +5,7 @@ use super::{icons, measure, people, theme};
 use crate::app::RealmApp;
 use crate::commands::Command;
 use egui::{Area, Id, Popup, PopupCloseBehavior, Rect, RichText};
+use rg_geo::ProjectionKind;
 use rg_pipeline::Layer;
 use rg_render::ViewMode;
 
@@ -22,6 +23,9 @@ pub fn top(app: &mut RealmApp, ui: &egui::Ui, view: Rect) -> Rect {
                 if segments(ui, &mut v, &[(ViewMode::Globe, &format!("{}  Globe", icons::GLOBE), "M"), (ViewMode::Map, &format!("{}  Map", icons::MAP), "M")]) {
                     app.push(Command::SetView(v));
                 }
+                if app.view == ViewMode::Map {
+                    projections(app, ui);
+                }
                 colours(app, ui);
                 shown(app, ui);
                 let on = app.shell.measure.is_some();
@@ -32,6 +36,33 @@ pub fn top(app: &mut RealmApp, ui: &egui::Ui, view: Rect) -> Rect {
         });
     });
     r.response.rect
+}
+
+/// Where egui's memory, which eframe keeps between starts, holds the kind of flat map.
+fn projection_id() -> Id {
+    Id::unique("projection")
+}
+
+/// The kind of flat map chosen last.
+pub fn last_projection(ctx: &egui::Context) -> ProjectionKind {
+    let key = ctx.data_mut(|d| d.get_persisted::<String>(projection_id()));
+    key.and_then(|k| ProjectionKind::from_key(&k)).unwrap_or_default()
+}
+
+fn projections(app: &mut RealmApp, ui: &mut egui::Ui) {
+    let r = ui.button(format!("{}  {}", app.map.kind().label(), icons::DOWN)).on_hover_text("How the round planet is laid out flat");
+    Popup::menu(&r).show(|ui| {
+        ui.set_min_width(210.0);
+        for kind in ProjectionKind::ALL {
+            let choice = egui::Button::selectable(app.map.kind() == kind, kind.label()).wrap_mode(egui::TextWrapMode::Extend);
+            if ui.add(choice).on_hover_text(kind.good_for()).clicked() {
+                app.flight = None;
+                app.map.change(kind, app.view_aspect);
+                ui.data_mut(|d| d.insert_persisted(projection_id(), kind.key().to_string()));
+            }
+        }
+        theme::popup_edge(ui);
+    });
 }
 
 fn colours(app: &mut RealmApp, ui: &mut egui::Ui) {
@@ -81,7 +112,7 @@ pub fn corner(app: &mut RealmApp, ui: &egui::Ui, view: Rect) -> Rect {
                 if let Some(f) = zoom {
                     match app.view {
                         ViewMode::Globe => app.camera.zoom(f),
-                        ViewMode::Map => app.map.zoom(f),
+                        ViewMode::Map => app.map.zoom(f, [0.5, 0.5], app.view_aspect),
                     }
                 }
                 if app.view == ViewMode::Globe && (app.camera.heading.abs() > 0.01 || app.camera.tilt > 0.01) && button(ui, icons::COMPASS, "North up, seen from above") {
@@ -102,7 +133,10 @@ pub fn km_per_point(app: &RealmApp) -> f64 {
     let radius_km = app.style.radius_m / 1000.0;
     match app.view {
         ViewMode::Globe => app.camera.metres_per_px(rect.height() as f64) / 1000.0,
-        ViewMode::Map => app.map.width_rad * radius_km * app.map.center_lat.cos().max(0.02) / rect.width().max(1.0) as f64,
+        ViewMode::Map => match app.map.plain() {
+            Some(m) => m.width_rad * radius_km * m.center_lat.cos().max(0.02) / rect.width().max(1.0) as f64,
+            None => app.map.on(app.view_aspect).ground_across() * radius_km / rect.width().max(1.0) as f64,
+        },
     }
 }
 

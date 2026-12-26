@@ -5,7 +5,8 @@
 //! along the same courses, with a width set in screen pixels. The shader is `rivers.wgsl`.
 
 use crate::terrain::{frustum_planes, occluded_by_horizon};
-use crate::{MapView, ViewMode};
+use crate::flat_map::lat_lon;
+use crate::{FlatMap, MapView};
 use bytemuck::{Pod, Zeroable};
 use glam::{DMat4, DVec3};
 use rg_geo::{CubeFace, TileId};
@@ -68,6 +69,20 @@ struct GpuPoint {
     seen_m: f32,
 }
 
+/// One point of a line on a map that isn't the plain grid (`FlatRiverIn` in the shader).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct FlatPoint {
+    /// Pixels from the middle of the view, y up.
+    px: [f32; 2],
+    bonus: f32,
+    half_px: f32,
+    /// Longitude and latitude.
+    place: [f32; 2],
+    colour: [u8; 4],
+    seen_m: f32,
+}
+
 struct Group {
     /// Index into the shader's table of group centres.
     slot: u32,
@@ -76,22 +91,46 @@ struct Group {
     max_height_m: f64,
     /// Instances to draw.
     pieces: std::ops::Range<u32>,
+    /// For maps other than the plain grid.
+    lines: Vec<Vec<RiverPoint>>,
+}
+
+/// On what the lines are drawn.
+#[derive(Clone, Copy)]
+pub(crate) enum LineMode<'a> {
+    Globe,
+    /// The plain grid.
+    Grid(MapView),
+    /// Another map, in so many pixels, and how much ground a pixel shows in the middle.
+    Flat { map: &'a FlatMap, size: [u32; 2], m_per_px: f64 },
 }
 
 /// What the renderer knows about the view when it draws the lines.
 pub(crate) struct LineView<'a> {
-    pub mode: ViewMode,
+    pub mode: LineMode<'a>,
     pub eye: DVec3,
     /// View-projection with the eye at the origin.
     pub view_proj: DMat4,
     pub exaggeration: f64,
-    pub map: &'a MapView,
     pub aspect: f64,
+}
+
+#[derive(Clone, Copy)]
+enum Shown {
+    Globe,
+    Grid,
+    Flat,
 }
 
 pub(crate) struct RiverLines {
     globe: wgpu::RenderPipeline,
     map: wgpu::RenderPipeline,
+    flat: wgpu::RenderPipeline,
+    /// This frame's points on a map other than the plain grid.
+    flat_points: wgpu::Buffer,
+    flat_count: u32,
+    /// Which of the three pipelines this frame needs.
+    shown_on: Shown,
     centres: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     points: Option<wgpu::Buffer>,
@@ -162,7 +201,7 @@ impl RiverLines {
             })
         };
         let buffers = [slot(&before[..]), slot(&start[..]), slot(&end[..]), slot(&after[..])];
-        let make = |label, vs, fs, compare| {
+        let make = |label, vs, fs, compare, buffers: &[Option<wgpu::VertexBufferLayout>]| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pipeline_layout),
@@ -170,7 +209,7 @@ impl RiverLines {
                     module: &shader,
                     entry_point: Some(vs),
                     compilation_options: Default::default(),
-                    buffers: &buffers,
+                    buffers,
                 },
                 primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
                 depth_stencil: Some(wgpu::DepthStencilState {
@@ -209,9 +248,19 @@ impl RiverLines {
             })
         };
         // Reversed Z: nearer = larger depth. The map has no depth.
-        let globe = make("river lines (globe)", "vs_river", "fs_river", wgpu::CompareFunction::Greater);
-        let map = make("river lines (map)", "vs_river_map", "fs_river_map", wgpu::CompareFunction::Always);
-        Self { globe, map, centres, bind_group, points: None, groups: Vec::new(), radius_m: 0.0, draws: Vec::new() }
+        let globe = make("river lines (globe)", "vs_river", "fs_river", wgpu::CompareFunction::Greater, &buffers);
+        let map = make("river lines (map)", "vs_river_map", "fs_river_map", wgpu::CompareFunction::Always, &buffers);
+        // The same in four slots. Bytes: 0 px, 8 bonus, 12 half_px, 16 place, 24 colour, 28 seen_m.
+        let attribute = |format, offset, shader_location| wgpu::VertexAttribute { format, offset, shader_location };
+        use wgpu::VertexFormat::{Float32, Float32x2, Unorm8x4};
+        let before = [attribute(Float32x2, 0, 0)];
+        let start = [attribute(Float32x2, 0, 1), attribute(Float32, 8, 4), attribute(Float32, 12, 6), attribute(Float32x2, 16, 8), attribute(Unorm8x4, 24, 10), attribute(Float32, 28, 11)];
+        let end = [attribute(Float32x2, 0, 2), attribute(Float32, 8, 5), attribute(Float32, 12, 7), attribute(Float32x2, 16, 9)];
+        let after = [attribute(Float32x2, 0, 3)];
+        let slot = |attributes| Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<FlatPoint>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes });
+        let flat = make("river lines (other maps)", "vs_river_flat", "fs_river_map", wgpu::CompareFunction::Always, &[slot(&before[..]), slot(&start[..]), slot(&end[..]), slot(&after[..])]);
+        let flat_points = vertex_buffer(device, "river points on the map", 32);
+        Self { globe, map, flat, flat_points, flat_count: 0, shown_on: Shown::Globe, centres, bind_group, points: None, groups: Vec::new(), radius_m: 0.0, draws: Vec::new() }
     }
 
     /// Replace all lines. The first and last point of each line are guides: they aren't drawn,
@@ -246,7 +295,7 @@ impl RiverLines {
             }
             // Instance i draws from point i + 1 to i + 2, and reads up to i + 3.
             let pieces = first..points.len() as u32 - 3;
-            self.groups.push(Group { slot: slot as u32, centre, radius_m: radius, max_height_m: max_height, pieces });
+            self.groups.push(Group { slot: slot as u32, centre, radius_m: radius, max_height_m: max_height, pieces, lines: lines.iter().map(|l| l.to_vec()).collect() });
         }
         self.radius_m = radius_m;
         self.draws.clear();
@@ -264,30 +313,112 @@ impl RiverLines {
     }
 
     /// Pick the groups in view and send their centres. Call before `draw`.
-    pub fn prepare(&mut self, queue: &wgpu::Queue, view: &LineView) {
+    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, view: &LineView) {
         self.draws.clear();
+        self.shown_on = match view.mode {
+            LineMode::Globe => Shown::Globe,
+            LineMode::Grid(_) => Shown::Grid,
+            LineMode::Flat { map, size, m_per_px } => {
+                let points = self.on_flat(map, size, m_per_px);
+                self.flat_count = (points.len() as u32).saturating_sub(3);
+                let bytes: &[u8] = bytemuck::cast_slice(&points);
+                if self.flat_points.size() < bytes.len() as u64 {
+                    self.flat_points = vertex_buffer(device, "river points on the map", bytes.len() + bytes.len() / 2);
+                }
+                queue.write_buffer(&self.flat_points, 0, bytes);
+                self.shown_on = Shown::Flat;
+                return;
+            }
+        };
         let mut centres = vec![[0f32; 4]; GROUPS];
         for (i, group) in self.groups.iter().enumerate() {
             match view.mode {
-                ViewMode::Globe => {
-                    if self.on_globe(group, view) {
-                        self.draws.push((i, 0..4));
-                    }
-                    centres[group.slot as usize] = (group.centre - view.eye).as_vec3().extend(0.0).to_array();
-                }
-                ViewMode::Map => {
+                LineMode::Grid(map) => {
                     for copy in 0..3u32 {
-                        if self.on_map(group, view, copy as f64 - 1.0) {
+                        if self.on_map(group, &map, view.aspect, copy as f64 - 1.0) {
                             self.draws.push((i, copy * 4..copy * 4 + 4));
                         }
                     }
                     centres[group.slot as usize] = group.centre.as_vec3().extend(0.0).to_array();
+                }
+                _ => {
+                    if self.on_globe(group, view) {
+                        self.draws.push((i, 0..4));
+                    }
+                    centres[group.slot as usize] = (group.centre - view.eye).as_vec3().extend(0.0).to_array();
                 }
             }
         }
         if !self.draws.is_empty() {
             queue.write_buffer(&self.centres, 0, bytemuck::cast_slice(&centres));
         }
+    }
+
+    /// The lines in view on a map that isn't the plain grid, cut where the map is.
+    fn on_flat(&self, map: &FlatMap, size: [u32; 2], m_per_px: f64) -> Vec<FlatPoint> {
+        let size = size.map(f64::from);
+        let on = map.on(size[0] / size[1]);
+        let (middle, reach) = (on.middle(), on.reach());
+        let px = |p: [f64; 2]| [((p[0] - 0.5) * size[0]) as f32, ((0.5 - p[1]) * size[1]) as f32];
+        // In the middle of the view the map's scale is this.
+        let scale = map.scale_at(middle);
+        let mut out: Vec<FlatPoint> = Vec::new();
+        for group in &self.groups {
+            let centre = group.centre.normalize();
+            let r = 2.0 * (0.5 * group.radius_m / self.radius_m).min(1.0).asin();
+            if centre.angle_between(middle) > reach + r {
+                continue;
+            }
+            let m_per_px = m_per_px * scale / map.scale_at(centre);
+            for line in &group.lines {
+                // Too small to show from here: they cost nothing then (`too_small` in the shader).
+                if line[1].close.is_some_and(|c| m_per_px >= c.seen_m as f64) {
+                    continue;
+                }
+                let point = |p: &RiverPoint, at: [f64; 2], guide: bool| {
+                    let (lat, lon) = lat_lon(p.dir);
+                    let half_m = p.water.map_or(p.close.map_or(0.0, |c| c.half_m), |w| w.half_m.max(1.0) * if w.fades { -1.0 } else { 1.0 });
+                    FlatPoint {
+                        px: px(at),
+                        bonus: if guide { -1.0 } else { p.bonus },
+                        half_px: (half_m as f64 / m_per_px) as f32,
+                        place: [lon as f32, lat as f32],
+                        colour: p.water.map_or([0; 4], |w| [w.rgb[0], w.rgb[1], w.rgb[2], 255]),
+                        seen_m: p.close.map_or(0.0, |c| c.seen_m),
+                    }
+                };
+                let last = line.len() - 1;
+                let mut before = on.at(line[0].dir);
+                if let Some(at) = before {
+                    out.push(point(&line[0], at, true));
+                }
+                for (k, pair) in line.windows(2).enumerate() {
+                    let guide = k + 1 == last;
+                    let here = on.at(pair[1].dir);
+                    if let (Some(_), Some(at)) = (before, here)
+                        && !on.parted(pair[0].dir, pair[1].dir)
+                    {
+                        out.push(point(&pair[1], at, guide));
+                    } else if before.is_some() || here.is_some() {
+                        // Up to the edge, and on from there on the other side. A guide point at each end.
+                        let is_piece = k > 0 && !guide;
+                        for part in on.line([pair[0].dir, pair[1].dir], f64::INFINITY).iter().filter(|p| p.len() > 1) {
+                            if before.is_none_or(|b| b != part[0]) {
+                                out.extend([true, !is_piece].map(|g| point(&pair[0], part[0], g)));
+                            }
+                            let end = part[part.len() - 1];
+                            if here == Some(end) {
+                                out.push(point(&pair[1], end, guide));
+                            } else {
+                                out.extend([!is_piece, true].map(|g| point(&pair[1], end, g)));
+                            }
+                        }
+                    }
+                    before = here;
+                }
+            }
+        }
+        out
     }
 
     /// The tile cache's visibility test, for a group.
@@ -303,32 +434,44 @@ impl RiverLines {
     }
 
     /// Does a group show on the map, `copy` world-widths east of its place nearest the view?
-    fn on_map(&self, group: &Group, view: &LineView, copy: f64) -> bool {
+    fn on_map(&self, group: &Group, map: &MapView, aspect: f64, copy: f64) -> bool {
         let d = group.centre.normalize();
         let (lat, lon) = (d.z.clamp(-1.0, 1.0).asin(), d.y.atan2(d.x));
         // The group's angular radius, and how far that reaches in longitude at its latitude.
         let r = 2.0 * (0.5 * group.radius_m / self.radius_m).min(1.0).asin();
         let r_lon = if lat.abs() + r < FRAC_PI_2 - 1e-6 { (r.sin() / lat.cos()).min(1.0).asin() } else { PI };
-        let (half_w, half_h) = (0.5 * view.map.width_rad, 0.5 * view.map.width_rad / view.aspect);
-        let away = lon - view.map.center_lon;
+        let (half_w, half_h) = (0.5 * map.width_rad, 0.5 * map.width_rad / aspect);
+        let away = lon - map.center_lon;
         let away = away - TAU * (away / TAU).round();
         let shows = |x: f64| (x + copy * TAU).abs() < half_w + r_lon;
         // The shader wraps each piece by itself, so a group across the wrap is in two places.
         let split = (away + r_lon > PI && shows(away - TAU)) || (away - r_lon < -PI && shows(away + TAU));
         (shows(away) || split)
-            && (lat - view.map.center_lat).abs() < half_h + r
+            && (lat - map.center_lat).abs() < half_h + r
     }
 
     /// Record this frame's draws. The planet's bind group must be set as group 0.
-    pub fn draw(&self, pass: &mut wgpu::RenderPass, mode: ViewMode) {
+    pub fn draw(&self, pass: &mut wgpu::RenderPass) {
         let Some(points) = &self.points else { return };
+        let pipeline = match self.shown_on {
+            Shown::Globe => &self.globe,
+            Shown::Grid => &self.map,
+            Shown::Flat => {
+                if self.flat_count > 0 {
+                    pass.set_pipeline(&self.flat);
+                    pass.set_bind_group(1, &self.bind_group, &[]);
+                    for slot in 0..4 {
+                        pass.set_vertex_buffer(slot, self.flat_points.slice(slot as u64 * std::mem::size_of::<FlatPoint>() as u64..));
+                    }
+                    pass.draw(0..4, 0..self.flat_count);
+                }
+                return;
+            }
+        };
         if self.draws.is_empty() {
             return;
         }
-        pass.set_pipeline(match mode {
-            ViewMode::Globe => &self.globe,
-            ViewMode::Map => &self.map,
-        });
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(1, &self.bind_group, &[]);
         for slot in 0..4 {
             pass.set_vertex_buffer(slot, points.slice(slot as u64 * std::mem::size_of::<GpuPoint>() as u64..));
@@ -337,6 +480,16 @@ impl RiverLines {
             pass.draw(vertices.clone(), self.groups[*i].pieces.clone());
         }
     }
+}
+
+/// A buffer for vertices that are written anew as the view moves.
+pub(crate) fn vertex_buffer(device: &wgpu::Device, label: &str, bytes: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: bytes.next_multiple_of(4).max(256) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }
 
 fn group_of(dir: DVec3) -> usize {

@@ -1,4 +1,4 @@
-// Planet renderer: a 3D globe and a 2D equirectangular map, sharing one layer texture.
+// Planet renderer: a 3D globe and flat maps, sharing one layer texture.
 //
 // Layer texture: equirectangular RGBA8 sRGB albedo (lon -180..180 left→right, lat +90 top).
 // Height texture: equirectangular Rg32Float, metres above sea level and the noise of snow edges, read
@@ -13,7 +13,7 @@ struct Globals {
     lod: vec4<f32>,      // x: px per radian, y: cell px where tiles show their parent surface, z: morph range px, w: lat/lon grid spacing in degrees (0 = off)
     river: vec4<f32>,    // xyz: river tint (linear), w: viewport width px
     river_lod: vec4<f32>, // strength of x: the river field, y: river lines (rivers.wgsl); z: metres per field texel, w: field texels per px at the view centre
-    look: vec4<f32>,     // x: 0 the layer is a picture, 1 areas of one colour each, 2 climate zones, 3 satellite
+    look: vec4<f32>,     // x: 0 the layer is a picture, 1 areas of one colour each, 2 climate zones, 3 satellite; yzw: beside the map (linear)
     area_sea: vec4<f32>, // the colours of the sea and of lakes on a layer of areas (linear)
     area_lake: vec4<f32>,
     // Overlays: how strong each is (0: not there), and which kind: 0 a picture over
@@ -175,9 +175,14 @@ fn close_map_shade(p: Inside) -> f32 {
     return mix(1.0, slope_shade(close_ground_at(p, 0.0).xy, ex), g.params.x);
 }
 
-// Light from the north-west on a slope (rise to the east and to the north), 1.0 on flat ground.
+// Which way north is on the screen (x right, y up), of length 1: not up everywhere on every map.
+var<private> north: vec2<f32> = vec2<f32>(0.0, 1.0);
+
+// Light from the upper left (the north-west where north is up) on a slope (rise to the east and to
+// the north), 1.0 on flat ground.
 fn slope_shade(slope: vec2<f32>, ex: f32) -> f32 {
-    let n = normalize(vec3<f32>(-slope * ex, 1.0));
+    let on_screen = vec2<f32>(slope.x * north.y + slope.y * north.x, slope.y * north.y - slope.x * north.x);
+    let n = normalize(vec3<f32>(-on_screen * ex, 1.0));
     let light = normalize(vec3<f32>(-0.6, 0.6, 0.7));
     return clamp(dot(n, light) / light.z, 0.35, 1.6);
 }
@@ -940,13 +945,16 @@ fn fs_map(i: MapOut) -> @location(0) vec4<f32> {
     let lon = g.map.x + i.ndc.x * 0.5 * width;
     let lat = g.map.y + i.ndc.y * 0.5 * height;
     let grid = graticule(lon, lat);
-    let uv = lonlat_to_uv(lon, lat);
     let at = on_cube(vec3<f32>(cos(lat) * cos(lon), cos(lat) * sin(lon), sin(lat)));
     let cover = land_cover(at.xy, u32(at.z + 0.5));
-    if (abs(lat) > PI * 0.5) {
-        return vec4<f32>(0.0045, 0.0056, 0.007, 1.0);
-    }
-    let p = close_up_map(lon, lat, map_pixel_m());
+    // Beside the map the colour is worked out too and not used: with an early return here, Mesa's
+    // software driver (llvmpipe, in our cloud containers) crashed now and then.
+    let colour = map_colour(lon, lat, cover, close_up_map(lon, lat, map_pixel_m()), grid);
+    return select(colour, vec4<f32>(g.look.yzw, 1.0), abs(lat) > PI * 0.5);
+}
+
+fn map_colour(lon: f32, lat: f32, cover: vec2<f32>, p: Inside, grid: f32) -> vec4<f32> {
+    let uv = lonlat_to_uv(lon, lat);
     let colour = albedo(lon, lat, p);
     var water = false;
     if (p.weight > 0.5) {
@@ -961,4 +969,34 @@ fn fs_map(i: MapOut) -> @location(0) vec4<f32> {
         c += part.y * colour.sea * sea_floor_shade(colour.sea, lon, lat, p);
     }
     return vec4<f32>(mix(c, vec3<f32>(1.0), grid), 1.0);
+}
+
+// ---------------------------------------------------------------- maps in other projections
+//
+// A mesh made on the CPU (flat_map.rs), with the place on the planet at every corner.
+
+struct FlatOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) up: vec3<f32>,
+};
+
+@vertex
+fn vs_flat(@location(0) at: vec2<f32>, @location(1) up: vec3<f32>) -> FlatOut {
+    var o: FlatOut;
+    o.clip = vec4<f32>(at, 0.0, 1.0);
+    o.up = up;
+    return o;
+}
+
+@fragment
+fn fs_flat(i: FlatOut) -> @location(0) vec4<f32> {
+    let up = normalize(i.up);
+    let lon = atan2(up.y, up.x);
+    let lat = latitude(up);
+    let grid = graticule(lon, lat);
+    let climb = vec2<f32>(dpdx(lat), -dpdy(lat));
+    north = select(vec2<f32>(0.0, 1.0), climb / max(length(climb), 1e-12), length(climb) > 1e-12);
+    let at = on_cube(up);
+    let cover = land_cover(at.xy, u32(at.z + 0.5));
+    return map_colour(lon, lat, cover, close_up_globe(up, pixel_m(up)), grid);
 }

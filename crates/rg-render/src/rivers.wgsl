@@ -315,3 +315,55 @@ fn fs_river_map(i: RiverOut) -> @location(0) vec4<f32> {
     let c = select(g.river.xyz * shade, i.colour, is_wide);
     return vec4<f32>(mix(c, vec3<f32>(1.0), grid), river_cover(i) * river_place(p, i.seen_m, is_wide));
 }
+
+// ---------------------------------------------------------------- maps in other projections
+
+// The same four points of a line, which the CPU has put on the map and cut at its edges.
+struct FlatRiverIn {
+    // Pixels from the middle of the view, y up.
+    @location(0) before: vec2<f32>,
+    @location(1) start: vec2<f32>,
+    @location(2) end: vec2<f32>,
+    @location(3) after: vec2<f32>,
+    @location(4) start_bonus: f32,
+    @location(5) end_bonus: f32,
+    // Half-widths as in RiverIn, but in pixels.
+    @location(6) start_half: f32,
+    @location(7) end_half: f32,
+    // Longitude and latitude.
+    @location(8) start_place: vec2<f32>,
+    @location(9) end_place: vec2<f32>,
+    @location(10) colour: vec4<f32>,
+    @location(11) seen_m: f32,
+};
+
+@vertex
+fn vs_river_flat(v: FlatRiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
+    if (v.start_bonus < 0.0 || v.end_bonus < 0.0) {
+        return nowhere();
+    }
+    let px = array<vec2<f32>, 4>(v.before, v.start, v.end, v.after);
+    let which = corner_of(vi);
+    let at_end = which.x > 0.5;
+    let k = select(1, 2, at_end);
+    let tpp = g.river_lod.w;
+    let own = select(v.start_half, v.end_half, at_end);
+    let is_wide = v.colour.a > 0.5;
+    let half_px = select(max(river_half_px(select(v.start_bonus, v.end_bonus, at_end), tpp), abs(own)), water_half_px(abs(own), 1.0), is_wide);
+    let reach = half_px + 1.0;
+    let off = river_corner(px[k - 1], px[k], px[k + 1], reach) * which.y;
+
+    var o: RiverOut;
+    o.clip = vec4<f32>((px[k] + off) / (0.5 * viewport_px()), 0.0, 1.0);
+    o.across_px = reach * which.y;
+    o.half_px = half_px;
+    o.fade = select(clamp(1.5 / tpp, 0.35, 1.0) * river_strength(v.seen_m, tpp * g.river_lod.z), water_fade(own, 1.0), is_wide);
+    o.seen_m = v.seen_m;
+    let c = from_srgb(v.colour.rgb);
+    o.colour = select(vec3<f32>(-1.0), c, is_wide);
+    // Unwrapped next to the start point, for a piece across 180 degrees.
+    let lon = v.start_place.x + select(0.0, wrap_pi(v.end_place.x - v.start_place.x), at_end);
+    o.at = vec3<f32>(lon, select(v.start_place.y, v.end_place.y, at_end), 0.0);
+    o.up = vec3<f32>(0.0, 0.0, 1.0);
+    return o;
+}

@@ -164,7 +164,10 @@ const SOURCES: [&str; 3] = ["from mountains and plains", "from a coastline of it
 pub fn view_centre_deg(app: &RealmApp) -> (f64, f64) {
     match app.view {
         rg_render::ViewMode::Globe => (app.camera.lat.to_degrees(), app.camera.lon.to_degrees()),
-        rg_render::ViewMode::Map => (app.map.center_lat.to_degrees(), app.map.center_lon.to_degrees()),
+        rg_render::ViewMode::Map => {
+            let (lat, lon) = app.map_middle();
+            (lat.to_degrees(), lon.to_degrees())
+        },
     }
 }
 
@@ -1089,10 +1092,8 @@ pub fn mask_overlay(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, aspect: f64
         return;
     }
     let r_m = app.params.tectonics.radius_m;
-    let project = projector(app, rect, aspect);
+    let canvas = Canvas::new(app, ui, rect, aspect);
     let painter = ui.painter().with_clip_rect(rect);
-    let max_jump = rect.width() * 0.25;
-    let ok = |p: egui::Pos2, q: egui::Pos2| (p.x - q.x).abs() < max_jump && (p.y - q.y).abs() < max_jump;
     let patch = matches!(m.place, Placement::Patch { .. });
     let (w, h) = (m.w as f64, m.h as f64);
     let (nx, ny) = if patch {
@@ -1105,11 +1106,12 @@ pub fn mask_overlay(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, aspect: f64
     let (crop_x, crop_y) = m.decode.crop.map_or((0.0, 0.0), |c| (c[0] as f32, c[1] as f32));
     let (src_w, src_h) = app.coasts.thumb.as_ref().map_or((m.w as f32, m.h as f32), |t| (t.src_w as f32, t.src_h as f32));
     let grid = |i: usize, j: usize| (-0.5 + i as f64 * w / nx as f64, -0.5 + j as f64 * h / ny as f64);
-    let pts: Vec<Option<egui::Pos2>> = (0..=ny)
+    let pts: Vec<(DVec3, Option<egui::Pos2>)> = (0..=ny)
         .flat_map(|j| (0..=nx).map(move |i| (i, j)))
         .map(|(i, j)| {
             let (x, y) = grid(i, j);
-            project(m.dir_of_pixel(x, y, r_m))
+            let d = m.dir_of_pixel(x, y, r_m);
+            (d, canvas.at(d))
         })
         .collect();
     let at = |i: usize, j: usize| pts[j * (nx + 1) + i];
@@ -1118,20 +1120,18 @@ pub fn mask_overlay(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, aspect: f64
         let tint = egui::Color32::from_white_alpha(if app.coasts.placing { 200 } else { 150 });
         for j in 0..ny {
             for i in 0..nx {
-                let (Some(a), Some(b), Some(cc), Some(d)) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)) else { continue };
-                if !(ok(a, b) && ok(b, cc) && ok(cc, d) && ok(d, a)) {
-                    continue;
-                }
-                let k = mesh.vertices.len() as u32;
-                for (p, (ii, jj)) in [(a, (i, j)), (b, (i + 1, j)), (cc, (i + 1, j + 1)), (d, (i, j + 1))] {
-                    let (x, y) = grid(ii, jj);
+                let corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
+                let uv = corners.map(|(i, j)| {
+                    let (x, y) = grid(i, j);
                     // Raster px → source px (a heightmap is downsampled by `step`, s07).
                     let k = m.step as f32;
-                    let uv = egui::pos2((crop_x + (x as f32 + 0.5) * k) / src_w, (crop_y + (y as f32 + 0.5) * k) / src_h);
-                    mesh.vertices.push(egui::epaint::Vertex { pos: p, uv, color: tint });
-                }
-                mesh.add_triangle(k, k + 1, k + 2);
-                mesh.add_triangle(k, k + 2, k + 3);
+                    egui::pos2((crop_x + (x as f32 + 0.5) * k) / src_w, (crop_y + (y as f32 + 0.5) * k) / src_h)
+                });
+                canvas.cell(corners.map(|(i, j)| at(i, j)), &mut |pos, share| {
+                    let uv = (0..4).fold(egui::Vec2::ZERO, |sum, k| sum + uv[k].to_vec2() * share[k]).to_pos2();
+                    mesh.indices.push(mesh.vertices.len() as u32);
+                    mesh.vertices.push(egui::epaint::Vertex { pos, uv, color: tint });
+                });
             }
         }
         painter.add(egui::Shape::mesh(mesh));
@@ -1158,15 +1158,9 @@ pub fn mask_overlay(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, aspect: f64
         let t = k as f64 / per_side as f64;
         ring.push((-0.5, (1.0 - t) * h - 0.5));
     }
-    let ring: Vec<Option<egui::Pos2>> = ring.iter().map(|&(x, y)| project(m.dir_of_pixel(x, y, r_m))).collect();
+    let ring: Vec<DVec3> = ring.iter().map(|&(x, y)| m.dir_of_pixel(x, y, r_m)).collect();
     let col = if app.coasts.placing { egui::Color32::from_rgb(255, 220, 90) } else { egui::Color32::from_white_alpha(200) };
-    for k in 0..ring.len() {
-        if let (Some(p), Some(q)) = (ring[k], ring[(k + 1) % ring.len()])
-            && ok(p, q)
-        {
-            painter.line_segment([p, q], (1.5, col));
-        }
-    }
+    canvas.line(&ring, true, 1.5, col);
     if !app.coasts.placing {
         return;
     }
@@ -1243,9 +1237,6 @@ fn layer_outline(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, aspect: f64, m
         return;
     }
     let r_m = app.params.tectonics.radius_m;
-    let project = projector(app, rect, aspect);
-    let painter = ui.painter().with_clip_rect(rect);
-    let max_jump = rect.width() * 0.25;
     let (w, h) = (m.w as f64, m.h as f64);
     let n = 32;
     let mut ring = Vec::new();
@@ -1261,15 +1252,8 @@ fn layer_outline(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, aspect: f64, m
     for side in 0..4 {
         lp.extend(ring.iter().skip(side).step_by(4));
     }
-    let pts: Vec<Option<egui::Pos2>> = lp.iter().map(|&(x, y)| project(m.dir_of_pixel(x, y, r_m))).collect();
-    for k in 0..pts.len() {
-        if let (Some(p), Some(q)) = (pts[k], pts[(k + 1) % pts.len()])
-            && (p.x - q.x).abs() < max_jump
-            && (p.y - q.y).abs() < max_jump
-        {
-            painter.line_segment([p, q], (1.2, col));
-        }
-    }
+    let ring: Vec<DVec3> = lp.iter().map(|&(x, y)| m.dir_of_pixel(x, y, r_m)).collect();
+    Canvas::new(app, ui, rect, aspect).line(&ring, true, 1.2, col);
 }
 
 /// The import layers, top to bottom in apply order (a later layer wins inside its patch):

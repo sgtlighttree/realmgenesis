@@ -69,7 +69,7 @@ fn the_shader_finds_the_same_climate() {
     let cam = EarthCamera::new(6_371_000.0);
     let map = MapView { center_lon: 0.0, center_lat: 0.0, width_rad: std::f64::consts::TAU };
     let style = RenderStyle { relief_shading: 0.0, graticule: false, sea_floor: 0.0, ..Default::default() };
-    r.render(&device, &queue, ViewMode::Map, &cam, cam.altitude_m(), 1.0, &map, &style);
+    r.render(&device, &queue, ViewMode::Map, &cam, cam.altitude_m(), 1.0, map, &style);
     let (_, _, rgba) = r.read_output(&device, &queue).unwrap();
 
     let class = |x: usize, y: usize| {
@@ -99,7 +99,7 @@ fn the_shader_finds_the_same_climate() {
     assert!(share < 1e-3, "{} pixels differ ({share:.4}), such as {:?}", wrong.len(), &wrong[..wrong.len().min(8)]);
 
     r.set_look(LayerLook::Satellite { lake: [40, 80, 120] });
-    r.render(&device, &queue, ViewMode::Map, &cam, cam.altitude_m(), 1.0, &map, &style);
+    r.render(&device, &queue, ViewMode::Map, &cam, cam.altitude_m(), 1.0, map, &style);
     let (_, _, rgba) = r.read_output(&device, &queue).unwrap();
     let ours = eq.bake(&world, layers::Layer::Satellite);
     let off = |at: usize| (0..3).map(|c| rgba[at + c].abs_diff(ours[at + c])).max().unwrap();

@@ -1,6 +1,6 @@
 # Map projections (roadmap step 5)
 
-Status: **items (1) and (2) of the brief are done** (2026-12-26): pictures, SVG, finished maps and projected images work in all ten projections. The map on screen (3) is not begun. See State.
+Status: **all three items of the brief are done** (2026-12-26): pictures, SVG, finished maps, projected images and the flat map on screen work in all ten projections. See State.
 
 ## Brief
 
@@ -27,9 +27,16 @@ How it works and what to call: `docs/design/projections.md`.
 
 **Checked:** vector, raster and finished-map exports of two worlds of seed 7 (with and without people) before and after: all files identical. SVG and painted land differ in 0 pixels on nine maps and 1 on Mercator, away from the coast.
 
+- **Screen.** `rg-render/src/flat_map.rs`: `FlatMap` (which map, where, how wide; drag, zoom, look at a place) and `FlatView` (place to screen and back, lines cut at the edge). `PlanetRenderer::render` takes `impl Into<FlatMap>`. The plain grid keeps its own shader; the other nine are a mesh with a direction at every corner. `rg-app`: a menu beside "Globe | Map", remembered between starts; `RG_PROJECTION=<key>` with `RG_LAT` / `RG_LON` for screenshots.
+
+**Checked on screen:** place to screen and back, drag, zoom under the pointer, cuts and the mesh against the exact formulas (`flat_map.rs` tests); a spot and a wide river drawn on all ten at three zooms (`tests/flat_map_gpu.rs`); the plain grid at world view before and after: no pixel of the map differs.
+
+**A driver crash, found and avoided.** The crash of the flat map noted in session 12 is in `llvmpipe`, the software driver of our cloud containers. The early return for pixels beside the plain grid set it off; `fs_map` now has none, and the crash is gone.
+
 **Known limits.** On the orthographic map an outline can cross the rim by less than 4e-5 radii; the crossing test leaves this map out. The other maps count crossings only if deeper than 1e-8 radii (points on a cut are moved 1e-12 off it on purpose; the d20 had one such crossing, not looked at more closely). A line lying exactly on the rim of a map can come out wrong (the grid keeps a centimetre away from round numbers for that reason).
 
 **Next steps**
 1. App (the lead): a choice of projection, middle and turn for finished maps (`plan.projection`) and for exports (`export_world_map`, `export_projected`).
-2. Screen. Plan: the CPU makes a mesh from `patches()`, a quadtree in (u, v), one level for everything in view so that it has no cracks, cells of 16 px on a world view and up to 64 px close up, positions in f64 relative to the view's middle, a unit direction at each corner. The fragment shader shades from the direction as `fs_tile` does, so it needs no inverse formulas. Rivers: project the points on the CPU (independent of zoom), cut with `line`, group by group. For the app one type, `FlatMap { projection, view }`, with place to screen, screen to place, `line`, drag and zoom; `render` can take `impl Into<FlatMap>` so that `&MapView` still works.
+2. Screen, what is left: rivers on a flat map are shaded as if north were up (the ground is lit from the upper left on every map); names and arms close to the edge can reach out beside the map; the round maps fill the window up to under the toolbar; the frame time on a real graphics card hasn't been measured.
+   **Too slow: rivers on the d20 at middle zoom.** CPU time of `render` with 10,000 river lines of 16 points (`time_of_a_frame` in `tests/flat_map_gpu.rs`; shared cloud machine): 0.8 rad wide 1.4 to 6 ms, but 39 ms on the d20, where the groups out of view don't seem to be left out (`rivers.rs`, `on_flat`); 0.05 rad wide under 1 ms on all. The whole planet takes 7 to 56 ms, but there the app draws rivers from a texture, and only wide water as lines. The plain grid takes 0.3 ms. Drawing the names and borders in `people.rs` hasn't been timed.
 3. Nice to have: turn Goode or the d20 by itself so that the cuts cross as little land as possible; numbers of degrees along a round frame; states in `export_projected`; a projection for the picture tool of `rg-mcp`.

@@ -5,7 +5,7 @@ use crate::worldgen::{GenJob, PeopleJob, Poll};
 use crate::ui;
 use rg_pipeline::{Equirect, Layer, World, WorldParams};
 use crate::tiles::TileFeeder;
-use rg_render::{ClimateImage, EarthCamera, GradientImage, HeightImage, LayerImage, LayerLook, MapView, PlanetRenderer, RenderStyle, SelectView, ViewMode};
+use rg_render::{ClimateImage, EarthCamera, FlatMap, GradientImage, HeightImage, LayerImage, LayerLook, PlanetRenderer, RenderStyle, SelectView, ViewMode};
 use rg_terrain::{TerrainSampler, TileGenerator};
 use std::sync::Arc;
 
@@ -204,7 +204,8 @@ pub struct RealmApp {
     pub layer: Layer,
     pub view: ViewMode,
     pub camera: EarthCamera,
-    pub map: MapView,
+    /// The flat map: which projection, and what is in view.
+    pub map: FlatMap,
     pub style: RenderStyle,
     pub stats: FrameStats,
     pub adapter_info: String,
@@ -269,7 +270,7 @@ pub struct RealmApp {
     /// it a frame or two after the request).
     pub bare_view: bool,
     /// Width of the planet view against its height.
-    view_aspect: f64,
+    pub view_aspect: f64,
     /// The planet view on screen, points.
     pub view_rect: egui::Rect,
     ui_shot_done: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -312,8 +313,8 @@ impl RealmApp {
             layer: Layer::Satellite,
             view: ViewMode::Globe,
             camera: EarthCamera::new(6_371_000.0),
-            map: MapView::default(),
-            style: RenderStyle { graticule: false, ..Default::default() },
+            map: FlatMap::new(ui::view_bar::last_projection(&cc.egui_ctx)),
+            style: RenderStyle { graticule: false, background: { let bg = ui::theme::BG; [bg.r(), bg.g(), bg.b()] }, ..Default::default() },
             stats: FrameStats::default(),
             adapter_info: String::new(),
             busy: None,
@@ -401,6 +402,7 @@ impl RealmApp {
     /// Native-only startup overrides for scripted screenshots and testing:
     /// `RG_SEED=<n>`, `RG_VIEW=globe|map`, `RG_LAYER=<1-9>`, `RG_RES=<cells per face>`,
     /// camera: `RG_LAT`/`RG_LON`/`RG_HEADING`/`RG_TILT` (degrees), `RG_DIST` (metres);
+    /// `RG_PROJECTION=<winkel-tripel, goode, …>` (which flat map);
     /// `RG_MAP_WIDTH=<degrees of longitude>` (2D map zoom, centred on `RG_LAT`/`RG_LON`);
     /// `RG_RIVER_LINES=0` (rivers from the distance field at every zoom, for comparisons);
     /// `RG_EXAG=<×>` and `RG_KEEP_RELIEF=1` (relief); `RG_CONV_SMOOTH=<km>` (uplift blend); `RG_SHOT=<png>` saves the planet view once the
@@ -549,8 +551,11 @@ impl RealmApp {
             if var("RG_VIEW").as_deref() == Some("map") {
                 self.view = ViewMode::Map;
             }
+            if let Some(kind) = var("RG_PROJECTION").and_then(|v| rg_geo::ProjectionKind::from_key(&v)) {
+                self.map = FlatMap::of(rg_geo::MapProjection { middle_deg: [self.camera.lat.to_degrees(), self.camera.lon.to_degrees()], ..rg_geo::MapProjection::new(kind) });
+            }
             if let Some(v) = deg("RG_MAP_WIDTH") {
-                self.map = MapView { center_lon: self.camera.lon, center_lat: self.camera.lat, width_rad: v };
+                self.map.look_at(self.camera.lat, self.camera.lon, v, 1.6);
             }
             if let Some((lat, lon)) = var("RG_SELECT").and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?)))) {
                 self.people.select_at = Some((lat.to_radians(), lon.to_radians()));
@@ -596,23 +601,39 @@ impl RealmApp {
     pub fn looking_at(&self) -> [f64; 2] {
         let (lat, lon) = match self.view {
             ViewMode::Globe => (self.camera.lat, self.camera.lon),
-            ViewMode::Map => (self.map.center_lat, self.map.center_lon),
+            ViewMode::Map => self.map_middle(),
         };
         let lon = lon - (lon / std::f64::consts::TAU).round() * std::f64::consts::TAU;
         [lat.to_degrees().round(), lon.to_degrees().round()]
+    }
+
+    /// Latitude and longitude in the middle of the flat map's view.
+    pub fn map_middle(&self) -> (f64, f64) {
+        let d = self.map.on(self.view_aspect).middle();
+        (d.z.clamp(-1.0, 1.0).asin(), d.y.atan2(d.x))
     }
 
     /// What the view shows, for a flat map. `None` when that is more than about a continent.
     pub fn shown_region(&self) -> Option<rg_pipeline::vector::RegionalMap> {
         const LARGEST_KM: f64 = 8000.0;
         let radius_km = self.camera.radius_m / 1000.0;
-        let (lat, lon, height) = match self.view {
-            ViewMode::Globe => (self.camera.lat, self.camera.lon, 2.0 * (0.5 * self.camera.fov_y).tan() * self.camera.distance_m / 1000.0),
-            ViewMode::Map => (self.map.center_lat, self.map.center_lon, self.map.width_rad * radius_km / self.view_aspect),
+        let (lat, lon, width, height) = match self.view {
+            ViewMode::Globe => {
+                let height = 2.0 * (0.5 * self.camera.fov_y).tan() * self.camera.distance_m / 1000.0;
+                (self.camera.lat, self.camera.lon, height * self.view_aspect, height)
+            }
+            ViewMode::Map => {
+                let (lat, lon) = self.map_middle();
+                if self.map.plain().is_some() {
+                    // It is stretched from west to east.
+                    let across = self.map.width_rad() * radius_km;
+                    (lat, lon, across * lat.cos().max(0.05), across / self.view_aspect)
+                } else {
+                    let across = self.map.width_rad() / self.map.scale_at(rg_pipeline::layers::dir(lat, lon)) * radius_km;
+                    (lat, lon, across, across / self.view_aspect)
+                }
+            }
         };
-        // The flat map of the world is stretched from west to east.
-        let stretch = if self.view == ViewMode::Map { lat.cos().max(0.05) } else { 1.0 };
-        let width = height * self.view_aspect * stretch;
         let fits = width.max(height) <= LARGEST_KM.min(1.25 * radius_km);
         let lon = lon - (lon / std::f64::consts::TAU).round() * std::f64::consts::TAU;
         fits.then(|| rg_pipeline::vector::RegionalMap { centre_deg: [lat.to_degrees(), lon.to_degrees()], size_km: [width.round().max(1.0), height.round().max(1.0)] })
@@ -673,14 +694,14 @@ impl RealmApp {
         let radius_km = self.camera.radius_m / 1000.0;
         let aspect = self.view_aspect.max(0.2);
         let distance_m = if km > 0.0 { km * 1000.0 / (2.0 * (0.5 * self.camera.fov_y).tan()) } else { self.camera.distance_m };
-        let width_rad = if km > 0.0 { km / radius_km * aspect / lat.cos().max(0.1) } else { self.map.width_rad };
+        let width_rad = if km > 0.0 { self.map.width_for(lat, lon, km / radius_km * aspect) } else { self.map.width_rad() };
         let to = Pose { lat, lon, distance_m: distance_m.min(self.camera.max_distance()), width_rad: width_rad.min(std::f64::consts::TAU) };
         self.flight = Some(Flight { from: self.pose(), to, start_s: now_s() });
     }
 
     fn pose(&self) -> Pose {
-        let (lat, lon) = if self.view == ViewMode::Globe { (self.camera.lat, self.camera.lon) } else { (self.map.center_lat, self.map.center_lon) };
-        Pose { lat, lon, distance_m: self.camera.distance_m, width_rad: self.map.width_rad }
+        let (lat, lon) = if self.view == ViewMode::Globe { (self.camera.lat, self.camera.lon) } else { self.map_middle() };
+        Pose { lat, lon, distance_m: self.camera.distance_m, width_rad: self.map.width_rad() }
     }
 
     /// The next step of a flight. Call before the view is drawn.
@@ -691,7 +712,7 @@ impl RealmApp {
         let p = f.at(t);
         (self.camera.lat, self.camera.lon, self.camera.distance_m) = (p.lat, p.lon, p.distance_m.min(self.camera.max_distance()));
         self.camera.tilt = self.camera.tilt.min(self.camera.max_tilt());
-        (self.map.center_lat, self.map.center_lon, self.map.width_rad) = (p.lat, p.lon, p.width_rad.min(std::f64::consts::TAU));
+        self.map.look_at(p.lat, p.lon, p.width_rad, self.view_aspect);
         if t >= 1.0 {
             self.flight = None;
         }
@@ -776,7 +797,7 @@ impl RealmApp {
             Command::ResetCamera => {
                 self.flight = None;
                 self.camera = EarthCamera::new(self.camera.radius_m);
-                self.map = MapView::default();
+                self.map = FlatMap::new(self.map.kind());
             }
             Command::DrawMap => {
                 let started = crate::finished_maps::draw(self);
@@ -1244,6 +1265,7 @@ impl RealmApp {
                 self.camera.tilt = self.camera.tilt.min(self.camera.max_tilt());
             }
         }
+        self.map.fit(self.view_aspect);
         let r = self.renderer.as_mut()?;
         let recreated = r.resize(&rs.device, size_px);
         if self.view == ViewMode::Globe {

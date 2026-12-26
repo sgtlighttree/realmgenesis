@@ -90,7 +90,7 @@ fn a_close_up_lies_in_its_window() {
                 now_s: 100.0,
             });
             assert!(sel.drawn > 0);
-            r.render(&device, &queue, ViewMode::Globe, &cam, cam.altitude_m(), 1.0, &MapView::default(), &style(&cam));
+            r.render(&device, &queue, ViewMode::Globe, &cam, cam.altitude_m(), 1.0, MapView::default(), &style(&cam));
             let (_, _, rgba) = r.read_output(&device, &queue).unwrap();
             // Seen from right above, 300 km across less half of the soft edge on each side.
             let px_per_km = SIZE[1] as f64 / (2.0 * (0.5 * cam.fov_y).tan() * dist_m * 1e-3);
@@ -105,7 +105,7 @@ fn a_close_up_lies_in_its_window() {
         let cam = EarthCamera::new(R);
         for width_deg in [6.0, 40.0f64] {
             let map = MapView { center_lon: f64::to_radians(lon), center_lat: f64::to_radians(lat), width_rad: width_deg.to_radians() };
-            r.render(&device, &queue, ViewMode::Map, &cam, cam.altitude_m(), 1.0, &map, &style(&cam));
+            r.render(&device, &queue, ViewMode::Map, &cam, cam.altitude_m(), 1.0, map, &style(&cam));
             let (_, _, rgba) = r.read_output(&device, &queue).unwrap();
             let px_per_rad = SIZE[0] as f64 / map.width_rad;
             let high = 0.98 * km * 1000.0 / R * px_per_rad;

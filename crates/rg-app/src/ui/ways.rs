@@ -3,7 +3,7 @@
 use super::people::{Screen, Spot};
 use super::people_card::link;
 use crate::people_edits::Thing;
-use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke};
+use egui::{Color32, Painter, Pos2, Shape, Stroke};
 use glam::DVec3;
 use rg_pipeline::alive::{labels, Alive, Trade};
 use rg_pipeline::alive::rg_names::Kind;
@@ -74,9 +74,9 @@ impl Course {
         self.centre.angle_between(centre) <= far + self.reach
     }
 
-    /// The parts in view, as [`runs`].
-    pub fn runs(&self, screen: &Screen, half_world: f32) -> Vec<Vec<Pos2>> {
-        runs(screen, if screen.km_per_pt() > 2.5 { &self.coarse } else { &self.line }, half_world)
+    /// The parts in view.
+    pub fn runs(&self, screen: &Screen) -> Vec<Vec<Pos2>> {
+        screen.runs(if screen.km_per_pt() > 2.5 { &self.coarse } else { &self.line })
     }
 }
 
@@ -94,10 +94,10 @@ pub fn ways(routes: &Routes, trade: &Trade, boats: &[Option<Vec<DVec3>>], terrai
 impl Ways {
     /// `horizon`: only what is at most this far (radians) from `centre` can be in view.
     /// `trade`: as wide as their trade, and the busiest from any distance.
-    pub fn draw(&self, painter: &Painter, screen: &Screen, trade: bool, centre: DVec3, horizon: f64, half_world: f32) {
+    pub fn draw(&self, painter: &Painter, screen: &Screen, trade: bool, centre: DVec3, horizon: f64) {
         let km_per_pt = screen.km_per_pt();
         if trade {
-            return self.draw_trade(painter, screen, km_per_pt, centre, horizon, half_world);
+            return self.draw_trade(painter, screen, km_per_pt, centre, horizon);
         }
         // Small ones first, so that main roads end up on top.
         for what in [What::Ship, What::Boat, What::Ferry, What::Road(RoadClass::Trail), What::Road(RoadClass::Side), What::Road(RoadClass::Main)] {
@@ -107,12 +107,12 @@ impl Ways {
             }
             let near = (1.5 - km_per_pt / far).clamp(0.6, 1.3) as f32; // thinner from afar
             for w in self.ways.iter().filter(|w| w.what == what && w.course.is_within(horizon, centre)) {
-                w.draw(painter, screen, half_world, near, None);
+                w.draw(painter, screen, near, None);
             }
         }
     }
 
-    fn draw_trade(&self, painter: &Painter, screen: &Screen, km_per_pt: f64, centre: DVec3, horizon: f64, half_world: f32) {
+    fn draw_trade(&self, painter: &Painter, screen: &Screen, km_per_pt: f64, centre: DVec3, horizon: f64) {
         // From far away only the great routes, or the map is a tangle.
         let least = (km_per_pt as f32 * 0.004).min(0.08);
         let mut shown: Vec<&Way> = self.ways.iter().filter(|w| w.busy > least && w.course.is_within(horizon, centre)).collect();
@@ -123,7 +123,7 @@ impl Ways {
                 _ => Color32::from_rgb(120, 200, 235),
             };
             let width = 0.6 + 8.0 * w.busy.powf(0.7);
-            for run in w.course.runs(screen, half_world) {
+            for run in w.course.runs(screen) {
                 painter.add(Shape::line(run.clone(), Stroke::new(width + 1.4, HALO)));
                 painter.add(Shape::line(run, Stroke::new(width, ink)));
             }
@@ -150,21 +150,21 @@ impl Ways {
     }
 
     /// The ways of a journey, on top of everything else.
-    pub fn draw_journey(&self, painter: &Painter, screen: &Screen, legs: &[Leg], half_world: f32, ink: Color32) {
+    pub fn draw_journey(&self, painter: &Painter, screen: &Screen, legs: &[Leg], ink: Color32) {
         for leg in legs {
             let k = match *leg {
                 Leg::Road(k, _) => k as usize,
                 Leg::Ship(k, _) => self.roads + k as usize,
             };
             if let Some(w) = self.ways.get(k) {
-                w.draw(painter, screen, half_world, 1.4, Some(ink));
+                w.draw(painter, screen, 1.4, Some(ink));
             }
         }
     }
 }
 
 impl Way {
-    fn draw(&self, painter: &Painter, screen: &Screen, half_world: f32, thick: f32, ink: Option<Color32>) {
+    fn draw(&self, painter: &Painter, screen: &Screen, thick: f32, ink: Option<Color32>) {
         let (own, width, dash) = match self.what {
             What::Road(RoadClass::Main) => (Color32::from_rgb(226, 122, 74), 1.9, None),
             What::Road(RoadClass::Side) => (Color32::from_rgb(222, 178, 124), 1.1, None),
@@ -174,7 +174,7 @@ impl Way {
             What::Ferry => (Color32::from_rgb(230, 238, 244), 1.2, Some((2.5, 2.5))),
         };
         let stroke = Stroke::new(width * thick, ink.unwrap_or(own));
-        for run in self.course.runs(screen, half_world) {
+        for run in self.course.runs(screen) {
             if let Some((on, off)) = dash {
                 painter.extend(Shape::dashed_line(&run, stroke, on, off));
             } else {
@@ -183,30 +183,6 @@ impl Way {
             }
         }
     }
-}
-
-/// The parts of a line that are in view, on the screen. `half_world`: on the flat map, a line across
-/// the seam would jump further than this.
-pub fn runs(screen: &Screen, line: &[Spot], half_world: f32) -> Vec<Vec<Pos2>> {
-    let near = screen.rect.expand(40.0);
-    let mut out = Vec::new();
-    let mut run: Vec<Pos2> = Vec::new();
-    for s in line {
-        let p = screen.at(*s);
-        let joins = |a: &Pos2, b: Pos2| (a.x - b.x).abs() < half_world && near.intersects(Rect::from_two_pos(*a, b));
-        if !p.is_some_and(|p| run.last().is_none_or(|a| joins(a, p))) {
-            // Most points are out of view: no new list for each of them.
-            if run.len() > 1 {
-                out.push(std::mem::take(&mut run));
-            }
-            run.clear();
-        }
-        run.extend(p);
-    }
-    if run.len() > 1 {
-        out.push(run);
-    }
-    out
 }
 
 /// A journey in a town's card.

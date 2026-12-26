@@ -138,8 +138,9 @@ fn look_at(app: &mut RealmApp, w: &Window) {
     (camera.lat, camera.lon, camera.heading, camera.tilt) = (lat, lon, 0.0, 0.0);
     camera.distance_m = w.size_m / (2.0 * (0.5 * camera.fov_y).tan() * PART);
     let aspect = (app.view_rect.width() / app.view_rect.height().max(1.0)) as f64;
-    (app.map.center_lat, app.map.center_lon) = (lat.clamp(-1.5, 1.5), lon);
-    app.map.width_rad = (w.size_m / w.radius_m / PART * aspect.max(1.0 / lat.cos().max(0.1))).min(std::f64::consts::TAU);
+    let size = w.size_m / w.radius_m / PART;
+    let width = if app.map.plain().is_some() { size * aspect.max(1.0 / lat.cos().max(0.1)) } else { app.map.width_for(lat, lon, size * aspect.max(1.0)) };
+    app.map.look_at(lat, lon, width, aspect);
 }
 
 fn window_at(app: &RealmApp, lat: f64, lon: f64) -> Window {
