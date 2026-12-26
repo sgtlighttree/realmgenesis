@@ -1,0 +1,55 @@
+# Climate layers, winds and currents, climate by hand (roadmap step 6)
+
+Status: climate by hand is in the core (2026-12-26). The app doesn't call it yet. Task and state: `docs/swarm/climate-hand.md`.
+
+## 1. Climate by hand: the idea
+
+Like mountains by hand (`terrain-by-hand.md`): what the author wants is stored as strokes, never as the climate that came out. So it survives "Generate" and every detail preset, and undo is a copy of a small list.
+
+Two kinds, which work at different moments:
+
+- **Paint** ("5 °C warmer here, a third less rain; all year, in summer, in winter") is laid over the finished climate. It gives exactly what was asked for, there and nowhere else.
+- **A current**, warm or cold, goes into the physics as heat in the sea. The wind decides how far it reaches and what it does to the rain.
+
+## 2. What is stored
+
+`WorldParams::climate_by_hand: ClimateEdits` (crate `rg-climate`, module `by_hand`):
+
+```
+ClimateEdits { edits: Vec<ClimateEdit>, shapes_land: bool }
+ClimateEdit  { id, seed, enabled, path, width_km, change }
+change       = Paint { warmer_c, rain, season } | Current { warmer_c }
+```
+
+`id`, `seed`, `enabled`, `path` (unit vectors) and `width_km` mean what they mean for mountains: a stroke counts only on its own seed. `add` refuses what makes no sense, with a sentence for the author; `on(seed)` leaves out what a damaged file brings. Limits: ±30 °C, 0 to 8 times the rain, 100 to 10,000 km wide.
+
+A stroke is full in the middle half of its width and fades out to the sides. The climate's cells are about 110 km wide, so a narrower one gets less than was asked for.
+
+`World::eroded_by_hand` holds the strokes that the land was eroded with, beside `eroded_under` for the planet. Close-ups run erosion again and need them.
+
+In the file (schema 10): `climate_by_hand` and `eroded_by_hand` in the header, only if there are any; `climate.unpainted_*` (the climate under the paint), only if there is paint; and the currents, `climate.current_u/v`, always (0.5 MB, twice that on worlds finer than Normal).
+
+## 3. What follows from it, and what doesn't
+
+| | Follows? |
+|---|---|
+| Climate zones, vegetation, snow, sea ice | At once; the renderer works them out from temperature and rain |
+| Towns, farmland, roads, sea routes, borders, names of climate | Yes, when the people are settled again (a few seconds). Their rivers carry the new rain: habitat and boats count it |
+| Snow line, glaciers and fjords in the land | Only with `shapes_land` |
+| Courses of the rivers, valleys, lakes and inland seas, shape of the mountains | Only with `shapes_land`, and then with the next "Generate" |
+| Width of the rivers on the map | No: it goes by the area they drain |
+
+**Why the land stays as it is by default:** rivers share out a continent by every metre, so a little more rain in one valley would change valleys far away (`terrain-by-hand.md` §8). And painting would cost a whole "Generate" instead of milliseconds.
+
+With `shapes_land` on, the strokes are in the climate that erosion runs under. Then the whole planet's land changes a little, because the runoff counts relative to the planet's mean. `land_is_behind(world)` says whether the switch or the strokes have changed since the land was made.
+
+## 4. What it costs
+
+See "Measured" below.
+
+## 5. What an app calls (`rg_pipeline::climate_by_hand`)
+
+- While drawing: `preview(world, &wanted)`: the climate to draw the globe with (`layers::climate_images_of(world, &preview.climate)` → `set_climate`), and a list of the cells that change, for a coloured patch. Paint is exact. Of a current only the warmer or colder water shows.
+- When a stroke ends: `apply(&mut world, &planet, &edits)`. True if the model ran.
+- For the list: `came_out(world)`: for each stroke temperature, rain and climate zone, without strokes and now, on land and at sea.
+- "Generate" needs nothing: the strokes are in the parameters.

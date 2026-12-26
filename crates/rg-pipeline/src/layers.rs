@@ -163,7 +163,11 @@ impl Equirect {
 /// The climate for a renderer that works out Köppen's zones for every pixel: seven images as in
 /// `rg_render::ClimateImage`.
 pub fn climate_images(world: &World) -> Vec<[f32; 4]> {
-    let c = &world.climate;
+    climate_images_of(world, &world.climate)
+}
+
+/// The same for another climate of this world, such as `climate_by_hand::preview`'s.
+pub fn climate_images_of(world: &World, c: &rg_climate::ClimateFields) -> Vec<[f32; 4]> {
     let months = |of: &[[f32; 12]], m: usize| of.iter().map(|v| [v[m], v[m + 1], v[m + 2], v[m + 3]]).collect::<Vec<_>>();
     let mut out: Vec<[f32; 4]> = [&c.temp_c, &c.precip_mm].iter().flat_map(|of| [0, 4, 8].map(|m| months(of, m))).flatten().collect();
     out.extend(world.climate_heights.data.iter().map(|h| [h.max(0.0), 0.0, 0.0, 0.0]));
