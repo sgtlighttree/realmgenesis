@@ -10,7 +10,7 @@ use super::people_tools::{Hand, Tool};
 use super::ways::{self, Course, Ways};
 use crate::app::RealmApp;
 use crate::people_edits::Thing;
-use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 use glam::{DVec2, DVec3};
 use rg_pipeline::{Layer, World};
 use rg_pipeline::alive::symbols::{self, Part};
@@ -820,7 +820,7 @@ pub struct Names<'a> {
 
 impl Names<'_> {
     fn galley(&self, l: &Label) -> std::sync::Arc<egui::Galley> {
-        let format = egui::TextFormat { extra_letter_spacing: l.spacing, ..egui::TextFormat::simple(FontId::proportional(l.size), INK) };
+        let format = egui::TextFormat { extra_letter_spacing: l.spacing, ..egui::TextFormat::simple(super::theme::on_map(l.size), INK) };
         self.painter.layout_job(egui::text::LayoutJob::single_section(l.text.to_string(), format))
     }
 

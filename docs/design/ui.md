@@ -40,6 +40,18 @@ In brackets: what the agents of the second swarm add. **A new panel is one file 
 
 The left panel keeps the letter H, and tabs can be opened with ⌘1 to ⌘4. The layers keep 1 to 8.
 
+## House style (Matt, 2026-12-26)
+
+Matt's programs share one style, each in its own colours. It was first written down for MediaSheet. RealmGenesis takes the shapes, the type and the habits; the deep-sea blues and the gold are its own. All of it is in `crates/rg-app/src/ui/theme.rs`: use its names, not numbers.
+
+- **Type:** Atkinson Hyperlegible Next for words, JetBrains Mono for numbers that change while you look (`theme::number`, sliders, the line at the bottom). Names on the planet stay in Inter: it has every letter the languages use, and stands behind the other two for the same reason.
+- **Shapes:** corners of 3 (4 for what floats). A line of one point round everything that can be pressed or typed into. Nothing grows under the pointer.
+- **Gold** only for what comes next: the main button, the edge of the open tab, the edge of a popup, what is chosen on the map. **What is switched on is only lighter** (`ON`): it says how things are, not where to look.
+- **Tabs sit on the panel they open** and have its colour.
+- **Fields, the row of tabs and the line at the bottom are recessed** (`BG`). Only what opens over the rest throws a shadow.
+- **A dot shows the state** in the line at the bottom: green, or red when something went wrong.
+- Headings of groups are small capitals set wide (`theme::section`).
+
 ## Start
 
 The app opens on a welcome screen instead of making world 1. It offers kinds of worlds (Earth-like, Islands, One great continent, Ice age, Desert world, High mountains, A blank ocean, From my own map), worlds opened lately, and work that was never saved. A kind sets the same parameters that the sliders set, with a new seed. File → New world brings the screen back; Esc closes it when there is a world.

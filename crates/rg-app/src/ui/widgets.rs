@@ -86,6 +86,7 @@ impl<'a> Slide<'a> {
                         number = number.custom_formatter(move |n, _| if n == 0.0 { word.to_string() } else { format!("{n:.decimals$}") });
                     }
                     ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                    ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
                     see(&ui.add(number));
                 });
             });
@@ -170,7 +171,7 @@ pub fn action(ui: &mut Ui, enabled: bool, icon: &str, name: &str, what: &str) ->
 /// A few exclusive choices in one bar.
 pub fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, choices: &[(T, &str, &str)]) -> bool {
     let before = *value;
-    egui::Frame::new().fill(theme::BG).corner_radius(7).inner_margin(2).show(ui, |ui| {
+    egui::Frame::new().fill(theme::BG).stroke(egui::Stroke::new(1.0, theme::LINE)).corner_radius(theme::ROUND_FLOAT).inner_margin(2).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             for (v, name, tip) in choices {
@@ -187,7 +188,7 @@ pub fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, choices: &[(T, 
 
 /// The look of what floats over the planet.
 pub fn glass() -> egui::Frame {
-    egui::Frame::new().fill(theme::PANEL.gamma_multiply(0.93)).stroke(egui::Stroke::new(1.0, theme::LINE)).corner_radius(9).inner_margin(4)
+    egui::Frame::new().fill(theme::PANEL.gamma_multiply(0.93)).stroke(egui::Stroke::new(1.0, theme::EDGE)).corner_radius(theme::ROUND_FLOAT).inner_margin(4)
 }
 
 /// A PNG with 8 bits per channel, with or without transparency.

@@ -61,10 +61,10 @@ fn looks(app: &mut RealmApp, ui: &mut egui::Ui) {
             let (chosen, over) = (app.finished_maps.wishes.look == i, r.hovered() || r.has_focus());
             let place = egui::Rect::from_min_size(rect.min, picture);
             if let Some(Some(t)) = app.shell.looks.get(i) {
-                egui::Image::new(t).corner_radius(6).paint_at(ui, place);
+                egui::Image::new(t).corner_radius(theme::ROUND).paint_at(ui, place);
             }
             let line = if chosen { egui::Stroke::new(2.0, theme::ACCENT) } else { egui::Stroke::new(1.0, if over { theme::MUTED } else { theme::LINE }) };
-            ui.painter().rect_stroke(place, 6.0, line, egui::StrokeKind::Outside);
+            ui.painter().rect_stroke(place, theme::ROUND, line, egui::StrokeKind::Outside);
             let ink = if chosen { theme::ACCENT } else { theme::TEXT };
             ui.painter().text(rect.center_bottom(), egui::Align2::CENTER_BOTTOM, name, egui::FontId::proportional(12.5), ink);
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, chosen, *name));

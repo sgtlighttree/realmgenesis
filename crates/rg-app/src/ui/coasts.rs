@@ -987,7 +987,7 @@ pub fn handle_drops(app: &mut RealmApp, ui: &egui::Ui, rect: egui::Rect) {
     let (hovering, dropped) = ui.ctx().input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.clone()));
     if hovering {
         let r = egui::Rect::from_center_size(rect.center(), egui::vec2(520.0, 48.0));
-        ui.painter().rect_filled(r, 6.0, super::theme::PANEL.gamma_multiply(0.92));
+        ui.painter().rect_filled(r, super::theme::ROUND_FLOAT, super::theme::PANEL.gamma_multiply(0.92));
         ui.painter().text(
             r.center(),
             egui::Align2::CENTER_CENTER,

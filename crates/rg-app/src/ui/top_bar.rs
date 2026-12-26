@@ -8,19 +8,13 @@ use egui::{Align, Button, Layout, RichText};
 use rg_pipeline::Layer;
 
 pub fn show(app: &mut RealmApp, ui: &mut egui::Ui) {
-    let frame = egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(10, 6));
+    let frame = egui::Frame::new().fill(theme::PANEL).inner_margin(egui::Margin::symmetric(8, 5));
     egui::Panel::top("top").frame(frame).show(ui, |ui| {
         egui::MenuBar::new().ui(ui, |ui| {
             file(app, ui);
             edit(app, ui);
             view(app, ui);
             help(app, ui);
-            ui.add_space(6.0);
-            if !app.shell.welcome {
-                ui.separator();
-                ui.add_space(6.0);
-                tabs(app, ui);
-            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if !app.shell.welcome {
                     search::field(app, ui);
@@ -30,18 +24,6 @@ pub fn show(app: &mut RealmApp, ui: &mut egui::Ui) {
             });
         });
     });
-}
-
-fn tabs(app: &mut RealmApp, ui: &mut egui::Ui) {
-    let open = app.show_panel.unwrap_or(true);
-    for (k, tab) in Tab::ALL.into_iter().enumerate() {
-        let on = open && app.shell.tab == tab;
-        let text = RichText::new(format!("{}  {}", tab.icon(), tab.name())).font(theme::strong(13.5)).color(if on { theme::ACCENT } else { theme::MUTED });
-        if ui.add(Button::selectable(on, text)).on_hover_text(format!("{} (⌘{})", tab.what(), k + 1)).clicked() {
-            choose(app, tab);
-            ui.ctx().request_repaint(); // the tabs to its left are drawn already
-        }
-    }
 }
 
 /// Open a tab; the open one again hides the panel.

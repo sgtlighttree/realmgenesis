@@ -46,9 +46,9 @@ pub fn draw(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
     } else {
         let show = *app.show_panel.get_or_insert_with(|| ui.ctx().content_rect().width() >= 700.0);
         if show {
-            egui::Panel::left("controls").resizable(true).default_size(336.0).size_range(290.0..=460.0).show(ui, |ui| tabs::panel(app, ui));
+            egui::Panel::left("controls").frame(egui::Frame::new().fill(theme::PANEL)).resizable(true).default_size(336.0).size_range(290.0..=460.0).show(ui, |ui| tabs::panel(app, ui));
         }
-        egui::Panel::bottom("status").show(ui, |ui| view_bar::status(app, ui));
+        egui::Panel::bottom("status").frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(8, 3))).show(ui, |ui| view_bar::status(app, ui));
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::BG)).show(ui, |ui| {
             if app.finished_maps.drawn.is_some() {
                 finished_map::sheet(app, ui);
@@ -343,7 +343,7 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
     app.shell.over_view = places.into_iter().flatten().collect();
     if let Some(msg) = app.busy {
         let r = egui::Rect::from_center_size(rect.center(), egui::vec2(260.0, 48.0));
-        ui.painter().rect_filled(r, 6.0, theme::PANEL.gamma_multiply(0.92));
+        ui.painter().rect_filled(r, theme::ROUND_FLOAT, theme::PANEL.gamma_multiply(0.92));
         ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, msg, egui::FontId::proportional(15.0), theme::TEXT);
     }
     // Repaint for real input only: hovering alone used to keep a 60 fps loop running.

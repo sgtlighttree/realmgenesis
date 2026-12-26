@@ -170,7 +170,7 @@ fn tile(ui: &mut egui::Ui, kind: Kind, picture: Option<&TextureHandle>) -> bool 
     let place = egui::Rect::from_center_size(rect.center_top() + vec2(0.0, 6.0 + PICTURE / 2.0), egui::Vec2::splat(PICTURE));
     let p = ui.painter();
     if over {
-        p.rect(rect, 12.0, theme::PANEL, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+        p.rect(rect, theme::ROUND_FLOAT, theme::PANEL, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
     }
     if let Some(t) = picture {
         egui::Image::new(t).paint_at(ui, place);

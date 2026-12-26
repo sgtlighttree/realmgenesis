@@ -44,6 +44,7 @@ fn colours(app: &mut RealmApp, ui: &mut egui::Ui) {
                 app.push(Command::SetLayer(l));
             }
         }
+        theme::popup_edge(ui);
     });
 }
 
@@ -62,6 +63,7 @@ fn shown(app: &mut RealmApp, ui: &mut egui::Ui) {
             ui.checkbox(&mut app.display.keep_relief, "The same relief close to the ground");
             Slide::new("Shading of the flat map", 1.0..=40.0).show_f32(ui, &mut app.style.map_exaggeration, 1.0);
         });
+        theme::popup_edge(ui);
     });
 }
 
@@ -122,13 +124,19 @@ fn scale(app: &RealmApp, ui: &mut egui::Ui) {
     let (rect, r) = ui.allocate_exact_size(egui::vec2(WIDEST as f32 + 12.0, 28.0), egui::Sense::hover());
     let p = ui.painter();
     let (left, right, y) = (rect.right() - 4.0 - width, rect.right() - 4.0, rect.bottom() - 6.0);
-    p.text(egui::pos2((left + right) / 2.0, y - 4.0), egui::Align2::CENTER_BOTTOM, text, egui::FontId::proportional(11.5), theme::TEXT);
+    p.text(egui::pos2((left + right) / 2.0, y - 4.0), egui::Align2::CENTER_BOTTOM, text, egui::FontId::monospace(11.0), theme::TEXT);
     let line = egui::Stroke::new(1.5, theme::TEXT);
     p.line_segment([egui::pos2(left, y), egui::pos2(right, y)], line);
     for x in [left, right] {
         p.line_segment([egui::pos2(x, y - 4.0), egui::pos2(x, y)], line);
     }
     r.on_hover_text(if app.view == ViewMode::Globe { "In the middle of the view" } else { "From west to east, in the middle of the view" });
+}
+
+/// How things are, as a colour.
+fn dot(ui: &mut egui::Ui, colour: egui::Color32) {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+    ui.painter().circle_filled(r.center(), 3.5, colour);
 }
 
 /// The line at the bottom: what is going on, and what is under the pointer.
@@ -148,11 +156,14 @@ pub fn status(app: &mut RealmApp, ui: &mut egui::Ui) {
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if let Some(h) = &app.hover {
-                ui.label(RichText::new(h).small());
+                ui.label(theme::number(h).color(theme::MUTED));
             }
             if work.is_none() {
                 // What is left of the width; hovering shows a text that was cut off.
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(note(&app.status)).truncate()));
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    dot(ui, if app.status.starts_with('⚠') { theme::BAD } else { theme::GOOD });
+                    ui.add(egui::Label::new(note(&app.status)).truncate());
+                });
             }
         });
     });
