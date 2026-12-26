@@ -92,6 +92,27 @@ fn run(app: &mut RealmApp, c: &Command, rs: &egui_wgpu::RenderState) -> Result<S
             app.export_job = Some(crate::exporting::ExportJob::close_up(w.clone(), *id, folder, format!("world-{seed}_close-up-{}", id + 1))?);
             Ok(msg)
         }
+        Command::ExportGame => {
+            if app.export_job.is_some() {
+                return Err("an export is still running".into());
+            }
+            let w = app.world.clone().ok_or("nothing to export yet")?;
+            let seed = w.params.tectonics.seed;
+            let g = &app.game;
+            let (window, name) = match g.close_up {
+                Some(id) => (None, format!("world-{seed}_close-up-{}", id + 1)),
+                None => {
+                    let seen = crate::ui::game::seen(app).ok_or("zoom in first")?;
+                    let (lat, lon) = (seen.centre.z.asin().to_degrees(), seen.centre.y.atan2(seen.centre.x).to_degrees());
+                    (Some(seen), format!("world-{seed}_{lat:.1}_{lon:.1}"))
+                }
+            };
+            let folder = dir.join(format!("export-{seed}"));
+            let what = crate::exporting::GameExport { close_up: g.close_up, window, engine: g.engine, points: g.engine.sizes()[g.size], width_m: g.width_km * 1000.0, taller: g.taller };
+            let msg = format!("Exporting for {} to {}", g.engine.title(), folder.display());
+            app.export_job = Some(crate::exporting::ExportJob::game(w, what, folder, name)?);
+            Ok(msg)
+        }
         Command::ExportGazetteer(scope) => {
             let w = app.world.as_ref().ok_or("nothing to export yet")?;
             let text = rg_pipeline::alive::gazetteer(w, *scope, app.people.north_deg)?;

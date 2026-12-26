@@ -290,6 +290,7 @@ pub struct RealmApp {
     /// Maps being written on a background thread (native only; see `exporting.rs`).
     pub(crate) export_job: Option<ExportJob>,
     pub finished_maps: crate::finished_maps::FinishedMaps,
+    pub game: crate::ui::game::Game,
     renderer: Option<PlanetRenderer>,
     feeder: TileFeeder,
     /// Terrain sampler for the current world (camera clearance, hover heights).
@@ -360,6 +361,7 @@ impl RealmApp {
             people_history: Default::default(),
             export_job: None,
             finished_maps: Default::default(),
+            game: Default::default(),
             renderer: None,
             feeder: TileFeeder::new(),
             terrain: None,
@@ -813,7 +815,7 @@ impl RealmApp {
                     Err(e) => self.log(format!("⚠ {e}")),
                 }
             }
-            Command::SaveWorld | Command::SaveWorldAs | Command::OpenWorld(_) | Command::ExportMaps | Command::ExportView | Command::ExportFlat | Command::SaveMap | Command::ExportCloseUp(_) | Command::ExportGazetteer(_) | Command::ExportArms(_) => {
+            Command::SaveWorld | Command::SaveWorldAs | Command::OpenWorld(_) | Command::ExportMaps | Command::ExportView | Command::ExportFlat | Command::SaveMap | Command::ExportCloseUp(_) | Command::ExportGame | Command::ExportGazetteer(_) | Command::ExportArms(_) => {
                 crate::files::handle(self, c, rs);
             }
         }

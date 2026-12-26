@@ -9,6 +9,8 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
     #[cfg(not(target_arch = "wasm32"))]
     group(ui, "Finished map", |ui| super::finished_map::section(app, ui));
     group(ui, "Export", |ui| export(app, ui));
+    #[cfg(not(target_arch = "wasm32"))]
+    group(ui, "For games and 3D", |ui| super::game::section(app, ui));
 }
 
 fn export(app: &mut RealmApp, ui: &mut egui::Ui) {

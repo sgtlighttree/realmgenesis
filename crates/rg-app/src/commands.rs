@@ -101,6 +101,8 @@ pub enum Command {
     RemoveCloseUp(u32),
     /// Write one as pictures for Blender and After Effects.
     ExportCloseUp(u32),
+    /// Write a landscape for a game engine, as `app.game` says.
+    ExportGame,
     /// Save the planet view as a PNG in `~/RealmGenesis/shots/` (F12). Rendered by the app
     /// itself, so it needs no screen-recording permission.
     SaveScreenshot,

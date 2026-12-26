@@ -34,7 +34,7 @@ impl Default for CloseUpTool {
 }
 
 /// "Tibukwindi", after the largest town in it, or where it is.
-fn place_name(world: &World, w: &Window) -> String {
+pub(super) fn place_name(world: &World, w: &Window) -> String {
     let near = |d: DVec3| d.angle_between(w.centre) * w.radius_m < 0.5 * w.size_m;
     let town = world.alive.as_ref().and_then(|a| {
         let t = a.society.settlements.iter().filter(|t| near(t.dir)).max_by(|a, b| a.population.cmp(&b.population))?;

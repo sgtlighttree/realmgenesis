@@ -12,6 +12,7 @@ mod export_tab;
 pub mod layers;
 pub mod mountains;
 mod finished_map;
+pub mod game;
 pub mod icons;
 pub mod measure;
 pub mod nature;

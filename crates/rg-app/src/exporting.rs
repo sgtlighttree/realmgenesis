@@ -1,9 +1,10 @@
 //! Map export on a background thread: images of 8192 px and the vector maps take about 30 s, and the app must keep
 //! drawing meanwhile. Native only, like `worldgen.rs` (the module compiles everywhere).
 
-use rg_geo::MapProjection;
+use rg_geo::{MapProjection, Window};
 use rg_pipeline::World;
 use rg_pipeline::export_close_up::export_close_up;
+use rg_pipeline::export_game::{self, Engine, Source, What};
 use rg_pipeline::export_raster::{export_projected, export_rasters};
 use rg_pipeline::looks::{self, MapPlan, Sheet};
 use rg_pipeline::vector::{RegionalMap, VectorOptions, export_region, export_vectors, export_world_map};
@@ -14,6 +15,16 @@ use std::sync::Arc;
 
 /// Pixels across the exported maps (half as many down).
 pub const WIDTH: u32 = 8192;
+
+/// What [`ExportJob::game`] writes: a close-up by its number, or else any square of the planet.
+pub struct GameExport {
+    pub close_up: Option<u32>,
+    pub window: Option<Window>,
+    pub engine: Engine,
+    pub points: usize,
+    pub width_m: f64,
+    pub taller: f64,
+}
 
 pub struct ExportJob {
     rx: Receiver<Result<usize, String>>,
@@ -55,6 +66,21 @@ impl ExportJob {
         Self::run(folder, move |_| {
             let close_up = world.close_ups.iter().find(|c| c.id == id).ok_or("this close-up is gone")?;
             Ok(export_close_up(&world, close_up, &dir, &name)?.len())
+        })
+    }
+
+    /// Write a landscape for a game engine into a folder of its own in `folder`.
+    pub fn game(world: Arc<World>, g: GameExport, folder: PathBuf, name: String) -> Result<Self, String> {
+        let dir = folder.clone();
+        Self::run(folder.join(format!("{name}_{}", g.engine.word())), move |report| {
+            let from = match (g.close_up, g.window) {
+                (Some(id), _) => Source::CloseUp(world.close_ups.iter().find(|c| c.id == id).ok_or("this close-up is gone")?),
+                (None, Some(w)) => Source::Region(w),
+                (None, None) => return Err("no place chosen".into()),
+            };
+            let what = What { from, points: g.points, width_m: g.width_m, taller: g.taller };
+            let made = export_game::export(&world, &what, g.engine, &dir, &name, report)?;
+            Ok(std::fs::read_dir(made).map_err(|e| e.to_string())?.count())
         })
     }
 
