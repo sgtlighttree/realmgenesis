@@ -1,6 +1,6 @@
 # Map projections
 
-The whole world on flat paper, in ten ways. The formulas and the cutting are in `rg-geo` (`projection.rs`, `flatten.rs`); pictures, SVG and finished maps in `rg-pipeline` use them. The app's own map view is still plate carrée (state and next steps: `docs/swarm/projections.md`).
+The whole world on flat paper, in ten ways. The formulas and the cutting are in `rg-geo` (`projection.rs`, `flatten.rs`); pictures, SVG and finished maps in `rg-pipeline` use them. The app's flat map uses them too ("On screen" below).
 
 Pictures: `cargo run -p rg-pipeline --release --example projections -- <seed | world.rgworld> <folder> [wide] [kind | all] [lat,lon,turn] [svg]` puts all ten on two sheets, one painted, one from the SVG export.
 
@@ -37,8 +37,21 @@ The older functions (`export_vectors`, `export_region`, `export_rasters`) are un
 
 - **The plain grid** keeps the shader it always had, one triangle over the whole window. It runs on endlessly east and west.
 - **The other nine** are a mesh made on the CPU for every frame: a quadtree over `Projector::patches()`, one level for everything in view (no cracks), in blocks of 8 × 8 cells. Every corner has its place on the screen and its direction on the planet; the fragment shader shades from the direction, so the GPU needs no inverse formulas. Cells are 8 to 64 px: the error of a cell grows with its size squared. Close up, the two round maps use plain squares instead.
-- **Rivers** are projected on the CPU and cut at the edge. The plain grid still does that on the GPU.
+- **Rivers** are projected on the CPU and cut at the edge. The plain grid still does that on the GPU. To keep that quick (`rivers.rs`, `on_flat`): groups of lines out of view are left out by where they lie on paper (`FlatView::pieces_shown`), then single lines (`hides`); cuts are looked for only in groups that lie on more than one piece; points less than about a pixel apart are skipped.
+- **Light** comes from the upper left of the screen on every map, for the ground, the sea floor and rivers. `FlatView::north` and `fs_flat` turn the slopes by the same rule. Where a map shears the ground, it is the turn that suits east and north best.
+- **Names, arms and flags** are written only where all of them lies on the paper (`FlatView::holds`). The name of an area may move up to half its width to the left or right for that; what still doesn't fit is left out.
 - **Moving.** Mercator, Winkel tripel, Mollweide, sinusoidal and the cone turn the planet east and west and slide north and south; the two round maps roll any way; Goode and the d20 turn while the whole map is in view and slide over the paper when zoomed in, so the cuts stay where they were put.
+
+### State (2026-12-26, evening)
+
+- Tested: light on a hill and a river where north is sideways or down (`tests/flat_map_gpu.rs`); names across a gap, north, and that no group in view is left out (`flat_map.rs`).
+- CPU time of `render` with 10,000 river lines on the busy shared machine: view 0.8 rad wide 1 to 4 ms on all maps (the d20 took 39, because one edge in view switched the leaving out off). 1.5 rad wide 3 to 7 ms and 3 rad wide 7 to 12 ms, but Mollweide 30 ms (Goode, the round maps, the cone and the d20 not measured at these two widths). Measure: `cargo test --release -p rg-render --test flat_map_gpu -- --ignored --nocapture`.
+- **Not looked at in the running app:** the names at the edges, and rivers after the thinning.
+
+Next steps:
+1. Look at both in the app, on Goode, the d20 and Winkel Tripel, with towns and borders on.
+2. Mollweide and Goode 2 to 4 rad wide: rivers still appear as lines there. `mollweide()` in `rg-geo` solves an equation for every point; a better first guess or a table, or `rayon` over the groups, should bring it under 10 ms.
+3. Brushes (land, mountains, climate) and close-up outlines on the nine maps other than Winkel Tripel: only the code was read (`ui/brush.rs` cuts what it draws at gaps; no fault found), nothing was tried. Paint strokes across a gap and across the outer edge.
 
 ## Finished maps
 

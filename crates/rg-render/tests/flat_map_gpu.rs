@@ -145,6 +145,55 @@ fn everything_is_drawn_where_the_view_says() {
     }
 }
 
+/// A hill beyond the pole, where north points down on the round maps: its upper left side must be the
+/// bright one all the same, and so must a river that runs over it.
+#[test]
+fn light_comes_from_the_upper_left_where_north_is_not_up() {
+    let instance = wgpu::Instance::default();
+    let Ok(adapter) = block_on(instance.request_adapter(&Default::default())) else {
+        eprintln!("skipped: no GPU adapter");
+        return;
+    };
+    let (device, queue) = block_on(adapter.request_device(&Default::default())).unwrap();
+    let mut r = PlanetRenderer::new(&device, &queue, &rg_terrain::tile_indices(), rg_terrain::TILE_CELLS, 1);
+    r.resize(&device, SIZE);
+    r.set_coast(&device, &queue, &CoastImage { res: 1, field: [255, 0].repeat(6 * 4) });
+    r.set_layer(&device, &queue, &LayerImage { width: 1, height: 1, rgba: vec![90, 90, 90, 255] });
+    let (w, h) = (4096usize, 2048usize);
+    r.set_rivers(&device, &queue, &RiverImage { width: w as u32, height: h as u32, field: vec![255; w * h] }); // lines only
+    let cam = EarthCamera::new(R);
+    let style = RenderStyle { graticule: false, relief_shading: 1.0, river_rgb: [120, 120, 120], ..Default::default() };
+    for (kind, lon) in [ProjectionKind::Orthographic, ProjectionKind::AzimuthalEqualArea].into_iter().flat_map(|k| [3.1, 1.6, -1.6].map(|l| (k, l))) {
+        const HILL: f64 = 0.06;
+        let top = dir(1.47, lon);
+        let height = |k: usize| {
+            let d = dir((0.5 - ((k / w) as f64 + 0.5) / h as f64) * std::f64::consts::PI, (((k % w) as f64 + 0.5) / w as f64 - 0.5) * std::f64::consts::TAU);
+            500.0 + 9000.0 * (1.0 - d.angle_between(top) / HILL).max(0.0) as f32
+        };
+        r.set_heights(&device, &queue, &HeightImage { width: w as u32, height: h as u32, metres: (0..w * h).map(height).collect(), snow_noise: vec![] });
+        let mut map = FlatMap::new(kind);
+        map.look_at(1.5, 0.0, 0.8, ASPECT);
+        let view = map.on(ASPECT);
+        let middle = view.at(top).unwrap();
+        // Pixels to the right and down from the top of the hill.
+        let place = |x: f64, y: f64| [middle[0] + x / SIZE[0] as f64, middle[1] + y / SIZE[1] as f64];
+        let line = (-40..=40).map(|k| view.ground(place(k as f64, k as f64)).unwrap());
+        let river: Vec<RiverPoint> = line.map(|dir| RiverPoint { dir, height_m: 500.0, bonus: 2.0, water: None, close: None }).collect();
+        r.set_river_lines(&device, &[river], R);
+        r.render(&device, &queue, ViewMode::Map, &cam, cam.altitude_m(), 1.0, &map, &style);
+        let (_, _, rgba) = r.read_output(&device, &queue).unwrap();
+        let bright = |x: f64, y: f64| {
+            let [fx, fy] = place(x, y);
+            rgba[((fy * SIZE[1] as f64) as usize * SIZE[0] as usize + (fx * SIZE[0] as f64) as usize) * 4 + 1] as i32
+        };
+        let ground = (bright(-26.0, -14.0), bright(26.0, 14.0));
+        let river = (bright(-20.0, -20.0), bright(20.0, 20.0));
+        println!("{kind:?} {lon}: ground {ground:?}, river {river:?}, north {:?}", view.north(top));
+        assert!(ground.0 > ground.1 + 20, "{kind:?} {lon}: ground {ground:?}");
+        assert!(river.0 > river.1 + 20 && river.1 > ground.1, "{kind:?} {lon}: river {river:?} on ground {ground:?}");
+    }
+}
+
 /// How long `render` takes on the CPU (the drawing itself is waited for outside the clock).
 /// `cargo test --release -p rg-render --test flat_map_gpu -- --ignored --nocapture`
 #[test]
@@ -163,7 +212,7 @@ fn time_of_a_frame() {
     r.set_fjords(&device, &(0..10_000).map(line).collect::<Vec<_>>(), R);
     let cam = EarthCamera::new(R);
     for kind in ProjectionKind::ALL {
-        for width in [None, Some(0.8), Some(0.05)] {
+        for width in [None, Some(3.0), Some(1.5), Some(0.8), Some(0.05)] {
             let mut map = FlatMap::new(kind);
             if let Some(w) = width {
                 map.look_at(0.4, 0.3, w, ASPECT);

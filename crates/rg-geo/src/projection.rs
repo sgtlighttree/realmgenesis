@@ -625,6 +625,45 @@ impl Projector {
         self.shows(q).then(|| along.perp_dot(across).abs().sqrt())
     }
 
+    /// Where a step on the planet leads on paper, per radian: a step to the east and one to the north.
+    /// `None` where the map leaves the place out.
+    pub fn slopes(&self, d: DVec3) -> Option<[DVec2; 2]> {
+        const STEP: f64 = 1e-5;
+        let piece = self.piece_of(self.turned(d));
+        let east = DVec3::Z.cross(d).try_normalize().unwrap_or(DVec3::Y);
+        let north = d.cross(east);
+        let at = |v: DVec3| self.on_piece(piece, self.turned((d + v * STEP).normalize()));
+        self.shows(self.turned(d)).then(|| [east, north].map(|v| (at(v) - at(-v)) / (2.0 * STEP)))
+    }
+
+    /// About where on paper the ground within `radius` radians of a place is: the lower left and upper
+    /// right corners of what a few of its points span, for each piece of the map it lies on.
+    pub fn boxes(&self, centre: DVec3, radius: f64) -> Vec<(DVec2, DVec2)> {
+        let q = self.turned(centre);
+        let right = q.any_orthonormal_vector();
+        let up = q.cross(right);
+        // The middle, six points half-way out and twelve around the edge.
+        let around = |n: usize, r: f64| {
+            let (sin, cos) = r.min(PI).sin_cos_det();
+            (0..n).map(move |k| {
+                let (y, x) = (TAU * k as f64 / n as f64).sin_cos_det();
+                q * cos + (right * x + up * y) * sin
+            })
+        };
+        let points: Vec<DVec3> = std::iter::once(q).chain(around(6, 0.5 * radius)).chain(around(12, radius)).collect();
+        if !points.iter().any(|p| self.shows(*p)) {
+            return Vec::new();
+        }
+        let mut pieces: Vec<usize> = points.iter().map(|p| self.piece_of(*p)).collect();
+        pieces.sort_unstable();
+        pieces.dedup();
+        let span = |piece: usize| {
+            let on = points.iter().map(|p| self.on_piece(piece, *p));
+            on.fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(lo, hi), p| (lo.min(p), hi.max(p)))
+        };
+        pieces.into_iter().map(span).collect()
+    }
+
     /// The map as patches to draw as a mesh. Together they cover it.
     pub fn patches(&self) -> Vec<Patch> {
         let whole = |v: [f64; 2], cells: u32| vec![Patch { piece: 0, u: [-PI, 0.0], v, triangle: false, cells: [cells, cells] }, Patch { piece: 1, u: [0.0, PI], v, triangle: false, cells: [cells, cells] }];

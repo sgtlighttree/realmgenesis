@@ -997,8 +997,12 @@ fn fs_flat(i: FlatOut) -> @location(0) vec4<f32> {
     let lon = atan2(up.y, up.x);
     let lat = latitude(up);
     let grid = graticule(lon, lat);
+    // How far east and north each step on the screen leads. On a map that shears the ground those two
+    // aren't at right angles: the turn that suits both best (`FlatView::north` does the same).
+    let east = vec2<f32>(turn(dpdx(lon)), -turn(dpdy(lon))) * cos(lat);
     let climb = vec2<f32>(dpdx(lat), -dpdy(lat));
-    north = select(vec2<f32>(0.0, 1.0), climb / max(length(climb), 1e-12), length(climb) > 1e-12);
+    let upward = vec2<f32>(climb.x - east.y, climb.y + east.x);
+    north = select(vec2<f32>(0.0, 1.0), upward / max(length(upward), 1e-12), length(upward) > 1e-12);
     let at = on_cube(up);
     let cover = land_cover(at.xy, u32(at.z + 0.5));
     return map_colour(lon, lat, cover, close_up_globe(up, pixel_m(up)), grid);

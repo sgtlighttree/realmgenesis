@@ -40,6 +40,7 @@ struct RiverOut {
     @location(2) fade: f32,
     // Globe: position relative to the eye. Map: (lon, lat, 0).
     @location(3) at: vec3<f32>,
+    // Map: which way north is on the screen (x right, y up).
     @location(4) up: vec3<f32>,
     @location(5) height_m: f32,
     // Linear colour of the water; negative for rivers, which take the layer's river tint.
@@ -301,7 +302,7 @@ fn vs_river_map(v: RiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
     o.seen_m = v.seen_m;
     o.colour = water_colour(v);
     o.at = vec3<f32>(ll[k], 0.0);
-    o.up = vec3<f32>(0.0, 0.0, 1.0);
+    o.up = vec3<f32>(0.0, 1.0, 0.0);
     o.height_m = select(v.start.w, v.end.w, at_end);
     return o;
 }
@@ -310,6 +311,7 @@ fn vs_river_map(v: RiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
 fn fs_river_map(i: RiverOut) -> @location(0) vec4<f32> {
     let grid = graticule(i.at.x, i.at.y);
     let is_wide = i.colour.x >= 0.0;
+    north = normalize(i.up.xy); // a river is lit as the ground beside it
     let p = close_up_map(i.at.x, i.at.y, map_pixel_m());
     let shade = select(map_hillshade(lonlat_to_uv(i.at.x, i.at.y), i.at.y, p), 1.0, i.seen_m > 0.0);
     let c = select(g.river.xyz * shade, i.colour, is_wide);
@@ -335,6 +337,8 @@ struct FlatRiverIn {
     @location(9) end_place: vec2<f32>,
     @location(10) colour: vec4<f32>,
     @location(11) seen_m: f32,
+    // Which way north is on the screen, y up.
+    @location(12) north: vec2<f32>,
 };
 
 @vertex
@@ -364,6 +368,6 @@ fn vs_river_flat(v: FlatRiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
     // Unwrapped next to the start point, for a piece across 180 degrees.
     let lon = v.start_place.x + select(0.0, wrap_pi(v.end_place.x - v.start_place.x), at_end);
     o.at = vec3<f32>(lon, select(v.start_place.y, v.end_place.y, at_end), 0.0);
-    o.up = vec3<f32>(0.0, 0.0, 1.0);
+    o.up = vec3<f32>(v.north, 0.0);
     return o;
 }
