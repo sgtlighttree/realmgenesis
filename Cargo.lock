@@ -3095,6 +3095,7 @@ version = "0.1.0"
 dependencies = [
  "glam",
  "libm",
+ "serde",
 ]
 
 [[package]]

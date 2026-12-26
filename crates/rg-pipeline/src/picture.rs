@@ -7,6 +7,7 @@ use crate::layers::{self, Layer};
 use crate::vector::{self, MapLayer, RegionalMap};
 use crate::World;
 use glam::{DVec2, DVec3};
+use rg_geo::MapProjection;
 use rg_names::Kind;
 use rg_tectonics::util::par_map;
 use vector::svg_out::Sheet;
@@ -15,8 +16,10 @@ use vector::Detail;
 /// What a picture shows. North is up.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
-    /// A flat map around a place, true to area; None: the whole world, equirectangular.
+    /// A flat map around a place, true to area; None: the whole world.
     pub map: Option<RegionalMap>,
+    /// How a map of the whole world is flattened. `MapProjection::default()`: equirectangular.
+    pub world: MapProjection,
     /// Pixels along the longer side.
     pub long_side: u32,
 }
@@ -25,30 +28,36 @@ pub struct View {
 const POINT: f64 = 1.2;
 
 impl View {
-    fn sheet(&self, world: &World) -> Result<Sheet, String> {
+    pub(crate) fn sheet(&self, world: &World) -> Result<Sheet, String> {
         let sheet = match self.map {
             Some(map) => vector::region_sheet(world, map)?,
-            None => vector::world_sheet(),
+            None => vector::world_sheet_in(self.world),
         };
         Ok(Sheet { long_side: self.long_side as f64, line: if self.map.is_some() { 1.2 } else { 0.5 }, ..sheet })
     }
 
     /// Width and height in pixels.
     pub fn size(&self) -> [u32; 2] {
-        let [w, h] = self.map.map_or([2.0, 1.0], |m| m.size_km);
+        let [w, h] = match self.map {
+            Some(m) => m.size_km,
+            None => vector::world_sheet_in(self.world).size().to_array(),
+        };
         let long = w.max(h);
         [w, h].map(|v| ((v / long * self.long_side as f64).round() as u32).max(1))
     }
 
-    /// For the whole world: at the equator.
+    /// For the whole world: at the equator, or in the middle of the map.
     pub fn km_per_px(&self, world: &World) -> f64 {
-        let around = std::f64::consts::TAU * world.params.tectonics.radius_m / 1000.0;
-        self.map.map_or(around, |m| m.size_km[0].max(m.size_km[1])) / self.long_side as f64
+        let radius_km = world.params.tectonics.radius_m / 1000.0;
+        match self.map {
+            Some(m) => m.size_km[0].max(m.size_km[1]) / self.long_side as f64,
+            None => Sheet { long_side: self.long_side as f64, ..vector::world_sheet_in(self.world) }.km_per_unit(radius_km),
+        }
     }
 
     /// The place (unit direction) at a pixel, counted from the top left corner.
     pub fn dir(&self, world: &World, x: f64, y: f64) -> Result<DVec3, String> {
-        Ok(self.sheet(world)?.unplace(DVec2::new(x, y)))
+        self.sheet(world)?.unplace(DVec2::new(x, y)).ok_or_else(|| "that point is beside the map".into())
     }
 
     /// The pixel of a place, if it is in the picture.
@@ -99,7 +108,7 @@ pub(crate) fn seen_at(world: &World, planet: &Ground, dir: DVec3) -> GroundAt {
     GroundAt { height_m, lake: planet.is_lake(dir, height_m), fjord: false }
 }
 
-/// The ground of one layer with light from the north-west, RGB8, row by row. Not for layers of
+/// The ground of one layer with light from the upper left, RGB8, row by row, white beside the map. Not for layers of
 /// people: [`map`] shows these.
 pub fn ground(world: &World, view: &View, layer: Layer) -> Result<Vec<u8>, String> {
     if layer.is_people() || layer == Layer::HeightBands {
@@ -108,7 +117,9 @@ pub fn ground(world: &World, view: &View, layer: Layer) -> Result<Vec<u8>, Strin
     let sheet = view.sheet(world)?;
     let [w, h] = view.size().map(|v| v as usize);
     let planet = Ground::new(world);
-    let places: Vec<DVec3> = par_map(w * h, |i| sheet.unplace(DVec2::new((i % w) as f64 + 0.5, (i / w) as f64 + 0.5)));
+    let on_map: Vec<Option<DVec3>> = par_map(w * h, |i| sheet.unplace(DVec2::new((i % w) as f64 + 0.5, (i / w) as f64 + 0.5)));
+    // Beside a round map any place will do: it is painted over.
+    let places: Vec<DVec3> = on_map.iter().map(|d| d.unwrap_or(DVec3::X)).collect();
     let seen: Vec<(f32, bool)> = par_map(w * h, |i| {
         let g = seen_at(world, &planet, places[i]);
         // As the app shows them: like the coastal water they open into, however deep.
@@ -121,17 +132,27 @@ pub fn ground(world: &World, view: &View, layer: Layer) -> Result<Vec<u8>, Strin
     let height = |x: usize, y: usize| seen[y * w + x].0.max(0.0) as f64;
     let light: Vec<f32> = par_map(w * h, |i| {
         let (x, y) = (i % w, i / w);
-        if seen[i].0 <= 0.0 || seen[i].1 {
+        if seen[i].0 <= 0.0 || seen[i].1 || on_map[i].is_none() {
             return 1.0;
         }
-        let (x0, x1, y0, y1) = (x.saturating_sub(1), (x + 1).min(w - 1), y.saturating_sub(1), (y + 1).min(h - 1));
+        let (mut x0, mut x1, mut y0, mut y1) = (x.saturating_sub(1), (x + 1).min(w - 1), y.saturating_sub(1), (y + 1).min(h - 1));
+        // At the map's edge from one side only.
+        let there = |x: usize, y: usize| on_map[y * w + x].is_some();
+        if !there(x0, y) { x0 = x }
+        if !there(x1, y) { x1 = x }
+        if !there(x, y0) { y0 = y }
+        if !there(x, y1) { y1 = y }
         let east = (height(x1, y) - height(x0, y)) / ((x1 - x0).max(1) as f64 * metres) * steeper;
         let south = (height(x, y1) - height(x, y0)) / ((y1 - y0).max(1) as f64 * metres) * steeper;
         // The light comes from half way up in the north-west; level ground keeps its colour.
         let lit = (0.5 * east + 0.5 * south + 1.0 / 2f64.sqrt()) / (1.0 + east * east + south * south).sqrt() * 2f64.sqrt();
         lit.clamp(0.35, 1.5) as f32
     });
-    for (px, l) in out.chunks_exact_mut(3).zip(light) {
+    for ((px, l), on) in out.chunks_exact_mut(3).zip(light).zip(&on_map) {
+        if on.is_none() {
+            px.fill(255);
+            continue;
+        }
         px.iter_mut().for_each(|v| *v = (*v as f32 * l).min(255.0) as u8);
     }
     Ok(out)
@@ -189,9 +210,10 @@ pub fn map(world: &World, layers: &[MapLayer], view: &View, kind: Kind) -> Resul
 mod tests {
     use super::*;
     use crate::alive::tests::peopled_world;
+    use rg_geo::ProjectionKind;
 
     fn view(centre_deg: [f64; 2]) -> View {
-        View { map: Some(RegionalMap { centre_deg, size_km: [1200.0, 800.0] }), long_side: 300 }
+        View { map: Some(RegionalMap { centre_deg, size_km: [1200.0, 800.0] }), world: MapProjection::default(), long_side: 300 }
     }
 
     #[test]
@@ -206,10 +228,41 @@ mod tests {
         let middle = v.dir(&w, 150.0, 100.0).unwrap();
         assert!(middle.angle_between(layers::dir(48f64.to_radians(), 170f64.to_radians())) < 1e-9);
         assert_eq!(v.pixel(&w, -middle), None);
-        let world = View { map: None, long_side: 300 };
+        let world = View { map: None, world: MapProjection::default(), long_side: 300 };
         assert_eq!(world.size(), [300, 150]);
         let p = world.pixel(&w, layers::dir(0.0, 0.0)).unwrap();
         assert!((p[0] - 150.0).abs() < 1e-6 && (p[1] - 75.0).abs() < 1e-6, "{p:?}");
+    }
+
+    #[test]
+    fn a_world_map_in_any_projection() {
+        let w = peopled_world();
+        for kind in ProjectionKind::ALL {
+            for what in [MapProjection::new(kind), MapProjection { kind, middle_deg: [35.0, 100.0], turn_deg: 20.0 }] {
+                let v = View { map: None, world: what, long_side: 240 };
+                let [wide, high] = v.size();
+                assert!(wide.max(high) == 240 && wide.min(high) > 80, "{what:?}: {wide} x {high}");
+                let rgb = ground(&w, &v, Layer::Elevation).unwrap();
+                let sheet = v.sheet(&w).unwrap();
+                let mut on = 0;
+                for i in 0..wide * high {
+                    let (x, y) = ((i % wide) as f64 + 0.5, (i / wide) as f64 + 0.5);
+                    let Some(d) = sheet.unplace(DVec2::new(x, y)) else {
+                        assert_eq!(rgb[i as usize * 3..][..3], [255; 3], "{what:?}: paint beside the map");
+                        continue;
+                    };
+                    on += 1;
+                    // Within a pixel; at a cut the place may be drawn on the other side of it.
+                    let p = sheet.place(d).unwrap();
+                    let back = sheet.unplace(p).unwrap_or(d);
+                    assert!(back.angle_between(d) < 1e-6, "{what:?} at {x}, {y}: {p:?}");
+                }
+                assert!(on as f64 > 0.4 * (wide * high) as f64, "{what:?}: {on} pixels of map");
+                let svg = lines(&w, &v, Layer::Satellite, true).unwrap();
+                assert!(!svg.contains("NaN") && !svg.contains("inf"), "{what:?}");
+                assert_eq!(svg.contains("Map_edge"), what != MapProjection::default(), "{what:?}");
+            }
+        }
     }
 
     #[test]

@@ -321,6 +321,31 @@ impl Writer<'_> {
         self.sheet.place(d).map(|p| p / self.unit)
     }
 
+    /// Whether the map is under all of a name: on a round or interrupted map a name isn't written
+    /// across the edge.
+    fn holds(&self, middle: DVec2, size: DVec2, angle: f64) -> bool {
+        if !matches!(self.sheet.projection, Projection::World(_)) {
+            return true;
+        }
+        let along = DVec2::from_angle(angle);
+        let steps = (4.0 * size.x / size.y).ceil() as i32;
+        (0..=steps).all(|k| {
+            let on = middle + along * size.x * (k as f64 / steps as f64 - 0.5);
+            [-0.5, 0.5].iter().all(|s| self.sheet.unplace((on + along.perp() * size.y * s) * self.unit).is_some())
+        })
+    }
+
+    /// The stretches of a line on this map, in points.
+    fn runs(&self, line: &[DVec3]) -> Vec<Vec<DVec2>> {
+        if let Projection::World(_) = self.sheet.projection {
+            let pieces = self.sheet.projection.line(line, false).1;
+            return pieces.into_iter().map(|l| l.into_iter().map(|p| self.sheet.flat(p) / self.unit).collect()).collect();
+        }
+        let frame = self.boxes.frame;
+        let course: Vec<Option<DVec2>> = line.iter().map(|&d| self.at(d).filter(|p| p.cmpge(frame[0]).all() && p.cmple(frame[1]).all())).collect();
+        course.split(|p| p.is_none()).map(|run| run.iter().flatten().copied().collect()).collect()
+    }
+
     /// The first of `centres` that is free.
     fn put(&mut self, w: &Writing, max_width: f64, centres: impl IntoIterator<Item = DVec2>, angle: f64) -> bool {
         let width = width_of(w.text, w.size, w.spacing);
@@ -328,8 +353,9 @@ impl Writer<'_> {
             return false;
         }
         for c in centres {
+            let Some(at) = self.sheet.unplace(c * self.unit).filter(|_| self.holds(c, DVec2::new(width, w.size), angle)) else { continue };
             if self.boxes.take(c, DVec2::new(width, w.size * 1.2), angle).is_some() {
-                let shape = Shape::Text { at: self.sheet.unplace(c * self.unit), size: w.size * self.unit, spacing: w.spacing * self.unit, angle_deg: angle.to_degrees() };
+                let shape = Shape::Text { at, size: w.size * self.unit, spacing: w.spacing * self.unit, angle_deg: angle.to_degrees() };
                 self.out.push(Feature { group: w.group.into(), fill: Some(w.ink), ..Feature::new(w.text, shape) });
                 return true;
             }
@@ -368,7 +394,7 @@ pub fn names(world: &World, a: &Alive, kind: Kind, sheet: &Sheet, unit: f64) -> 
         }
     }
     let on_sheet = |d: DVec3| sheet.projection == Projection::Equirect || sheet.place(d).is_some_and(|p| p.cmpge(DVec2::ZERO).all() && p.cmple(sheet.size()).all());
-    let largest = if sheet.projection == Projection::Equirect { labels::ON_WORLD_MAP } else { labels::ON_REGIONAL_MAP };
+    let largest = if sheet.projection.is_world() { labels::ON_WORLD_MAP } else { labels::ON_REGIONAL_MAP };
     let title = |p: &Place| p.what.title(&text(a, p.what.kind(), p.id));
     for p in a.nature.iter().filter(|p| p.what.kind() == Kind::Sea) {
         let room = p.room_km / km_per_pt;
@@ -380,12 +406,12 @@ pub fn names(world: &World, a: &Alive, kind: Kind, sheet: &Sheet, unit: f64) -> 
         const FEW_KM: f64 = 1500.0;
         const ACROSS: f64 = 64.0;
         let long = sheet.size().max_element();
-        if sheet.projection == Projection::Equirect || long * sheet.km_per_unit(radius_km) > FEW_KM {
+        if sheet.projection.is_world() || long * sheet.km_per_unit(radius_km) > FEW_KM {
             return labels::areas(a, kind, radius_km, on_sheet);
         }
         let step = long / ACROSS;
         let [cols, rows] = (sheet.size() / step).ceil().to_array().map(|v| v as usize + 1);
-        let points: Vec<DVec3> = (0..rows * cols).map(|k| sheet.unplace((DVec2::new((k % cols) as f64, (k / cols) as f64) * step).min(sheet.size()))).collect();
+        let points: Vec<DVec3> = (0..rows * cols).filter_map(|k| sheet.unplace((DVec2::new((k % cols) as f64, (k / cols) as f64) * step).min(sheet.size()))).collect();
         labels::areas_close(a, kind, &points, rows, step * sheet.km_per_unit(radius_km))
     };
     for s in areas(kind) {
@@ -437,7 +463,17 @@ impl Writer<'_> {
                 self.put(&Writing { text: title, group: "Lakes", size, spacing: 0.0, ink: WATER_INK }, f64::INFINITY, [at, at + below, at - below], 0.0);
             }
             What::Mountains => {
-                let (Some(from), Some(mut to), Some(at)) = (self.at(p.line[0]), self.at(p.line[1]), self.at(p.at)) else { return };
+                let (Some(mut from), Some(mut to), Some(mut at)) = (self.at(p.line[0]), self.at(p.line[1]), self.at(p.at)) else { return };
+                if let Projection::World(_) = self.sheet.projection {
+                    // Cut in two by the edge of the map: along the longer part.
+                    let runs = self.runs(&p.line);
+                    if runs.len() > 1 {
+                        let ends = |r: &Vec<DVec2>| [r[0], r[r.len() - 1]];
+                        let Some(longest) = runs.iter().map(ends).max_by(|a, b| a[0].distance(a[1]).total_cmp(&b[0].distance(b[1]))) else { return };
+                        [from, to] = longest;
+                        at = (from + to) * 0.5;
+                    }
+                }
                 if self.sheet.projection == Projection::Equirect {
                     to.x = labels::short_way(from.x, to.x, self.boxes.frame[1].x);
                 }
@@ -453,10 +489,7 @@ impl Writer<'_> {
                 }
                 let size = labels::RIVER_SIZE;
                 let writing = Writing { text: title, group: if p.what == What::River { "Rivers" } else { "Fjords" }, size, spacing: 0.4, ink: WATER_INK };
-                let frame = self.boxes.frame;
-                let course: Vec<Option<DVec2>> = p.line.iter().map(|&d| self.at(d).filter(|p| p.cmpge(frame[0]).all() && p.cmple(frame[1]).all())).collect();
-                for run in course.split(|p| p.is_none()) {
-                    let run: Vec<DVec2> = run.iter().flatten().copied().collect();
+                for run in self.runs(&p.line) {
                     for (at, along) in labels::beside(&run, width_of(title, size, 0.4) * 1.15, size) {
                         if self.put(&writing, f64::INFINITY, [at], upright(along)) {
                             return;
@@ -625,7 +658,7 @@ mod tests {
         let world = crate::vector::world_layers(&w, &options);
         let land: Vec<Region> = world[0].features.iter().filter_map(|f| if let Shape::Area(r) = &f.shape { Some(r.clone()) } else { None }).collect();
         let layer = areas(a, &Notes::new(), Kind::State, Arc::new(land));
-        let within = Within::new(&layer, Projection::Equirect);
+        let within = Within::new(&layer, &Projection::Equirect);
         let (mut all, mut off) = (0.0, [0.0; 2]);
         for (k, f) in layer.features.iter().enumerate() {
             let Shape::Area(r) = &f.shape else { panic!() };

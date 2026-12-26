@@ -77,6 +77,34 @@ impl Panel {
     }
 }
 
+/// A ring moved outwards by `by`, corners kept sharp.
+fn grown(ring: &[DVec2], by: f64) -> Vec<DVec2> {
+    if by == 0.0 {
+        return ring.to_vec();
+    }
+    // Only the corners: next to one that points inwards, other points on a straight side would
+    // move past it.
+    let mut points: Vec<DVec2> = Vec::new();
+    for (k, &p) in ring.iter().enumerate() {
+        let next = ring[(k + 1) % ring.len()];
+        let before = points.last().copied().unwrap_or(ring[ring.len() - 1]);
+        let turn = (p - before).normalize_or_zero().perp_dot((next - p).normalize_or_zero());
+        if turn.abs() > 1e-4 && p.distance(before) > 0.5 {
+            points.push(p);
+        }
+    }
+    let n = points.len();
+    let around = (0..n).map(|k| points[k].perp_dot(points[(k + 1) % n])).sum::<f64>().signum();
+    let outwards = |a: DVec2, b: DVec2| -(b - a).normalize_or_zero().perp() * around;
+    (0..n)
+        .map(|k| {
+            let (before, p, next) = (points[(k + n - 1) % n], points[k], points[(k + 1) % n]);
+            let (u, v) = (outwards(before, p), outwards(p, next));
+            p + (u + v) * (by / (1.0 + u.dot(v)).max(0.2))
+        })
+        .collect()
+}
+
 fn rectangle(from: DVec2, to: DVec2) -> [DVec2; 4] {
     [from, DVec2::new(to.x, from.y), to, DVec2::new(from.x, to.y)]
 }
@@ -91,7 +119,7 @@ pub fn finish(plan: &MapPlan, page: &Page, ground: &Survey, mut panel: Panel, us
     let panel = &panel;
     let everything = |from: DVec2, to: DVec2, grow: f64| rectangle(from - grow, to + grow);
 
-    if plan.compass && let Some(at) = quiet_place(page, ground, marks) {
+    if plan.compass && page.north_is_up() && let Some(at) = quiet_place(page, ground, marks) {
         out.layer("Compass");
         compass(plan, at, out);
         out.end();
@@ -101,7 +129,10 @@ pub fn finish(plan: &MapPlan, page: &Page, ground: &Survey, mut panel: Panel, us
     out.layer("Margin");
     let mut cover = Path::default();
     cover.polygon(&everything(DVec2::ZERO, page.size, 0.0));
-    cover.polygon(&rectangle(page.map[0], page.map[1]));
+    match &page.edge {
+        Some(edge) => cover.polygon(edge),
+        None => cover.polygon(&rectangle(page.map[0], page.map[1])),
+    }
     out.path(&cover, &format!("{} fill-rule=\"evenodd\"", filled(look.paper)));
     out.end();
 
@@ -109,7 +140,12 @@ pub fn finish(plan: &MapPlan, page: &Page, ground: &Survey, mut panel: Panel, us
     let [a, b] = page.map;
     let boxed = |out: &mut Out, grow: f64, width: f64| {
         let mut p = Path::default();
-        p.polygon(&everything(a, b, grow));
+        match &page.edge {
+            // Around the narrow gaps of an interrupted map there is room for one line only.
+            Some(_) if grow > 0.0 && page.interrupted() => return,
+            Some(edge) => p.polygon(&grown(edge, grow)),
+            None => p.polygon(&everything(a, b, grow)),
+        }
         out.path(&p, &pen(&Line::new(ink, width)).replace("linejoin=\"round\"", "linejoin=\"miter\"").replace("linecap=\"round\"", "linecap=\"butt\""));
     };
     match look.frame {
@@ -120,13 +156,17 @@ pub fn finish(plan: &MapPlan, page: &Page, ground: &Survey, mut panel: Panel, us
         FrameStyle::Degrees => {
             boxed(out, 0.0, 0.6);
             boxed(out, 5.0, 0.6);
-            degrees(plan, page, out);
+            if page.edge.is_none() {
+                degrees(plan, page, out);
+            }
         }
         FrameStyle::Ornate => {
             boxed(out, 0.0, 0.9);
             boxed(out, 3.0, 0.45);
             boxed(out, 9.5, 2.2);
-            ornaments(a, b, ink, out);
+            if page.edge.is_none() {
+                ornaments(a, b, ink, out);
+            }
         }
     }
     out.end();
@@ -258,7 +298,7 @@ fn scale_bar(plan: &MapPlan, page: &Page, middle: DVec2, out: &mut Out) {
         out.label(&text(&look.letters.small, &words, 7.4).at(from + DVec2::new(long * share, -5.4)), None);
     }
     if page.is_world() {
-        out.label(&text(&look.letters.small, "at the equator", 6.4).at(middle + DVec2::new(0.0, 9.5)), None);
+        out.label(&text(&look.letters.small, page.scale_holds(), 6.4).at(middle + DVec2::new(0.0, 9.5)), None);
     }
 }
 
@@ -379,7 +419,7 @@ fn degree_step(page: &Page) -> f64 {
 }
 
 fn degrees_at(page: &Page, p: DVec2) -> DVec2 {
-    let d = page.sheet.unplace(p - page.map[0]);
+    let d = page.unbent(p);
     DVec2::new(d.y.atan2_det(d.x).to_degrees(), d.z.clamp(-1.0, 1.0).asin_det().to_degrees())
 }
 
@@ -388,14 +428,16 @@ pub fn degree_lines(page: &Page) -> Vec<Vec<DVec2>> {
     let step = degree_step(page);
     let dir = |lat: f64, lon: f64| crate::layers::dir(lat.to_radians(), lon.to_radians());
     let mut lines = Vec::new();
-    let mut lon = -180.0 + if page.is_world() { step } else { 0.0 };
+    let mut lon = -180.0 + if page.is_world() && page.edge.is_none() { step } else { 0.0 };
     while lon < 180.0 {
         lines.push((0..=170).map(|k| dir(-85.0 + k as f64, lon)).collect::<Vec<_>>());
         lon += step;
     }
     let mut lat = -90.0 + step;
     while lat < 89.9 {
-        lines.push((0..=360).map(|k| dir(lat, -179.99 + 359.98 * k as f64 / 360.0)).collect());
+        // (Not exactly on the edge of a map that ends at a round number.)
+        let beside = if page.edge.is_some() { 1e-7 } else { 0.0 };
+        lines.push((0..=360).map(|k| dir(lat + beside, -179.99 + 359.98 * k as f64 / 360.0)).collect());
         lat += step;
     }
     lines.iter().flat_map(|l| page.sheet.projection.line(l, false).1).map(|l| l.into_iter().map(|p| page.sheet.flat(p) + page.map[0]).collect()).collect()
@@ -461,6 +503,18 @@ fn old_paper(page: &Page, age: f64, out: &mut Out) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use glam::DVec2;
+
+    #[test]
+    fn a_frame_around_a_notch() {
+        // A square with a notch in its top, as between two sides of the die, with extra points.
+        let ring = [[0.0, 0.0], [50.0, 0.0], [100.0, 0.0], [100.0, 100.0], [51.0, 11.8], [50.0, 10.0], [49.0, 11.8], [0.0, 100.0]].map(DVec2::from);
+        let out = super::grown(&ring, 5.0);
+        assert!(out.contains(&DVec2::new(-5.0, -5.0)), "{out:?}");
+        assert!(out.iter().any(|p| p.x == 50.0 && p.y > 15.0 && p.y < 25.0), "{out:?}");
+        assert!(out.iter().all(|p| p.x == 50.0 || (p.x - 50.0).abs() > 45.0), "a point went past the notch: {out:?}");
+    }
+
     #[test]
     fn scales_are_round() {
         assert_eq!([7.0, 23.0, 99.0, 100.0, 0.7].map(super::round_km), [5.0, 20.0, 50.0, 100.0, 0.5]);

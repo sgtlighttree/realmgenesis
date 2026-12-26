@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::fmt::Write;
 
 /// The sheet the layers are drawn on.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Sheet {
     pub projection: Projection,
     /// Length of the longer side in SVG units (Illustrator reads them as points).
@@ -52,15 +52,20 @@ impl Sheet {
         self.projection.project(d).map(|p| self.flat(p))
     }
 
-    pub fn unplace(&self, p: DVec2) -> DVec3 {
+    /// The place of the world at a point of the sheet; `None` beside a world map.
+    pub fn unplace(&self, p: DVec2) -> Option<DVec3> {
         let (lo, hi) = self.projection.frame();
         let p = p / self.scale();
         self.projection.unproject(DVec2::new(lo.x + p.x, hi.y - p.y))
     }
 
-    /// Ground length of an SVG unit (on the world map: at the equator).
+    /// Ground length of an SVG unit (on a world map: at the equator, or in its middle).
     pub fn km_per_unit(&self, radius_km: f64) -> f64 {
-        match self.projection {
+        match &self.projection {
+            Projection::World(m) => {
+                let middle = m.projector.inverse(DVec2::ZERO).and_then(|d| m.projector.stretch(d));
+                radius_km / (self.scale() * middle.unwrap_or(1.0))
+            }
             Projection::Equirect => std::f64::consts::TAU * radius_km / self.long_side,
             Projection::Regional { .. } => 1.0 / self.scale(),
         }
@@ -74,7 +79,14 @@ pub fn svg(layers: &[MapLayer], sheet: &Sheet, title: &str) -> String {
     let mut out = String::new();
     let mut put = |text: std::fmt::Arguments| out.write_fmt(text).expect("writing to a String");
     put(format_args!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:inkscape=\"http://www.inkscape.org/namespaces/inkscape\" width=\"{0}\" height=\"{1}\" viewBox=\"0 0 {0} {1}\">\n<title>{2}</title>\n", num(w), num(h), escape(title)));
-    if let Some(c) = sheet.ocean {
+    // The line around the map, where it isn't a rectangle.
+    let outline = sheet.projection.outline().map(|line| {
+        let points: Vec<String> = line.into_iter().map(|p| sheet.flat(p)).map(|p| format!("{},{}", num(p.x), num(p.y))).collect();
+        format!("M{}Z", points.join(" "))
+    });
+    if let (Some(c), Some(d)) = (sheet.ocean, &outline) {
+        put(format_args!("<g {}>\n<path d=\"{d}\" fill=\"{}\"/>\n</g>\n", ids.layer("Ocean"), color(c)));
+    } else if let Some(c) = sheet.ocean {
         put(format_args!("<g {}>\n<rect width=\"{}\" height=\"{}\" fill=\"{}\"/>\n</g>\n", ids.layer("Ocean"), num(w), num(h), color(c)));
     }
     for layer in layers {
@@ -94,7 +106,7 @@ pub fn svg(layers: &[MapLayer], sheet: &Sheet, title: &str) -> String {
             }
         }
         put(format_args!(">\n"));
-        let within = Within::new(layer, sheet.projection);
+        let within = Within::new(layer, &sheet.projection);
         let mut group = "";
         for f in &layer.features {
             let Some((tag, inside)) = element(f, sheet, &within) else { continue }; // not on this map
@@ -124,9 +136,15 @@ pub fn svg(layers: &[MapLayer], sheet: &Sheet, title: &str) -> String {
         }
         put(format_args!("</g>\n"));
     }
+    if let Some(d) = &outline {
+        put(format_args!("<g {} fill=\"none\" stroke=\"{}\" stroke-width=\"{}\" stroke-linejoin=\"round\">\n<path d=\"{d}\"/>\n</g>\n", ids.layer("Map edge"), color(EDGE), num(1.6 * sheet.line)));
+    }
     out.push_str("</svg>\n");
     out
 }
+
+/// The line around a world map.
+const EDGE: [u8; 3] = [92, 84, 70];
 
 /// The kind of element and the rest of it after its common attributes. `None` when the feature
 /// isn't on this map.

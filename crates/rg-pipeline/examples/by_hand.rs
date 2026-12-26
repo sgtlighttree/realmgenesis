@@ -32,7 +32,7 @@ fn main() {
         let shape = if shape["kind"] == "river" { Shape::River(serde_json::from_value::<River>(shape.clone()).unwrap()) } else { Shape::Relief(serde_json::from_value::<Relief>(shape.clone()).unwrap()) };
         edits.add(shape, seed).unwrap();
     }
-    let view = View { map: Some(RegionalMap { centre_deg: [num(2), num(3)], size_km: [num(4), num(4)] }), long_side: SIDE as u32 };
+    let view = View { map: Some(RegionalMap { centre_deg: [num(2), num(3)], size_km: [num(4), num(4)] }), world: Default::default(), long_side: SIDE as u32 };
     let plain = common::world(seed);
 
     let t = std::time::Instant::now();
