@@ -1,5 +1,5 @@
 //! Finished maps: a part of the world in a chosen look, with symbols, names, title, frame, scale and
-//! legend, as SVG or PNG (`docs/design/map-looks.md`).
+//! legend, as SVG, PDF or PNG (`docs/design/map-looks.md`).
 
 mod draw;
 pub mod fonts;
@@ -8,6 +8,7 @@ mod marks;
 mod names;
 mod out;
 pub mod page;
+pub mod pdf;
 mod pen;
 mod place;
 mod sheet;
@@ -88,13 +89,14 @@ pub fn png(svg: &str, long_side: u32, out: impl Write) -> Result<(), String> {
 }
 
 /// Write `<name>.svg`, its fonts in a folder `<name> fonts` (install them before opening the SVG in
-/// another program), and `<name>.png` when `long_side` asks for one. Returns the files.
+/// another program), and `<name>.png` when `long_side` asks for one. A map on paper also becomes a
+/// `<name>.pdf`, and if it is larger than A4 a `<name> on A4 sheets.pdf`. Returns the files.
 pub fn export(world: &World, plan: &MapPlan, long_side: Option<u32>, dir: &Path, name: &str) -> Result<Vec<PathBuf>, String> {
-    write(&svg(world, plan)?, &plan.look, long_side, dir, name)
+    write(&svg(world, plan)?, plan, long_side, dir, name)
 }
 
-/// [`export`] for a map that is already drawn (`text`, from [`svg`]) in `look`.
-pub fn write(text: &str, look: &Look, long_side: Option<u32>, dir: &Path, name: &str) -> Result<Vec<PathBuf>, String> {
+/// [`export`] for a map that is already drawn (`text`, from [`svg`]).
+pub fn write(text: &str, plan: &MapPlan, long_side: Option<u32>, dir: &Path, name: &str) -> Result<Vec<PathBuf>, String> {
     let folder = dir.join(format!("{name} fonts"));
     std::fs::create_dir_all(&folder).map_err(|e| format!("can't create {}: {e}", folder.display()))?;
     let put = |path: PathBuf, bytes: &[u8]| std::fs::write(&path, bytes).map(|()| path.clone()).map_err(|e| format!("can't write {}: {e}", path.display()));
@@ -104,7 +106,14 @@ pub fn write(text: &str, look: &Look, long_side: Option<u32>, dir: &Path, name: 
         png(text, long_side, &mut bytes)?;
         out.push(put(dir.join(format!("{name}.png")), &bytes)?);
     }
-    let l = &look.letters;
+    if !matches!(plan.paper, Paper::Pixels { .. }) {
+        let pdf = pdf::Pdf::new(text, &plan.title, plan.paper, plan.upright)?;
+        out.push(put(dir.join(format!("{name}.pdf")), &pdf.whole()?)?);
+        if let Some(sheets) = pdf.sheets()? {
+            out.push(put(dir.join(format!("{name} on A4 sheets.pdf")), &sheets)?);
+        }
+    }
+    let l = &plan.look.letters;
     let families: Vec<String> = [&l.title, &l.state, &l.sea, &l.water, &l.mountains, &l.town, &l.seat, &l.small].map(|l| l.font.family.clone()).to_vec();
     for (file, bytes) in fonts::files_of(&families) {
         out.push(put(folder.join(file), bytes)?);

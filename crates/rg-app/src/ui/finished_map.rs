@@ -141,7 +141,7 @@ pub fn sheet(app: &mut RealmApp, ui: &mut egui::Ui) {
                     chosen = Some(Command::CloseMap);
                 }
                 let words = if saving { "Saving…" } else { "Save this map" };
-                if main_button(ui, words, 130.0, !saving).on_hover_text("PNG, and SVG with its fonts for Illustrator, into a folder of its own").clicked() {
+                if main_button(ui, words, 130.0, !saving).on_hover_text("Into a folder of its own: PNG, PDF for printing (a large map also on A4 sheets to glue together), and SVG with its fonts for Illustrator").clicked() {
                     chosen = Some(Command::SaveMap);
                 }
             });

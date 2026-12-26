@@ -72,9 +72,9 @@ fn run(app: &mut RealmApp, c: &Command, rs: &egui_wgpu::RenderState) -> Result<S
                 return Err("an export is still running".into());
             }
             let map = app.finished_maps.drawn.as_ref().ok_or("draw the map first")?;
-            let (name, look) = (map.free_name(&dir), map.plan.look.clone());
+            let name = map.free_name(&dir);
             let msg = format!("Saving the map in {}", dir.join(&name).display());
-            app.export_job = Some(crate::exporting::ExportJob::finished_map(map.svg.clone(), look, map.pixels(), dir.join(&name), name)?);
+            app.export_job = Some(crate::exporting::ExportJob::finished_map(map.svg.clone(), map.plan.clone(), map.pixels(), dir.join(&name), name)?);
             Ok(msg)
         }
         Command::ExportCloseUp(id) => {

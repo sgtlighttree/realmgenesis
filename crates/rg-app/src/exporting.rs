@@ -5,7 +5,7 @@ use rg_geo::MapProjection;
 use rg_pipeline::World;
 use rg_pipeline::export_close_up::export_close_up;
 use rg_pipeline::export_raster::{export_projected, export_rasters};
-use rg_pipeline::looks::{self, Look};
+use rg_pipeline::looks::{self, MapPlan};
 use rg_pipeline::vector::{RegionalMap, VectorOptions, export_region, export_vectors, export_world_map};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -59,9 +59,9 @@ impl ExportJob {
     }
 
     /// Write a finished map that is already drawn, with a picture `pixels` along its longer side.
-    pub fn finished_map(svg: Arc<str>, look: Look, pixels: u32, folder: PathBuf, name: String) -> Result<Self, String> {
+    pub fn finished_map(svg: Arc<str>, plan: MapPlan, pixels: u32, folder: PathBuf, name: String) -> Result<Self, String> {
         let dir = folder.clone();
-        Self::run(folder, move |_| Ok(looks::write(&svg, &look, Some(pixels), &dir, &name)?.len()))
+        Self::run(folder, move |_| Ok(looks::write(&svg, &plan, Some(pixels), &dir, &name)?.len()))
     }
 
     /// Run `work` on a thread. It reports the finished share, stops when told `false`, and gives back

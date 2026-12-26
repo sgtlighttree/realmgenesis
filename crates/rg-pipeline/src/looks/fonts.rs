@@ -76,6 +76,16 @@ static LICENCES: [(&str, &str, &str); 4] = [
     (ALMENDRA, "OFL-Almendra.txt", include_str!("fonts/OFL-Almendra.txt")),
 ];
 
+/// All font files, Alegreya Sans first.
+pub fn all() -> impl Iterator<Item = &'static [u8]> {
+    FILES.iter().map(|f| f.data)
+}
+
+/// Alegreya Sans, for words beside a map.
+pub fn regular() -> &'static [u8] {
+    FILES[0].data
+}
+
 /// The families an author can choose from.
 pub fn families() -> [&'static str; 4] {
     [ALEGREYA_SANS, FELL, FELL_SC, ALMENDRA]

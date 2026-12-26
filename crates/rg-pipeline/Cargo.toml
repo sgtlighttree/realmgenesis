@@ -33,6 +33,10 @@ web-time = "1.1"
 i_overlay = "9.5"
 # Draws finished maps as PNG (`looks`). The same version as in rg-mcp.
 resvg = { version = "0.50", default-features = false, features = ["text", "raster-images"] }
+# Writes finished maps as PDF. It has its own, older `usvg`.
+krilla = { version = "0.8.2", default-features = false, features = ["raster-images", "simple-text"] }
+krilla-svg = "0.8.1"
+usvg_for_pdf = { package = "usvg", version = "0.47", default-features = false, features = ["text"] }
 # Measures letters. Not a new crate in the tree: `usvg` uses it.
 skrifa = "0.49"
 
