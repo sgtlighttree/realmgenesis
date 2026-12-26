@@ -36,13 +36,16 @@ pub const TOOL_BAR: egui::Vec2 = egui::vec2(10.0, 60.0);
 pub fn draw(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) {
     shortcuts(app, ui);
     top_bar::show(app, ui);
+    if app.shell.shortcuts && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        app.shell.shortcuts = false;
+    }
     if app.shell.welcome {
         let frame = egui::Frame::NONE.fill(theme::BG);
         egui::CentralPanel::default().frame(frame).show(ui, |ui| welcome::show(app, ui));
     } else {
         let show = *app.show_panel.get_or_insert_with(|| ui.ctx().content_rect().width() >= 700.0);
         if show {
-            egui::Panel::left("controls").resizable(true).default_size(310.0).size_range(270.0..=460.0).show(ui, |ui| tabs::panel(app, ui));
+            egui::Panel::left("controls").resizable(true).default_size(336.0).size_range(290.0..=460.0).show(ui, |ui| tabs::panel(app, ui));
         }
         egui::Panel::bottom("status").show(ui, |ui| view_bar::status(app, ui));
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::BG)).show(ui, |ui| viewport(app, ui, rs));

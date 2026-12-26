@@ -17,6 +17,10 @@ pub const LINE: Color32 = Color32::from_rgb(36, 54, 80);
 pub const TEXT: Color32 = Color32::from_rgb(230, 234, 240);
 pub const MUTED: Color32 = Color32::from_rgb(150, 168, 192);
 pub const ACCENT: Color32 = Color32::from_rgb(255, 206, 92);
+/// How far a slider is pushed.
+pub const FILL: Color32 = Color32::from_rgb(168, 138, 70);
+/// A name that leads somewhere.
+const LINK: Color32 = Color32::from_rgb(150, 200, 242);
 /// Writing on [`ACCENT`].
 pub const ON_ACCENT: Color32 = Color32::from_rgb(36, 26, 4);
 /// Red for what can't be taken back.
@@ -65,7 +69,7 @@ pub fn apply(ctx: &egui::Context) {
     v.override_text_color = Some(TEXT);
     v.selection.bg_fill = CHOSEN;
     v.selection.stroke = Stroke::new(1.0, ACCENT);
-    v.hyperlink_color = ACCENT;
+    v.hyperlink_color = LINK;
     v.slider_trailing_fill = true;
     v.handle_shape = egui::style::HandleShape::Circle;
     let r = CornerRadius::same(6);

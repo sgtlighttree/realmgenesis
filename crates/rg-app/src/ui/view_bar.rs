@@ -135,7 +135,8 @@ fn scale(app: &RealmApp, ui: &mut egui::Ui) {
 pub fn status(app: &mut RealmApp, ui: &mut egui::Ui) {
     let work = app.work(crate::app::now_s());
     ui.horizontal(|ui| {
-        if let Some(w) = &work {
+        // The first world's progress is shown large, in the middle.
+        if let Some(w) = work.as_ref().filter(|_| app.world.is_some()) {
             ui.add(egui::ProgressBar::new(w.share.unwrap_or(0.0)).desired_width(110.0).desired_height(6.0).fill(theme::ACCENT));
             if w.share.is_none() {
                 ui.add(egui::Spinner::new().size(12.0).color(theme::ACCENT));

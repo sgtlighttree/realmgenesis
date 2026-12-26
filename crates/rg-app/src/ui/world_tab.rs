@@ -130,12 +130,18 @@ fn climate(app: &mut RealmApp, ui: &mut egui::Ui) {
 
 /// Do the sliders and the coasts still say what the shown world was made from?
 pub fn up_to_date(app: &RealmApp) -> bool {
-    let Some(w) = &app.world else { return false };
+    app.world.as_ref().is_some_and(|w| same_ground(&w.params, &app.params))
+}
+
+/// The climate isn't compared: it is applied at once.
+fn same_ground(a: &rg_pipeline::WorldParams, b: &rg_pipeline::WorldParams) -> bool {
     let ground = |p: &rg_pipeline::WorldParams| {
         let t = &p.tectonics;
         (t.seed, t.res, t.radius_m, t.plate_count, t.land_fraction, t.continent_count_hint, (t.mountain_scale, t.roughness, t.active_share, t.inland_seas))
     };
-    ground(&w.params) == ground(&app.params) && w.params.erosion == app.params.erosion && crate::history::same_edits(&w.params.tectonics.conditioning, &app.params.tectonics.conditioning)
+    // The pipeline sets this one from the world's own seed.
+    let erosion = |p: &rg_pipeline::WorldParams| rg_pipeline::ErosionParams { seed: 0, ..p.erosion.clone() };
+    ground(a) == ground(b) && erosion(a) == erosion(b) && crate::history::same_edits(&a.tectonics.conditioning, &b.tectonics.conditioning)
 }
 
 /// The foot of the panel: make the world as the settings say, or another one.
@@ -279,5 +285,20 @@ fn earlier_worlds(app: &mut RealmApp, ui: &mut egui::Ui) {
         app.params.alive.edits = edits;
         super::coasts::after_params_replaced(app);
         app.push(Command::Regenerate);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_world_has_nothing_to_apply() {
+        let mut p = rg_pipeline::WorldParams::default();
+        (p.tectonics.res, p.tectonics.seed, p.erosion.enabled) = (32, 4711, false);
+        let w = rg_pipeline::generate(&p);
+        assert!(same_ground(&w.params, &p));
+        p.tectonics.land_fraction += 0.01;
+        assert!(!same_ground(&w.params, &p));
     }
 }

@@ -96,24 +96,29 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
         }
     }
     for c in &world.close_ups {
-        let row = ui.horizontal(|ui| {
-            let name = format!("{} · {:.0} km", place_name(&world, &c.window), c.window.size_m / 1000.0);
-            if ui.add(egui::Button::new(name).min_size(egui::vec2(ui.available_width() - 80.0, 0.0)).truncate()).on_hover_text(format!("Go there: {}", position(c.window.centre))).clicked() {
-                look_at(app, &c.window);
+        let name = format!("{} · {:.0} km", place_name(&world, &c.window), c.window.size_m / 1000.0);
+        // From the right, so that the name gets what is left.
+        let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+        let row = ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let sure = app.close_up_tool.removing == Some(c.id);
+            let button = if sure { egui::Button::new(RichText::new(icons::TRASH).color(Color32::WHITE)).fill(theme::DANGER) } else { egui::Button::new(icons::TRASH) };
+            if ui.add(button).on_hover_text(if sure { "Click again to remove it" } else { "Remove it. The detail there is lost; making it again takes about a minute." }).clicked() {
+                app.close_up_tool.removing = (!sure).then_some(c.id);
+                ui.ctx().request_repaint(); // the colour has changed
+                if sure {
+                    app.push(Command::RemoveCloseUp(c.id));
+                }
             }
             let export = ui.add_enabled(!app.exporting(), egui::Button::new(icons::DOWNLOAD));
             if export.on_hover_text("Export for Blender and After Effects: heights (16-bit PNG and EXR), colour, and masks for land, lakes, rivers and fjords. Goes to ~/RealmGenesis/export-<seed>/").clicked() {
                 app.push(Command::ExportCloseUp(c.id));
             }
-            let sure = app.close_up_tool.removing == Some(c.id);
-            let button = if sure { egui::Button::new(RichText::new(icons::TRASH).color(Color32::WHITE)).fill(theme::DANGER) } else { egui::Button::new(icons::TRASH) };
-            if ui.add(button).on_hover_text(if sure { "Click again to remove it" } else { "Remove it. The detail there is lost; making it again takes about a minute." }).clicked() {
-                app.close_up_tool.removing = (!sure).then_some(c.id);
-                ui.ctx().request_repaint(); // the label has changed
-                if sure {
-                    app.push(Command::RemoveCloseUp(c.id));
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_justify(true).with_main_align(egui::Align::LEFT), |ui| {
+                let place = egui::Button::new(name).truncate();
+                if ui.add(place).on_hover_text(format!("Go there: {}", position(c.window.centre))).clicked() {
+                    look_at(app, &c.window);
                 }
-            }
+            });
         });
         if row.response.contains_pointer() {
             app.close_up_tool.pointed = Some(c.id);

@@ -90,6 +90,7 @@ impl<'a> Slide<'a> {
                 });
             });
             ui.spacing_mut().slider_width = ui.available_width();
+            ui.visuals_mut().selection.bg_fill = theme::FILL;
             let mut slider = Slider::new(value, self.range).show_value(false).logarithmic(self.logarithmic);
             if self.decimals == 0 && !self.logarithmic {
                 slider = slider.integer();
