@@ -11,7 +11,7 @@ A **close-up** is a square window baked at 150-600 m by `rg-regional` (see `regi
 
 ## Detail that comes by itself (s12, 2026-12-26)
 
-Zoom in and hold still: the land in view is worked out as a close-up that is **only to look at**. "Keep it" at the bottom of the view makes it a part of the world. Code: `rg-app/src/detail.rs` (when and where), `close_ups.rs` (the job), `shown.rs` (what is drawn of it).
+Zoom in and hold still: the land in view is worked out as a close-up that is **only to look at**. "Keep it" at the bottom of the view makes it a part of the world. Picture: `img/regional/by-itself.jpg` (before, after). Code: `rg-app/src/detail.rs` (when and where), `close_ups.rs` (the job), `shown.rs` (what is drawn of it).
 
 - **When:** the view shows less than 700 km from north to south, has been still for 0.8 s, and nothing else is going on (no tool in hand, no other job, no finished map). The preparation starts at 1,600 km already, on the way down.
 - **Where:** 150, 300 or 600 km, whichever fits the view. On fixed places a third of its size apart, so coming back shows the same mountains. Beside kept ones without touching them. Not for open sea. First the middle of the view, then what is still bare at its sides, if that is worth it (a sixth of the view).

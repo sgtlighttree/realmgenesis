@@ -71,3 +71,5 @@ Matt: "Go for it, your items first, then summon a bunch of subagents… And of c
 - In the app: a new world (27 s from holding still to detail on 4 cloud cores, 25 s for the land next door), an opened one (40 s of getting ready, then 38 s per square), dragging on to a second square, dragging far away.
 - Tests: rg-pipeline 182, rg-app 37, rg-erosion 49, rg-regional 13, rg-tectonics 46; clippy of the workspace. No fresh reviewer (main agent only).
 - CI of `4eb4f88`: `compare` red because GitHub gave no Mac within 15 min; Linux and Windows made the same worlds. The comment on the PR covers it.
+- Detail by itself on the flat map: comes, "Esc" stops it, moving well away starts it again. The switch in the Land tab wasn't clicked.
+- **Questions for Matt:** on by default on the fanless Mac (every core for about half a minute per place)? Passing detail left out of exports and maps until kept? Older ones stand in HANDOFF.

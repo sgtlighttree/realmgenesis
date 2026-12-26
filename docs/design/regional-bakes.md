@@ -132,7 +132,7 @@ Median slope from the crest down to the first streams: 19.9, 17.6, 12.4, 8.5°. 
 
 Tried and dropped: no widening of floors after the last round (one-cell slots went from 2,378 to 3,981 in one window). The shaded pictures of the example draw lake beds without their water; a comb-like pattern there is under a lake.
 
-**Then broad faces (`MADE_BY` 7).** Small gullies were finer and more crowded than the Alps', so slopes looked furry from afar. Every step between two cells had become a gully of its own.
+**Then broad faces (`MADE_BY` 7).** Small gullies were finer and more crowded than the Alps', so slopes looked furry from afar. Every step between two cells had become a gully of its own. Picture: `img/regional/faces.jpg` (real Alps left, ours right, in the app).
 
 - Slopes without a stream are evened out before the water picks its way, each round, over the same distance at any cell size (`soil`), and small unevenness no longer has parts below 1.2 km.
 - Streams start with more land in hard rock, and first valleys follow the hard and soft layers more.
@@ -142,6 +142,6 @@ How alike the directions of slopes are 0.6 and 1.2 km apart (1 = one even face):
 
 **Faster, same land:** 46 -> 29 s for 300 km on 4 cloud cores, pixel for pixel the same: the run of the glaciers (9.4 -> 1 s) worked the same powers out 40 times, and smoothing had run on one core. Fewer rounds than 8 would save little: 5 rounds look the same by the numbers, but more valleys run in parallel.
 
-**Still off:** less relief than the Alps (the planet's own heights set it); spurs fade out gradually; the steepest gorges still show the grid a little. The time on the M1 isn't measured.
+**Still off:** less relief than the Alps (the planet's own heights set it); spurs fade out gradually, so valley systems still look more like ferns than the Alps' do; the steepest gorges still show the grid a little. The time on the M1 isn't measured.
 
 **Open:** variety is still less than the Alps' (the planet's own heights set the frame); steps along divides on plains; long parallel ridges like the Zagros' rarely show; the rocks layer (`rg-pipeline/src/rocks.rs`) doesn't know this fabric; dark specks beside a few of the highest peaks.
