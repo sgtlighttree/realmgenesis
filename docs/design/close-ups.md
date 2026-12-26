@@ -9,6 +9,21 @@ A **close-up** is a square window baked at 150-600 m by `rg-regional` (see `regi
 - A list: go there, save as pictures, remove. Up to 8.
 - Two close-ups may not overlap: each fades to the planet at its edge, so an overlap would show a seam. The square turns red there.
 
+## Detail that comes by itself (s12, 2026-12-26)
+
+Zoom in and hold still: the land in view is worked out as a close-up that is **only to look at**. "Keep it" at the bottom of the view makes it a part of the world. Code: `rg-app/src/detail.rs` (when and where), `close_ups.rs` (the job), `shown.rs` (what is drawn of it).
+
+- **When:** the view shows less than 700 km from north to south, has been still for 0.8 s, and nothing else is going on (no tool in hand, no other job, no finished map). The preparation starts at 1,600 km already, on the way down.
+- **Where:** 150, 300 or 600 km, whichever fits the view. On fixed places a third of its size apart, so coming back shows the same mountains. Beside kept ones without touching them. Not for open sea.
+- **It stops** when the view leaves the square, or with "Stop" and Esc; then not again until the view shows another place.
+- **Room:** three of them stay for when the view comes back, the oldest goes first. They lie where a new one goes: they go. Kept and passing ones together are at most 8.
+- **Files, exports and finished maps have only kept ones** (`CloseUp::kept`, `close_up::only_kept`), and only those count as unsaved work.
+- **Off:** Land tab, "Detail by itself when I zoom in". `RG_DETAIL=0`; also off in scripted pictures (`RG_SHOT`, `RG_CLOSE_UP`).
+- **Waiting:** a new world keeps the history of its crust (`World::history`, 70 MB, not in files), so only the bake is left. For an opened world the history is worked out first (26 s on 4 cloud cores, in many small steps).
+- **No stop when it arrives:** the job also works out all that the app draws of it (rivers, borders and roads that follow them, colors). Main thread 3.4 -> 0.5 s with the software renderer. It comes in over 0.7 s.
+
+Not yet: a coarse version first; one level deeper than 150 m; neighbors that fit together without the soft edge.
+
 ## Data
 
 `rg_geo::Window` (moved from `rg_regional`): the gnomonic projection, `dir`, `place`, `from_edge`. `Window::grid` becomes a free function in `rg_regional`.
@@ -69,7 +84,7 @@ Globe and map share the lookup: colour, slope, water and hillshade come from the
 
 ## Not now
 
-Overlaps; more than 8; baking around a place without choosing it; towns and roads fitted to the new coast; the planet's own coast; editing inside a close-up.
+Overlaps; more than 8; towns and roads fitted to the new coast; the planet's own coast; editing inside a close-up.
 
 Also left as they are: cards of towns and landmarks give the planet's height, ships may cross up to a cell of new land, towns can only be put on the planet's land, "Export maps" shows the planet without close-ups (the button's tip says so).
 

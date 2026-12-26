@@ -3,7 +3,7 @@
 The current state, for the next session. History lives in `docs/session-logs/`. The newest log is the detail behind this file. **What to do next: `ROADMAP.md`.**
 
 
-**Newest (2026-12-26 evening):** close-ups got rock layers, faults, uneven blocks and flat valley floors ("Sameness" in `docs/design/regional-bakes.md`), then steeper crests and valleys that follow the rock ("Still a bit uncanny", same file; it says what is still off and unchecked). Next: fewer, larger faces on slopes; work the view out by itself when the user zooms in and rests (ROADMAP, "the feature to perfect"), and the open points listed there.
+**Newest (2026-12-26 evening):** close-ups got rock layers, faults, uneven blocks and flat valley floors ("Sameness" in `docs/design/regional-bakes.md`), then steeper crests and valleys that follow the rock ("Still a bit uncanny", same file; it says what is still off), and broad faces instead of furry slopes (version 7). **Detail now comes by itself** when the view is near and still ("Detail that comes by itself" in `docs/design/close-ups.md`), only to look at until "Keep it". Next: measure both on the M1; a coarse version first; finer than 150 m; neighbors without the soft edge.
 
 ## Roadmap at a glance
 

@@ -132,8 +132,16 @@ Median slope from the crest down to the first streams: 19.9, 17.6, 12.4, 8.5°. 
 
 Tried and dropped: no widening of floors after the last round (one-cell slots went from 2,378 to 3,981 in one window). The shaded pictures of the example draw lake beds without their water; a comb-like pattern there is under a lake.
 
-**Still off, next:** small gullies are finer and more crowded than the Alps', so slopes look furry from afar; the Alps have fewer, larger faces between big valleys. Try: streams that start with more land on hard rock, and fewer first valleys.
+**Then broad faces (`MADE_BY` 7).** Small gullies were finer and more crowded than the Alps', so slopes looked furry from afar. Every step between two cells had become a gully of its own.
 
-**Not checked:** windows of 150 and 600 km and fjord coasts with this version; the time a bake takes on the M1 (76 s here on a busy machine).
+- Slopes without a stream are evened out before the water picks its way, each round, over the same distance at any cell size (`soil`), and small unevenness no longer has parts below 1.2 km.
+- Streams start with more land in hard rock, and first valleys follow the hard and soft layers more.
+- Cells beside a diagonal step of a river come down to its bed (`floors::open_corners`): a river at an angle to the grid was a row of pits with walls between. One-cell slots 2,681 -> 836 and 1,586 -> 1,042 in two windows.
 
-**Open:** variety is still less than the Alps' (the planet's own heights set the frame); steps along divides on plains; long parallel ridges like the Zagros' rarely show; the rocks layer (`rg-pipeline/src/rocks.rs`) doesn't know this fabric; bakes take about a fifth longer; dark specks beside a few of the highest peaks.
+How alike the directions of slopes are 0.6 and 1.2 km apart (1 = one even face): Alps 0.56 / 0.26, version 6 0.48 / 0.14, version 7 0.64 / 0.25. Relief p10/50/90 713 / 1079 / 1535 m, slope p50/90/99 15 / 26 / 35° (Alps 21 / 34 / 42, Rockies 11 / 21 / 31). Looked at: three windows of 300 km, one of 150 and one of 600 km, a fjord coast (67° S 147° W, seed 1), and one beside the real Alps in the app.
+
+**Faster, same land:** 46 -> 29 s for 300 km on 4 cloud cores, pixel for pixel the same: the run of the glaciers (9.4 -> 1 s) worked the same powers out 40 times, and smoothing had run on one core. Fewer rounds than 8 would save little: 5 rounds look the same by the numbers, but more valleys run in parallel.
+
+**Still off:** less relief than the Alps (the planet's own heights set it); spurs fade out gradually; the steepest gorges still show the grid a little. The time on the M1 isn't measured.
+
+**Open:** variety is still less than the Alps' (the planet's own heights set the frame); steps along divides on plains; long parallel ridges like the Zagros' rarely show; the rocks layer (`rg-pipeline/src/rocks.rs`) doesn't know this fabric; dark specks beside a few of the highest peaks.
