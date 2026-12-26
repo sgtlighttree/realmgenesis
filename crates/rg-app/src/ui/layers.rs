@@ -15,7 +15,7 @@ use rg_render::{OVERLAYS, OverlayKind};
 
 const YEAR: When = When::Year;
 const GROUPS: [(&str, &[Layer]); 4] = [
-    ("Land", &[Layer::Satellite, Layer::Elevation, Layer::Plain, Layer::Plates, Layer::Margins, Layer::HeightBands]),
+    ("Land", &[Layer::Satellite, Layer::Elevation, Layer::Plain, Layer::Rocks, Layer::Plates, Layer::Margins, Layer::HeightBands]),
     ("Climate", &[Layer::Koppen, Layer::Temperature(YEAR), Layer::Rain(YEAR), Layer::Snow(YEAR), Layer::Dryness, Layer::Wind(YEAR), Layer::Currents]),
     ("Plants", &[Layer::GrowingSeason, Layer::PlantGrowth]),
     ("Peoples", &[Layer::States, Layer::Cultures, Layer::Religions]),

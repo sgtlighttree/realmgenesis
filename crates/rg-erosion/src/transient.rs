@@ -192,6 +192,16 @@ pub struct Provinces {
     pub table_start: Vec<f64>,
 }
 
+/// Where the old, worn mountain belts run, 0 to 1: they rise from [`OLD_BELT_FROM`] on. A pure
+/// function of the seed and the place, so that the rocks (`rg_pipeline::rocks`) follow the same belts.
+pub fn old_belts(seed: u64, d: DVec3) -> f64 {
+    let s = salt(seed, 40);
+    ridged(d + warp3(d, s.wrapping_add(9), 1.6, 2) * 0.25, s.wrapping_add(1), 2.3, 3, 0.5)
+}
+
+/// Old belts begin at this value of [`old_belts`] and are complete at the second.
+pub const OLD_BELT_FROM: [f64; 2] = [0.58, 0.9];
+
 /// The land shapes of `rg_tectonics::relief` turned into uplift through time.
 ///
 /// `relief.rs` keeps its per-node shapes private, so the few formulas needed are copied from
@@ -272,7 +282,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
     let (s_det, s_rid) = (salt(tp.seed, 41), salt(tp.seed, 42));
     let oct = ((grid.res as f64).log2_det().floor() as i32 - 3).clamp(3, 6) as u32;
     let regional = grid.coarse(64, |d| fbm(d, s_reg, 2.0, 3, 0.5) as f32);
-    let belts = grid.coarse(64, |d| ridged(d + warp3(d, s_reg.wrapping_add(9), 1.6, 2) * 0.25, s_reg.wrapping_add(1), 2.3, 3, 0.5) as f32);
+    let belts = grid.coarse(64, |d| old_belts(tp.seed, d) as f32);
     let band_warp = grid.coarse(64, |d| fbm01(d, s_reg.wrapping_add(2), 5.0, 2) as f32);
     let swell = grid.coarse(64, |d| fbm(d, s_reg.wrapping_add(3), 5.0, 3, 0.5) as f32);
     let plateau_n = grid.coarse(64, |d| fbm(d, s_reg.wrapping_add(5), 3.2, 3, 0.5) as f32);
@@ -373,7 +383,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
             let dist = near_rift.dist_rad[a] as f64 * r * bw;
             o.rift = s_rift[a] * (-800.0 * bell(dist, 60_000.0) + 450.0 * bell(dist - 150_000.0, 70_000.0));
         }
-        o.old = smoothstep(0.58, 0.9, grid.lookup(&belts, a) as f64) * smoothstep(0.0, 250_000.0, e);
+        o.old = smoothstep(OLD_BELT_FROM[0], OLD_BELT_FROM[1], grid.lookup(&belts, a) as f64) * smoothstep(0.0, 250_000.0, e);
         // Ridges inside the belts, stretched along strike as in relief.rs.
         let young_w = ((positive - 500.0) / 2200.0).clamp(0.0, 1.0);
         let old_w = (0.5 * o.old * mscale).min(0.7);
