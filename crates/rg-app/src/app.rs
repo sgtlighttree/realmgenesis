@@ -836,9 +836,13 @@ impl RealmApp {
             self.world_history.remove(0);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        match GenJob::generate(self.params.clone(), now_s()) {
+        let old = self.world.as_ref().filter(|w| w.params.tectonics.seed == seed).and_then(|w| Some((w.alive.clone()?, w.params.alive.edits.clone())));
+        #[cfg(not(target_arch = "wasm32"))]
+        match GenJob::generate(self.params.clone(), old, now_s()) {
             Ok(job) => {
+                // What they work on is about to be replaced.
                 self.people_job = None;
+                self.climate_jobs.forget();
                 self.log(format!("Generating world: seed {seed}, {res} cells per face"));
                 self.gen_job = Some(job);
             }
@@ -882,6 +886,7 @@ impl RealmApp {
                 self.shell.measure = None;
                 #[cfg(not(target_arch = "wasm32"))]
                 self.document.new_world(self.world.as_ref().map(|w| &w.params), &world.params);
+                self.people_job = None;
                 self.world = Some(Arc::new(world));
                 self.after_world_changed(rs, true);
                 self.log(format!(
@@ -898,11 +903,20 @@ impl RealmApp {
             Poll::Cancelled => {
                 self.gen_job = None;
                 self.log(format!("Generation cancelled after {:.1} s. The previous world is still shown.", now_s() - started));
+                self.people_catch_up();
             }
             Poll::Failed(why) => {
                 self.gen_job = None;
                 self.log(format!("⚠ World generation failed ({why}). That is a bug. The previous world is still shown."));
+                self.people_catch_up();
             }
+        }
+    }
+
+    /// The generation that stopped the people's own work didn't come to an end.
+    fn people_catch_up(&mut self) {
+        if self.world.as_ref().is_some_and(|w| w.alive.as_ref().is_some_and(|a| a.behind)) {
+            self.push(Command::UpdatePeople);
         }
     }
 
@@ -930,6 +944,7 @@ impl RealmApp {
         // Something was renamed meanwhile.
         rg_pipeline::alive::set_names(w, &self.params.alive.edits);
         crate::ui::people::rebuild(self);
+        self.finished_maps.draw_again();
         if self.layer.is_people() || self.layers.over.iter().any(|o| o.layer.is_people()) {
             self.bake_layer(rs);
         }
@@ -1002,6 +1017,7 @@ impl RealmApp {
         if heights_changed || self.equirect.is_none() {
             self.climate_jobs.forget();
             self.climate.came_out.clear();
+            self.layers.lines = Default::default(); // they go round the land
             let t0 = web_time::Instant::now();
             let (lw, lh) = layer_size(world.tectonics.height_m.res);
             let eq = Equirect::new(world, lw, lh);

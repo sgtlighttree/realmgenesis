@@ -222,7 +222,9 @@ fn save_to(app: &mut RealmApp, path: PathBuf) -> Result<String, String> {
     let (world, waiting) = with_edits(app, world);
     write(&world, &path)?;
     app.document.saved = Work::of(&world.params, Some(&world));
-    let note = if waiting { ". Your last edits are in it; the app finishes them when it opens the file" } else { "" };
+    let note = if crate::climate_job::waits(app) {
+        ". The new climate isn't in it yet: save again in a few seconds"
+    } else if waiting { ". Your last edits are in it; the app finishes them when it opens the file" } else { "" };
     let done = format!("Saved {}{note}", path.display());
     remember(app, &path);
     app.document.path = Some(path);
@@ -309,10 +311,8 @@ fn open_now(app: &mut RealmApp, which: Open, rs: &egui_wgpu::RenderState) -> Res
     app.finished_maps.removed = None;
     crate::my_maps::begin_another(app);
     app.after_world_changed(rs, true);
-    // Saved before the people had followed the last edits.
-    let edits = &app.params.alive.edits;
-    let unfinished = |w: &World| w.alive.as_ref().is_some_and(|a| a.behind) && !edits.same_places(&Default::default());
-    if app.world.as_ref().is_some_and(|w| unfinished(w)) {
+    // Saved before the people had followed the last edits, or a new climate.
+    if app.world.as_ref().is_some_and(|w| w.alive.as_ref().is_some_and(|a| a.behind)) {
         app.push(crate::commands::Command::UpdatePeople);
     }
     Ok(format!("Opened {}", path.display()))
@@ -331,8 +331,9 @@ pub fn ask(app: &mut RealmApp, ctx: &egui::Context, rs: &egui_wgpu::RenderState)
     let not_in_world = app.world.as_ref().is_none_or(|w| !crate::history::same_drawing(&w.params.tectonics, &app.params.tectonics));
     let not_followed = app.world.as_ref().is_some_and(|w| {
         let (made, set) = (&w.params, &app.params);
-        made.alive.settle != set.alive.settle || made.alive.realms != set.alive.realms || planet(made) != rg_pipeline::PlanetParams { radius_m: made.tectonics.radius_m, ..set.planet }
+        made.alive.settle != set.alive.settle || made.alive.realms != set.alive.realms
     });
+    let climate_waits = crate::climate_job::waits(app);
     let making = app.close_ups.making().is_some();
     let can_save = match next {
         Next::Make(_) => unsaved_close_ups(app),
@@ -355,13 +356,16 @@ pub fn ask(app: &mut RealmApp, ctx: &egui::Context, rs: &egui_wgpu::RenderState)
         if can_save && not_in_world {
             ui.label("Coasts and mountains drawn since the world was made aren't part of it yet, and can't be saved. To keep them, stay and choose \"Apply changes\" first.");
         }
-        if can_save && not_followed {
-            ui.label("Its climate or people don't follow the sliders yet. It is saved as it is shown.");
+        if can_save && climate_waits {
+            ui.label("The new climate is being worked out. Save is ready in a few seconds.");
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        } else if can_save && not_followed {
+            ui.label("Its people don't follow the sliders yet. It is saved as it is shown.");
         }
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             if can_save {
-                save_first = ui.add_enabled(app.world.is_some(), egui::Button::new("Save")).clicked();
+                save_first = ui.add_enabled(app.world.is_some() && !climate_waits, egui::Button::new("Save")).clicked();
                 go = ui.button("Don't save").clicked();
             } else {
                 go = ui.button("Stop it").clicked();

@@ -127,7 +127,7 @@ impl ByHand {
     pub(super) fn own(&self, k: usize, letters: &Letterings) -> Option<Label> {
         let w = self.words.get(k).filter(|w| !w.text.trim().is_empty())?;
         let (style, size) = w.style.of(letters);
-        let text: String = w.text.trim().chars().take(MOST_LETTERS).collect();
+        let text: String = w.text.trim().chars().filter(|c| !c.is_control()).take(MOST_LETTERS).collect();
         Some(Label::new(Role::Own, &text, style, size).of(NameId::Own(k as u32)).at(DVec2::ZERO))
     }
 }

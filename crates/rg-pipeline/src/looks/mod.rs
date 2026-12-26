@@ -185,7 +185,7 @@ mod tests {
         let town = w.alive.as_ref().unwrap().society.settlements[0].dir;
         let middle_deg = crate::alive::gazetteer::degrees(town).into();
         for look in Look::built_in() {
-            let plan = MapPlan::new("A & B", Extent::Region { middle_deg, width_km: 2500.0 }, look);
+            let plan = MapPlan::new("A &\u{b} B", Extent::Region { middle_deg, width_km: 2500.0 }, look);
             let text = svg(&w, &plan).unwrap();
             for part in ["id=\"Sea\"", "id=\"Towns\"", "id=\"State_names\"", "id=\"Frame\"", "A &amp; B"] {
                 assert!(text.contains(part), "{part} in {}", plan.look.name);

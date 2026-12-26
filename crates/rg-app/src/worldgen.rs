@@ -2,7 +2,7 @@
 //! and shows live progress (s02). Native only: the web build has no threads and keeps the synchronous path in
 //! `app.rs`. (This module compiles everywhere; on the web nothing calls `spawn`.)
 
-use rg_pipeline::alive::{Alive, AliveParams, can_populate, populate, settle_again};
+use rg_pipeline::alive::{Alive, AliveEdits, AliveParams, can_populate, populate, populate_again, settle_again};
 use rg_pipeline::{Progress, World, WorldParams};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -49,12 +49,18 @@ fn caught<T>(work: impl FnOnce() -> T) -> Result<T, String> {
 }
 
 impl GenJob {
-    pub fn generate(params: WorldParams, now_s: f64) -> Result<Self, String> {
+    /// `old`: the people of the shown world and the edits they follow. If the new world is the same
+    /// one with a change, what is still there keeps its name.
+    pub fn generate(params: WorldParams, old: Option<(Alive, AliveEdits)>, now_s: f64) -> Result<Self, String> {
         Self::spawn("world-gen", now_s, move |report| {
             let mut world = rg_pipeline::generate_with_progress(&params, report)?;
             if can_populate(&world) {
                 // A bug here mustn't cost the finished world: it comes without people then.
-                match caught(|| populate(&world, report)) {
+                let people = || match &old {
+                    Some((old, edits)) => populate_again(&world, old, edits, report),
+                    None => populate(&world, report),
+                };
+                match caught(people) {
                     Ok(people) => world.alive = Some(people?),
                     Err(why) => log::error!("settling the people failed: {why}"),
                 }

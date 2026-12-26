@@ -27,6 +27,8 @@ impl Causes {
 pub struct ClimateJobs {
     #[cfg(not(target_arch = "wasm32"))]
     running: Option<Job<World>>,
+    /// `running` only works out the currents that an old file lacks.
+    only_currents: bool,
     #[cfg(not(target_arch = "wasm32"))]
     telling: Option<Job<Vec<CameOut>>>,
     /// The climate that `Climate::came_out` tells about, or will.
@@ -40,6 +42,15 @@ impl ClimateJobs {
     }
     #[cfg(target_arch = "wasm32")]
     pub fn running(&self) -> bool {
+        false
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn only_currents(&self) -> bool {
+        self.only_currents
+    }
+    #[cfg(target_arch = "wasm32")]
+    fn only_currents(&self) -> bool {
         false
     }
 
@@ -66,27 +77,30 @@ pub fn follow(app: &mut RealmApp, rs: &egui_wgpu::RenderState, ctx: &egui::Conte
     let edits = app.params.climate_by_hand.clone();
     // Files from before currents were kept: they are worked out when somebody wants to see them.
     let lacks_currents = app.layers.shows_currents(app.layer) && w.climate.current_u.is_empty();
-    if planet == has.planet && edits == has.edits && !lacks_currents {
+    let same = planet == has.planet && edits == has.edits;
+    if same && !lacks_currents {
         tell(app, has);
         return;
     }
-    if planet == has.planet && !lacks_currents && edits.on(has.seed).eq(has.edits.on(has.seed)) {
+    if !same && planet == has.planet && edits.on(has.seed).eq(has.edits.on(has.seed)) {
         // A stroke that is switched off, or the switch for the rivers: the climate stays.
         app.world_mut(|w| w.params.climate_by_hand = edits);
         return;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if lacks_currents || planet != has.planet || edits.causes(has.seed) != has.edits.causes(has.seed) {
+    if same || planet != has.planet || edits.causes(has.seed) != has.edits.causes(has.seed) {
         let from = Arc::clone(w);
         let job = Job::spawn("climate", crate::app::now_s(), move |_| {
             let mut w = (*from).clone();
-            if !climate_by_hand::apply(&mut w, &planet, &edits) && lacks_currents {
+            if same {
                 rg_pipeline::rerun_climate(&mut w, &planet);
+            } else {
+                climate_by_hand::apply(&mut w, &planet, &edits);
             }
             Some(w)
         });
         match job {
-            Ok(job) => app.climate_jobs.running = Some(job),
+            Ok(job) => (app.climate_jobs.running, app.climate_jobs.only_currents) = (Some(job), same),
             Err(e) => app.tell(Err(format!("Couldn't work out the climate: {e}"))),
         }
         return;
@@ -95,6 +109,12 @@ pub fn follow(app: &mut RealmApp, rs: &egui_wgpu::RenderState, ctx: &egui::Conte
         climate_by_hand::apply(w, &planet, &edits);
     });
     app.climate_changed(rs);
+}
+
+/// Does the shown world still wait for the climate that was asked for?
+pub fn waits(app: &RealmApp) -> bool {
+    let asked = |w: &World| PlanetParams { radius_m: w.params.tectonics.radius_m, ..app.params.planet } != w.params.planet || app.params.climate_by_hand != w.params.climate_by_hand;
+    app.climate_jobs.running() && !app.climate_jobs.only_currents() || app.world.as_ref().is_some_and(|w| asked(w)) && !app.generating()
 }
 
 /// Find out what the strokes did, if nobody has yet.
@@ -124,6 +144,12 @@ fn poll(app: &mut RealmApp, rs: &egui_wgpu::RenderState, ctx: &egui::Context) {
             Poll::Working => ctx.request_repaint_after(soon),
             Poll::Done(made) => {
                 app.climate_jobs.running = None;
+                if app.climate_jobs.only_currents {
+                    // The climate itself stays as it was saved. (Empty fields would be asked for again and again.)
+                    let of = made.climate;
+                    app.world_mut(|w| (w.climate.current_u, w.climate.current_v) = (of.current_u, of.current_v));
+                    return;
+                }
                 // Names may have changed meanwhile, so only the climate is taken.
                 app.world_mut(|w| climate_by_hand::take(w, *made));
                 app.climate_changed(rs);

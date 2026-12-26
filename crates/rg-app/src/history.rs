@@ -100,6 +100,11 @@ impl EditHistory {
         self.undo.len() - 1
     }
 
+    /// For another world. That its edits differ from those of the last one is nothing to undo.
+    pub fn begin() -> Self {
+        Self { skip_track: true, ..Default::default() }
+    }
+
     /// End-of-frame tracking: if the edits changed this frame, the state before the change
     /// becomes an undo entry (once per gesture).
     pub fn track(&mut self, before: &Snapshot, after: &WorldParams, pointer_down: bool) {

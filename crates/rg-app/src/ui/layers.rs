@@ -45,12 +45,12 @@ pub struct Layers {
     pub over: Vec<Over>,
     pub winds: bool,
     pub currents: bool,
-    lines: Lines,
+    pub lines: Lines,
 }
 
 /// The winds or the currents of a climate, once they were needed.
 #[derive(Default)]
-struct Lines {
+pub struct Lines {
     winds: Option<(Causes, When, Vec<FlowLine>)>,
     currents: Option<(Causes, Vec<FlowLine>)>,
 }

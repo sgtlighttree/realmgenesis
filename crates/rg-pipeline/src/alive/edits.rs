@@ -1099,7 +1099,7 @@ pub struct Waiting<'a> {
 
 /// A name as the user typed it. `None` when there is nothing in it.
 pub fn typed(text: &str) -> Option<Name> {
-    let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(LONGEST).collect();
+    let text: String = text.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ").chars().take(LONGEST).collect();
     let ascii: String = text.chars().map(plain).collect();
     (!text.is_empty()).then_some(Name { text, ascii, say: String::new(), gloss: None })
 }
@@ -1396,6 +1396,9 @@ mod tests {
             still_there += 1;
         }
         assert!(still_there > 20);
+        // The same when the land is made again.
+        let again = crate::alive::populate_again(&w, &before, &w.params.alive.edits, &|_| true).unwrap();
+        assert!(again.names == after.names);
     }
 
     /// Borders, states and towns by hand, on a real (small) world and through the file.

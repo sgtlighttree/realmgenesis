@@ -151,6 +151,10 @@ pub struct FinishedMaps {
     pub(crate) to_keep: bool,
     /// A map that was just taken off the list.
     pub removed: Option<looks::KeptMap>,
+    /// The world changed under the map.
+    stale: bool,
+    /// Drawing these names failed: not again until they change.
+    gave_up: bool,
 }
 
 impl FinishedMaps {
@@ -194,10 +198,9 @@ impl FinishedMaps {
             ids.iter().for_each(|&id| d.show_again(id, &self.wishes.names, ctx));
         }
         self.changed_at = ctx.input(|i| i.time);
-        if done && self.settled != self.wishes.names {
-            self.undo.push(std::mem::replace(&mut self.settled, self.wishes.names.clone()));
-            self.redo.clear();
-            self.to_keep = true;
+        self.gave_up = false;
+        if done {
+            self.finish_step();
         }
     }
 
@@ -207,6 +210,7 @@ impl FinishedMaps {
 
     /// Undo or redo the last change of a name.
     pub fn step(&mut self, back: bool, ctx: &egui::Context) {
+        self.finish_step(); // words that were being typed
         let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
         let Some(names) = from.pop() else { return };
         to.push(std::mem::replace(&mut self.settled, names.clone()));
@@ -216,6 +220,20 @@ impl FinishedMaps {
         self.to_keep = true;
         if self.drawn.as_ref().is_none_or(|d| !d.names.iter().any(|n| Some(n.0.id) == self.chosen)) {
             self.chosen = None;
+        }
+    }
+
+    /// The people changed while the map is shown or drawn: it needs drawing again.
+    pub fn draw_again(&mut self) {
+        self.stale = self.drawn.is_some() || self.drawing();
+    }
+
+    /// What was changed since the last finished step becomes a step to undo.
+    fn finish_step(&mut self) {
+        if self.settled != self.wishes.names {
+            self.undo.push(std::mem::replace(&mut self.settled, self.wishes.names.clone()));
+            self.redo.clear();
+            self.to_keep = true;
         }
     }
 
@@ -323,14 +341,19 @@ pub(crate) fn start(app: &mut RealmApp, world: Arc<World>, plan: MapPlan) -> Res
     };
     let thread = std::thread::Builder::new().name("finished-map".into());
     thread.spawn(move || drop(tx.send(work()))).map_err(|e| e.to_string())?;
-    app.finished_maps.job = Some(rx);
+    (app.finished_maps.job, app.finished_maps.stale) = (Some(rx), false);
     Ok("Drawing the map, about 10 seconds".into())
 }
 
 /// Show the map once it is ready.
 pub fn poll(app: &mut RealmApp, ctx: &egui::Context) {
     crate::my_maps::follow(app);
-    if app.finished_maps.changed() && !app.finished_maps.drawing() && app.finished_maps.held.is_none() {
+    // Words whose field was left by a click that closed their card.
+    if app.finished_maps.held.is_none() && !ctx.egui_wants_keyboard_input() && !ctx.input(|i| i.pointer.any_down()) {
+        app.finished_maps.finish_step();
+    }
+    let m = &app.finished_maps;
+    if (m.changed() || m.stale && m.drawn.is_some()) && !m.gave_up && !m.drawing() && m.held.is_none() {
         // Mountains and woods make room for the names, once the user pauses.
         const PAUSE_S: f64 = 2.5;
         let waited = ctx.input(|i| i.time) - app.finished_maps.changed_at;
@@ -351,6 +374,7 @@ pub fn poll(app: &mut RealmApp, ctx: &egui::Context) {
         Err(TryRecvError::Disconnected) => Err("drawing the map stopped. That is a bug".into()),
     };
     app.finished_maps.job = None;
+    app.finished_maps.gave_up = result.is_err();
     let told = result.map(|Done { plan, sheet, picture, names }| {
         let options = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
         // The same part of the sheet as before, if the sheet has the same shape.

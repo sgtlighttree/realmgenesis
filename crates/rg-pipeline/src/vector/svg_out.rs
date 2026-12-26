@@ -250,6 +250,8 @@ pub(crate) fn color([r, g, b]: [u8; 3]) -> String {
 }
 
 pub(crate) fn escape(s: &str) -> String {
+    // Control characters, which come along when text is pasted, make a file that nothing opens.
+    let s: String = s.chars().filter(|c| !c.is_control() && !matches!(c, '\u{FFFE}' | '\u{FFFF}')).collect();
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 

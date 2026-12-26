@@ -214,10 +214,16 @@ pub fn populate(w: &World, on: &dyn Fn(Progress) -> bool) -> Option<Alive> {
     people(w, &w.params.alive, None, on)
 }
 
+/// The same for a world that was changed and made again: what is still there keeps its name. `old`
+/// and `old_edits` are the people of the world before, which must have the same seed.
+pub fn populate_again(w: &World, old: &Alive, old_edits: &AliveEdits, on: &dyn Fn(Progress) -> bool) -> Option<Alive> {
+    people(w, &w.params.alive, Some(old.before(old_edits)), on)
+}
+
 /// Settle a world again, with these settings. What is still there and still speaks its language
 /// keeps its name, and states their arms.
 pub fn settle_again(w: &World, params: &AliveParams, on: &dyn Fn(Progress) -> bool) -> Option<Alive> {
-    let before = w.alive.as_ref().map(|a| Before { names: &a.names, cultures: &a.realms.cultures, tongues: &a.tongues, edits: &w.params.alive.edits, arms: &a.arms, states: &a.realms.states });
+    let before = w.alive.as_ref().map(|a| a.before(&w.params.alive.edits));
     match w.alive.as_ref().filter(|_| only_religions_differ(w, params)) {
         Some(a) => believe_again(w, a, params, before, on),
         None => people(w, params, before, on),
@@ -602,6 +608,12 @@ struct Before<'a> {
     edits: &'a AliveEdits,
 }
 
+impl Alive {
+    fn before<'a>(&'a self, edits: &'a AliveEdits) -> Before<'a> {
+        Before { names: &self.names, cultures: &self.realms.cultures, tongues: &self.tongues, edits, arms: &self.arms, states: &self.realms.states }
+    }
+}
+
 impl Before<'_> {
     /// Did this culture speak the same language then? A daughter's depends on its parents'.
     fn same_language(&self, culture: u32, cultures: &[Culture], tongues: &[Tongue]) -> bool {
@@ -671,7 +683,9 @@ fn give_names(seed: u64, radius_m: f64, edits: &AliveEdits, realms: &Realms, lan
             }
         }
         // A people whose hearth moved a little is still that people.
-        let mut gone: Vec<&Culture> = b.cultures.iter().filter(|o| cultures.iter().all(|c| c.id != o.id)).collect();
+        // (One that was named by hand gets that name from its edit, wherever that finds it.)
+        let by_itself = |o: &Culture| !not_generated.contains(&(Kind::People, o.id.0 as u64));
+        let mut gone: Vec<&Culture> = b.cultures.iter().filter(|o| cultures.iter().all(|c| c.id != o.id) && by_itself(o)).collect();
         for c in cultures.iter().filter(|c| all && b.cultures.iter().all(|o| o.id != c.id)) {
             let far_m = |k: usize| gone[k].hearth.distance(c.hearth) * radius_m;
             let Some(k) = (0..gone.len()).min_by(|&i, &j| far_m(i).total_cmp(&far_m(j))).filter(|&k| far_m(k) < HEARTH_MOVES_M) else { continue };

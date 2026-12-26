@@ -119,7 +119,7 @@ impl CoastUi {
     /// Another world was opened: its coasts are in it already, and those of the last one can't be
     /// brought back into it.
     pub fn opened(&mut self, t: &rg_pipeline::TectonicsParams) {
-        self.history = EditHistory::default();
+        self.history = EditHistory::begin();
         self.history.generated = Some(t.clone());
         (self.show_mask, self.placing, self.brush) = (false, false, None);
         self.drawing.clear();
