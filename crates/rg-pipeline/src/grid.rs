@@ -52,10 +52,18 @@ pub struct Drawn {
     pub number_km: f64,
 }
 
+/// Sizes to choose from.
+pub const SIZES_KM: [f64; 9] = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0];
+
 /// More cells than this would only be a tint, and take minutes to draw.
 const MOST_CELLS: f64 = 60_000.0;
 
 impl Grid {
+    /// With round cells, 20 to 50 of them across a map this wide.
+    pub fn fitting(cells: Cells, wide_km: f64) -> Self {
+        Self { cells, size_km: SIZES_KM.into_iter().find(|s| wide_km / s <= 50.0).unwrap_or(500.0), ..Default::default() }
+    }
+
     /// The grid over a map of this width and height. Cells at the edges are cut off there.
     pub fn over(&self, size_km: [f64; 2]) -> Result<Drawn, String> {
         let [w, h] = size_km;

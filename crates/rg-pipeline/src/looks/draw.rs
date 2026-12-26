@@ -240,6 +240,13 @@ pub fn draw(world: &World, plan: &MapPlan) -> Result<String, String> {
     }
     out.end();
     labels.sort_by_key(|l| l.role);
+    if let Some(grid) = plan.grid.filter(|_| !page.is_world()) {
+        let wide = (page.map[1] - page.map[0]) * page.km_per_pt;
+        let grid = crate::grid::Grid { colour: look.frame_ink, ..grid };
+        let cells = grid.svg_group(wide.to_array(), page.km_per_pt)?.replace("Helvetica, Arial, sans-serif", &look.letters.small.font.family);
+        let at = page.map[0].to_array().map(num);
+        out.text.push_str(&format!("<g transform=\"translate({} {})\">\n{cells}</g>\n", at[0], at[1]));
+    }
     for role in Role::ALL {
         if labels.iter().any(|l| l.role == role) {
             out.layer(role.group());

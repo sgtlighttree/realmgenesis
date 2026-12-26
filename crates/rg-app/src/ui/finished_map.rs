@@ -4,10 +4,11 @@ use super::widgets::{decode_png, glass, main_button, note, segments};
 use super::{icons, theme};
 use crate::app::RealmApp;
 use crate::commands::Command;
-use crate::finished_maps::{one_side, plan, Wishes, SCREEN};
+use crate::finished_maps::{one_side, plan, Wishes, MOST_ACROSS, SCREEN};
 use egui::{vec2, Sense};
 use rg_geo::ProjectionKind;
-use rg_pipeline::looks::Paper;
+use rg_pipeline::grid::{Cells, SIZES_KM};
+use rg_pipeline::looks::{Extent, MapPlan, Paper};
 
 /// The looks in the order of `Look::built_in()`, and a sample of each: the same coast.
 const LOOKS: [(&str, &[u8]); 3] = [
@@ -42,6 +43,10 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
         w.upright = false;
     }
     let wanted = plan(app);
+    if !app.finished_maps.wishes.whole_world {
+        grid(ui, &mut app.finished_maps.wishes, wanted.as_ref());
+    }
+    let wanted = plan(app);
     let same = app.finished_maps.drawn.as_ref().is_some_and(|d| Some(&d.plan) == wanted.as_ref());
     let words = if app.finished_maps.drawing() { "Drawing…" } else if app.finished_maps.drawn.is_some() { "Draw again" } else { "Draw the map" };
     let on = wanted.is_some() && !same && !app.finished_maps.drawing();
@@ -51,6 +56,29 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
     if wanted.is_none() {
         ui.label(note("Zoom in first: this shows too much for one flat map. Or take the whole world."));
     }
+}
+
+/// Hexes or squares for a tabletop game.
+fn grid(ui: &mut egui::Ui, w: &mut Wishes, wanted: Option<&MapPlan>) {
+    segments(ui, &mut w.grid, &[(None, "No grid", ""), (Some(Cells::HexFlat), "Hexes", "For tabletop games. Every hex is as wide on the ground as the legend says"), (Some(Cells::Squares), "Squares", "For tabletop games")]);
+    if w.grid.is_none() {
+        return;
+    }
+    ui.horizontal(|ui| {
+        let wide_km = wanted.and_then(|p| if let Extent::Region { width_km, .. } = p.extent { Some(width_km) } else { None });
+        let now = wanted.and_then(|p| p.grid).map(|g| g.size_km);
+        let words = match (now, w.cell_km) {
+            (Some(km), _) | (None, Some(km)) => format!("{km} km each"),
+            (None, None) => "Size that fits".into(),
+        };
+        egui::ComboBox::from_id_salt("cells").width(150.0).height(400.0).selected_text(words).show_ui(ui, |ui| {
+            ui.selectable_value(&mut w.cell_km, None, "Size that fits");
+            for km in SIZES_KM.into_iter().filter(|km| wide_km.is_none_or(|wide| (2.0..=MOST_ACROSS).contains(&(wide / km)))) {
+                ui.selectable_value(&mut w.cell_km, Some(km), format!("{km} km"));
+            }
+        });
+        ui.checkbox(&mut w.numbers, "Numbers");
+    });
 }
 
 /// How the round world is laid flat.

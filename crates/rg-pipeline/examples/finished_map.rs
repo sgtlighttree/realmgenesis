@@ -5,6 +5,7 @@
 mod common;
 
 use rg_geo::{MapProjection, ProjectionKind};
+use rg_pipeline::grid::{Cells, Grid};
 use rg_pipeline::looks::{Extent, Look, MapPlan, export};
 
 fn main() -> Result<(), String> {
@@ -37,10 +38,16 @@ fn main() -> Result<(), String> {
     let wanted = rest.first().map_or("all", |s| s.as_str());
     let pixels = rest.get(1).and_then(|s| s.parse().ok()).unwrap_or(2400);
     let title = rest.get(2).map_or("A Finished Map", |s| s.as_str());
+    // A fourth word "hex" or "squares" lays a grid over it.
+    let grid = rest.get(3).map(|s| if s == "hex" { Cells::HexFlat } else { Cells::Squares }).zip(match extent {
+        Extent::Region { width_km, .. } => Some(width_km),
+        Extent::World => None,
+    });
+    let grid = grid.map(|(cells, wide)| Grid::fitting(cells, wide));
     for look in Look::built_in().into_iter().filter(|l| wanted == "all" || l.name.eq_ignore_ascii_case(wanted)) {
         let t = std::time::Instant::now();
         let name = look.name.to_lowercase();
-        let files = export(&world, &MapPlan { projection, ..MapPlan::new(title, extent, look) }, Some(pixels), folder.as_ref(), &name)?;
+        let files = export(&world, &MapPlan { projection, grid, ..MapPlan::new(title, extent, look) }, Some(pixels), folder.as_ref(), &name)?;
         for f in &files[..2] {
             println!("{:7.2} MB  {}", std::fs::metadata(f).map_or(0, |m| m.len()) as f64 / 1e6, f.display());
         }

@@ -32,3 +32,6 @@ Matt: "Go for it, your items first, then summon a bunch of subagents… And of c
 - The subagent landed projections for SVG, pictures, finished maps and image export (`docs/design/projections.md`).
 - **Projections are in the app** (Map tab): under "Whole world" a list of ten, with what each is good for, and "What I'm looking at in the middle". Whole-world maps are now Winkel Tripel unless chosen otherwise. "The world on paper" exports SVG and pictures in the same projection. Seen in the app: the die, drawn and exported (6 files, 28 s). The map view on screen is still plate carrée.
 - Driving the app with xdotool: `mousedown 1 mouseup 1` in one go. With a pause between, slow software-drawn frames swallow half the clicks.
+- **Hexes and squares on finished maps** (`MapPlan.grid`, Map tab under "This view"): round sizes, one that fits by default, numbers, "1 hex = 50 km" in the title box.
+- No cliffs beside basins that sink under a drawing (`soften_edges`). American spelling on screen.
+- Matt (11:13): double usage for the holidays, full speed again. A subagent works on climate by hand and its layers; on-screen projections are next for one.

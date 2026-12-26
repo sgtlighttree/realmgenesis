@@ -3,6 +3,7 @@
 
 use crate::app::RealmApp;
 use rg_geo::{MapProjection, ProjectionKind};
+use rg_pipeline::grid::{Cells, Grid};
 use rg_pipeline::looks::{self, Extent, Look, MapPlan, Paper};
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -27,13 +28,20 @@ pub struct Wishes {
     pub compass: bool,
     pub scale: bool,
     pub legend: bool,
+    pub grid: Option<Cells>,
+    /// None: a size that fits the map.
+    pub cell_km: Option<f64>,
+    pub numbers: bool,
 }
+
+/// Cells of a grid from side to side.
+pub const MOST_ACROSS: f64 = 150.0;
 
 pub const SCREEN: Paper = Paper::Pixels { width: 3840, height: 2160 };
 
 impl Default for Wishes {
     fn default() -> Self {
-        Self { title: String::new(), look: 0, whole_world: false, kind: ProjectionKind::WinkelTripel, centred: false, paper: Paper::A3, upright: false, compass: true, scale: true, legend: true }
+        Self { title: String::new(), look: 0, whole_world: false, kind: ProjectionKind::WinkelTripel, centred: false, paper: Paper::A3, upright: false, compass: true, scale: true, legend: true, grid: None, cell_km: None, numbers: true }
     }
 }
 
@@ -119,8 +127,16 @@ pub fn plan(app: &RealmApp) -> Option<MapPlan> {
     };
     let mut plan = MapPlan::new(title, extent, look);
     (plan.paper, plan.upright, plan.compass, plan.scale, plan.legend) = (w.paper, w.upright, w.compass, w.scale, w.legend);
-    if w.whole_world {
-        plan.projection = projection(app);
+    match extent {
+        Extent::World => plan.projection = projection(app),
+        Extent::Region { width_km, .. } => {
+            plan.grid = w.grid.map(|cells| {
+                let fits = Grid::fitting(cells, width_km);
+                // Cells that are far too small for this map would only be a gray veil.
+                let size_km = w.cell_km.filter(|s| width_km / s <= MOST_ACROSS).unwrap_or(fits.size_km);
+                Grid { size_km, numbers: w.numbers, ..fits }
+            });
+        }
     }
     Some(plan)
 }

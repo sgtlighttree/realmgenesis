@@ -17,7 +17,7 @@ Read `docs/swarm/COMMON.md` first and follow it exactly. Task name: `game-export
 
 **Landed**
 
-- **Grid (item 3): done in the core.** `rg-pipeline/src/grid.rs`, example `grid`. The sheet calls `Grid::svg_group`, a finished SVG `grid::add_to`. The app has no button for it.
+- **Grid (item 3): done in the core.** `rg-pipeline/src/grid.rs`, example `grid`. The sheet calls `Grid::svg_group`, a finished SVG `grid::add_to`. In the app since 2026-12-26 (`MapPlan.grid`).
 - **Masks (item 2): the core and its tests, tuning unfinished.** `rg-pipeline/src/masks.rs`, example `masks`. Nothing calls it. Its known faults are listed in `docs/design/games-and-3d.md`; fix them before anyone gets to see it.
 - **`docs/design/games-and-3d.md`:** decisions, and what the engines' documentation says, with links.
 

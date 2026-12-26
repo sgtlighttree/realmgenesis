@@ -42,11 +42,14 @@ pub struct MapPlan {
     pub compass: bool,
     pub scale: bool,
     pub legend: bool,
+    /// Hexes or squares for a game. Only on a map of a region: elsewhere they can't all have one size.
+    #[serde(default)]
+    pub grid: Option<crate::grid::Grid>,
 }
 
 impl MapPlan {
     pub fn new(title: &str, extent: Extent, look: Look) -> Self {
-        Self { title: title.into(), subtitle: String::new(), extent, projection: MapProjection::default(), paper: Paper::A3, upright: false, look, compass: true, scale: true, legend: true }
+        Self { title: title.into(), subtitle: String::new(), extent, projection: MapProjection::default(), paper: Paper::A3, upright: false, look, compass: true, scale: true, legend: true, grid: None }
     }
 }
 
@@ -134,6 +137,10 @@ mod tests {
             png(&text, 400, &mut file).unwrap();
             assert!(file.len() > 20_000);
         }
+        let mut hexes = MapPlan::new("Hexes", Extent::Region { middle_deg, width_km: 600.0 }, Look::ink());
+        hexes.grid = Some(crate::grid::Grid::fitting(crate::grid::Cells::HexFlat, 600.0));
+        let text = svg(&w, &hexes).unwrap();
+        assert!(text.contains("id=\"Grid_numbers\"") && text.contains("1 hex = 20 km"));
         let world = MapPlan::new("World", Extent::World, Look::atlas());
         assert!(svg(&w, &world).unwrap().contains("id=\"Relief\""));
     }

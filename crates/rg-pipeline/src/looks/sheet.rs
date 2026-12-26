@@ -17,6 +17,7 @@ use rg_geo::DetMath;
 const PAD: f64 = 11.0;
 const ROW: f64 = 13.5;
 const COLUMN: f64 = 84.0;
+const GRID_ROW: f64 = 12.0;
 
 /// The box with title, scale and legend.
 pub struct Panel {
@@ -55,7 +56,8 @@ impl Panel {
         let w = if world { columns as f64 * COLUMN } else { inside.max(if plan.legend { columns as f64 * COLUMN } else { 110.0 }) } + 2.0 * PAD;
         let head = if world { 0.0 } else { title.size * 1.05 + if subtitle.is_some() { 13.0 } else { 0.0 } };
         let rows = most_items(plan).div_ceil(columns) as f64;
-        let h = head + if plan.scale { 27.0 } else { 0.0 } + rows * ROW + if rows > 0.0 { 4.0 } else { 0.0 } + 2.0 * PAD;
+        let grid = if plan.grid.is_some() && !world { GRID_ROW } else { 0.0 };
+        let h = head + grid + if plan.scale { 27.0 } else { 0.0 } + rows * ROW + if rows > 0.0 { 4.0 } else { 0.0 } + 2.0 * PAD;
         let size = DVec2::new(w, h);
         let from = if world {
             DVec2::new((page.size.x - w) * 0.5, (page.map[1].y + 26.0).min(page.size.y - h - 6.0))
@@ -195,6 +197,10 @@ pub fn finish(plan: &MapPlan, page: &Page, ground: &Survey, mut panel: Panel, us
             out.label(&s.clone().at(DVec2::new(middle, y + 4.0)), None);
             y += 13.0;
         }
+    }
+    if let Some(grid) = plan.grid.filter(|_| !page.is_world()) {
+        out.label(&text(&look.letters.small, &grid.legend(), 8.4).at(DVec2::new(middle, y + 5.0)), None);
+        y += GRID_ROW;
     }
     if plan.scale {
         scale_bar(plan, page, DVec2::new(middle, y + 13.0), out);
