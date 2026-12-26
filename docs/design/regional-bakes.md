@@ -144,4 +144,21 @@ How alike the directions of slopes are 0.6 and 1.2 km apart (1 = one even face):
 
 **Still off:** less relief than the Alps (the planet's own heights set it); spurs fade out gradually, so valley systems still look more like ferns than the Alps' do; the steepest gorges still show the grid a little. The time on the M1 isn't measured.
 
+### "Maybe it's the shading, but it looks the same to me" (Matt, 2026-12-27; `MADE_BY` 8)
+
+Both were at fault. Drawn in plain gray (`img/regional/gray.jpg`: Rockies, Andes, Alps, and three places of ours with version 8), version 7 had one size of ridge everywhere, standing on flat valleys. In the app (`img/regional/light.jpg`: before, after) the colors made it worse.
+
+**The land**
+- *Side valleys climbed half as steeply as real ones* (3-10 km² of land: 9%, Rockies 14, Andes 19, Alps 20), so the height was all in the last kilometer. One river law held for all sizes; valleys scoured by debris flows depend much less on the land they drain ([Stock & Dietrich 2006](https://pubs.usgs.gov/publication/70028136)). `cutting` in `bake.rs`: exponent 0.25 below 200 km². The bed slopes hardly rose (8.5-9.5%), but height moved to larger forms: massifs with valleys between them.
+- *The last averaging is gone.* It blurred the crests, and streams then sawed one-cell slots through it: the rows of dots on valley walls.
+- Streams start with less land (x0.6), walls stand up to 17% steeper. Streams that start much smaller (x0.12) bring the fur back.
+- The place compared so far has the Rockies' relief (lowest to mean 640 m within 30 km, Rockies 647, Alps 985): the Alps were the wrong yardstick for it.
+
+**The light** (`planet.wgsl`)
+- Ground above the trees was five times as bright as forest, and sunlight changes a slope only about twofold: every ridge near the tree line shone like the vein of a leaf. There are meadows in between now, and thin snow starts 3 degrees colder. The planet has the same colors.
+- Close-ups were read more coarsely and exaggerated more the further away the view. Real slopes are read at full sharpness now and hardly exaggerated.
+- Stronger light and shadow on close-ups. All this on the globe only: the flat map has its own shading, unchanged but for the colors.
+
+**Still off:** side valleys are still too gentle; gullies run in parallel combs on some slopes; dots in a few narrow gorges; some straight fault lines.
+
 **Open:** variety is still less than the Alps' (the planet's own heights set the frame); steps along divides on plains; long parallel ridges like the Zagros' rarely show; the rocks layer (`rg-pipeline/src/rocks.rs`) doesn't know this fabric; dark specks beside a few of the highest peaks.

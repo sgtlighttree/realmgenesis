@@ -192,6 +192,7 @@ struct GroundAt {
     normal: vec3<f32>, // as the light sees it, exaggerated
     steep: f32,        // 1 - cosine of the slope that shows bare rock
     water: bool,
+    real: f32,         // 1 where the slopes are a close-up's
 };
 
 fn ground_at(up: vec3<f32>, st: vec2<f32>, face: u32, land: f32, p: Inside) -> GroundAt {
@@ -200,17 +201,20 @@ fn ground_at(up: vec3<f32>, st: vec2<f32>, face: u32, land: f32, p: Inside) -> G
     o.normal = surface_normal(up, st, face, exag);
     o.steep = 1.0 - dot(o.normal, up);
     o.water = land < 0.5;
+    o.real = p.weight;
     if (p.weight > 0.0) {
         // From afar heights are exaggerated a lot, which suits the planet's gentle slopes. Real ones
-        // are read more coarsely then, at most as coarsely as the planet's.
+        // are steep enough by themselves; the more ground a pixel covers, the gentler they get and
+        // the more they need of it.
         let as_planet = log2(close_ups.info.z / close_ups.items[p.k].place.z);
-        let slope = close_slope(p, clamp(as_planet - 1.0 - p.lod, 0.0, max(log2(exag / 1.5), 0.0)));
+        let lift = min(exag, 1.25 * pow(max(exag, 1.0), clamp(p.lod / as_planet, 0.0, 1.0)));
+        let slope = close_slope(p, 0.0);
         let axes = close_ups.items[p.k];
         let rise = axes.east.xyz * slope.x + axes.north.xyz * slope.y;
-        let own = normalize(up - exag * (rise - up * dot(rise, up)));
+        let own = normalize(up - lift * (rise - up * dot(rise, up)));
         o.normal = normalize(mix(o.normal, own, p.weight));
         // Near, real slopes show rock where they are steep; from afar it is the planet's rule.
-        let steep = mix(1.0 - inverseSqrt(1.0 + dot(slope, slope)), 1.0 - dot(own, up), smoothstep(1.5, 8.0, exag));
+        let steep = mix(1.0 - inverseSqrt(1.0 + dot(slope, slope)), 1.0 - dot(own, up), smoothstep(1.5, 8.0, lift));
         o.steep = mix(o.steep, steep, p.weight);
         if (p.weight > 0.5) {
             o.water = close_ground_at(p, 0.0).w > 0.5;
@@ -476,7 +480,9 @@ fn satellite_ground(uv: vec2<f32>, lat: f32) -> vec3<f32> {
     let cool = mix(zones.ground[27], zones.ground[26], smoothstep(13.0, 19.0, warmest));
     let green = mix(mix(cool, mild, smoothstep(-8.0, 4.0, coldest)), tropical, smoothstep(10.0, 19.0, coldest));
     var tone = mix(mix(desert, steppe, smoothstep(0.25, 0.8, moist)), green, smoothstep(0.7, 1.7, moist));
-    tone = mix(zones.ground[29], tone, smoothstep(8.0, 13.0, warmest));
+    let meadow = vec4<f32>(76.0, 88.0, 54.0, 255.0) / 255.0;
+    tone = mix(meadow, tone, smoothstep(9.5, 13.5, warmest));
+    tone = mix(zones.ground[29], tone, smoothstep(3.0, 9.0, warmest));
     tone = mix(zones.ground[30], tone, smoothstep(-1.0, 1.5, warmest));
 
     var rgb = tone.rgb;
@@ -487,7 +493,7 @@ fn satellite_ground(uv: vec2<f32>, lat: f32) -> vec3<f32> {
     }
     let cold = clamp((10.0 - mean) / 15.0, 0.0, 1.0);
     let ragged = 0.5 * ground.y * cold * cold * (3.0 - 2.0 * cold);
-    let snow = max(clamp((-(mean + ragged) - 4.0) / 10.0, 0.0, 0.85), clamp((-(warmest + ragged) + 1.5) / 4.0, 0.0, 1.0));
+    let snow = max(clamp((-(mean + ragged) - 7.0) / 9.0, 0.0, 0.85), clamp((-(warmest + ragged) + 1.5) / 4.0, 0.0, 1.0));
     rgb = mix(rgb, vec3<f32>(234.0, 238.0, 244.0) / 255.0, snow);
     return select(pow((rgb + 0.055) / 1.055, vec3<f32>(2.4)), rgb / 12.92, rgb <= vec3<f32>(0.04045));
 }
@@ -844,7 +850,7 @@ fn shade_ground(colour: vec3<f32>, up: vec3<f32>, ground: GroundAt, rel: vec3<f3
     // Steep slopes show bare rock whatever the biome (the biome layer is ~km-scale).
     if (!ground.water) {
         let rock = smoothstep(0.12, 0.35, ground.steep) * g.params.x;
-        base = mix(base, vec3<f32>(0.20, 0.18, 0.16), rock * 0.7);
+        base = mix(base, vec3<f32>(0.14, 0.125, 0.11), rock * 0.7);
     }
     let sun = normalize(g.sun_dir.xyz);
     let dist = length(rel);
@@ -855,7 +861,12 @@ fn shade_ground(colour: vec3<f32>, up: vec3<f32>, ground: GroundAt, rel: vec3<f3
         n = normalize(mix(up, ground.normal, g.params.x));
     }
     // Wrapped diffuse keeps the day side readable. Under a high sun a colour looks as on the flat map.
-    let diffuse = clamp((dot(n, sun) + 0.25) / 1.25, 0.0, 1.0);
+    var diffuse = clamp((dot(n, sun) + 0.25) / 1.25, 0.0, 1.0);
+    if (!ocean) {
+        // Real slopes: light and shadow have to say more than the colours of forest and rock.
+        let level = clamp((dot(up, sun) + 0.25) / 1.25, 0.05, 1.0);
+        diffuse = min(level * pow(diffuse / level, 1.0 + 1.1 * ground.real), 1.3);
+    }
     let day = smoothstep(-0.2, 0.2, dot(up, sun));
     var lit = base * (0.03 + 1.05 * diffuse * day);
     if (ocean && g.params.y > 0.5) {

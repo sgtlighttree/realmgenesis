@@ -150,7 +150,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
     let late: Vec<f32> = par_map(n, |i| planet.late_yr(under[i]) as f32);
     let uneven: Vec<f32> = par_map(n, |i| uneven_ground(grid.dir[i], radius, cell, seed) as f32);
     // Above the stream heads nothing cuts deeper than the smallest stream would.
-    let head = ages.stream_head_km2 * 1.0e6;
+    let head = if p.fabric > 0.0 { 0.6 } else { 1.0 } * ages.stream_head_km2 * 1.0e6;
     // Slopes that carry no stream are evened out this often before water picks its way, over the same
     // distance at every cell size. Else each step between cells becomes a gully.
     let soil = if p.fabric > 0.0 { (4.0 * (300.0 / cell).powi_det(2)).round().clamp(1.0, 16.0) as u32 } else { 0 };
@@ -158,7 +158,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
 
     // Hard rock stands in steeper walls: about 27 degrees between samples 300 m apart in clay, 40 in
     // granite.
-    let steepest = |i: usize| STEEPEST_M * if p.fabric > 0.0 { 1.45 * (-0.22 * fabric[i][0] as f64).exp_det().clamp(0.7, 1.3) } else { 1.0 };
+    let steepest = |i: usize| STEEPEST_M * if p.fabric > 0.0 { 1.7 * (-0.22 * fabric[i][0] as f64).exp_det().clamp(0.7, 1.3) } else { 1.0 };
 
     // --- Rounds ---
     // How hard flat ground is to cross, 1/8 to 8: rivers wind through the easy parts.
@@ -222,7 +222,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
             .collect();
         find_way(&mut net, &mut ground);
         let length = |i: usize| length_m(&grid, &net, i, radius);
-        let mut link: Vec<f64> = par_map(n, |i| if given[i] { 0.0 } else { length(i) / (k[i] * fed(net.area[i], head * fabric[i][2] as f64, p.fabric > 0.0).powf_det(m[i])) });
+        let mut link: Vec<f64> = par_map(n, |i| if given[i] { 0.0 } else { length(i) / (k[i] * cutting(fed(net.area[i], head * fabric[i][2] as f64, p.fabric > 0.0), m[i], p.fabric > 0.0)) });
         // Ground the sea's rivers reached only lately (see `solve_history`). The planet knows this
         // per 31 km cell; here the delay goes into the rivers, in proportion to their own travel
         // times, so the front runs up the valleys first instead of being one smooth ramp.
@@ -394,11 +394,8 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         // Undercut walls slide. Side rivers come down to the new floor.
         let lakes: Vec<bool> = (0..n).map(|i| given[i] || fjord[i] || level[i].is_finite()).collect();
         landslides_by(&grid, &mut h, &lakes, radius, &steepest);
-        // Rivers keep their beds: averaged with its walls, a gorge would dam itself.
-        let beds: Vec<bool> = (0..n).map(|i| lakes[i] || net.area[i] > 5.0e6).collect();
-        for _ in 0..2 {
-            floors::average(&grid, &beds, &mut h);
-        }
+        // Nothing is averaged here: crests would lose their edges, and streams would have to saw slots
+        // through what the average leaves in their way (rows of dots on every valley wall).
         floors::open_corners(&grid, &net, &(0..n).map(|i| net.area[i] > 2.0e6).collect::<Vec<_>>(), &lakes, &mut h);
         // All this moved divides, so the rivers find their way once more over the finished land. What
         // is still hollow then fills up.
@@ -541,6 +538,22 @@ fn fed(area: f64, head: f64, steeper: bool) -> f64 {
         head * (0.2 + 0.8 * (area / head).powi_det(2))
     } else {
         head
+    }
+}
+
+/// How fast water cuts per slope, for an upstream area in m². Rivers follow a power law. The steep
+/// valleys above them are scoured by debris flows, and their slope depends far less on how much land
+/// they drain (Stock & Dietrich 2003, 2006). With the rivers' law all the way up, side valleys were half
+/// as steep as real ones and the height was all in the last kilometre below the crest: the same small
+/// ridge everywhere, standing on flat valleys.
+fn cutting(area: f64, m: f64, debris: bool) -> f64 {
+    /// From here on it is a river, m².
+    const RIVER: f64 = 200.0e6;
+    const DEBRIS: f64 = 0.25;
+    if debris && area < RIVER && DEBRIS < m {
+        RIVER.powf_det(m) * (area / RIVER).powf_det(DEBRIS)
+    } else {
+        area.powf_det(m)
     }
 }
 

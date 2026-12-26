@@ -794,11 +794,15 @@ fn ground_tone(s: &ClimateSample, lat: f64, coldest: f32, warmest: f32, mean_t: 
     let green = blend(blend(cool, mild, step(-8.0, 4.0, coldest)), tropical, step(10.0, 19.0, coldest));
     let mut c = blend(desert, steppe, step(0.25, 0.8, moist));
     c = blend(c, green, step(0.7, 1.7, moist));
-    c = blend(tone(ET), c, step(8.0, 13.0, warmest));
+    // Meadows between the last trees and the bare ground, not much brighter than the forest: else every
+    // ridge near the tree line shines, and mountains look like the veins of a leaf.
+    c = blend(MEADOW.map(|c| c as f32), c, step(9.5, 13.5, warmest));
+    c = blend(tone(ET), c, step(3.0, 9.0, warmest));
     c = blend(tone(EF), c, step(-1.0, 1.5, warmest));
     c.map(|v| v.round() as u8)
 }
 
+const MEADOW: Rgb = [76, 88, 54];
 const SEA_ICE: Rgb = [222, 230, 238];
 
 /// Share of the water's surface under ice, as drawn.
@@ -838,7 +842,7 @@ pub(crate) fn satellite(s: &ClimateSample, h: f32, lat: f64) -> Rgb {
         c = palette::mix(c, [120, 112, 106], ((h - 2200.0) / 1200.0).clamp(0.0, 0.8));
     }
     // Snow cover where the year is cold enough.
-    let snow = ((-(mean_t + snow_fine) - 4.0) / 10.0)
+    let snow = ((-(mean_t + snow_fine) - 7.0) / 9.0)
         .clamp(0.0, 0.85)
         .max(((-(warmest + snow_fine) + 1.5) / 4.0).clamp(0.0, 1.0));
     palette::mix(c, [234, 238, 244], snow)
