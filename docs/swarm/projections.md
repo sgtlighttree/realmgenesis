@@ -1,6 +1,6 @@
 # Map projections (roadmap step 5)
 
-Status: **paused** (2026-12-25, usage ran low): the formulas and the cutting are in `rg-geo`; pictures, SVG and the screen are not begun. See State.
+Status: **items (1) and (2) of the brief are done** (2026-12-26): pictures, SVG, finished maps and projected images work in all ten projections. The map on screen (3) is not begun. See State.
 
 ## Brief
 
@@ -15,20 +15,21 @@ Our map is plate carrée only; others have ten or eleven projections.
 **Checks:** areas for the equal-area ones, angles for the conformal ones, no crossing or missing pieces at 180° and at the poles, all three outputs agree with each other within a pixel. Write `docs/design/projections.md`. Another agent (`map-looks`) uses `vector/`: keep its functions stable and land changes to signatures quickly.
 
 
-## State (2026-12-25)
+## State (2026-12-26)
 
-**Landed** (nothing calls it yet, so no world or export changes):
-- `crates/rg-geo/src/projection.rs`: `MapProjection { kind, middle_deg, turn_deg }`, ten kinds (plate carrée, Mercator cut at 85.05°, Winkel Tripel, Mollweide, sinusoidal, Goode interrupted, orthographic, azimuthal equal-area, conformal conic, icosahedron as a gnomonic d20 net), with `key`, `label`, `good_for`. `Projector`: `forward`, `inverse`, `stretch` (for scale bars), `patches`/`patch_point` (for a mesh). Map units are planet radii, y up. The formulas come from Snyder (USGS PP 1395 and 1453; both PDFs opened).
-- `crates/rg-geo/src/flatten.rs`: `Projector::line`, `area` (rings, inside on the left), `outline`, `bounds`. Every map cut is a great-circle arc; the cuts form a tree, and the map's edge is one walk around it.
-- Tests: round trips to 1e-9 (orthographic looser towards its rim), equal areas, conformal angles, book values, 9 circles over cuts and poles on 40 maps compared with `inverse` point by point.
+How it works and what to call: `docs/design/projections.md`.
 
-**Known limits.** On the orthographic map an outline can cross the rim by less than 4e-5 radii; the crossing test leaves this map out. The other maps count crossings only if deeper than 1e-8 radii (points on a cut are moved 1e-12 off it on purpose; the d20 had one such crossing, not looked at more closely).
+**Landed**
+- `rg-geo`: `projection.rs`, `flatten.rs` (first session). `MapProjection` is serde now; files hold a kind as its `key()`.
+- `rg-pipeline/src/vector`: `Projection::World`, `world_sheet_in`, `grid_layer`, `add_grid`, `world_map_svg`, `export_world_map`. `Projection` and `Sheet` are `Clone`, no longer `Copy`; `Sheet::unplace` returns an `Option`.
+- `picture::View` has a field `world: MapProjection`; `export_raster::export_projected`; `looks::MapPlan` has a field `projection` (old stored plans read as plate carrée).
+- `examples/projections.rs` (contact sheets, and a count of land pixels where SVG and painting disagree); `finished_map` takes `world:<key>[:lat,lon]`.
 
-**Not begun:** items (1), (2) and (3) of the brief, `docs/design/projections.md`, any picture. Nobody has looked at a map drawn with this yet. `world_hash` was run once before the work, not after (nothing calls the new code). No work in progress is left anywhere.
+**Checked:** vector, raster and finished-map exports of two worlds of seed 7 (with and without people) before and after: all files identical. SVG and painted land differ in 0 pixels on nine maps and 1 on Mercator, away from the coast.
+
+**Known limits.** On the orthographic map an outline can cross the rim by less than 4e-5 radii; the crossing test leaves this map out. The other maps count crossings only if deeper than 1e-8 radii (points on a cut are moved 1e-12 off it on purpose; the d20 had one such crossing, not looked at more closely). A line lying exactly on the rim of a map can come out wrong (the grid keeps a centimetre away from round numbers for that reason).
 
 **Next steps**
-1. An example in `rg-pipeline/examples` that draws land, grid and edge of seed 7 in all ten; look at them.
-2. `vector/project.rs`: a third variant of `Projection`, for `MapProjection`, calling `Projector::area` then `group`, and `line`. Leave `Equirect` and `Regional` as they are, so today's files stay the same. `Within::new`, `Sheet::km_per_unit` and five `== Equirect` checks in `alive/atlas.rs` need a case. The SVG's ocean rectangle becomes `outline()`. Grid: lines of directions as a `MapLayer`.
-3. `picture.rs` (`Sheet::unplace` must return an `Option`: beside the map there is no place) and `export_raster.rs`, pixel by pixel with `inverse`.
-4. Screen. Plan: the CPU makes a mesh from `patches()`, a quadtree in (u, v), one level for everything in view so that it has no cracks, cells of 16 px on a world view and up to 64 px close up, positions in f64 relative to the view's middle, a unit direction at each corner. The fragment shader shades from the direction as `fs_tile` does, so it needs no inverse formulas. Rivers: project the points on the CPU (independent of zoom), cut with `line`, group by group. For the app one type, `FlatMap { projection, view }`, with place to screen, screen to place, `line`, drag and zoom; `render` can take `impl Into<FlatMap>` so that `&MapView` still works.
-5. Nice to have: turn Goode or the d20 so that the cuts cross as little land as possible.
+1. App (the lead): a choice of projection, middle and turn for finished maps (`plan.projection`) and for exports (`export_world_map`, `export_projected`).
+2. Screen. Plan: the CPU makes a mesh from `patches()`, a quadtree in (u, v), one level for everything in view so that it has no cracks, cells of 16 px on a world view and up to 64 px close up, positions in f64 relative to the view's middle, a unit direction at each corner. The fragment shader shades from the direction as `fs_tile` does, so it needs no inverse formulas. Rivers: project the points on the CPU (independent of zoom), cut with `line`, group by group. For the app one type, `FlatMap { projection, view }`, with place to screen, screen to place, `line`, drag and zoom; `render` can take `impl Into<FlatMap>` so that `&MapView` still works.
+3. Nice to have: turn Goode or the d20 by itself so that the cuts cross as little land as possible; numbers of degrees along a round frame; states in `export_projected`; a projection for the picture tool of `rg-mcp`.

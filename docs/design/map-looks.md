@@ -6,7 +6,7 @@ Code: `crates/rg-pipeline/src/looks/`. Pictures: `cargo run -p rg-pipeline --rel
 
 ## What the app calls
 
-- `looks::MapPlan` (serde): title, subtitle, `Extent::{World, Region}`, `Paper::{A4, A3, A2, Pixels}`, upright or not, a `Look`, and switches for compass, scale and legend. `MapPlan::new(title, extent, look)` fills in the rest.
+- `looks::MapPlan` (serde): title, subtitle, `Extent::{World, Region}`, a `projection` for the whole world (`docs/design/projections.md`), `Paper::{A4, A3, A2, Pixels}`, upright or not, a `Look`, and switches for compass, scale and legend. `MapPlan::new(title, extent, look)` fills in the rest.
 - `looks::Look::built_in()`: Atlas, Parchment, Ink. A look is plain data; saving one means writing it as JSON.
 - `looks::svg(&world, &plan)`: the map as text. `looks::png(&svg, long_side, out)`: that text as a picture, up to 16384 pixels. `looks::export(...)`: both as files, with the fonts beside them.
 
