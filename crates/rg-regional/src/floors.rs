@@ -15,11 +15,11 @@ use std::collections::BinaryHeap;
 /// Half the width of the floor, m, for an upstream area in km². The upper Rhône and the Inn have
 /// floors 2-3 km wide at some 5,000 km².
 pub fn half_width_m(area_km2: f64, soft: f64, cell_m: f64) -> f64 {
-    if area_km2 < 15.0 {
+    if area_km2 < 4.0 {
         return 0.0;
     }
     // Also in the hardest rock a gorge isn't a slot one sample wide.
-    let gorge = 0.7 * cell_m * smoothstep(20.0, 300.0, area_km2);
+    let gorge = 0.7 * cell_m * smoothstep(4.0, 60.0, area_km2);
     gorge.max(22.0 * area_km2.powf_det(0.45) * (0.8 * soft).clamp(-1.8, 1.4).exp_det())
 }
 

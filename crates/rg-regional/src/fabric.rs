@@ -24,22 +24,26 @@ pub struct Fabric {
 }
 
 /// Thickness of the layers across their strike, m, and how much each counts.
-const LAYERS: [(f64, f64); 3] = [(17_000.0, 0.8), (6_500.0, 0.75), (2_600.0, 0.45)];
+const LAYERS: [(f64, f64); 3] = [(17_000.0, 0.8), (6_500.0, 0.75), (2_600.0, 0.3)];
 /// Layers and faults run on for about this much along the strike, m.
 const ALONG_M: f64 = 110_000.0;
+/// Over this far the direction of the strike is measured, m.
+const NEAR_M: f64 = 10_000.0;
 
 /// Hard and soft layers, -1 to 1. `place`: m across the strike.
-fn layers(d: DVec3, radius: f64, place: f64, finest_m: f64, s: u32) -> f64 {
+fn layers(d: DVec3, radius: f64, (place, squeezed): (f64, f64), finest_m: f64, s: u32) -> f64 {
     let bent = place + 9_000.0 * roughness(d, radius, 60_000.0, 6_000.0, s);
     let (mut sum, mut all) = (0.0, 0.0);
     for (k, (thick, share)) in LAYERS.into_iter().enumerate().filter(|(_, l)| l.0 > 3.0 * finest_m) {
         let q = d * (radius / ALONG_M) + DVec3::splat(bent / thick / 3f64.sqrt());
+        // Where the strike's lines lie close together thin layers would be a bundle of stripes.
+        let share = share * smoothstep(2_000.0, 5_000.0, thick / squeezed);
         sum += share * 2.0 * rg_noise::gradient3(q, s.wrapping_add(10 + k as u32));
         all += share;
     }
-    let v = sum / all.max(1e-9);
+    let v = sum / all.max(0.4);
     // Borders between layers are sharp: more hard and soft than in between.
-    1.3 * v / (v * v + 0.09).sqrt()
+    1.35 * v / (v * v + 0.16).sqrt()
 }
 
 /// A net of faults: `(broken, side)`. `broken`: 1 on the fault, 0 beside it. `side`: how far the
@@ -63,27 +67,32 @@ impl Fabric {
         let (young, old) = (smoothstep(0.05, 0.5, g[0]), smoothstep(0.1, 0.7, g[2]));
         let plain = 1.0 - young.max(old);
         // Outside the belts layers lie almost flat, in wide domes and basins: their edges are curves.
-        let domes = 420_000.0 * roughness(d, r, 520_000.0, 120_000.0, s(1));
-        let kinds = [(young, g[1]), (old, g[3]), (0.7 * plain, domes)];
+        // (A gradient of about 1, or the layers would get narrower than they are.)
+        let domes = 150_000.0 * roughness(d, r, 520_000.0, 250_000.0, s(1));
+        // How fast the place across the belt changes; 1 if it were a distance.
+        let side = d.any_orthonormal_vector();
+        let near = [side, d.cross(side)].map(|t| planet.grain((d + t * (NEAR_M / r)).normalize()));
+        let squeezed = |k: usize| ((near[0][k] - g[k]) / NEAR_M).hypot_det((near[1][k] - g[k]) / NEAR_M).max(1.0);
+        let kinds = [(young, g[1], squeezed(1)), (old, g[3], squeezed(3)), (0.7 * plain, domes, 1.0)];
 
         let mut out = Self::default();
-        for (k, (share, place)) in kinds.into_iter().enumerate().filter(|(_, x)| x.0 > 0.0) {
+        for (k, (share, place, squeezed)) in kinds.into_iter().enumerate().filter(|(_, x)| x.0 > 0.0) {
             let k = k as u32;
             let long = d * (r / ALONG_M) + DVec3::splat((place + 14_000.0 * roughness(d, r, 90_000.0, 20_000.0, s(20 + k))) / 34_000.0 / 3f64.sqrt());
             let (broken, side) = faults(d, r, long, 34_000.0, s(10 + k));
-            out.soft += share * (0.75 * layers(d, r, place, finest_m, s(2 + k)) + 1.5 * broken);
+            out.soft += share * (0.8 * layers(d, r, (place, squeezed), finest_m, s(2 + k)) + 2.0 * broken);
             out.lift += share * 0.7 * side;
         }
         // Faults across the rest, in any direction.
         let bent = d + DVec3::new(roughness(d, r, 50_000.0, 8_000.0, s(30)), roughness(d, r, 50_000.0, 8_000.0, s(31)), roughness(d, r, 50_000.0, 8_000.0, s(32))) * (7_000.0 / r);
         let (broken, side) = faults(d, r, bent * (r / 75_000.0), 75_000.0, s(40));
-        out.soft += 1.3 * broken;
+        out.soft += 1.8 * broken;
         out.lift += 0.35 * side;
         // Some country is one kind of rock throughout: there the pattern is the rivers' own.
-        let varied = 0.25 + 0.75 * smoothstep(-0.35, 0.25, roughness(d, r, 170_000.0, 40_000.0, s(41)));
+        let varied = 0.3 + 0.7 * smoothstep(-0.35, 0.25, roughness(d, r, 170_000.0, 40_000.0, s(41)));
         out.soft *= varied;
         out.lift += 0.95 * roughness(d, r, 60_000.0, 15_000.0, s(42));
-        out.head = 0.9 - 0.7 * out.soft + 1.1 * roughness(d, r, 45_000.0, 10_000.0, s(43));
+        out.head = 1.35 - 0.5 * out.soft + 0.9 * roughness(d, r, 45_000.0, 10_000.0, s(43));
         out
     }
 }

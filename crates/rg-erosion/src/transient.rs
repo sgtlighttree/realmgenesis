@@ -1331,7 +1331,7 @@ pub fn landslides(grid: &Grid, h: &mut [f64], keep: &[bool], radius_m: f64, most
 }
 
 /// [`landslides`] with a limit for each cell.
-pub(crate) fn landslides_by(grid: &Grid, h: &mut [f64], keep: &[bool], radius_m: f64, most_m: &dyn Fn(usize) -> f64) {
+pub fn landslides_by(grid: &Grid, h: &mut [f64], keep: &[bool], radius_m: f64, most_m: &dyn Fn(usize) -> f64) {
     let most_above = |i: usize, j: usize| {
         let far = (grid.dir[i] - grid.dir[j]).length() * radius_m;
         most_m(j) * (far / 11_000.0).powf_det(0.6)

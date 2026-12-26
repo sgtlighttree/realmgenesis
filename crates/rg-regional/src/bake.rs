@@ -8,7 +8,7 @@ use crate::ice::{carve, hollows, Ground};
 use crate::planet::{roughness, Crossing, Planet};
 use rg_geo::Window;
 use glam::DVec3;
-use rg_erosion::transient::{bends, crust_holds, landslides, plain_fall, uneven_ground, Walk, STEEPEST_M};
+use rg_erosion::transient::{bends, crust_holds, landslides_by, plain_fall, uneven_ground, Walk, STEEPEST_M};
 use rg_erosion::Network;
 use rg_noise::salt;
 use rg_tectonics::grid::Grid;
@@ -152,13 +152,21 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
     // Above the stream heads nothing cuts deeper than the smallest stream would.
     let head = ages.stream_head_km2 * 1.0e6;
 
+    // Hard rock stands in steeper walls: about 27 degrees between samples 300 m apart in clay, 40 in
+    // granite.
+    let steepest = |i: usize| STEEPEST_M * if p.fabric > 0.0 { 1.45 * (-0.22 * fabric[i][0] as f64).exp_det().clamp(0.7, 1.3) } else { 1.0 };
+
     // --- Rounds ---
     // How hard flat ground is to cross, 1/8 to 8: rivers wind through the easy parts.
     let rough: Vec<f32> = par_map(n, |i| 8f64.powf_det(2.0 * roughness(grid.dir[i], radius, 12_000.0, 2.0 * cell, salt(seed, 79)) - fabric[i][0] as f64) as f32);
     // Small unevenness, −1..1. On an even slope water would run in parallel threads that never
     // meet, and the slope would stay a smooth plane; real slopes gather it into valleys.
-    let uneven_slope: Vec<f32> = par_map(n, |i| roughness(grid.dir[i], radius, GATHER_M, 2.0 * cell, salt(seed, 81)) as f32 - 0.6 * fabric[i][0]);
-    let guided = guide(planet, w, &near, &surface);
+    let uneven_slope: Vec<f32> = par_map(n, |i| roughness(grid.dir[i], radius, GATHER_M, 2.0 * cell, salt(seed, 81)) as f32 - 0.9 * fabric[i][0]);
+    // The first rivers already prefer soft rock and faults, else they keep the lazy angles of an even
+    // slope for good. The planet's own rivers stay the lowest ground around: hard rock is raised.
+    let uneven_rock: Vec<f64> = (0..n).map(|i| surface[i] + p.fabric * (0.12 * surface[i]).clamp(0.0, 150.0) * (3.0 - fabric[i][0] as f64).max(0.0)).collect();
+    let guided = guide(planet, w, &near, &uneven_rock);
+    drop(uneven_rock);
     let mut h: Vec<f64> = (0..n).map(|i| if given[i] { stands[i] } else { guided[i].max(0.5) }).collect();
     drop(guided);
     let mut net = Network::new(n);
@@ -203,7 +211,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
             .collect();
         find_way(&mut net, &mut ground);
         let length = |i: usize| length_m(&grid, &net, i, radius);
-        let mut link: Vec<f64> = par_map(n, |i| if given[i] { 0.0 } else { length(i) / (k[i] * net.area[i].max(head * fabric[i][2] as f64).powf_det(m[i])) });
+        let mut link: Vec<f64> = par_map(n, |i| if given[i] { 0.0 } else { length(i) / (k[i] * fed(net.area[i], head * fabric[i][2] as f64, p.fabric > 0.0).powf_det(m[i])) });
         // Ground the sea's rivers reached only lately (see `solve_history`). The planet knows this
         // per 31 km cell; here the delay goes into the rivers, in proportion to their own travel
         // times, so the front runs up the valleys first instead of being one smooth ramp.
@@ -241,11 +249,11 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
                 h[i] = crust_holds(bed[i]).max(h[r].max(0.0) + plain_fall(ages.plain_slope, net.area[i]) * length(i));
             }
         }
-        landslides(&grid, &mut h, &given, radius, STEEPEST_M);
+        landslides_by(&grid, &mut h, &given, radius, &steepest);
         if p.fabric > 0.0 && round >= 1 {
             // In here, so that a valley that grows into its neighbour's can take over its river.
             floors::widen(&grid, &net, &given, &half_widths(&net), radius, &mut h);
-            landslides(&grid, &mut h, &given, radius, STEEPEST_M);
+            landslides_by(&grid, &mut h, &given, radius, &steepest);
         }
         change_m.push((0..n).map(|i| (h[i] - before[i]).abs()).sum::<f64>() / n as f64);
         if round + 1 < p.rounds {
@@ -285,7 +293,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
     }
     for pass in 0..2 {
         if pass > 0 {
-            landslides(&grid, &mut h, &given, radius, STEEPEST_M);
+            landslides_by(&grid, &mut h, &given, radius, &steepest);
         }
         keep_falling(&net, &given, &lowest, None, &mut h);
     }
@@ -322,7 +330,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
     });
     if let Some((by, rises, fjords)) = ice {
         let mut bed: Vec<f64> = (0..n).map(|i| h[i] - by[i]).collect();
-        landslides(&grid, &mut bed, &given, radius, STEEPEST_M);
+        landslides_by(&grid, &mut bed, &given, radius, &steepest);
         // Rivers carry what rises, as they did before the ice.
         let mut gravel: Vec<f64> = (0..n).map(|i| if given[i] { 0.0 } else { rises[i] * cell * cell }).collect();
         for c in crossings.iter().filter(|c| c.to.is_none() && !given[c.at]) {
@@ -359,7 +367,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         keep_falling(&net, &given, &lowest, Some(&dug.sill), &mut top);
         // The rebound made some walls too steep again.
         let mut slid: Vec<f64> = (0..n).map(|i| ground(&top, i)).collect();
-        landslides(&grid, &mut slid, &given, radius, STEEPEST_M);
+        landslides_by(&grid, &mut slid, &given, radius, &steepest);
         (0..n).filter(|&i| !given[i] && sill(i) == i).for_each(|i| top[i] = slid[i]);
         keep_falling(&net, &given, &lowest, Some(&dug.sill), &mut top);
         for i in (0..n).filter(|&i| !given[i]) {
@@ -374,7 +382,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         floors::widen(&grid, &net, &given, &half_widths(&net), radius, &mut h);
         // Undercut walls slide. Side rivers come down to the new floor.
         let lakes: Vec<bool> = (0..n).map(|i| given[i] || fjord[i] || level[i].is_finite()).collect();
-        landslides(&grid, &mut h, &lakes, radius, STEEPEST_M);
+        landslides_by(&grid, &mut h, &lakes, radius, &steepest);
         // Rivers keep their beds: averaged with its walls, a gorge would dam itself.
         floors::average(&grid, &(0..n).map(|i| lakes[i] || net.area[i] > 5.0e6).collect::<Vec<_>>(), &mut h);
         // All this moved divides, so the rivers find their way once more over the finished land. What
@@ -505,6 +513,21 @@ const GATHER: f64 = 0.3;
 
 /// How far aside rock and uplift are read, m, at most.
 const ASIDE_M: f64 = 25_000.0;
+
+/// The upstream area that sets the slope. On hillsides above the first stream slopes go on getting
+/// steeper up to the crest, only less so than along rivers (Alps: 11 degrees where 2 km² flow
+/// together, 24 at the top). With one slope for all of them ridges were flat-topped and valleys
+/// faded out uphill like the veins of a fern.
+fn fed(area: f64, head: f64, steeper: bool) -> f64 {
+    if area >= head {
+        area
+    } else if steeper {
+        // Nearly the same slope all over a hillside: broad faces instead of gullies side by side.
+        head * (0.2 + 0.8 * (area / head).powi_det(2))
+    } else {
+        head
+    }
+}
 
 fn length_m(grid: &Grid, net: &Network, i: usize, radius: f64) -> f64 {
     ((grid.dir[i] - grid.dir[net.receiver[i] as usize]).length() * radius).max(1.0)
