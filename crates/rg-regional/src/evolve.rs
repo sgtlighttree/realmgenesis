@@ -168,11 +168,11 @@ pub fn evolve(r: &Rules, h: &mut Vec<f64>, steps: u32, seed: u64, go_on: &mut dy
                     return h[i];
                 }
                 let mut sum = 0.0;
-                for s in 0..8 {
+                for (s, far) in FAR.iter().enumerate() {
                     if let Some(j) = next(n, i, s) {
                         let up = h[j].max(0.0) - h[i];
-                        let over = (up.abs() - r.steepest[i] * r.cell_m * FAR[s]).max(0.0);
-                        sum += (CREEP * up + SLIDES * over.copysign(up)) / (FAR[s] * FAR[s]);
+                        let over = (up.abs() - r.steepest[i] * r.cell_m * far).max(0.0);
+                        sum += (CREEP * up + SLIDES * over.copysign(up)) / (far * far);
                     }
                 }
                 h[i] + sum
@@ -215,7 +215,8 @@ pub fn evolve(r: &Rules, h: &mut Vec<f64>, steps: u32, seed: u64, go_on: &mut dy
 /// it can drain to.
 ///
 /// Hollows are few and small here, so each is filled from its own lowest cell up to where it spills;
-/// a flood from the edge over the whole ground (Barnes et al. 2014) took most of the solve's time.
+/// a flood from the edge over the whole ground took most of the solve's time. Flat country has large
+/// ones that spill into each other; after so much work [`flood_all`] is the shorter way.
 fn flood(n: usize, h: &mut [f64], given: &[bool], seed: u64) -> Vec<u32> {
     // Whole micrometres: a heap needs an exact order.
     let key = |h: f64| (h * 1.0e6) as i64;
@@ -225,7 +226,7 @@ fn flood(n: usize, h: &mut [f64], given: &[bool], seed: u64) -> Vec<u32> {
     let mut todo: VecDeque<u32> = (0..h.len() as u32).filter(|&i| pits[i as usize]).collect();
     // Which pit saw a cell last, and whether it is under its water (then twice the number, plus one).
     let mut seen = vec![0u32; h.len()];
-    let mut turn = 0;
+    let (mut turn, mut work) = (0, 0);
     let mut heap: BinaryHeap<Reverse<(i64, u32)>> = BinaryHeap::new();
     let (mut under, mut wet) = (Vec::new(), VecDeque::new());
     while let Some(pit) = todo.pop_front() {
@@ -238,8 +239,13 @@ fn flood(n: usize, h: &mut [f64], given: &[bool], seed: u64) -> Vec<u32> {
         heap.push(Reverse((key(h[pit as usize]), pit)));
         seen[pit as usize] = turn;
         let mut spill = None;
+        if work > h.len() / 2 {
+            flood_all(n, h, given, seed);
+            break;
+        }
         while let Some(Reverse((_, c))) = heap.pop() {
             let c = c as usize;
+            work += 1;
             let lower = |j: usize| seen[j] < turn && level(h, j) < h[c];
             if given[c] || (0..8).filter_map(|s| next(n, c, s)).any(lower) {
                 spill = Some(c);
@@ -272,6 +278,33 @@ fn flood(n: usize, h: &mut [f64], given: &[bool], seed: u64) -> Vec<u32> {
         }
     }
     sorted(h, given)
+}
+
+/// Fill all hollows in one go, from the given cells up (Priority-Flood, Barnes et al. 2014).
+fn flood_all(n: usize, h: &mut [f64], given: &[bool], seed: u64) {
+    let key = |h: f64| (h * 1.0e6) as i64;
+    let level = |h: &[f64], i: usize| if given[i] { h[i].max(0.0) } else { h[i] };
+    let mut done = given.to_vec();
+    let mut heap: BinaryHeap<Reverse<(i64, u32)>> = BinaryHeap::new();
+    let mut full: VecDeque<u32> = VecDeque::new();
+    for i in (0..h.len()).filter(|&i| given[i] && (0..8).any(|s| next(n, i, s).is_some_and(|j| !given[j]))) {
+        heap.push(Reverse((key(level(h, i)), i as u32)));
+    }
+    while let Some(c) = full.pop_front().or_else(|| heap.pop().map(|Reverse((_, c))| c)) {
+        let c = c as usize;
+        for j in (0..8).filter_map(|s| next(n, c, s)) {
+            if std::mem::replace(&mut done[j], true) {
+                continue;
+            }
+            let least = level(h, c) + 1.0e-3 * (0.5 + random(seed, j as u64));
+            if h[j] <= least {
+                h[j] = least;
+                full.push_back(j as u32);
+            } else {
+                heap.push(Reverse((key(h[j]), j as u32)));
+            }
+        }
+    }
 }
 
 /// The cells that aren't `given` by height, lowest first. Shelves of a few cells each, then every
@@ -333,4 +366,71 @@ pub fn finer(c: usize, b: usize, v: &[f64], n: usize) -> Vec<f64> {
             .collect::<Vec<f64>>()
     });
     rows.concat()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A slope down to a given edge, with bumps: mostly small hollows, or basins that spill into
+    /// each other.
+    fn bumpy(n: usize, bumps_m: f64, wide: usize) -> (Vec<f64>, Vec<bool>) {
+        let h = (0..n * n).map(|i| (i / n) as f64 * 0.5 + bumps_m * random(7, ((i / n / wide) * n + i % n / wide) as u64)).collect();
+        (h, (0..n * n).map(|i| i < n).collect())
+    }
+
+    #[test]
+    fn all_water_finds_its_way_out() {
+        let n = 120;
+        for (bumps_m, wide) in [(2.0, 1), (300.0, 1), (300.0, 12), (0.0, 1)] {
+            let (start, given) = bumpy(n, bumps_m, wide);
+            let (mut one, mut all) = (start.clone(), start.clone());
+            let order = flood(n, &mut one, &given, 3);
+            flood_all(n, &mut all, &given, 3);
+            assert_eq!(order.len(), n * n - n);
+            let mut place = vec![usize::MAX; n * n];
+            order.iter().enumerate().for_each(|(k, &i)| place[i as usize] = k + 1);
+            (0..n).for_each(|i| place[i] = 0);
+            for i in n..n * n {
+                let lower = (0..8).filter_map(|s| next(n, i, s)).filter(|&j| one[j] < one[i]).map(|j| place[j]).min();
+                assert!(lower.is_some_and(|p| p < place[i]), "cell {i} holds its water");
+                assert!(one[i] >= start[i]);
+                // Both ways fill to the same level, but for the little falls across it.
+                assert!((one[i] - all[i]).abs() < 2.0, "{} and {} at {i}", one[i], all[i]);
+            }
+        }
+    }
+
+    #[test]
+    fn valleys_grow_on_an_even_slope() {
+        let n = 96;
+        let all = n * n;
+        let edge = |i: usize| i < n || i >= all - n || i % n == 0 || i % n == n - 1;
+        let given: Vec<bool> = (0..all).map(edge).collect();
+        // A swell 600 m high.
+        let surface: Vec<f64> = (0..all)
+            .map(|i| {
+                let across = |v: usize| (std::f64::consts::PI * v as f64 / (n - 1) as f64).sin_det();
+                600.0 * across(i % n) * across(i / n)
+            })
+            .collect();
+        let one = vec![1.0; all];
+        let rules = Rules { n, cell_m: 600.0, given: &given, surface_m: &surface, agree: 20.0, lift: &one, k: &vec![2.0e-6; all], m: &vec![0.45; all], head_m2: &vec![5.0e5; all], wet_m2: &vec![3.6e5; all], steepest: &one };
+        let run = || {
+            let mut h: Vec<f64> = (0..all).map(|i| if given[i] { 0.0 } else { surface[i] + random(5, i as u64) }).collect();
+            let rises = evolve(&rules, &mut h, 60, 1, &mut || true).unwrap();
+            (h, rises)
+        };
+        let (h, rises) = run();
+        assert!(h.iter().zip(&run().0).all(|(a, b)| a.to_bits() == b.to_bits()));
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        assert!((mean(&h) - mean(&surface)).abs() < 0.12 * mean(&surface), "{} and {}", mean(&h), mean(&surface));
+        assert!(rises.iter().all(|r| r.is_finite() && *r >= 0.0));
+        // Along a line across the slope the ground now goes up and down.
+        let row = n / 3 * n;
+        let ups: f64 = (row + 20..row + n - 20).map(|i| (h[i + 1] - h[i]).abs()).sum();
+        let was: f64 = (row + 20..row + n - 20).map(|i| (surface[i + 1] - surface[i]).abs()).sum();
+        assert!(ups > 2.0 * was, "{ups:.0} m up and down, {was:.0} m before");
+        assert!(evolve(&rules, &mut h.clone(), 5, 1, &mut || false).is_none());
+    }
 }

@@ -76,13 +76,6 @@ pub struct Crossing {
     pub to: Option<usize>,
 }
 
-/// Where a river leaves the window: its bed there today and at each epoch edge, m.
-pub struct Mouth {
-    pub past_m: Vec<f64>,
-    /// Travel time of a change from the river's end to here, years.
-    pub reached_yr: f64,
-}
-
 impl<'a> Planet<'a> {
     pub fn new(input: PlanetInput<'a>) -> Self {
         assert_eq!(input.drainage_km2.res, input.flow_dir.res, "drainage and flow directions belong to one river grid");
@@ -343,13 +336,12 @@ impl<'a> Planet<'a> {
         out
     }
 
-    /// The river bed at places where rivers leave a window, through time.
+    /// The river bed at places where rivers leave a window, m.
     ///
-    /// The exact solution follows a river all the way to the sea, but the window ends here. So
-    /// the committed links from here on are solved on their own, once per epoch: the past at an
-    /// epoch edge is the same solution with the later epochs cut off. The bed is then scaled
-    /// so that the *average* height there is the committed one.
-    pub fn mouths(&self, w: &Window, crossings: &[Crossing]) -> Vec<Mouth> {
+    /// The committed heights are averages over cells, so the bed lies lower. How much lower comes from
+    /// the exact solution along the committed links from here to the sea, scaled so that the
+    /// *average* height there is the committed one.
+    pub fn mouths(&self, w: &Window, crossings: &[Crossing]) -> Vec<f64> {
         let a = &self.input.erosion.ages;
         let edges = &self.input.history.edges_yr;
         let epochs = edges.len() - 1;
@@ -414,38 +406,20 @@ impl<'a> Planet<'a> {
             plain[k] = plain[r] + plain_fall(a.plain_slope, q) * length[k];
         }
 
-        let mut past = vec![Vec::with_capacity(epochs + 1); crossings.len()];
-        let mut share = vec![1.0; crossings.len()];
-        for e in 0..=epochs {
-            if e == epochs {
-                (0..crossings.len()).for_each(|c| past[c].push(share[c] * start[nodes.len() + c]));
-                break;
+        let uplift = |k: usize, out: &mut [f64]| self.uplift(dir(k), band[k], self.surface.macro_height(dir(k)), out);
+        let floor = |k: usize, out: &mut Vec<f64>| {
+            if end_m[k] > 0.0 {
+                out.resize(epochs + 1, end_m[k]);
             }
-            let left: Vec<f64> = edges[e..].iter().map(|t| t - edges[e]).collect();
-            let uplift = |k: usize, out: &mut [f64]| {
-                let mut all = vec![0.0; epochs];
-                self.uplift(dir(k), band[k], self.surface.macro_height(dir(k)), &mut all);
-                out.copy_from_slice(&all[e..]);
-            };
-            let floor = |k: usize, out: &mut Vec<f64>| {
-                if end_m[k] > 0.0 {
-                    out.resize(epochs + 1 - e, end_m[k]);
-                }
-            };
-            let (bed, mean, _) = Walk { receiver: &receiver, base: &base, floor: &floor, link_yr: &link, inside_yr: &inside, edges_yr: &left, uplift: &uplift, start_m: &start }.heights(false);
-            for c in 0..crossings.len() {
-                let k = nodes.len() + c;
-                if e == 0 {
-                    // Heights above the river's end are what gets scaled.
-                    let committed = self.surface.macro_height(dir(k)).max(1.0);
-                    share[c] = (committed / mean[k].max(plain[k]).max(1.0)).clamp(0.2, 3.0);
-                    past[c].push((share[c] * bed[k]).max(plain[k]).min(committed));
-                } else {
-                    past[c].push((share[c] * bed[k]).max(plain[k]));
-                }
-            }
-        }
-        past.into_iter().zip(&reached[nodes.len()..]).map(|(past_m, &reached_yr)| Mouth { past_m, reached_yr }).collect()
+        };
+        let (bed, mean, _) = Walk { receiver: &receiver, base: &base, floor: &floor, link_yr: &link, inside_yr: &inside, edges_yr: edges, uplift: &uplift, start_m: &start }.heights(false);
+        (nodes.len()..count)
+            .map(|k| {
+                let committed = self.surface.macro_height(dir(k)).max(1.0);
+                let share = (committed / mean[k].max(plain[k]).max(1.0)).clamp(0.2, 3.0);
+                (share * bed[k]).max(plain[k]).min(committed)
+            })
+            .collect()
     }
 }
 

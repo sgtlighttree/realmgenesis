@@ -1,5 +1,5 @@
-//! The solve: route the window's own rivers, give every cell the exact height at its place on
-//! its river, repeat until the rivers settle (`refine_aged` one level further down).
+//! One window, from the planet to finished ground: what the planet says about it, the rock, the solve
+//! ([`crate::evolve`]), glaciers, valley floors, and the edge that fades into the planet.
 
 use rg_geo::DetMath;
 use crate::fabric::Fabric;
@@ -114,7 +114,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
             if sea[i] {
                 0.0
             } else if is_mouth(i) {
-                mouths[mouth_of[i] as usize].past_m[0]
+                mouths[mouth_of[i] as usize]
             } else if level[i].is_finite() {
                 level[i] as f64
             } else {
@@ -140,7 +140,8 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
     let k: Vec<f64> = par_map(n, |i| k[i] * (fabric[i][0] as f64).exp_det());
     let uneven: Vec<f32> = par_map(n, |i| uneven_ground(grid.dir[i], radius, cell, seed) as f32);
     // Above the stream heads nothing cuts deeper than the smallest stream would.
-    let head_m2: Vec<f64> = (0..n).map(|i| HEAD_M2 * fabric[i][2] as f64).collect();
+    // Areas count by their rain, but dry country is bare and has at least as many gullies as wet.
+    let head_m2: Vec<f64> = par_map(n, |i| HEAD_M2 * fabric[i][2] as f64 * planet.runoff(grid.dir[i]).min(1.0));
     // Hard rock stands in steeper walls: about 27 degrees between samples 300 m apart in clay, 40 in
     // granite.
     let steepest = |i: usize| 1.7 * STEEPEST_M * (-0.22 * fabric[i][0] as f64).exp_det().clamp(0.7, 1.3);
@@ -176,8 +177,11 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
     };
     // Coarse first: large valleys take the most steps to find their places. `stages`: samples to a
     // block, and steps.
-    let coarsest = (COARSEST_M / cell).log2().round().max(0.0) as u32;
-    let stages: Vec<(usize, u32)> = (0..=coarsest).rev().map(|k| (1 << k, STEPS[((cell * (1 << k) as f64 / COARSEST_M).log2().round().abs() as usize).min(STEPS.len() - 1)])).collect();
+    let mut stages: Vec<(usize, u32)> = vec![(1, steps_for(cell))];
+    while cell * (2 * stages[0].0) as f64 <= COARSEST_M {
+        let b = 2 * stages[0].0;
+        stages.insert(0, (b, steps_for(cell * b as f64)));
+    }
     let all: u32 = stages.iter().map(|s| s.1).sum();
     let mut done = 0;
     let mut risen = Vec::new(); // how fast the ground rises, m/yr
@@ -427,10 +431,22 @@ fn flood(grid: &Grid, h: &mut [f64], sink: &[bool], stands: &[f64], rough: &[f32
     }
 }
 
-/// The land takes shape on cells about this large first, m, then on cells half as large, and so on.
-const COARSEST_M: f64 = 1_200.0;
-/// Steps on each of these sizes of cells. By then the valleys no longer move.
-const STEPS: [u32; 4] = [100, 60, 30, 16];
+/// The land takes shape on cells up to this large first, m, then on cells half as large, and so on.
+const COARSEST_M: f64 = 1_700.0;
+
+/// Steps on cells of this size. By then the valleys no longer move; on small cells only the small ones
+/// still have to.
+fn steps_for(cell_m: f64) -> u32 {
+    if cell_m > 850.0 {
+        100
+    } else if cell_m > 420.0 {
+        60
+    } else if cell_m > 210.0 {
+        30
+    } else {
+        16
+    }
+}
 
 /// Land that feeds the smallest stream, m², in usual rock.
 const HEAD_M2: f64 = 65_000.0;
