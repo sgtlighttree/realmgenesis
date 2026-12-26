@@ -279,8 +279,8 @@ pub fn ground_colours() -> [Rgb; 31] {
 }
 
 /// Who holds each place, for layers that show people: one colour per state, culture or religion,
-/// RGBA8 sRGB. It goes on under the sea and lakes. `None` for other layers. `people`: from
-/// [`crate::alive::as_drawn`].
+/// RGBA8 sRGB. It goes on under the sea and lakes. Alpha is 0 where nobody lives, so that the layer
+/// can lie over another. `None` for other layers. `people`: from [`crate::alive::as_drawn`].
 pub fn bake_areas(people: Option<&Alive>, layer: Layer, width: u32, height: u32) -> Option<Vec<u8>> {
     if !layer.is_people() {
         return None;
@@ -289,8 +289,9 @@ pub fn bake_areas(people: Option<&Alive>, layer: Layer, width: u32, height: u32)
     let mut out = vec![0u8; (width * height * 4) as usize];
     par_rows(&mut out, width as usize * 4, |y, row| {
         for (x, px) in row.chunks_exact_mut(4).enumerate() {
-            let [r, g, b] = areas.as_ref().and_then(|a| a.colour(x, y)).unwrap_or(NOBODYS_LAND);
-            px.copy_from_slice(&[r, g, b, 255]);
+            let owner = areas.as_ref().and_then(|a| a.colour(x, y));
+            let [r, g, b] = owner.unwrap_or(NOBODYS_LAND);
+            px.copy_from_slice(&[r, g, b, if owner.is_some() { 255 } else { 0 }]);
         }
     });
     Some(out)
@@ -418,6 +419,38 @@ pub(crate) fn paint_window(world: &World, layer: Layer, people: Option<&Alive>, 
         }
     });
     out
+}
+
+/// Another layer over the first one, as `rg_render::Overlay` on the globe.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Over {
+    pub layer: Layer,
+    /// 0 to 1.
+    pub strength: f32,
+    /// Over seas and lakes too. Layers of areas never are.
+    pub water: bool,
+}
+
+impl Layer {
+    /// Whether it is areas of one colour each when it lies over another layer, with sharp borders
+    /// and nothing over water (`rg_render::OverlayKind::Areas`).
+    pub fn lies_as_areas(self) -> bool {
+        self.is_people() || self == Layer::Koppen
+    }
+}
+
+/// `under` with `top` over it. As light, not as sRGB numbers: that is how the renderer mixes them.
+pub fn mix_over(under: Rgb, top: Rgb, strength: f32) -> Rgb {
+    let light = |c: u8| {
+        let c = c as f32 / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf_det(2.4) }
+    };
+    let byte = |l: f32| {
+        let c = if l <= 0.003_130_8 { 12.92 * l } else { 1.055 * l.powf_det(1.0 / 2.4) - 0.055 };
+        (255.0 * c).round().clamp(0.0, 255.0) as u8
+    };
+    let s = strength.clamp(0.0, 1.0);
+    std::array::from_fn(|k| byte(light(under[k]) * (1.0 - s) + light(top[k]) * s))
 }
 
 /// One layer at any places, RGB8. `seen`: the height of each and whether a lake is there. For

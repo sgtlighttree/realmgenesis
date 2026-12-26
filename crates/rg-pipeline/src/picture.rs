@@ -3,7 +3,7 @@
 //! names come as an SVG to be drawn on top.
 
 use crate::export_raster::Ground;
-use crate::layers::{self, Layer};
+use crate::layers::{self, Layer, Over};
 use crate::vector::{self, MapLayer, RegionalMap};
 use crate::World;
 use glam::{DVec2, DVec3};
@@ -111,8 +111,14 @@ pub(crate) fn seen_at(world: &World, planet: &Ground, dir: DVec3) -> GroundAt {
 /// The ground of one layer with light from the upper left, RGB8, row by row, white beside the map. Not for layers of
 /// people: [`map`] shows these.
 pub fn ground(world: &World, view: &View, layer: Layer) -> Result<Vec<u8>, String> {
-    if layer.is_people() || layer == Layer::HeightBands {
-        return Err(format!("{} can't be painted here", layer.label()));
+    ground_with(world, view, layer, &[])
+}
+
+/// The same with other layers over the first one, from the bottom up. The light comes last, so
+/// relief shows through all of them.
+pub fn ground_with(world: &World, view: &View, layer: Layer, over: &[Over]) -> Result<Vec<u8>, String> {
+    if let Some(l) = over.iter().map(|o| o.layer).chain([layer]).find(|l| l.is_people() || *l == Layer::HeightBands) {
+        return Err(format!("{} can't be painted here", l.label()));
     }
     let sheet = view.sheet(world)?;
     let [w, h] = view.size().map(|v| v as usize);
@@ -126,6 +132,16 @@ pub fn ground(world: &World, view: &View, layer: Layer) -> Result<Vec<u8>, Strin
         (if g.fjord && layer == Layer::Satellite { g.height_m.max(-60.0) } else { g.height_m }, g.lake)
     });
     let mut out = layers::paint_places(world, layer, &places, &seen);
+    for o in over {
+        let top = layers::paint_places(world, o.layer, &places, &seen);
+        let water = o.water && !o.layer.lies_as_areas();
+        for ((px, top), (height_m, lake)) in out.chunks_exact_mut(3).zip(top.chunks_exact(3)).zip(&seen) {
+            if water || (*height_m > 0.0 && !lake) {
+                let mixed = layers::mix_over([px[0], px[1], px[2]], [top[0], top[1], top[2]], o.strength);
+                px.copy_from_slice(&mixed);
+            }
+        }
+    }
     // Slopes look flat on a map of a continent: steeper there.
     let metres = view.km_per_px(world) * 1000.0;
     let steeper = 1.5 * (metres / 300.0).max(0.5).sqrt();

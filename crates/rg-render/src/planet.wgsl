@@ -16,6 +16,10 @@ struct Globals {
     look: vec4<f32>,     // x: 0 the layer is a picture, 1 areas of one colour each, 2 climate zones, 3 satellite
     area_sea: vec4<f32>, // the colours of the sea and of lakes on a layer of areas (linear)
     area_lake: vec4<f32>,
+    // Overlays: how strong each is (0: not there), and which kind: 0 a picture over
+    // land, 1 areas of one colour each, 2 a picture over land and water.
+    over_strength: vec4<f32>,
+    over_kind: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -55,6 +59,11 @@ struct Zones {
     ground: array<vec4<f32>, 31>,  // what grows there as seen from space, sRGB
 };
 @group(0) @binding(13) var<uniform> zones: Zones;
+
+// Other layers over the first one (`Overlay` in planet.rs), from the bottom up.
+@group(0) @binding(14) var over_a: texture_2d<f32>;
+@group(0) @binding(15) var over_b: texture_2d<f32>;
+@group(0) @binding(16) var over_c: texture_2d<f32>;
 
 const PI: f32 = 3.14159265358979;
 
@@ -257,8 +266,8 @@ struct Sides {
 
 // The layer's texels are far bigger than a pixel when zoomed in. Each side only takes the texels
 // of its own kind (their alpha), so all keep their colours right up to the shore.
-fn layer_sides(uv: vec2<f32>) -> Sides {
-    let size = vec2<i32>(textureDimensions(albedo_tex));
+fn layer_sides(tex: texture_2d<f32>, uv: vec2<f32>) -> Sides {
+    let size = vec2<i32>(textureDimensions(tex));
     let at = uv * vec2<f32>(size) - 0.5;
     let first = vec2<i32>(floor(at));
     let f = at - floor(at);
@@ -267,7 +276,7 @@ fn layer_sides(uv: vec2<f32>) -> Sides {
     for (var k = 0; k < 4; k++) {
         let off = vec2<i32>(k & 1, k >> 1u);
         let w = mix(1.0 - f, f, vec2<f32>(off));
-        let t = texel(first + off, size);
+        let t = texel(tex, first + off, size);
         near[t.kind] += vec4<f32>(t.rgb, 1.0) * w.x * w.y;
     }
     if (near[0].w < 1e-4 || near[1].w < 1e-4 || near[2].w < 1e-4) {
@@ -276,7 +285,7 @@ fn layer_sides(uv: vec2<f32>) -> Sides {
         for (var k = 0; k < 16; k++) {
             let off = vec2<i32>(k & 3, k >> 2u) - 1;
             let d = vec2<f32>(off) - f;
-            let t = texel(first + off, size);
+            let t = texel(tex, first + off, size);
             far[t.kind] += vec4<f32>(t.rgb, 1.0) / (0.01 + dot(d, d) * dot(d, d));
         }
         for (var k = 0; k < 3; k++) {
@@ -306,20 +315,22 @@ fn turn(a: f32) -> f32 {
 }
 
 // A layer of areas in one colour each (states, cultures): the colour that most of the texels around
-// have, so borders are lines and not blurred. `per_px`: texels per pixel.
-fn area(uv: vec2<f32>, per_px: f32) -> vec3<f32> {
-    let size = vec2<i32>(textureDimensions(albedo_tex));
+// have, so borders are lines and not blurred. `per_px`: texels per pixel. The result has how much of
+// the pixel is anyone's (alpha) in w, and the colour times that. `all_of_it`: whatever the alpha.
+fn area(tex: texture_2d<f32>, uv: vec2<f32>, per_px: f32, all_of_it: bool) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(tex));
     let at = uv * vec2<f32>(size);
     let f = at - floor(at) - 0.5;
-    var rgb: array<vec3<f32>, 9>;
+    var rgb: array<vec4<f32>, 9>;
     var part: array<f32, 9>;
-    var mean = vec3<f32>(0.0);
+    var mean = vec4<f32>(0.0);
     for (var k = 0; k < 9; k++) {
         let off = vec2<i32>(k % 3, k / 3) - 1;
         // Share of the texel in a smooth 3 x 3 window around the place.
         let side = 0.5 + vec2<f32>(off) * f;
         let w = select(0.5 * side * side, 0.75 - f * f, off == vec2<i32>(0));
-        rgb[k] = texel(vec2<i32>(floor(at)) + off, size).rgb;
+        let t = load(tex, vec2<i32>(floor(at)) + off, size);
+        rgb[k] = vec4<f32>(t.rgb, 1.0) * select(0.0, 1.0, all_of_it || t.a > 0.75);
         part[k] = w.x * w.y;
         mean += rgb[k] * part[k];
     }
@@ -537,8 +548,12 @@ struct Texel {
     kind: i32, // 0: sea, 1: lake, 2: land
 };
 
-fn texel(at: vec2<i32>, size: vec2<i32>) -> Texel {
-    let t = textureLoad(albedo_tex, vec2<i32>((at.x + size.x) % size.x, clamp(at.y, 0, size.y - 1)), 0);
+fn load(tex: texture_2d<f32>, at: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
+    return textureLoad(tex, vec2<i32>((at.x + size.x) % size.x, clamp(at.y, 0, size.y - 1)), 0);
+}
+
+fn texel(tex: texture_2d<f32>, at: vec2<i32>, size: vec2<i32>) -> Texel {
+    let t = load(tex, at, size);
     return Texel(t.rgb, i32(t.a * 2.0 + 0.5));
 }
 
@@ -549,10 +564,10 @@ fn texel(at: vec2<i32>, size: vec2<i32>) -> Texel {
 // zoom (plus the bonus), not as a baked band that the view magnifies.
 fn albedo(lon: f32, lat: f32, p: Inside) -> Sides {
     let uv = lonlat_to_uv(lon, lat);
-    var o = layer_sides(uv);
+    var o = layer_sides(albedo_tex, uv);
     let across = vec4<f32>(turn(dpdx(lon)), dpdx(lat), turn(dpdy(lon)), dpdy(lat));
     if (g.look.x == 1.0) {
-        o.land = area(uv, max(abs(across.y), abs(across.w)) / PI * f32(textureDimensions(albedo_tex).y));
+        o.land = area(albedo_tex, uv, texels_per_pixel(albedo_tex, across), true).rgb;
         o.sea = g.area_sea.rgb;
         o.lake = g.area_lake.rgb;
         o.has_lake = true;
@@ -587,6 +602,35 @@ fn albedo(lon: f32, lat: f32, p: Inside) -> Sides {
         o.land = mix(o.land, own, p.weight);
         o.sea = mix(o.sea, own, p.weight);
         o.lake = mix(o.lake, own, p.weight);
+    }
+    o = overlaid(o, over_a, uv, across, g.over_strength.x, g.over_kind.x);
+    o = overlaid(o, over_b, uv, across, g.over_strength.y, g.over_kind.y);
+    o = overlaid(o, over_c, uv, across, g.over_strength.z, g.over_kind.z);
+    return o;
+}
+
+fn texels_per_pixel(tex: texture_2d<f32>, across: vec4<f32>) -> f32 {
+    return max(abs(across.y), abs(across.w)) / PI * f32(textureDimensions(tex).y);
+}
+
+// `under` with another layer over it. `rg_pipeline::layers::overlay` does the same for files.
+fn overlaid(under: Sides, tex: texture_2d<f32>, uv: vec2<f32>, across: vec4<f32>, strength: f32, kind: f32) -> Sides {
+    var o = under;
+    if (strength <= 0.0) {
+        return o;
+    }
+    if (kind == 1.0) {
+        let own = area(tex, uv, texels_per_pixel(tex, across), false);
+        o.land = o.land * (1.0 - strength * own.w) + strength * own.rgb;
+        return o;
+    }
+    let top = layer_sides(tex, uv);
+    o.land = mix(o.land, top.land, strength);
+    if (kind == 2.0) {
+        o.sea = mix(o.sea, top.sea, strength);
+        if (top.has_lake) {
+            o.lake = mix(o.lake, top.lake, strength);
+        }
     }
     return o;
 }
