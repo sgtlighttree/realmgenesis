@@ -12,6 +12,7 @@ pub mod export_close_up;
 pub mod export_raster;
 pub mod file;
 pub mod fjords;
+pub mod flow_lines;
 pub mod grid;
 pub mod import;
 pub mod layers;
@@ -38,7 +39,7 @@ use rg_geo::CubeField;
 use rg_tectonics::plates::PlateModel;
 use rg_tectonics::TectonicSnapshot;
 
-pub use layers::{Equirect, Layer};
+pub use layers::{Equirect, Layer, When};
 pub use legend::Legend;
 
 /// Everything the user sets before generating.

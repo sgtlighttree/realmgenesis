@@ -1,6 +1,6 @@
 # Climate layers, winds and currents, climate by hand (roadmap step 6)
 
-Status: climate by hand is in the core (2026-12-26). The app doesn't call it yet. Task and state: `docs/swarm/climate-hand.md`.
+Status: climate by hand, the climate layers and the flowing lines are in the core (2026-12-26). The app doesn't call it yet. Task and state: `docs/swarm/climate-hand.md`.
 
 ## 1. Climate by hand: the idea
 
@@ -53,3 +53,19 @@ See "Measured" below.
 - When a stroke ends: `apply(&mut world, &planet, &edits)`. True if the model ran.
 - For the list: `came_out(world)`: for each stroke temperature, rain and climate zone, without strokes and now, on land and at sea.
 - "Generate" needs nothing: the strokes are in the parameters.
+
+## 6. Layers
+
+`Layer::Temperature`, `Rain`, `Snow` and `Wind` take a `When`: `Year` or `Month(0..=11)`. `Layer::ALL` lists each once, as the year; `layer.at(when)` gives the month and `layer.when()` tells whether a layer has months. New besides these: `Currents`, `GrowingSeason`, `Dryness`, `Plain` (land and water without colours, for other things on top).
+
+- **Scales** get darker, or lighter, all the way and by about the same with each stop, so they work in grey print and for the colour-blind. `palette::tests::scales_are_even` measures it (CIE L*). Rain used to go dark, light, dark. Temperature stays light at the freezing point and dark to both sides.
+- **Over the sea** temperature, rain and wind are paler: without that nobody finds the coast.
+- **Legends** of uneven scales are swatches, one for each stop. A bar would squeeze the lower half into a few pixels.
+- A month of rain has the same colours as a tenth of it in a year.
+- **Currents** are the mean of the upper 500 m, as the climate model has them: a few cm/s. The surface is faster. The legend says so.
+
+## 7. Flowing lines (`rg_pipeline::flow_lines`)
+
+`winds(world, when, spacing_km)` and `currents(world, spacing_km)` give lines on the sphere, about evenly apart (after Jobard & Lefer 1997). Each point has a speed and a `warmth`: by how many °C the air gets colder over the next 1,000 km along the line. Above 1.5 it counts as a warm current, below -1.5 as a cold one. `pieces()` cuts a line where that changes, `heads()` gives the arrow heads as three places each. `wind_layer` and `current_layers` make SVG layers of them, with thicker lines where it flows faster.
+
+Currents never cross the land that is drawn. No winds within 4° of a pole: a flat map would draw them out to its whole width.

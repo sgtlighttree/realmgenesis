@@ -296,8 +296,9 @@ pub fn cover(edit: &ClimateEdit, planet_radius_m: f64, w: usize, h: usize) -> Ve
 /// Heat that makes the sea about 1 °C warmer under a stroke, W/m²: measured with
 /// `a_warm_current_warms_its_coast`.
 const HEAT_PER_C: f32 = 25.0;
-/// How fast a drawn current shows, m/s.
-const DRAWN_CURRENT: f32 = 0.35;
+/// How fast a drawn current shows, m/s: like the model's strongest, which are means of the sea's
+/// upper 500 m.
+const DRAWN_CURRENT: f32 = 0.04;
 
 /// The edits as the physics takes them. None: nothing for it to do.
 pub fn push(edits: &ClimateEdits, seed: u64, planet_radius_m: f64, height_m: &LatLonGrid<f32>) -> Option<Push> {
@@ -476,6 +477,6 @@ mod tests {
         }
         let f = climate_by_hand(&planet, &input, &stroke(&line, 700.0, Change::Current { warmer_c: 8.0 }), SEED);
         let i = 22 * 180 + 81; // 45 N, 17 W
-        assert!(f.current_u[i] > 0.1 && f.current_v[i] > 0.1, "{} {}", f.current_u[i], f.current_v[i]);
+        assert!(f.current_u[i] > 0.015 && f.current_v[i] > 0.015, "{} {}", f.current_u[i], f.current_v[i]);
     }
 }

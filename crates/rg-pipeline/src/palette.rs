@@ -76,19 +76,89 @@ pub fn temperature(t: f32) -> Rgb {
     ramp(STOPS, t)
 }
 
-/// Annual precipitation, mm: dry browns → greens → blues.
-pub fn precipitation(p: f32) -> Rgb {
-    const STOPS: &[(f32, Rgb)] = &[
-        (0.0, [150, 110, 70]),
-        (250.0, [214, 186, 120]),
-        (600.0, [196, 214, 130]),
-        (1200.0, [96, 172, 96]),
-        (2000.0, [40, 130, 120]),
-        (3500.0, [30, 80, 160]),
-        (6000.0, [40, 30, 120]),
-    ];
-    ramp(STOPS, p)
-}
+// The scales below get darker (or lighter) all the way and by about the same with each stop, so
+// that more is more for every eye, in grey print too; `scales_are_even` checks it. A legend shows
+// their stops.
+
+/// Rain and snow of a year, mm: sand, green, dark blue.
+pub const RAIN_YEAR: [(f32, Rgb); 7] = [
+    (0.0, [254, 243, 217]),
+    (100.0, [212, 213, 155]),
+    (250.0, [125, 191, 143]),
+    (500.0, [21, 160, 164]),
+    (1000.0, [0, 122, 169]),
+    (2000.0, [0, 83, 147]),
+    (4000.0, [15, 47, 109]),
+];
+
+/// Of a month: the same colours for a tenth.
+pub const RAIN_MONTH: [(f32, Rgb); 7] = [
+    (0.0, RAIN_YEAR[0].1),
+    (10.0, RAIN_YEAR[1].1),
+    (25.0, RAIN_YEAR[2].1),
+    (50.0, RAIN_YEAR[3].1),
+    (100.0, RAIN_YEAR[4].1),
+    (200.0, RAIN_YEAR[5].1),
+    (400.0, RAIN_YEAR[6].1),
+];
+
+/// Wind, m/s.
+pub const WIND: [(f32, Rgb); 6] = [
+    (0.0, [243, 241, 231]),
+    (2.0, [185, 220, 207]),
+    (4.0, [126, 193, 195]),
+    (6.0, [70, 162, 181]),
+    (8.0, [5, 129, 165]),
+    (12.0, [0, 94, 147]),
+];
+
+/// Speed of the sea's currents, m/s: the climate model's, the mean of the upper 500 m, so slower
+/// than at the surface. Pale, because warm and cold lines go on top.
+pub const CURRENT: [(f32, Rgb); 5] = [
+    (0.0, [233, 242, 247]),
+    (0.005, [203, 224, 234]),
+    (0.01, [170, 203, 220]),
+    (0.02, [140, 183, 204]),
+    (0.04, [111, 162, 190]),
+];
+
+/// Days of the year on which things grow.
+pub const GROWING: [(f32, Rgb); 7] = [
+    (0.0, [253, 239, 210]),
+    (60.0, [226, 209, 149]),
+    (120.0, [181, 184, 104]),
+    (180.0, [129, 160, 78]),
+    (240.0, [83, 134, 64]),
+    (300.0, [48, 106, 52]),
+    (365.0, [28, 78, 39]),
+];
+
+/// Rain against what could evaporate (`rg_climate::derived::aridity`). Its stops are the limits
+/// between the classes of the World Atlas of Desertification.
+pub const DRYNESS: [(f32, Rgb); 6] = [
+    (0.05, [96, 40, 22]),
+    (0.2, [145, 67, 23]),
+    (0.5, [181, 105, 40]),
+    (0.65, [208, 145, 74]),
+    (1.0, [227, 190, 133]),
+    (2.0, [242, 242, 226]),
+];
+
+/// Snow on the ground at the end of a month, mm of water.
+pub const SNOW: [(f32, Rgb); 6] = [
+    (0.0, [107, 105, 85]),
+    (10.0, [136, 135, 121]),
+    (50.0, [164, 163, 154]),
+    (100.0, [188, 194, 194]),
+    (200.0, [219, 224, 229]),
+    (400.0, [251, 252, 254]),
+];
+
+/// Months of the year with snow on the ground.
+pub const SNOW_MONTHS: [(f32, Rgb); 6] = [(0.0, SNOW[0].1), (2.0, SNOW[1].1), (4.0, SNOW[2].1), (6.0, SNOW[3].1), (9.0, SNOW[4].1), (12.0, SNOW[5].1)];
+
+/// Share of the sea under ice.
+pub const SEA_ICE: [(f32, Rgb); 5] = [(0.0, [50, 94, 123]), (0.15, [83, 124, 150]), (0.5, [143, 170, 188]), (0.8, [193, 208, 218]), (1.0, [243, 247, 250])];
 
 /// Ocean colour for the satellite layer by depth (m, negative).
 pub fn sat_ocean(h: f32) -> Rgb {
@@ -101,6 +171,11 @@ pub fn sat_ocean(h: f32) -> Rgb {
         (0.0, [78, 160, 166]),
     ];
     ramp(STOPS, h)
+}
+
+/// The sea on layers whose colours go on over it: paler, or nobody finds the coast.
+pub fn at_sea(c: Rgb) -> Rgb {
+    mix(c, [255, 255, 255], 0.45)
 }
 
 /// Plate colours: well-separated muted hues from an id.
@@ -122,4 +197,45 @@ pub fn hsv(h: f32, s: f32, v: f32) -> Rgb {
         _ => (v, p, q),
     };
     [(r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rg_geo::DetMath;
+
+    /// How light a colour looks, 0 to 100 (CIE L*).
+    fn lightness(c: Rgb) -> f32 {
+        let [r, g, b] = c.map(|v| {
+            let v = v as f32 / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf_det(2.4) }
+        });
+        let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        if y > 0.008856 { 116.0 * y.powf_det(1.0 / 3.0) - 16.0 } else { 903.3 * y }
+    }
+
+    #[test]
+    fn scales_are_even() {
+        let scales: [(&str, &[(f32, Rgb)]); 9] = [
+            ("rain", &RAIN_YEAR),
+            ("rain of a month", &RAIN_MONTH),
+            ("wind", &WIND),
+            ("currents", &CURRENT),
+            ("growing", &GROWING),
+            ("dryness", &DRYNESS),
+            ("snow", &SNOW),
+            ("snow months", &SNOW_MONTHS),
+            ("ice", &SEA_ICE),
+        ];
+        for (name, stops) in scales {
+            let light: Vec<f32> = stops.iter().map(|s| lightness(s.1)).collect();
+            let steps: Vec<f32> = light.windows(2).map(|w| w[1] - w[0]).collect();
+            assert!(steps.iter().all(|s| s.signum() == steps[0].signum()), "{name} turns round: {light:?}");
+            let (least, most) = steps.iter().fold((f32::MAX, 0.0f32), |(a, b), s| (a.min(s.abs()), b.max(s.abs())));
+            assert!(least > 6.0 && most < 2.0 * least, "{name} is uneven: {light:?}");
+        }
+        // Temperature is lightest at the freezing point and darker both ways.
+        let light = |t: i32| lightness(temperature(t as f32));
+        assert!((-44..=0).all(|t| light(t) > light(t - 1)) && (1..=40).all(|t| light(t) < light(t - 1)));
+    }
 }

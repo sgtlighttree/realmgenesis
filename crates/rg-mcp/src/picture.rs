@@ -1,7 +1,7 @@
 //! Maps as PNG: the ground from `rg_pipeline::picture`, its lines and names drawn on top.
 
 use resvg::{tiny_skia, usvg};
-use rg_pipeline::layers::Layer;
+use rg_pipeline::layers::{Layer, When};
 use rg_pipeline::picture::{self, View};
 use rg_pipeline::vector::{self, MapLayer, VectorOptions};
 use rg_pipeline::World;
@@ -15,14 +15,20 @@ pub struct Painter {
 }
 
 /// What `look` can show, by the word an agent uses.
-pub const LAYERS: [(&str, Layer); 12] = [
+pub const LAYERS: [(&str, Layer); 18] = [
     ("satellite", Layer::Satellite),
     ("elevation", Layer::Elevation),
     ("climate", Layer::Koppen),
-    ("temperature", Layer::TempAnnual),
-    ("january", Layer::TempJanuary),
-    ("july", Layer::TempJuly),
-    ("rain", Layer::PrecipAnnual),
+    ("temperature", Layer::Temperature(When::Year)),
+    ("january", Layer::Temperature(When::Month(0))),
+    ("july", Layer::Temperature(When::Month(6))),
+    ("rain", Layer::Rain(When::Year)),
+    ("snow", Layer::Snow(When::Year)),
+    ("wind", Layer::Wind(When::Year)),
+    ("currents", Layer::Currents),
+    ("growing season", Layer::GrowingSeason),
+    ("dryness", Layer::Dryness),
+    ("plain", Layer::Plain),
     ("plates", Layer::Plates),
     ("margins", Layer::Margins),
     ("states", Layer::States),

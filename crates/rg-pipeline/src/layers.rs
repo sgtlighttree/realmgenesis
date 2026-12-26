@@ -11,7 +11,7 @@ use crate::alive::{Alive, Areas};
 use crate::palette::{self, Rgb};
 use crate::World;
 use glam::DVec3;
-use rg_climate::Koppen;
+use rg_climate::{derived, ClimateFields, Koppen};
 use rg_noise::{salt, Fbm};
 use rg_terrain::lake_share;
 use std::f64::consts::PI;
@@ -23,10 +23,22 @@ pub enum Layer {
     Plates,
     Margins,
     Koppen,
-    TempAnnual,
-    TempJanuary,
-    TempJuly,
-    PrecipAnnual,
+    /// °C.
+    Temperature(When),
+    /// Rain and snow, mm.
+    Rain(When),
+    /// Snow on the land and ice on the sea: how many months of the year, or how much in a month.
+    Snow(When),
+    /// How hard the wind blows; `flow_lines::winds` has its ways.
+    Wind(When),
+    /// How fast the sea's currents run; `flow_lines::currents` has their ways.
+    Currents,
+    /// Days of the year on which things grow without watering.
+    GrowingSeason,
+    /// Rain against what could evaporate.
+    Dryness,
+    /// Land and water without colours, for other things on top.
+    Plain,
     /// False colours for finding flaws, see [`height_bands`].
     HeightBands,
     /// Who rules the land, who lives on it, and what they believe (`alive::Areas`).
@@ -35,17 +47,73 @@ pub enum Layer {
     Religions,
 }
 
+/// The year, or one month of it: 0 is January.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum When {
+    #[default]
+    Year,
+    Month(u8),
+}
+
+impl When {
+    /// The mean of the year, or the month's value.
+    pub fn mean(self, months: &[f32; 12]) -> f32 {
+        match self {
+            When::Year => months.iter().sum::<f32>() / 12.0,
+            When::Month(m) => months[m as usize % 12],
+        }
+    }
+
+    /// The year's total, or the month's.
+    pub fn sum(self, months: &[f32; 12]) -> f32 {
+        match self {
+            When::Year => months.iter().sum(),
+            When::Month(m) => months[m as usize % 12],
+        }
+    }
+}
+
+pub const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/// A name for the year and one for each month.
+macro_rules! named {
+    ($when:expr, $name:literal) => {
+        match $when {
+            When::Year => concat!($name, " · year"),
+            When::Month(m) => [
+                concat!($name, " · January"),
+                concat!($name, " · February"),
+                concat!($name, " · March"),
+                concat!($name, " · April"),
+                concat!($name, " · May"),
+                concat!($name, " · June"),
+                concat!($name, " · July"),
+                concat!($name, " · August"),
+                concat!($name, " · September"),
+                concat!($name, " · October"),
+                concat!($name, " · November"),
+                concat!($name, " · December"),
+            ][m as usize % 12],
+        }
+    };
+}
+
 impl Layer {
-    pub const ALL: [Layer; 13] = [
+    /// Every layer once; those that have months as the year. [`Layer::at`] gives the months.
+    pub const ALL: [Layer; 17] = [
         Layer::Satellite,
         Layer::Elevation,
         Layer::Plates,
         Layer::Margins,
         Layer::Koppen,
-        Layer::TempAnnual,
-        Layer::TempJanuary,
-        Layer::TempJuly,
-        Layer::PrecipAnnual,
+        Layer::Temperature(When::Year),
+        Layer::Rain(When::Year),
+        Layer::Snow(When::Year),
+        Layer::Wind(When::Year),
+        Layer::Currents,
+        Layer::GrowingSeason,
+        Layer::Dryness,
+        Layer::Plain,
         Layer::HeightBands,
         Layer::States,
         Layer::Cultures,
@@ -59,14 +127,37 @@ impl Layer {
             Layer::Plates => "Tectonic plates",
             Layer::Margins => "Coast margins",
             Layer::Koppen => "Köppen climate",
-            Layer::TempAnnual => "Temperature · year",
-            Layer::TempJanuary => "Temperature · January",
-            Layer::TempJuly => "Temperature · July",
-            Layer::PrecipAnnual => "Precipitation · year",
+            Layer::Temperature(when) => named!(when, "Temperature"),
+            Layer::Rain(when) => named!(when, "Rain and snowfall"),
+            Layer::Snow(when) => named!(when, "Snow and sea ice"),
+            Layer::Wind(when) => named!(when, "Wind"),
+            Layer::Currents => "Ocean currents",
+            Layer::GrowingSeason => "Growing season",
+            Layer::Dryness => "Dryness",
+            Layer::Plain => "Plain",
             Layer::HeightBands => "Height bands · check",
             Layer::States => "States",
             Layer::Cultures => "Cultures",
             Layer::Religions => "Religions",
+        }
+    }
+
+    /// The year or the month it shows. None: it has no months.
+    pub fn when(self) -> Option<When> {
+        match self {
+            Layer::Temperature(when) | Layer::Rain(when) | Layer::Snow(when) | Layer::Wind(when) => Some(when),
+            _ => None,
+        }
+    }
+
+    /// The same layer at another time. Layers without months stay as they are.
+    pub fn at(self, when: When) -> Layer {
+        match self {
+            Layer::Temperature(_) => Layer::Temperature(when),
+            Layer::Rain(_) => Layer::Rain(when),
+            Layer::Snow(_) => Layer::Snow(when),
+            Layer::Wind(_) => Layer::Wind(when),
+            other => other,
         }
     }
 
@@ -167,7 +258,7 @@ pub fn climate_images(world: &World) -> Vec<[f32; 4]> {
 }
 
 /// The same for another climate of this world, such as `climate_by_hand::preview`'s.
-pub fn climate_images_of(world: &World, c: &rg_climate::ClimateFields) -> Vec<[f32; 4]> {
+pub fn climate_images_of(world: &World, c: &ClimateFields) -> Vec<[f32; 4]> {
     let months = |of: &[[f32; 12]], m: usize| of.iter().map(|v| [v[m], v[m + 1], v[m + 2], v[m + 3]]).collect::<Vec<_>>();
     let mut out: Vec<[f32; 4]> = [&c.temp_c, &c.precip_mm].iter().flat_map(|of| [0, 4, 8].map(|m| months(of, m))).flatten().collect();
     out.extend(world.climate_heights.data.iter().map(|h| [h.max(0.0), 0.0, 0.0, 0.0]));
@@ -235,7 +326,7 @@ const COAST_RES: u32 = 2048;
 const COAST_SPAN: f64 = 0.25;
 
 fn shows_lakes(layer: Layer) -> bool {
-    layer.is_people() || matches!(layer, Layer::Satellite | Layer::Elevation | Layer::PrecipAnnual)
+    layer.is_people() || matches!(layer, Layer::Satellite | Layer::Elevation | Layer::Rain(_) | Layer::Snow(_) | Layer::GrowingSeason | Layer::Dryness | Layer::Plain)
 }
 
 /// The colour of one place on a layer: the globe's picture and the close-ups share it. The rest is
@@ -255,11 +346,55 @@ fn ground_colour(world: &World, layer: Layer, (lat, lon): (f64, f64), h: f32, no
         Layer::Satellite => satellite(&climate(), h, lat),
         Layer::Koppen if h < 0.0 => if climate().sea_ice() { KOPPEN_SEA_ICE } else { KOPPEN_OCEAN },
         Layer::Koppen => climate().koppen(lat).color(),
-        Layer::TempAnnual => palette::temperature(climate().t.iter().sum::<f32>() / 12.0),
-        Layer::TempJanuary => palette::temperature(climate().t[0]),
-        Layer::TempJuly => palette::temperature(climate().t[6]),
-        Layer::PrecipAnnual => palette::precipitation(climate().p.iter().sum()),
+        Layer::Temperature(_) | Layer::Rain(_) | Layer::Wind(_) if h <= 0.0 => palette::at_sea(over_land_and_sea(world, layer, &climate(), (lat, lon))),
+        Layer::Temperature(_) | Layer::Rain(_) | Layer::Wind(_) => over_land_and_sea(world, layer, &climate(), (lat, lon)),
+        Layer::Snow(when) if h <= 0.0 => {
+            let t = climate().t;
+            palette::ramp(&palette::SEA_ICE, match when {
+                When::Year => derived::ice_months(&t) / 12.0,
+                When::Month(_) => derived::sea_ice(when.mean(&t)),
+            })
+        }
+        Layer::Snow(when) => {
+            let c = climate();
+            let snow = derived::snow_on_ground_mm(&c.t, &c.p, h);
+            match when {
+                When::Year => palette::ramp(&palette::SNOW_MONTHS, derived::snow_months(&snow)),
+                When::Month(_) => palette::ramp(&palette::SNOW, when.mean(&snow)),
+            }
+        }
+        Layer::Currents if h > 0.0 => PLAIN_LAND,
+        Layer::Currents => {
+            let c = &world.climate;
+            // Not in worlds from older files.
+            let runs = |of: &[f32]| if of.is_empty() { 0.0 } else { between(c, lat, lon, |k| of[k]) };
+            palette::ramp(&palette::CURRENT, length(runs(&c.current_u), runs(&c.current_v)))
+        }
+        Layer::GrowingSeason | Layer::Dryness | Layer::Plain if h <= 0.0 => PLAIN_SEA,
+        Layer::GrowingSeason => {
+            let c = climate();
+            palette::ramp(&palette::GROWING, derived::growing_days(&c.t, &c.p, lat, world.params.planet.axial_tilt_deg))
+        }
+        Layer::Dryness => {
+            let c = climate();
+            palette::ramp(&palette::DRYNESS, derived::aridity(&c.t, &c.p, lat, world.params.planet.axial_tilt_deg))
+        }
+        Layer::Plain => PLAIN_LAND,
         Layer::HeightBands => BANDS_FLAT,
+    }
+}
+
+/// The layers whose colours go on over the sea.
+fn over_land_and_sea(world: &World, layer: Layer, sample: &ClimateSample, (lat, lon): (f64, f64)) -> Rgb {
+    match layer {
+        Layer::Temperature(when) => palette::temperature(when.mean(&sample.t)),
+        Layer::Rain(when) => palette::ramp(if when == When::Year { &palette::RAIN_YEAR } else { &palette::RAIN_MONTH }, when.sum(&sample.p)),
+        Layer::Wind(when) => {
+            let c = &world.climate;
+            let blows = |of: &[[f32; 12]]| between(c, lat, lon, |k| when.mean(&of[k]));
+            palette::ramp(&palette::WIND, length(blows(&c.wind_u), blows(&c.wind_v)))
+        }
+        _ => PLAIN_SEA,
     }
 }
 
@@ -454,6 +589,27 @@ fn ragged(seed: u64, d: DVec3) -> f32 {
     3.5 * FINE.sample(d, salt(seed, STREAM_ICE).wrapping_add(0x100)) as f32
 }
 
+fn length(u: f32, v: f32) -> f32 {
+    (u * u + v * v).sqrt()
+}
+
+/// The four climate cells around a place, and the share of each.
+fn cells_around(c: &ClimateFields, lat: f64, lon: f64) -> ([usize; 4], [f32; 4]) {
+    let (w, h) = (c.width as i64, c.height as i64);
+    // Cell-centred grid: row 0 centre at lat 90 - Δ/2, col 0 centre at lon -180 + Δ/2.
+    let fx = (lon + PI) / (2.0 * PI) * w as f64 - 0.5;
+    let fy = (PI / 2.0 - lat) / PI * h as f64 - 0.5;
+    let (x0, y0) = (fx.floor() as i64, fy.floor() as i64);
+    let (tx, ty) = ((fx - x0 as f64) as f32, (fy - y0 as f64) as f32);
+    let idx = |x: i64, y: i64| (y.clamp(0, h - 1) * w + x.rem_euclid(w)) as usize;
+    ([idx(x0, y0), idx(x0 + 1, y0), idx(x0, y0 + 1), idx(x0 + 1, y0 + 1)], [(1.0 - tx) * (1.0 - ty), tx * (1.0 - ty), (1.0 - tx) * ty, tx * ty])
+}
+
+fn between(c: &ClimateFields, lat: f64, lon: f64, of: impl Fn(usize) -> f32) -> f32 {
+    let (cells, shares) = cells_around(c, lat, lon);
+    cells.iter().zip(shares).map(|(&k, share)| of(k) * share).sum()
+}
+
 /// How much of the ice-edge noise applies at a place with this annual mean temperature:
 /// 1 below -5 °C, 0 above +10 °C. Warm places are never affected.
 fn cold_weight(mean_t: f32) -> f32 {
@@ -471,15 +627,7 @@ impl ClimateSample {
     /// Like [`ClimateSample::at`], with the unit ice-edge noise already computed.
     fn at_with_noise(world: &World, lat: f64, lon: f64, fine_h: f32, unit_noise: f32) -> Self {
         let c = &world.climate;
-        let (w, h) = (c.width as i64, c.height as i64);
-        // Cell-centred grid: row 0 centre at lat 90 - Δ/2, col 0 centre at lon -180 + Δ/2.
-        let fx = (lon + PI) / (2.0 * PI) * w as f64 - 0.5;
-        let fy = (PI / 2.0 - lat) / PI * h as f64 - 0.5;
-        let (x0, y0) = (fx.floor() as i64, fy.floor() as i64);
-        let (tx, ty) = ((fx - x0 as f64) as f32, (fy - y0 as f64) as f32);
-        let idx = |x: i64, y: i64| (y.clamp(0, h - 1) * w + x.rem_euclid(w)) as usize;
-        let ids = [idx(x0, y0), idx(x0 + 1, y0), idx(x0, y0 + 1), idx(x0 + 1, y0 + 1)];
-        let ws = [(1.0 - tx) * (1.0 - ty), tx * (1.0 - ty), (1.0 - tx) * ty, tx * ty];
+        let (ids, ws) = cells_around(c, lat, lon);
         let mut t = [0f32; 12];
         let mut p = [0f32; 12];
         let mut coarse_h = 0f32;
@@ -640,6 +788,10 @@ fn plates_color(world: &World, lat: f64, lon: f64, h: f32) -> Rgb {
 
 /// Margin colours (R3): active coasts (trench + cordillera or arc) and passive ones (wide
 /// shelf, sediment wedge).
+/// Land and sea of layers that have nothing to say there.
+pub const PLAIN_LAND: Rgb = [232, 229, 221];
+pub const PLAIN_SEA: Rgb = [196, 210, 222];
+
 /// Sea, and land nobody holds, in [`Layer::States`] and [`Layer::Cultures`].
 pub const PEOPLE_SEA: Rgb = [38, 52, 68];
 pub const NOBODYS_LAND: Rgb = [136, 132, 124];
@@ -713,6 +865,7 @@ pub fn sea_color(world: &World, layer: Layer, d: glam::DVec3) -> Option<Rgb> {
         Layer::Satellite => Some(satellite(&sample(), depth, lat)),
         Layer::Elevation => Some(palette::elevation(depth)),
         Layer::Koppen => Some(if sample().sea_ice() { KOPPEN_SEA_ICE } else { KOPPEN_OCEAN }),
+        Layer::GrowingSeason | Layer::Dryness | Layer::Plain => Some(PLAIN_SEA),
         _ if layer.is_people() => Some(PEOPLE_SEA),
         _ => None,
     }
@@ -722,6 +875,7 @@ pub fn lake_color(layer: Layer) -> Rgb {
     match layer {
         Layer::States | Layer::Cultures | Layer::Religions => [52, 74, 98],
         Layer::Satellite => [44, 92, 124],
+        Layer::Snow(_) => palette::SEA_ICE[0].1,
         _ => [120, 170, 214],
     }
 }
@@ -731,6 +885,7 @@ pub fn river_color(layer: Layer) -> Rgb {
     match layer {
         Layer::Satellite => [46, 96, 132],
         Layer::States | Layer::Cultures | Layer::Religions => [58, 82, 108],
+        Layer::Rain(_) | Layer::GrowingSeason | Layer::Dryness | Layer::Plain => [44, 84, 124],
         _ => [60, 110, 200],
     }
 }
@@ -743,7 +898,7 @@ pub const RIVER_FIELD_BIAS: f64 = 2.0;
 
 /// Does this layer show rivers?
 pub fn layer_has_rivers(layer: Layer) -> bool {
-    layer.is_people() || matches!(layer, Layer::Satellite | Layer::Elevation | Layer::PrecipAnnual)
+    layer.is_people() || matches!(layer, Layer::Satellite | Layer::Elevation | Layer::Rain(_) | Layer::GrowingSeason | Layer::Dryness | Layer::Plain)
 }
 
 /// Bake the rivers into a one-byte-per-texel equirect image (`w` × `h`, row 0 = north,
