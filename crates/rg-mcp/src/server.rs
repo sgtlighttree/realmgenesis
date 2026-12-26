@@ -172,7 +172,7 @@ impl Open {
                 Some(RegionalMap { centre_deg: [lat, lon], size_km: [width, height] })
             }
         };
-        let view = View { map, long_side: if map.is_some() { PICTURE } else { WORLD_PICTURE } };
+        let view = View { map, world: Default::default(), long_side: if map.is_some() { PICTURE } else { WORLD_PICTURE } };
         let png = self.painter.png(&self.world, &view, shown, l.names.unwrap_or(true))?;
         let mut views = self.views();
         views.push(view);

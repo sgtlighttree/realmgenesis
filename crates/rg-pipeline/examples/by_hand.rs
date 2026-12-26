@@ -36,7 +36,7 @@ fn main() {
         };
         edits.add(shape, seed).unwrap();
     }
-    let view = View { map: Some(RegionalMap { centre_deg: [num(2), num(3)], size_km: [num(4), num(4)] }), long_side: SIDE as u32 };
+    let view = View { map: Some(RegionalMap { centre_deg: [num(2), num(3)], size_km: [num(4), num(4)] }), world: Default::default(), long_side: SIDE as u32 };
     let plain = common::world(seed);
 
     let t = std::time::Instant::now();

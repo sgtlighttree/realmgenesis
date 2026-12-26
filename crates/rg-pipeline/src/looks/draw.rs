@@ -67,7 +67,7 @@ fn mix(a: Rgb, b: Rgb, t: f64) -> Rgb {
 
 pub fn draw(world: &World, plan: &MapPlan) -> Result<String, String> {
     let look = &plan.look;
-    let page = Page::new(world, plan.paper, plan.upright, plan.extent)?;
+    let page = Page::new(world, plan.paper, plan.upright, plan.extent, plan.projection)?;
     let ground = Survey::new(world, &page);
     let people = alive::as_drawn(world);
     let mut marks = Marks::new(&page);

@@ -19,8 +19,10 @@ use crate::fjords::{coverage, fjord_lines};
 use crate::palette::Rgb;
 use crate::World;
 use exr::ExrWriter;
-use glam::DVec3;
-use rg_geo::CubeField;
+use crate::picture::View;
+use glam::{DVec2, DVec3};
+use rg_geo::{CubeField, DetMath, MapProjection};
+use rg_tectonics::util::par_map;
 use rg_terrain::{lake_share, TerrainSampler};
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -354,6 +356,84 @@ fn write_all(world: &World, width: u32, dir: &Path, name: &str, on_progress: &dy
     out.flush().map_err(text)
 }
 
+/// The whole world in any projection, as pictures `long_side` pixels long: `<name>_height.png` (as
+/// in [`export_rasters`], sea level beside the map), `<name>_albedo.png`, `<name>_land.png`,
+/// `<name>_map.png` (255 where there is map, 0 beside it) and `<name>.json`. For a sphere in
+/// another program use [`export_rasters`]: that needs the plain grid.
+pub fn export_projected(world: &World, what: MapProjection, long_side: u32, dir: &Path, name: &str, on_progress: &dyn Fn(f64) -> bool) -> Result<Vec<PathBuf>, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+    let mut files = Files::default();
+    let written = write_projected(world, what, long_side, dir, name, on_progress, &mut files);
+    files.finish(written.is_ok())?;
+    written?;
+    Ok(files.names)
+}
+
+fn write_projected(world: &World, what: MapProjection, long_side: u32, dir: &Path, name: &str, on_progress: &dyn Fn(f64) -> bool, files: &mut Files) -> Result<(), String> {
+    if !(16..=MAX_WIDTH).contains(&long_side) {
+        return Err(format!("a picture can be 16 to {MAX_WIDTH} pixels long, not {long_side}"));
+    }
+    let view = View { map: None, world: what, long_side };
+    let sheet = view.sheet(world)?;
+    let [width, height] = view.size();
+    let ground = Ground::new(world);
+    let (lo, hi) = world.tectonics.height_m.min_max();
+    let coding = HeightCoding::for_range(lo, hi);
+    let label = what.kind.label();
+    let note = format!("Height above sea level: metres = (grey - {SEA_GREY}) * {}. {label}, not a colour image.", coding.step_m);
+    let names = ["height", "albedo", "land", "map"].map(|k| format!("{name}_{k}.png"));
+    let mut heights = png_rows(files.create(dir, &names[0])?, width, height, Pixels::Grey16, &note)?;
+    let mut albedo = png_rows(files.create(dir, &names[1])?, width, height, Pixels::Color, &format!("Surface colour without shading, sRGB. {label}."))?;
+    let mut land = png_rows(files.create(dir, &names[2])?, width, height, Pixels::Mask, "255 = land (lakes included), 0 = ocean")?;
+    let mut inside = png_rows(files.create(dir, &names[3])?, width, height, Pixels::Mask, "255 = map, 0 = beside the map")?;
+    for y0 in (0..height).step_by(BAND_ROWS as usize) {
+        if !on_progress(y0 as f64 / height as f64) {
+            return Err("export stopped".into());
+        }
+        let rows = BAND_ROWS.min(height - y0);
+        // Height and colour of each pixel that is on the map.
+        type Seen = Option<(f32, Rgb)>;
+        let seen: Vec<Seen> = par_map((width * rows) as usize, |k| {
+            let k = k as u32;
+            let d = sheet.unplace(DVec2::new((k % width) as f64 + 0.5, (y0 + k / width) as f64 + 0.5))?;
+            let h = ground.height_m(d);
+            let (lat, lon) = (d.z.clamp(-1.0, 1.0).asin_det(), d.y.atan2_det(d.x));
+            Some((h, ground.color(lat, lon, h, ground.is_lake(d, h))))
+        });
+        let bytes = |f: &dyn Fn(&Seen) -> u8| seen.iter().map(f).collect::<Vec<u8>>();
+        let grey: Vec<u8> = seen.iter().flat_map(|s| s.map_or(SEA_GREY, |s| coding.encode(s.0)).to_be_bytes()).collect();
+        heights.write_all(&grey).map_err(text)?;
+        albedo.write_all(&seen.iter().flat_map(|s| s.map_or([255; 3], |s| s.1)).collect::<Vec<u8>>()).map_err(text)?;
+        land.write_all(&bytes(&|s| if s.is_some_and(|s| s.0 > 0.0) { 255 } else { 0 })).map_err(text)?;
+        inside.write_all(&bytes(&|s| if s.is_some() { 255 } else { 0 })).map_err(text)?;
+    }
+    heights.finish().map_err(text)?;
+    for p in [albedo, land, inside] {
+        p.finish().map_err(text)?;
+    }
+    let radius_m = world.params.tectonics.radius_m;
+    let sidecar = serde_json::json!({
+        "format": "realmgenesis-projected",
+        "version": 1,
+        "seed": world.params.tectonics.seed,
+        "projection": what,
+        "true_areas": what.kind.true_areas(),
+        "true_angles": what.kind.true_angles(),
+        "width": width,
+        "height": height,
+        "radius_m": radius_m,
+        // At the equator or in the middle of the map; elsewhere the scale differs.
+        "pixel_m_in_the_middle": view.km_per_px(world) * 1000.0,
+        "height_png": { "file": names[0], "scale_m": coding.step_m, "offset_m": coding.offset_m(), "sea_level_grey": SEA_GREY },
+        "albedo": names[1],
+        "land": names[2],
+        "map": names[3],
+    });
+    let mut out = files.create(dir, &format!("{name}.json"))?;
+    out.write_all(serde_json::to_string_pretty(&sidecar).map_err(text)?.as_bytes()).map_err(text)?;
+    out.flush().map_err(text)
+}
+
 pub(crate) fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -449,6 +529,33 @@ mod tests {
         let (info, buf) = read_png(path);
         assert_eq!((info.color_type, info.bit_depth), (png::ColorType::Grayscale, png::BitDepth::Sixteen));
         buf.as_chunks::<2>().0.iter().map(|b| u16::from_be_bytes(*b)).collect()
+    }
+
+    #[test]
+    fn a_projected_export() {
+        let world = crate::vector::tests::eroded_world();
+        let dir = std::env::temp_dir().join(format!("rg-projected-{}", std::process::id()));
+        let what = MapProjection { kind: rg_geo::ProjectionKind::Mollweide, middle_deg: [0.0, 90.0], turn_deg: 0.0 };
+        let files = export_projected(world, what, 200, &dir, "m", &|_| true).unwrap();
+        assert_eq!(files.len(), 5);
+        let read = |name: &str| {
+            let mut r = png::Decoder::new(std::io::BufReader::new(File::open(dir.join(name)).unwrap())).read_info().unwrap();
+            let mut data = vec![0; r.output_buffer_size().unwrap()];
+            r.next_frame(&mut data).unwrap();
+            data
+        };
+        let (height, land, inside) = (read("m_height.png"), read("m_land.png"), read("m_map.png"));
+        // An ellipse fills π/4 of its box, which here has 0.3% of the width as room on each side.
+        let share = inside.iter().filter(|&&v| v == 255).count() as f64 / inside.len() as f64;
+        assert!((share - std::f64::consts::FRAC_PI_4 / (1.006 * 1.012)).abs() < 0.01, "{share}");
+        for (k, &l) in land.iter().enumerate() {
+            let grey = u16::from_be_bytes([height[2 * k], height[2 * k + 1]]);
+            assert_eq!(grey > SEA_GREY, l == 255);
+            assert!(l == 0 || inside[k] == 255);
+        }
+        let json: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("m.json")).unwrap()).unwrap();
+        assert_eq!(serde_json::from_value::<MapProjection>(json["projection"].clone()).unwrap(), what);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

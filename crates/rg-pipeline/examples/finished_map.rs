@@ -1,14 +1,16 @@
 //! Draw a finished map (`docs/design/map-looks.md`):
-//! `cargo run -p rg-pipeline --release --example finished_map -- <world.rgworld> <folder> <lat,lon,width_km | world> [look | all] [pixels] [title]`
+//! `cargo run -p rg-pipeline --release --example finished_map -- <world.rgworld> <folder> <lat,lon,width_km | world | world:projection> [look | all] [pixels] [title]`
+//! A projection by its key (`rg_geo::ProjectionKind::key`), such as `world:winkel-tripel`; `world:goode:0,30` with 30° E in the middle.
 #[path = "common/mod.rs"]
 mod common;
 
+use rg_geo::{MapProjection, ProjectionKind};
 use rg_pipeline::looks::{Extent, Look, MapPlan, export};
 
 fn main() -> Result<(), String> {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let [source, folder, extent, rest @ ..] = a.as_slice() else {
-        return Err("usage: finished_map <seed | world.rgworld> <folder> <lat,lon,width_km | world> [look | all] [pixels] [title]".into());
+        return Err("usage: finished_map <seed | world.rgworld> <folder> <lat,lon,width_km | world | world:projection> [look | all] [pixels] [title]".into());
     };
     let world = match source.parse::<u64>() {
         Ok(seed) => common::world(seed),
@@ -17,7 +19,15 @@ fn main() -> Result<(), String> {
             rg_pipeline::file::from_file(&rg_world::WorldFile::read_from(&bytes[..]).map_err(|e| e.to_string())?)?
         }
     };
-    let extent = if extent == "world" {
+    let mut projection = MapProjection::default();
+    let extent = if extent.starts_with("world") {
+        let mut parts = extent.split(':').skip(1);
+        if let Some(key) = parts.next() {
+            projection = MapProjection::new(ProjectionKind::from_key(key).ok_or(format!("no projection is called {key}"))?);
+        }
+        if let Some((lat, lon)) = parts.next().and_then(|m| m.split_once(',')) {
+            projection.middle_deg = [lat, lon].map(|v| v.trim().parse().unwrap_or(0.0));
+        }
         Extent::World
     } else {
         let v: Vec<f64> = extent.split(',').filter_map(|x| x.trim().parse().ok()).collect();
@@ -30,7 +40,7 @@ fn main() -> Result<(), String> {
     for look in Look::built_in().into_iter().filter(|l| wanted == "all" || l.name.eq_ignore_ascii_case(wanted)) {
         let t = std::time::Instant::now();
         let name = look.name.to_lowercase();
-        let files = export(&world, &MapPlan::new(title, extent, look), Some(pixels), folder.as_ref(), &name)?;
+        let files = export(&world, &MapPlan { projection, ..MapPlan::new(title, extent, look) }, Some(pixels), folder.as_ref(), &name)?;
         for f in &files[..2] {
             println!("{:7.2} MB  {}", std::fs::metadata(f).map_or(0, |m| m.len()) as f64 / 1e6, f.display());
         }

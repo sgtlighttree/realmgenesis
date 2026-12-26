@@ -20,6 +20,7 @@ pub use page::{Extent, Paper};
 
 use crate::World;
 use resvg::{tiny_skia, usvg};
+use rg_geo::MapProjection;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -32,6 +33,9 @@ pub struct MapPlan {
     #[serde(default)]
     pub subtitle: String,
     pub extent: Extent,
+    /// How a map of the whole world is flattened. Not used for a region.
+    #[serde(default)]
+    pub projection: MapProjection,
     pub paper: Paper,
     pub upright: bool,
     pub look: Look,
@@ -42,7 +46,7 @@ pub struct MapPlan {
 
 impl MapPlan {
     pub fn new(title: &str, extent: Extent, look: Look) -> Self {
-        Self { title: title.into(), subtitle: String::new(), extent, paper: Paper::A3, upright: false, look, compass: true, scale: true, legend: true }
+        Self { title: title.into(), subtitle: String::new(), extent, projection: MapProjection::default(), paper: Paper::A3, upright: false, look, compass: true, scale: true, legend: true }
     }
 }
 

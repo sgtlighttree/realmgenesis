@@ -5,7 +5,7 @@ use crate::vector::extract::Region;
 use crate::vector::project::Projection;
 use crate::vector::svg_out::Sheet;
 use glam::{DVec2, DVec3};
-use rg_geo::DetMath;
+use rg_geo::{DetMath, MapProjection, ProjectionKind};
 use serde::{Deserialize, Serialize};
 
 /// Points in a millimetre.
@@ -111,13 +111,15 @@ pub struct Page {
     /// The map on it: upper left and lower right corner.
     pub map: [DVec2; 2],
     pub sheet: Sheet,
+    /// The line around a map of the whole world that isn't a rectangle, in points on the page.
+    pub edge: Option<Vec<DVec2>>,
     pub km_per_pt: f64,
     radius_km: f64,
     bends: Bends,
 }
 
 impl Page {
-    pub fn new(world: &World, paper: Paper, upright: bool, extent: Extent) -> Result<Self, String> {
+    pub fn new(world: &World, paper: Paper, upright: bool, extent: Extent, whole: MapProjection) -> Result<Self, String> {
         let size = paper.size(upright);
         let radius_km = world.params.tectonics.radius_m / 1000.0;
         let margin = size.min_element() * 0.052;
@@ -125,25 +127,83 @@ impl Page {
         let mut room = map[1] - map[0];
         let projection = match extent {
             Extent::World => {
-                // Twice as wide as high, between the title above and the scale and legend below.
-                const TITLE: f64 = 58.0;
+                // Between the title above and the scale and legend below.
+                let projection = Projection::world(whole);
+                let (lo, hi) = projection.frame();
+                let shape = (hi - lo).x / (hi - lo).y;
+                // A round map reaches up to the title in the middle, where the title is.
+                let title = if projection == Projection::Equirect { 58.0 } else { 70.0 };
                 const LEGEND: f64 = 122.0;
-                let wide = room.x.min((size.y - TITLE - LEGEND).max(size.y * 0.5) * 2.0);
-                let corner = DVec2::new((size.x - wide) * 0.5, TITLE + (size.y - TITLE - LEGEND - wide * 0.5).max(0.0) * 0.42);
-                map = [corner, corner + DVec2::new(wide, wide * 0.5)];
+                let wide = room.x.min((size.y - title - LEGEND).max(size.y * 0.5) * shape);
+                let high = wide / shape;
+                let corner = DVec2::new((size.x - wide) * 0.5, title + (size.y - title - LEGEND - high).max(0.0) * 0.42);
+                map = [corner, corner + DVec2::new(wide, high)];
                 room = map[1] - map[0];
-                Projection::Equirect
+                projection
             }
             Extent::Region { middle_deg, width_km } => Projection::Regional { centre_deg: middle_deg, size_km: [width_km, width_km * room.y / room.x], radius_km },
         };
         projection.check()?;
         let sheet = Sheet { projection, long_side: room.max_element(), ocean: None, line: 1.0, halo: None };
         let km_per_pt = sheet.km_per_unit(radius_km);
-        Ok(Self { size, map, sheet, km_per_pt, radius_km, bends: Bends::new(world, km_per_pt) })
+        let edge = sheet.projection.outline().map(|line| line.into_iter().map(|p| sheet.flat(p) + map[0]).collect());
+        Ok(Self { size, map, sheet, edge, km_per_pt, radius_km, bends: Bends::new(world, km_per_pt) })
     }
 
     pub fn is_world(&self) -> bool {
-        self.sheet.projection == Projection::Equirect
+        self.sheet.projection.is_world()
+    }
+
+    /// Whether north is up everywhere, so that a compass tells the truth.
+    pub fn north_is_up(&self) -> bool {
+        let Projection::World(m) = &self.sheet.projection else { return true };
+        let what = m.projector.what;
+        matches!(what.kind, ProjectionKind::PlateCarree | ProjectionKind::Mercator) && what.middle_deg[0] == 0.0 && what.turn_deg == 0.0
+    }
+
+    /// The nearest place that is on the map, for a point beside it.
+    fn nearest(&self, p: DVec2) -> DVec3 {
+        let Some(edge) = &self.edge else { return DVec3::X };
+        let mut best = (f64::INFINITY, DVec2::ZERO);
+        for (k, &a) in edge.iter().enumerate() {
+            let b = edge[(k + 1) % edge.len()];
+            let t = ((p - a).dot(b - a) / (b - a).length_squared().max(1e-12)).clamp(0.0, 1.0);
+            let q = a.lerp(b, t);
+            if q.distance_squared(p) < best.0 {
+                best = (q.distance_squared(p), q);
+            }
+        }
+        let inwards = (best.1 - p).normalize_or(DVec2::Y);
+        [0.02, 0.1, 0.4, 1.5].iter().find_map(|by| self.sheet.unplace(best.1 + inwards * *by - self.map[0])).unwrap_or(DVec3::X)
+    }
+
+    /// Whether a line on the page runs over a gap in the map.
+    pub fn over_a_gap(&self, line: &[DVec2]) -> bool {
+        let Some(edge) = &self.edge else { return false };
+        let (lo, hi) = line.iter().fold((DVec2::INFINITY, DVec2::NEG_INFINITY), |(lo, hi), &p| (lo.min(p), hi.max(p)));
+        let side = |a: DVec2, b: DVec2, p: DVec2| (b - a).perp_dot(p - a) > 0.0;
+        (0..edge.len()).any(|k| {
+            let (a, b) = (edge[k], edge[(k + 1) % edge.len()]);
+            let near = a.min(b).cmple(hi).all() && a.max(b).cmpge(lo).all();
+            near && line.windows(2).any(|l| side(a, b, l[0]) != side(a, b, l[1]) && side(l[0], l[1], a) != side(l[0], l[1], b))
+        })
+    }
+
+    pub fn interrupted(&self) -> bool {
+        matches!(&self.sheet.projection, Projection::World(m) if m.projector.what.kind == ProjectionKind::Goode)
+    }
+
+    /// Where on a map of the whole world the scale bar is right.
+    pub fn scale_holds(&self) -> &'static str {
+        match &self.sheet.projection {
+            Projection::World(m) if m.projector.what.middle_deg[0] != 0.0 || !matches!(m.projector.what.kind, ProjectionKind::PlateCarree | ProjectionKind::Mercator | ProjectionKind::Sinusoidal | ProjectionKind::Goode) => "in the middle of the map",
+            _ => "at the equator",
+        }
+    }
+
+    /// The place drawn at a point of the page, without the bends: for degrees.
+    pub fn unbent(&self, p: DVec2) -> DVec3 {
+        self.sheet.unplace(p - self.map[0]).unwrap_or_else(|| self.nearest(p))
     }
 
     fn bent(&self, d: DVec3) -> DVec3 {
@@ -155,9 +215,10 @@ impl Page {
         self.sheet.place(self.bent(d)).map(|p| p + self.map[0])
     }
 
-    /// The place of the world that is drawn there.
+    /// The place of the world that is drawn there. Beside a round map: the nearest one that is, so
+    /// that the land runs on under the margin instead of getting a coast at the edge.
     pub fn unplace(&self, p: DVec2) -> DVec3 {
-        let seen = self.sheet.unplace(p - self.map[0]);
+        let seen = self.sheet.unplace(p - self.map[0]).unwrap_or_else(|| self.nearest(p));
         let mut d = seen;
         // The bends are gentle: a few steps find what was moved to here, to a tenth of a point.
         let near = 0.1 * self.km_per_pt / self.radius_km;
@@ -173,7 +234,7 @@ impl Page {
     }
 
     pub fn on_map(&self, p: DVec2) -> bool {
-        p.cmpge(self.map[0]).all() && p.cmple(self.map[1]).all()
+        p.cmpge(self.map[0]).all() && p.cmple(self.map[1]).all() && (self.edge.is_none() || self.sheet.unplace(p - self.map[0]).is_some())
     }
 
     /// Points close enough together to show the bends.
@@ -229,7 +290,7 @@ mod tests {
     fn a_place_and_back() {
         let w = eroded_world();
         let extent = Extent::Region { middle_deg: [20.0, 30.0], width_km: 1500.0 };
-        let page = Page::new(w, Paper::A3, false, extent).unwrap();
+        let page = Page::new(w, Paper::A3, false, extent, MapProjection::default()).unwrap();
         assert!((page.size - DVec2::new(1190.55, 841.89)).length() < 0.01 && !page.bends.waves.is_empty());
         let mut moved: f64 = 0.0;
         for k in 0..400 {
@@ -241,9 +302,9 @@ mod tests {
         println!("moved by up to {moved:.1} km");
         let cell_km = 40030.0 / 4.0 / w.tectonics.height_m.res as f64;
         assert!(moved > 0.05 * cell_km && moved < 0.35 * cell_km, "{moved} of {cell_km}");
-        let world = Page::new(w, Paper::Pixels { width: 1000, height: 500 }, false, Extent::World).unwrap();
+        let world = Page::new(w, Paper::Pixels { width: 1000, height: 500 }, false, Extent::World, MapProjection::default()).unwrap();
         let m = world.map[1] - world.map[0];
         assert!((m.x / m.y - 2.0).abs() < 1e-9 && world.is_world());
-        assert!(Page::new(w, Paper::A4, true, Extent::Region { middle_deg: [0.0, 0.0], width_km: 0.0 }).is_err());
+        assert!(Page::new(w, Paper::A4, true, Extent::Region { middle_deg: [0.0, 0.0], width_km: 0.0 }, MapProjection::default()).is_err());
     }
 }

@@ -21,6 +21,7 @@ use crate::World;
 use extract::{contours, finer, regions, sample_lattice, Region, Ring};
 use glam::DVec3;
 use project::Projection;
+use rg_geo::MapProjection;
 use rg_names::Kind;
 use serde_json::{json, Value};
 use std::io::Write;
@@ -328,6 +329,74 @@ pub(crate) fn world_sheet() -> Sheet {
     Sheet { projection: Projection::Equirect, long_side: SHEET, ocean: Some(OCEAN), line: 1.0, halo: None }
 }
 
+/// Of the whole world in any projection, at the scale of [`world_sheet`]: a round map is smaller,
+/// so that lines, towns and names have the size they have there.
+pub fn world_sheet_in(what: MapProjection) -> Sheet {
+    let projection = Projection::world(what);
+    let Projection::World(_) = &projection else { return world_sheet() };
+    let (lo, hi) = projection.frame();
+    Sheet { long_side: (SHEET / std::f64::consts::TAU * (hi - lo).max_element()).round(), projection, ..world_sheet() }
+}
+
+/// Circles of latitude and longitude, `step_deg` apart. Towards the poles, where they would run
+/// together, only every third line of longitude goes on.
+pub fn grid_layer(step_deg: f64) -> MapLayer {
+    let step = step_deg.clamp(1.0, 90.0);
+    let count = |all: f64| (all / step).round() as i32;
+    let at = |lat: f64, lon: f64| crate::layers::dir(lat.to_radians(), lon.to_radians());
+    let name = |v: f64, [plus, minus]: [&str; 2]| if v == 0.0 || v == 180.0 { format!("{v}°") } else { format!("{}° {}", v.abs(), if v > 0.0 { plus } else { minus }) };
+    // A point for each degree.
+    let line = |from: f64, to: f64, f: &dyn Fn(f64) -> DVec3| -> Vec<DVec3> {
+        let n = (to - from).abs().ceil() as usize;
+        (0..=n).map(|k| f(from + (to - from) * k as f64 / n as f64)).collect()
+    };
+    let mut lines = Vec::new();
+    for k in 1 - count(90.0)..count(90.0) {
+        let lat = k as f64 * step;
+        // A centimetre beside the round number: some maps end or are cut exactly there, and a line
+        // on the edge itself would be neither inside nor outside.
+        lines.push((name(lat, ["N", "S"]), line(-180.0 + 1e-7, 180.0 - 1e-7, &|lon| at(lat + 1e-7, lon))));
+    }
+    for k in 1 - count(180.0)..=count(180.0) {
+        let lon = k as f64 * step;
+        let end = if k % 3 == 0 { 90.0 } else { 90.0 - step.min(15.0) };
+        lines.push((name(lon, ["E", "W"]), line(-end, end, &|lat| at(lat, lon))));
+    }
+    let style = Style { fill: None, stroke: Some([120, 132, 138]), stroke_width: 0.4, dash: None };
+    MapLayer::lines("Grid", style, lines)
+}
+
+/// Put the grid over the ground and under the rivers.
+pub fn add_grid(ground: &mut Vec<MapLayer>, step_deg: f64) {
+    let under = ground.iter().position(|l| l.name == "Rivers").unwrap_or(ground.len());
+    ground.insert(under, grid_layer(step_deg));
+}
+
+/// A map of the whole world in any projection as an SVG, with states (`Kind::State`), cultures
+/// (`Kind::People`) or religions. `ground`: from [`world_layers`], with [`add_grid`] if wanted.
+pub fn world_map_svg(world: &World, ground: &[MapLayer], what: MapProjection, kind: Kind, title: &str) -> String {
+    let sheet = world_sheet_in(what);
+    svg(&with_people(world, ground, kind, &sheet, WORLD_POINT, Detail::All), &sheet, title)
+}
+
+/// Write only [`world_map_svg`], as `<name>.svg` in the folder `dir`, with a grid of
+/// `grid_deg` degrees if there is one. `on_progress` as in [`export_vectors`].
+pub fn export_world_map(world: &World, what: MapProjection, grid_deg: Option<f64>, dir: &Path, name: &str, on_progress: &dyn Fn(f64) -> bool) -> Result<PathBuf, String> {
+    let go_on = |share: f64| if on_progress(share) { Ok(()) } else { Err("export stopped".to_string()) };
+    go_on(0.0)?;
+    let mut ground = world_layers(world, &VectorOptions::default());
+    if let Some(step) = grid_deg {
+        add_grid(&mut ground, step);
+    }
+    go_on(0.6)?;
+    let text = world_map_svg(world, &ground, what, Kind::State, name);
+    go_on(0.95)?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+    let path = dir.join(format!("{name}.svg"));
+    std::fs::write(&path, text).map_err(|e| format!("can't write {}: {e}", path.display()))?;
+    Ok(path)
+}
+
 /// The regional map, with outlines as fine as it can show.
 /// `kind` and `unit` as in [`with_people`].
 pub(crate) fn region_svg(world: &World, layers: &[MapLayer], kind: Kind, sheet: &Sheet, unit: f64, detail: Detail, title: &str) -> String {
@@ -429,7 +498,7 @@ pub fn export_vectors(world: &World, options: &VectorOptions, extra: &[MapLayer]
                 put(format!("{name}_gazetteer.json"), text)?;
             }
         }
-        put(format!("{name}_coast.svg"), svg(&ground[..1], &Sheet { ocean: None, ..sheet }, name))?;
+        put(format!("{name}_coast.svg"), svg(&ground[..1], &Sheet { ocean: None, ..sheet.clone() }, name))?;
         if let Some(r) = &region {
             put(format!("{name}_region.svg"), region_svg(world, &ground, Kind::State, r, REGION_POINT, Detail::All, name))?;
         }

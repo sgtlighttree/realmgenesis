@@ -151,6 +151,10 @@ fn clash(marks: &Marks, page: &Page, label: &Label) -> Option<f64> {
             sum += COSTS.iter().filter(|c| m & c.0 != 0).map(|c| c.1).sum::<f64>();
         }
     }
+    let middles: Vec<DVec2> = label.boxes().iter().map(|b| b.middle).collect();
+    if page.over_a_gap(&middles) {
+        return None;
+    }
     Some(sum / f64::max(all, 1.0))
 }
 

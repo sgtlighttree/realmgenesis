@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 
 /// A layer as one FeatureCollection, a feature per line of text.
 pub fn geojson(layer: &MapLayer) -> String {
-    let within = Within::new(layer, Projection::Equirect);
+    let within = Within::new(layer, &Projection::Equirect);
     let mut features = Vec::new();
     for f in &layer.features {
         let geometry = match &f.shape {

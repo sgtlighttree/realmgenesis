@@ -11,15 +11,33 @@ use super::MapLayer;
 use glam::{DVec2, DVec3};
 use i_overlay::core::{fill_rule::FillRule, overlay::{IntOverlayOptions, Overlay}, overlay_rule::OverlayRule};
 use i_overlay::i_float::int::point::IntPoint;
+use rg_geo::{MapProjection, ProjectionKind, Projector};
+use std::sync::Arc;
 
 /// A flat map. Coordinates have y pointing **up** (north).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Projection {
     /// The whole world as longitude and latitude in degrees (plate carrée), cut at 180°.
     Equirect,
     /// A rectangle around a place, in km from its middle: Lambert azimuthal equal-area, so
     /// areas are true everywhere on the map and shapes are nearly true up to continent size.
     Regional { centre_deg: [f64; 2], size_km: [f64; 2], radius_km: f64 },
+    /// The whole world in any other projection, in planet radii.
+    World(Arc<WholeMap>),
+}
+
+/// A map of the whole world, ready for work.
+#[derive(Debug)]
+pub struct WholeMap {
+    pub projector: Projector,
+    /// Lower left and upper right corner, with room for the line around the map.
+    frame: (DVec2, DVec2),
+}
+
+impl PartialEq for WholeMap {
+    fn eq(&self, other: &Self) -> bool {
+        self.projector.what == other.projector.what
+    }
 }
 
 /// A closed ring on a flat map (first point not repeated), or an open line.
@@ -36,6 +54,28 @@ pub struct FlatPolygon {
 const MAX_STEP: f64 = 0.0175;
 
 impl Projection {
+    /// A map of the whole world. The usual plate carrée map keeps its own older path (`Equirect`,
+    /// in degrees), so its files stay what they are.
+    pub fn world(what: MapProjection) -> Self {
+        if what == MapProjection::new(ProjectionKind::PlateCarree) {
+            return Projection::Equirect;
+        }
+        let projector = what.projector();
+        let (lo, hi) = projector.bounds();
+        let room = DVec2::splat((hi - lo).max_element() * 0.003);
+        Projection::World(Arc::new(WholeMap { frame: (lo - room, hi + room), projector }))
+    }
+
+    /// Of the whole world, in any projection?
+    pub fn is_world(&self) -> bool {
+        !matches!(self, Projection::Regional { .. })
+    }
+
+    /// The line around the map, anticlockwise, if it isn't simply the frame.
+    pub fn outline(&self) -> Option<FlatLine> {
+        if let Projection::World(m) = self { Some(m.projector.outline()) } else { None }
+    }
+
     /// The regional map needs an antipode well outside its frame.
     pub fn check(&self) -> Result<(), String> {
         if let Projection::Regional { size_km: [w, h], radius_km, .. } = *self {
@@ -49,17 +89,20 @@ impl Projection {
 
     /// The map's lower left and upper right corners.
     pub fn frame(&self) -> (DVec2, DVec2) {
-        let half = match *self {
+        let half = match self {
+            Projection::World(m) => return m.frame,
             Projection::Equirect => DVec2::new(180.0, 90.0),
-            Projection::Regional { size_km: [w, h], .. } => DVec2::new(w, h) / 2.0,
+            Projection::Regional { size_km: [w, h], .. } => DVec2::new(*w, *h) / 2.0,
         };
         (-half, half)
     }
 
     /// The point's place on the map. A point on the 180° meridian counts as 180° east.
-    /// For the regional map: `None` more than 120° away.
+    /// For the regional map: `None` more than 120° away. For a world map: `None` where it doesn't
+    /// show the place (the far side of the planet, or beyond 85° on Mercator).
     pub fn project(&self, d: DVec3) -> Option<DVec2> {
         match *self {
+            Projection::World(ref m) => m.projector.forward(d),
             Projection::Equirect => {
                 let y = if d.y == 0.0 { 0.0 } else { d.y }; // −0 would turn 180° E into W
                 Some(DVec2::new(y.atan2_det(d.x), d.z.atan2_det(d.x.hypot_det(d.y))) * 180.0 / std::f64::consts::PI)
@@ -79,7 +122,11 @@ impl Projection {
     /// A line on the map, in one or more pieces. `closed` lines come back as rings when they
     /// weren't cut.
     pub fn line(&self, points: &[DVec3], closed: bool) -> (Vec<FlatLine>, Vec<FlatLine>) {
-        let mut cutter = Cutter { map: *self, frame: self.frame(), done: Vec::new(), current: Vec::new(), cuts: 0 };
+        if let Projection::World(m) = self {
+            let flat = m.projector.line(points, closed);
+            return (flat.rings, flat.pieces);
+        }
+        let mut cutter = Cutter { map: self, frame: self.frame(), done: Vec::new(), current: Vec::new(), cuts: 0 };
         let count = if closed { points.len() } else { points.len().saturating_sub(1) };
         if let (Some(&first), true) = (points.first(), count > 0) {
             cutter.begin(first);
@@ -107,6 +154,9 @@ impl Projection {
 
     /// An area on the map. It can fall apart into several polygons.
     pub fn region(&self, region: &Region) -> Vec<FlatPolygon> {
+        if let Projection::World(m) = self {
+            return group(m.projector.area(&region.rings, &|d| region.contains(d)));
+        }
         let (mut rings, mut open) = (Vec::new(), Vec::new());
         for ring in &region.rings {
             let (r, o) = self.line(ring, true);
@@ -116,9 +166,9 @@ impl Projection {
         let (lo, hi) = self.frame();
         if open.is_empty() {
             // The map's edge is all inside or all outside. Ask at one point of it.
-            let edge = match *self {
+            let edge = match self {
                 Projection::Equirect => DVec3::new(-0.98, 0.0, 0.17).normalize(),
-                Projection::Regional { .. } => self.unproject(lo),
+                _ => self.unproject(lo).expect("a corner of a regional map is a place"),
             };
             if region.contains(edge) {
                 rings.push(vec![lo, DVec2::new(hi.x, lo.y), hi, DVec2::new(lo.x, hi.y)]);
@@ -129,9 +179,10 @@ impl Projection {
         group(rings)
     }
 
-    /// The direction of a point on the map.
-    pub fn unproject(&self, p: DVec2) -> DVec3 {
-        match *self {
+    /// The direction of a point on the map; `None` beside a world map.
+    pub fn unproject(&self, p: DVec2) -> Option<DVec3> {
+        Some(match *self {
+            Projection::World(ref m) => return m.projector.inverse(p),
             Projection::Equirect => crate::layers::dir(p.y.to_radians(), p.x.to_radians()),
             Projection::Regional { centre_deg: [lat, lon], radius_km, .. } => {
                 let up = crate::layers::dir(lat.to_radians(), lon.to_radians());
@@ -141,13 +192,13 @@ impl Projection {
                 let scale = ((1.0 + cos) / 2.0).sqrt();
                 (up * cos + (east * q.x + up.cross(east) * q.y) * scale).normalize()
             }
-        }
+        })
     }
 }
 
 /// Follows a line over the map and cuts it at the edge.
-struct Cutter {
-    map: Projection,
+struct Cutter<'a> {
+    map: &'a Projection,
     frame: (DVec2, DVec2),
     done: Vec<FlatLine>,
     /// The piece being drawn; empty while the line is off the map.
@@ -155,7 +206,7 @@ struct Cutter {
     cuts: usize,
 }
 
-impl Cutter {
+impl Cutter<'_> {
     fn on_map(&self, p: DVec2) -> bool {
         let (lo, hi) = self.frame;
         p.cmpge(lo).all() && p.cmple(hi).all()
@@ -176,7 +227,7 @@ impl Cutter {
     /// Draw from `a` to `b`. Long steps are halved first: a great circle isn't straight here.
     fn step(&mut self, a: DVec3, b: DVec3, depth: u32) {
         let long = a.distance(b) > MAX_STEP;
-        let turning = self.map == Projection::Equirect && {
+        let turning = *self.map == Projection::Equirect && {
             // Near a pole a short step can be a wide turn.
             let (p, q) = (DVec2::new(a.x, a.y), DVec2::new(b.x, b.y));
             p.angle_to(q).abs() > MAX_STEP
@@ -189,7 +240,7 @@ impl Cutter {
         }
         match self.map {
             Projection::Equirect => self.step_equirect(a, b),
-            Projection::Regional { .. } => self.step_regional(a, b),
+            _ => self.step_regional(a, b),
         }
     }
 
@@ -314,10 +365,11 @@ pub struct Within {
 }
 
 impl Within {
-    pub fn new(layer: &MapLayer, on: Projection) -> Self {
+    pub fn new(layer: &MapLayer, on: &Projection) -> Self {
         let scale = match on {
             Projection::Equirect => DEGREE_STEPS,
             Projection::Regional { .. } => 1000.0, // metres
+            Projection::World(_) => 1e6,           // about six metres
         };
         let contours = layer.within.as_ref().map(|all| all.iter().flat_map(|r| whole(on.region(r), scale)).collect());
         Self { contours, scale }
@@ -472,13 +524,13 @@ pub(crate) mod tests {
         // Cut by the frame: count points of the map that are inside.
         let m = map(25.0, 165.0, 500.0, 400.0);
         let points = (0..200 * 160).map(|k| DVec2::new((k % 200) as f64 - 99.5, (k / 200) as f64 - 79.5) * 2.5);
-        let counted = points.filter(|&p| region.contains(m.unproject(p))).count() as f64 * 6.25;
+        let counted = points.filter(|&p| region.contains(m.unproject(p).unwrap())).count() as f64 * 6.25;
         assert!(counted > 20_000.0 && counted < 180_000.0, "{counted}");
         assert!((flat(&m.region(&region)) / counted - 1.0).abs() < 2e-3, "{} {counted}", flat(&m.region(&region)));
         for (x, y) in [(0.0, 0.0), (300.0, -200.0), (-700.0, 650.0)] {
             let m = map(70.0, -40.0, 1500.0, 1500.0);
             let p = DVec2::new(x, y);
-            assert!(m.project(m.unproject(p)).unwrap().distance(p) < 1e-6);
+            assert!(m.project(m.unproject(p).unwrap()).unwrap().distance(p) < 1e-6);
         }
     }
 

@@ -19,14 +19,17 @@
 
 use crate::DetMath;
 use glam::{DMat3, DVec2, DVec3};
+use serde::{Deserialize, Serialize};
 use std::f64::consts::{FRAC_PI_2, PI, SQRT_2, TAU};
 use std::sync::OnceLock;
 
-/// The kinds of map.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+/// The kinds of map. Files hold them as their [`ProjectionKind::key`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum ProjectionKind {
     /// Longitude and latitude as x and y.
     #[default]
+    #[serde(rename = "equirectangular")]
     PlateCarree,
     Mercator,
     Mollweide,
@@ -113,7 +116,7 @@ impl ProjectionKind {
 }
 
 /// A map projection as the author chose it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MapProjection {
     pub kind: ProjectionKind,
     /// Latitude and longitude of the place in the middle, degrees. With latitude 0 the equator is
