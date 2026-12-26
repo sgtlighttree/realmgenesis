@@ -21,7 +21,7 @@ pub mod shell;
 pub mod tabs;
 pub mod theme;
 mod top_bar;
-mod view_bar;
+pub mod view_bar;
 pub mod ways;
 pub mod welcome;
 pub mod widgets;
@@ -185,17 +185,14 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
     let aspect = (rect.width() / rect.height().max(1.0)) as f64;
     let multi = ui.input(|i| i.multi_touch());
     let touching = multi.is_some();
+    // Of the view: 0..1 from its left and top edge.
+    let share = |p: egui::Pos2| [((p.x - rect.left()) / rect.width()) as f64, ((p.y - rect.top()) / rect.height()) as f64];
     // R3.3 brush: with a brush active, a primary drag paints instead of panning.
     let lat_lon_at = |app: &RealmApp, p: egui::Pos2| -> Option<(f64, f64)> {
-        let fx = ((p.x - rect.left()) / rect.width()) as f64;
-        let fy = ((p.y - rect.top()) / rect.height()) as f64;
+        let [fx, fy] = share(p);
         match app.view {
             ViewMode::Globe => app.camera.pick(fx, fy, aspect),
-            ViewMode::Map => {
-                use std::f64::consts::{FRAC_PI_2, PI, TAU};
-                let (lon, lat) = app.map.lonlat_at(fx, fy, aspect);
-                (lat.abs() <= FRAC_PI_2).then(|| (lat, (lon + PI).rem_euclid(TAU) - PI))
-            }
+            ViewMode::Map => app.map.on(aspect).ground([fx, fy]).map(|d| (d.z.clamp(-1.0, 1.0).asin(), d.y.atan2(d.x))),
         }
     };
     let primary = response.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift);
@@ -240,7 +237,10 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
         match app.view {
             ViewMode::Globe if rotate => app.camera.orbit(d.x as f64 * 0.006, -d.y as f64 * 0.006),
             ViewMode::Globe => app.camera.pan(d.x as f64, d.y as f64, rect.height() as f64),
-            ViewMode::Map => app.map.drag(d.x as f64, d.y as f64, rect.width() as f64),
+            ViewMode::Map => {
+                let at = response.interact_pointer_pos().unwrap_or(rect.center());
+                app.map.drag(share(at - d), share(at), aspect);
+            }
         }
     }
     if response.hovered() {
@@ -260,23 +260,11 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
             app.flight = None;
             match app.view {
                 ViewMode::Globe => app.camera.zoom(factor),
-                ViewMode::Map => app.map.zoom(factor),
+                ViewMode::Map => app.map.zoom(factor, share(response.hover_pos().unwrap_or(rect.center())), aspect),
             }
         }
     }
-    app.hover = response.hover_pos().and_then(|p| {
-        let fx = ((p.x - rect.left()) / rect.width()) as f64;
-        let fy = ((p.y - rect.top()) / rect.height()) as f64;
-        let ll = match app.view {
-            ViewMode::Globe => app.camera.pick(fx, fy, aspect),
-            ViewMode::Map => {
-                use std::f64::consts::{FRAC_PI_2, PI, TAU};
-                let (lon, lat) = app.map.lonlat_at(fx, fy, aspect);
-                (lat.abs() <= FRAC_PI_2).then(|| (lat, (lon + PI).rem_euclid(TAU) - PI))
-            }
-        };
-        ll.and_then(|(lat, lon)| app.describe(lat, lon))
-    });
+    app.hover = response.hover_pos().and_then(|p| lat_lon_at(app, p)).and_then(|(lat, lon)| app.describe(lat, lon));
 
     app.view_rect = rect;
     let ppp = ui.ctx().pixels_per_point();
@@ -417,8 +405,8 @@ fn degree_labels(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, size_px: [u32;
         }
         placed.push(at);
         let (pos, align) = match (app.view, l.kind) {
-            (ViewMode::Map, LabelKind::Parallel) => (egui::pos2(rect.left() + 5.0, at.y - 1.0), egui::Align2::LEFT_BOTTOM),
-            (ViewMode::Map, LabelKind::Meridian) => (egui::pos2(at.x + 3.0, rect.bottom() - 4.0), egui::Align2::LEFT_BOTTOM),
+            (ViewMode::Map, LabelKind::Parallel) => (egui::pos2(at.x + 5.0, at.y - 1.0), egui::Align2::LEFT_BOTTOM),
+            (ViewMode::Map, LabelKind::Meridian) => (egui::pos2(at.x + 3.0, at.y - 4.0), egui::Align2::LEFT_BOTTOM),
             (_, LabelKind::Parallel) => (at + egui::vec2(4.0, -2.0), egui::Align2::LEFT_BOTTOM),
             (_, LabelKind::Meridian) => (at + egui::vec2(3.0, 3.0), egui::Align2::LEFT_TOP),
         };

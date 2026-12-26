@@ -23,7 +23,7 @@ use rg_pipeline::alive::rg_settle::Settlement;
 use rg_render::ViewMode;
 use rg_render::graticule::GlobeProjector;
 use rg_terrain::TerrainSampler;
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::TAU;
 
 const INK: Color32 = Color32::from_rgb(246, 242, 230);
 /// The selected thing.
@@ -418,14 +418,41 @@ impl Screen<'_> {
     pub fn at(&self, s: Spot) -> Option<Pos2> {
         let [fx, fy] = match self.app.view {
             ViewMode::Globe => self.globe.project(s.dir, s.height_m * self.exaggeration)?,
-            ViewMode::Map => {
-                let m = &self.app.map;
-                let (lat, lon) = (s.dir.z.clamp(-1.0, 1.0).asin(), s.dir.y.atan2(s.dir.x));
-                let dlon = (lon - m.center_lon + PI).rem_euclid(TAU) - PI;
-                [0.5 + dlon / m.width_rad, 0.5 - (lat - m.center_lat) / (m.width_rad / self.aspect)]
-            }
+            ViewMode::Map => self.app.map.on(self.aspect).at(s.dir)?,
         };
-        Some(self.rect.min + Vec2::new(fx as f32 * self.rect.width(), fy as f32 * self.rect.height()))
+        Some(self.pos([fx, fy]))
+    }
+
+    fn pos(&self, [fx, fy]: [f64; 2]) -> Pos2 {
+        self.rect.min + Vec2::new(fx as f32 * self.rect.width(), fy as f32 * self.rect.height())
+    }
+
+    /// The parts in view of a line through these places. On the flat map it ends where the map is cut.
+    pub fn runs(&self, line: &[Spot]) -> Vec<Vec<Pos2>> {
+        const NEAR: f32 = 40.0;
+        if self.app.view == ViewMode::Map {
+            let runs = self.app.map.on(self.aspect).line(line.iter().map(|s| s.dir), (NEAR / self.rect.size().min_elem()) as f64);
+            return runs.into_iter().map(|run| run.into_iter().map(|p| self.pos(p)).collect()).collect();
+        }
+        let near = self.rect.expand(NEAR);
+        let mut out = Vec::new();
+        let mut run: Vec<Pos2> = Vec::new();
+        for s in line {
+            let p = self.at(*s);
+            let joins = |a: &Pos2, b: Pos2| near.intersects(Rect::from_two_pos(*a, b));
+            if !p.is_some_and(|p| run.last().is_none_or(|a| joins(a, p))) {
+                // Most points are out of view: no new list for each of them.
+                if run.len() > 1 {
+                    out.push(std::mem::take(&mut run));
+                }
+                run.clear();
+            }
+            run.extend(p);
+        }
+        if run.len() > 1 {
+            out.push(run);
+        }
+        out
     }
 
     /// Ground size of a point, km.
@@ -433,9 +460,15 @@ impl Screen<'_> {
         self.app.people.km_per_pt
     }
 
-    /// On the flat map: how many points the whole world is wide.
+    /// On the plain grid: how many points the whole world is wide.
     pub fn around(&self) -> Option<f64> {
-        (self.app.view == ViewMode::Map).then(|| self.rect.width() as f64 * TAU / self.app.map.width_rad)
+        let grid = self.app.map.plain().filter(|_| self.app.view == ViewMode::Map);
+        grid.map(|m| self.rect.width() as f64 * TAU / m.width_rad)
+    }
+
+    /// Does the map have a gap between these two places?
+    pub fn parted(&self, a: Spot, b: Spot) -> bool {
+        self.app.view == ViewMode::Map && self.app.map.plain().is_none() && self.app.map.on(self.aspect).parted(a.dir, b.dir)
     }
 
     /// What is under a point of the screen.
@@ -443,10 +476,7 @@ impl Screen<'_> {
         let f = (p - self.rect.min) / self.rect.size();
         let (lat, lon) = match self.app.view {
             ViewMode::Globe => self.app.camera.pick(f.x as f64, f.y as f64, self.aspect)?,
-            ViewMode::Map => {
-                let (lon, lat) = self.app.map.lonlat_at(f.x as f64, f.y as f64, self.aspect);
-                (lat.abs() <= PI / 2.0).then_some((lat, lon))?
-            }
+            ViewMode::Map => return self.app.map.on(self.aspect).ground([f.x as f64, f.y as f64]),
         };
         Some(DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()))
     }
@@ -466,7 +496,7 @@ impl Screen<'_> {
     /// or they would hang over the globe's edge into space.
     pub fn strength(&self, s: Spot) -> f32 {
         if self.app.view == ViewMode::Map {
-            return 1.0;
+            return self.app.map.on(self.aspect).strength(s.dir) as f32;
         }
         let ground = s.dir * (self.app.camera.radius_m + s.height_m.max(0.0) * self.exaggeration);
         let tilt = s.dir.angle_between(self.app.camera.eye() - ground).to_degrees();
@@ -545,7 +575,8 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     let radius_km = app.style.radius_m / 1000.0;
     app.people.km_per_pt = match app.view {
         ViewMode::Globe => app.camera.metres_per_px(rect.height() as f64) / 1000.0,
-        ViewMode::Map => app.map.width_rad * radius_km / rect.width() as f64,
+        ViewMode::Map if app.map.plain().is_some() => app.map.width_rad() * radius_km / rect.width() as f64,
+        ViewMode::Map => app.map.width_rad() / app.map.scale_at(app.map.on(aspect).middle()) * radius_km / rect.width() as f64,
     };
     app.people.written.clear();
     let with_arms = app.people.shown && app.people.arms && kind_on(app.layer) == Kind::State;
@@ -570,24 +601,21 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         Kind::Religion => &v.marks.religions,
         _ => &v.marks.states,
     };
-    // On the map, a line across the seam opposite the centre would jump a whole world.
-    let half_world = match app.view {
-        ViewMode::Globe => f32::INFINITY,
-        ViewMode::Map => (PI / app.map.width_rad) as f32 * rect.width(),
-    };
-    let (lat, lon, horizon) = match app.view {
+    let (centre, horizon) = match app.view {
         // A little further than the horizon at sea level, for what is on mountains behind it.
-        ViewMode::Globe => (app.camera.lat, app.camera.lon, (app.camera.radius_m / app.camera.eye().length()).min(1.0).acos() + 0.05),
-        ViewMode::Map => (app.map.center_lat, app.map.center_lon, app.map.width_rad),
+        ViewMode::Globe => (rg_pipeline::layers::dir(app.camera.lat, app.camera.lon), (app.camera.radius_m / app.camera.eye().length()).min(1.0).acos() + 0.05),
+        ViewMode::Map => {
+            let view = app.map.on(aspect);
+            (view.middle(), view.reach())
+        }
     };
-    let centre = DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
     if v.roads || v.trade {
-        v.marks.ways.draw(&painter, &screen, v.trade, centre, horizon, half_world);
+        v.marks.ways.draw(&painter, &screen, v.trade, centre, horizon);
     }
     let provinces = v.provinces && kind == Kind::State && v.km_per_pt <= labels::PROVINCE_KM;
     if provinces {
         for b in v.marks.provinces.borders.iter().filter(|b| !b.frontier && b.course.is_within(horizon, centre)) {
-            for run in b.course.runs(&screen, half_world) {
+            for run in b.course.runs(&screen) {
                 painter.extend(Shape::dashed_line(&run, Stroke::new(1.3, PROVINCE_LINE), 7.0, 3.0));
             }
         }
@@ -595,17 +623,17 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     if v.borders {
         for b in areas.borders.iter().filter(|b| b.course.is_within(horizon, centre)) {
             let ink = b.stance.filter(|s| *s == Stance::War).map_or(INK, stance_ink);
-            draw_border(&painter, &screen, b, ink, half_world);
+            draw_border(&painter, &screen, b, ink);
         }
         // The selected one's on top, in another colour.
         let selected = v.selected.filter(|t| t.kind == kind).map(|t| t.id);
         for b in areas.borders.iter().filter(|b| selected.is_some() && b.sides.contains(&selected)) {
-            draw_border(&painter, &screen, b, b.stance.map_or(GOLD, stance_ink), half_world);
+            draw_border(&painter, &screen, b, b.stance.map_or(GOLD, stance_ink));
         }
     }
     if let Some(Thing { kind: Kind::Region, id }) = v.selected {
         for b in v.marks.provinces.borders.iter().filter(|b| b.sides.contains(&Some(id))) {
-            for run in b.course.runs(&screen, half_world) {
+            for run in b.course.runs(&screen) {
                 painter.add(Shape::line(run, Stroke::new(1.8, GOLD)));
             }
         }
@@ -613,7 +641,7 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     if let Some(m) = v.marks.nature.iter().find(|m| v.selected == Some(m.thing)) {
         nature::draw_course(&painter, &screen, m, GOLD);
     }
-    v.marks.ways.draw_journey(&painter, &screen, &v.journey, half_world, GOLD);
+    v.marks.ways.draw_journey(&painter, &screen, &v.journey, GOLD);
     let mut taken = covered;
     let mut towns: Vec<(&TownMark, Pos2)> = Vec::new();
     if v.towns {
@@ -736,8 +764,8 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     app.people.journey.clear(); // the card asks for it again as long as the pointer is there
 }
 
-fn draw_border(painter: &Painter, screen: &Screen, b: &BorderMark, ink: Color32, half_world: f32) {
-    for run in b.course.runs(screen, half_world) {
+fn draw_border(painter: &Painter, screen: &Screen, b: &BorderMark, ink: Color32) {
+    for run in b.course.runs(screen) {
         if b.frontier {
             painter.extend(Shape::dashed_line(&run, Stroke::new(2.6, HALO), 5.0, 4.0));
             painter.extend(Shape::dashed_line(&run, Stroke::new(1.2, ink), 5.0, 4.0));

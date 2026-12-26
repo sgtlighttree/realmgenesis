@@ -4,7 +4,7 @@
 use crate::app::RealmApp;
 use egui::{Color32, Painter, Pos2, Rect};
 use glam::DVec3;
-use rg_render::ViewMode;
+use rg_render::{FlatView, ViewMode};
 
 /// Add a point to a stroke if it is far enough from the last one: a fifth of the brush.
 pub fn extend(path: &mut Vec<DVec3>, d: DVec3, radius_rad: f64) {
@@ -25,17 +25,67 @@ pub struct Patchwork {
 pub struct Canvas<'a> {
     painter: Painter,
     project: Box<dyn Fn(DVec3) -> Option<Pos2> + 'a>,
-    /// On the map, an edge longer than this wraps around the antimeridian.
-    max_jump: f32,
+    rect: Rect,
+    /// On a flat map, which has gaps and edges.
+    flat: Option<FlatView<'a>>,
 }
+
+/// Corner of a shape: the place, and its share of the corners the shape was given with.
+type Corner = (DVec3, [f32; 4]);
 
 impl<'a> Canvas<'a> {
     pub fn new(app: &'a RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64) -> Self {
-        Self { painter: ui.painter().with_clip_rect(rect), project: Box::new(projector(app, rect, aspect)), max_jump: rect.width() * 0.25 }
+        let flat = (app.view == ViewMode::Map).then(|| app.map.on(aspect));
+        Self { painter: ui.painter().with_clip_rect(rect), project: Box::new(projector(app, rect, aspect)), rect, flat }
     }
 
-    fn ok(&self, p: Pos2, q: Pos2) -> bool {
-        (p.x - q.x).abs() < self.max_jump && (p.y - q.y).abs() < self.max_jump
+    /// Where a place is on screen.
+    pub fn at(&self, d: DVec3) -> Option<Pos2> {
+        (self.project)(d)
+    }
+
+    /// May something be drawn straight from one to the other?
+    fn joined(&self, a: (DVec3, Pos2), b: (DVec3, Pos2)) -> bool {
+        match &self.flat {
+            Some(view) => !view.parted(a.0, b.0),
+            None => (a.1.x - b.1.x).abs() < 0.25 * self.rect.width() && (a.1.y - b.1.y).abs() < 0.25 * self.rect.width(),
+        }
+    }
+
+    /// Give `emit` the corners of a triangle on screen. Where the map is cut through it, it goes into
+    /// smaller ones, and only the smallest at the cut are left out.
+    fn triangle(&self, t: [Corner; 3], finer: u32, emit: &mut dyn FnMut(Pos2, [f32; 4])) {
+        let at = t.map(|c| self.at(c.0));
+        if let [Some(p), Some(q), Some(r)] = at {
+            let [a, b, c] = [(t[0].0, p), (t[1].0, q), (t[2].0, r)];
+            if self.joined(a, b) && self.joined(b, c) && self.joined(a, c) {
+                return [0, 1, 2].into_iter().for_each(|k| emit([p, q, r][k], t[k].1));
+            }
+        }
+        if self.flat.is_none() || finer == 0 || at == [None; 3] {
+            return;
+        }
+        let half = |a: Corner, b: Corner| ((a.0 + b.0).normalize(), std::array::from_fn(|k| 0.5 * (a.1[k] + b.1[k])));
+        let [a, b, c] = t;
+        let [ab, bc, ca] = [half(a, b), half(b, c), half(c, a)];
+        for t in [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]] {
+            self.triangle(t, finer - 1, emit);
+        }
+    }
+
+    /// The same for a shape of four corners, whose places on screen are known.
+    pub fn cell(&self, corners: [(DVec3, Option<Pos2>); 4], emit: &mut dyn FnMut(Pos2, [f32; 4])) {
+        let share = |k: usize| std::array::from_fn(|i| if i == k { 1.0 } else { 0.0 });
+        let halves = [[0, 1, 2], [0, 2, 3]];
+        if let [(a, Some(p)), (b, Some(q)), (c, Some(r)), (d, Some(s))] = corners
+            && self.joined((a, p), (c, r))
+            && self.joined((b, q), (d, s))
+        {
+            return halves.into_iter().flatten().for_each(|k| emit([p, q, r, s][k], share(k)));
+        }
+        for t in halves {
+            self.triangle(t.map(|k| (corners[k].0, share(k))), 4, emit);
+        }
     }
 
     /// A brush stroke, `radius_rad` wide on each side.
@@ -47,15 +97,10 @@ impl<'a> Canvas<'a> {
         let band = band(path, radius_rad);
         let mut mesh = egui::Mesh::default();
         for t in &band.tris {
-            let (Some(p0), Some(p1), Some(p2)) = ((self.project)(t[0]), (self.project)(t[1]), (self.project)(t[2])) else { continue };
-            if !(self.ok(p0, p1) && self.ok(p1, p2) && self.ok(p0, p2)) {
-                continue;
-            }
-            let i = mesh.vertices.len() as u32;
-            for p in [p0, p1, p2] {
+            self.triangle(t.map(|d| (d, [0.0; 4])), 4, &mut |p, _| {
+                mesh.indices.push(mesh.vertices.len() as u32);
                 mesh.colored_vertex(p, fill);
-            }
-            mesh.add_triangle(i, i + 1, i + 2);
+            });
         }
         self.painter.add(egui::Shape::mesh(mesh));
         self.line(&band.ring, true, 1.2, Color32::from_rgba_unmultiplied(r, g, b, 220));
@@ -63,10 +108,19 @@ impl<'a> Canvas<'a> {
 
     /// Points joined by straight pieces on the screen.
     pub fn line(&self, points: &[DVec3], closed: bool, width: f32, colour: Color32) {
-        let at: Vec<Option<Pos2>> = points.iter().map(|&d| (self.project)(d)).collect();
+        if let Some(view) = &self.flat {
+            let again = points.first().filter(|_| closed);
+            for run in view.line(points.iter().chain(again).copied(), 0.1) {
+                let run = run.into_iter().map(|p| self.rect.min + egui::vec2(p[0] as f32, p[1] as f32) * self.rect.size()).collect();
+                self.painter.add(egui::Shape::line(run, egui::Stroke::new(width, colour)));
+            }
+            return;
+        }
+        let at: Vec<Option<Pos2>> = points.iter().map(|&d| self.at(d)).collect();
         for k in 0..at.len().saturating_sub(usize::from(!closed)) {
-            if let (Some(p), Some(q)) = (at[k], at[(k + 1) % at.len()])
-                && self.ok(p, q)
+            let next = (k + 1) % at.len();
+            if let (Some(p), Some(q)) = (at[k], at[next])
+                && self.joined((points[k], p), (points[next], q))
             {
                 self.painter.line_segment([p, q], (width, colour));
             }
@@ -75,7 +129,7 @@ impl<'a> Canvas<'a> {
 
     /// A few words beside a place.
     pub fn text(&self, at: DVec3, text: &str) {
-        if let Some(p) = (self.project)(at) {
+        if let Some(p) = self.at(at) {
             let galley = self.painter.layout_no_wrap(text.to_string(), egui::FontId::proportional(13.0), Color32::WHITE);
             let p = p + egui::vec2(14.0, -8.0 - galley.size().y);
             self.painter.rect_filled(Rect::from_min_size(p, galley.size()).expand(4.0), 3.0, Color32::from_black_alpha(190));
@@ -84,26 +138,22 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn dot(&self, at: DVec3, radius: f32, colour: Color32) {
-        if let Some(p) = (self.project)(at) {
+        if let Some(p) = self.at(at) {
             self.painter.circle_filled(p, radius, colour);
         }
     }
 
     /// Coloured cells of ground.
     pub fn patchwork(&self, p: &Patchwork) {
-        let at: Vec<Option<Pos2>> = p.dirs.iter().map(|&d| (self.project)(d)).collect();
+        let at: Vec<Option<Pos2>> = p.dirs.iter().map(|&d| self.at(d)).collect();
         let mut mesh = egui::Mesh::default();
         for cell in &p.cells {
-            let [Some(a), Some(b), Some(c), Some(d)] = cell.map(|k| at[k as usize]) else { continue };
-            if !(self.ok(a, c) && self.ok(b, d)) {
-                continue;
-            }
-            let i = mesh.vertices.len() as u32;
-            for (corner, k) in [a, b, c, d].into_iter().zip(cell) {
-                mesh.colored_vertex(corner, p.colours[*k as usize]);
-            }
-            mesh.add_triangle(i, i + 1, i + 2);
-            mesh.add_triangle(i, i + 2, i + 3);
+            let colours = cell.map(|k| p.colours[k as usize]);
+            self.cell(cell.map(|k| (p.dirs[k as usize], at[k as usize])), &mut |pos, share| {
+                let mix = |c: usize| (0..4).map(|k| share[k] * colours[k][c] as f32).sum::<f32>().round() as u8;
+                mesh.indices.push(mesh.vertices.len() as u32);
+                mesh.colored_vertex(pos, Color32::from_rgba_premultiplied(mix(0), mix(1), mix(2), mix(3)));
+            });
         }
         self.painter.add(egui::Shape::mesh(mesh));
     }
@@ -121,16 +171,12 @@ impl<'a> Canvas<'a> {
 pub fn projector(app: &RealmApp, rect: Rect, aspect: f64) -> impl Fn(DVec3) -> Option<Pos2> + '_ {
     let to_screen = move |fx: f64, fy: f64| egui::pos2(rect.left() + fx as f32 * rect.width(), rect.top() + fy as f32 * rect.height());
     move |d: DVec3| {
-        let lat = d.z.clamp(-1.0, 1.0).asin();
-        let lon = d.y.atan2(d.x);
         match app.view {
-            ViewMode::Globe => rg_render::graticule::project_globe(&app.camera, aspect, lat, lon).map(|[fx, fy]| to_screen(fx, fy)),
-            ViewMode::Map => {
-                use std::f64::consts::{PI, TAU};
-                let m = &app.map;
-                let dlon = (lon - m.center_lon + PI).rem_euclid(TAU) - PI;
-                Some(to_screen(0.5 + dlon / m.width_rad, 0.5 - (lat - m.center_lat) / (m.width_rad / aspect)))
+            ViewMode::Globe => {
+                let (lat, lon) = (d.z.clamp(-1.0, 1.0).asin(), d.y.atan2(d.x));
+                rg_render::graticule::project_globe(&app.camera, aspect, lat, lon).map(|[fx, fy]| to_screen(fx, fy))
             }
+            ViewMode::Map => app.map.on(aspect).at(d).map(|[fx, fy]| to_screen(fx, fy)),
         }
     }
 }

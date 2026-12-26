@@ -6,7 +6,7 @@
 
 use crate::earth_camera::dir;
 use glam::{DMat4, DVec3};
-use crate::{EarthCamera, MapView, ViewMode};
+use crate::{EarthCamera, FlatMap, MapView, ViewMode};
 
 /// Allowed line spacings in degrees, coarse to fine. All divide 360, so the shader's
 /// longitude wrap-around lands exactly on a line.
@@ -27,22 +27,23 @@ pub fn pick_step_deg(px_per_deg: f64) -> f64 {
 }
 
 /// Spacing for the current view. `size_px` is the viewport in pixels.
-pub fn step_deg(mode: ViewMode, cam: &EarthCamera, map: &MapView, size_px: [u32; 2]) -> f64 {
+pub fn step_deg(mode: ViewMode, cam: &EarthCamera, map: &FlatMap, size_px: [u32; 2]) -> f64 {
     match mode {
         ViewMode::Globe => {
             // Metres per degree of arc, over ground metres per pixel at the view centre.
             let mpp = cam.metres_per_px(size_px[1] as f64);
             pick_step_deg(cam.radius_m.to_radians() / mpp)
         }
-        ViewMode::Map => pick_step_deg(size_px[0] as f64 / map.width_rad.to_degrees()),
+        ViewMode::Map => pick_step_deg(size_px[0] as f64 / map.width_rad().to_degrees()),
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LabelKind {
-    /// A line of latitude. On the map it sits on the left edge (`fx` is 0).
+    /// A line of latitude. On the map its label is at the left edge of the view or of the map.
     Parallel,
-    /// A line of longitude. On the map it sits on the bottom edge (`fy` is 1).
+    /// A line of longitude. On the map its label is at the bottom edge of the view, or where the line
+    /// crosses the middle if the map ends before.
     Meridian,
 }
 
@@ -168,13 +169,70 @@ pub fn map_labels(map: &MapView, aspect: f64, step: f64) -> Vec<GraticuleLabel> 
     out
 }
 
+/// Labels for the other maps, whose lines may be curves: found by walking along the left edge and
+/// along the bottom (or across the middle) and looking when a line is crossed.
+fn flat_labels(map: &FlatMap, aspect: f64, step: f64) -> Vec<GraticuleLabel> {
+    const STEPS: usize = 48;
+    let view = map.on(aspect);
+    let ground = |p: [f64; 2]| view.ground(p).map(crate::flat_map::lat_lon).map(|(lat, lon)| (lat.to_degrees() / step, lon.to_degrees() / step));
+    let mut out = Vec::new();
+    // The first place on the map in this row, from the left.
+    let left = |fy: f64| -> Option<([f64; 2], f64)> {
+        const ACROSS: usize = 24;
+        let first = (0..=ACROSS).find(|k| ground([*k as f64 / ACROSS as f64, fy]).is_some())?;
+        let (mut on, mut off) = (first as f64 / ACROSS as f64, first.saturating_sub(1) as f64 / ACROSS as f64);
+        for _ in 0..if first == 0 { 0 } else { 10 } {
+            let half = 0.5 * (on + off);
+            if ground([half, fy]).is_some() { on = half } else { off = half }
+        }
+        Some(([on, fy], ground([on, fy])?.0))
+    };
+    let mut last: Option<([f64; 2], f64)> = None;
+    for k in 0..=STEPS {
+        let here = left(k as f64 / STEPS as f64);
+        if let (Some((p, a)), Some((q, b))) = (last, here) {
+            for (line, t) in crossed(a, b) {
+                let deg = (line * step).round() as i32;
+                if deg.abs() < 90 {
+                    out.push(GraticuleLabel { kind: LabelKind::Parallel, text: format_lat(deg), fx: p[0] + (q[0] - p[0]) * t, fy: p[1] + (q[1] - p[1]) * t });
+                }
+            }
+        }
+        last = here;
+    }
+    let row = if (0..5).all(|k| view.ground([k as f64 / 4.0, 1.0]).is_some()) { 1.0 } else { 0.5 };
+    let mut last: Option<(f64, f64)> = None;
+    for k in 0..=STEPS {
+        let fx = k as f64 / STEPS as f64;
+        let here = ground([fx, row]).map(|g| (fx, g.1));
+        if let (Some((p, a)), Some((q, b))) = (last, here) {
+            // On from 180° east to 180° west.
+            let b = a + (b - a + 180.0 / step).rem_euclid(360.0 / step) - 180.0 / step;
+            for (line, t) in crossed(a, b).into_iter().filter(|_| (b - a).abs() * step < 45.0) {
+                out.push(GraticuleLabel { kind: LabelKind::Meridian, text: format_lon((line * step).round() as i32), fx: p + (q - p) * t, fy: row });
+            }
+        }
+        last = here;
+    }
+    out
+}
+
+/// The whole numbers between `a` and `b`, and how far along each is. Of the two ends only `b`.
+fn crossed(a: f64, b: f64) -> Vec<(f64, f64)> {
+    let (lo, hi) = if a < b { (a.floor() + 1.0, b.floor()) } else { (b.ceil(), a.ceil() - 1.0) };
+    (0..(hi - lo + 1.0).max(0.0) as usize).map(|k| lo + k as f64).map(|line| (line, (line - a) / (b - a))).collect()
+}
+
 /// Labels for the current view at the spacing the shader uses.
-pub fn labels(mode: ViewMode, cam: &EarthCamera, map: &MapView, size_px: [u32; 2]) -> Vec<GraticuleLabel> {
+pub fn labels(mode: ViewMode, cam: &EarthCamera, map: &FlatMap, size_px: [u32; 2]) -> Vec<GraticuleLabel> {
     let step = step_deg(mode, cam, map, size_px);
     let aspect = size_px[0] as f64 / (size_px[1] as f64).max(1.0);
     match mode {
         ViewMode::Globe => globe_labels(cam, aspect, step),
-        ViewMode::Map => map_labels(map, aspect, step),
+        ViewMode::Map => match map.plain() {
+            Some(grid) => map_labels(&grid, aspect, step),
+            None => flat_labels(map, aspect, step),
+        },
     }
 }
 
@@ -222,6 +280,31 @@ mod tests {
         assert!(labels.iter().any(|l| l.kind == LabelKind::Parallel && l.text == "0°"));
         assert!(labels.iter().any(|l| l.kind == LabelKind::Meridian));
         assert!(labels.iter().all(|l| (0.0..=1.0).contains(&l.fx) && (0.0..=1.0).contains(&l.fy)));
+    }
+
+    #[test]
+    fn labels_of_other_maps_are_on_their_lines() {
+        for kind in rg_geo::ProjectionKind::ALL {
+            let mut map = FlatMap::new(kind);
+            map.fit(1.6);
+            for closer in [1.0, 0.4, 0.1] {
+                map.zoom(closer, [0.5, 0.5], 1.6);
+                let view = map.on(1.6);
+                let labels = labels(ViewMode::Map, &EarthCamera::new(6.4e6), &map, [1600, 1000]);
+                assert!(labels.len() >= 4, "{kind:?}: {}", labels.len());
+                for l in labels.iter().filter(|_| map.plain().is_none()) {
+                    // Within a pixel or two inside the edge.
+                    let Some(d) = view.ground([l.fx + 0.002, l.fy]) else { continue };
+                    let (lat, lon) = crate::flat_map::lat_lon(d);
+                    let (deg, is_right) = match l.kind {
+                        LabelKind::Parallel => (lat.to_degrees().round() as i32, format_lat(lat.to_degrees().round() as i32) == l.text),
+                        LabelKind::Meridian => (lon.to_degrees().round() as i32, format_lon(lon.to_degrees().round() as i32) == l.text),
+                    };
+                    // (Near a pole or a rim two pixels are more than half a degree.)
+                    assert!(is_right || lat.abs() > 1.0 || closer == 1.0, "{kind:?}: {} at {deg}", l.text);
+                }
+            }
+        }
     }
 
     #[test]

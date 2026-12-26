@@ -10,6 +10,7 @@
 pub mod camera;
 mod close_ups;
 pub mod earth_camera;
+pub mod flat_map;
 pub mod graticule;
 pub mod mesh;
 pub mod planet;
@@ -18,6 +19,7 @@ pub mod terrain;
 
 pub use camera::OrbitCamera;
 pub use earth_camera::EarthCamera;
+pub use flat_map::{FlatMap, FlatView};
 pub use mesh::{PlanetMesh, Vertex};
 pub use terrain::{SelectView, Selection, TileCache, TileInstance, TileUpload, TileVertex};
 pub use planet::{ClimateImage, CoastImage, GradientImage, HeightImage, LayerImage, LayerLook, MapView, Overlay, OverlayKind, PlanetRenderer, RenderStyle, RiverImage, ViewMode, OVERLAYS};

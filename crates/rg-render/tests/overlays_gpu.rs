@@ -51,7 +51,7 @@ fn overlays_mix_as_in_files() {
         r.set_coast(&device, &queue, &CoastImage { res: 1, field: [if all_land { 255 } else { 0 }, 0].repeat(6 * 4) });
         r.set_overlays(&device, &queue, overlays);
         let style = RenderStyle { relief_shading: 0.0, graticule: false, sea_floor: 0.0, overlays: [strength; OVERLAYS], ..Default::default() };
-        r.render(&device, &queue, ViewMode::Map, &cam, cam.altitude_m(), 1.0, &map, &style);
+        r.render(&device, &queue, ViewMode::Map, &cam, cam.altitude_m(), 1.0, map, &style);
         let (w, h, rgba) = r.read_output(&device, &queue).unwrap();
         [w / 4, 3 * w / 4].map(|x| {
             let at = 4 * (h / 2 * w + x) as usize;
