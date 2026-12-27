@@ -89,3 +89,7 @@ Goal set by Matt: natural, Earth-like terrain without an artificial look.
 - **Matt: "Watch the rivers, the diagonals and sharp turns are coming back again."** The valleys themselves had them, from the coarse passes. `bent` moves the ground aside before each finer pass. Bending after the finest pass too looked crumpled, so it isn't done.
 - **Squares of detail overlap now**, no blur between them, and wide views are filled at their sides too (only the middle square of the view was looked at before).
 - **Open:** keeping a square that overlaps a kept one (needs exports, regional maps and vector files that follow `rg_geo::layered`); speed on the M1.
+- **Rivers across two squares:** a river goes on to the same river of the next square (at most 24 samples aside, at most twice as big or small), and one that leaves its square for a moment stays whole. Seen in the app on seed 50, 56.5° S 84° E.
+- **Overlap rule fixed:** a finer square popped in at its edge over a coarser one (the test found it). `rg_geo::layered` and `planet.wgsl`.
+- **Flat map light:** shaded slopes were cut off to flat gray patches. They level off softly now, and close-ups get the globe's lift (`close_lift`).
+- **Not looked at with version 9:** finished maps, globe pictures with a close-up on the M1. No fresh-context review of the solver yet.

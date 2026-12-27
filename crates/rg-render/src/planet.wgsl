@@ -269,10 +269,18 @@ fn close_floor_shade(p: Inside, strength: f32) -> f32 {
     return mix(1.0, slope_shade(slope, 25.0), strength);
 }
 
+// How much the heights of a close-up are exaggerated for the light. From afar a lot, which suits
+// the planet's gentle slopes. Real ones are steep enough by themselves; the more ground a pixel
+// covers, the gentler they get and the more they need of it.
+fn close_lift(p: Inside) -> f32 {
+    let exag = g.params.w;
+    let as_planet = log2(close_ups.info.z / close_ups.items[p.k].place.z);
+    return min(exag, 1.25 * pow(max(exag, 1.0), clamp(p.lod / as_planet, 0.0, 1.0)));
+}
+
 // Relief on the map. Real slopes need less exaggeration than the planet's smooth ones.
 fn close_map_shade(p: Inside) -> f32 {
-    let texel_m = close_ups.items[p.k].place.z * exp2(p.lod);
-    let ex = g.params.w * clamp(pow(texel_m / close_ups.info.z, 0.6), 0.15, 1.0);
+    let ex = close_lift(p);
     return mix(1.0, slope_shade(close_ground_at(p, vec2<f32>(0.0), 0.0).xy, ex), g.params.x);
 }
 
@@ -285,7 +293,12 @@ fn slope_shade(slope: vec2<f32>, ex: f32) -> f32 {
     let on_screen = vec2<f32>(slope.x * north.y + slope.y * north.x, slope.y * north.y - slope.x * north.x);
     let n = normalize(vec3<f32>(-on_screen * ex, 1.0));
     let light = normalize(vec3<f32>(-0.6, 0.6, 0.7));
-    return clamp(dot(n, light) / light.z, 0.35, 1.6);
+    let lit = dot(n, light) / light.z;
+    // Dark and bright slopes level off softly: cut off, they were flat gray patches with an edge.
+    if (lit < 0.7) {
+        return 0.3 + 0.4 * exp((lit - 0.7) / 0.4);
+    }
+    return select(lit, 1.6 - 0.3 * exp((1.3 - lit) / 0.3), lit > 1.3);
 }
 
 // The ground at a place on the globe, planet or close-up.
@@ -305,11 +318,7 @@ fn ground_at(up: vec3<f32>, st: vec2<f32>, face: u32, land: f32, p: Inside) -> G
     o.water = land < 0.5;
     o.real = p.weight;
     if (p.weight > 0.0) {
-        // From afar heights are exaggerated a lot, which suits the planet's gentle slopes. Real ones
-        // are steep enough by themselves; the more ground a pixel covers, the gentler they get and
-        // the more they need of it.
-        let as_planet = log2(close_ups.info.z / close_ups.items[p.k].place.z);
-        let lift = min(exag, 1.25 * pow(max(exag, 1.0), clamp(p.lod / as_planet, 0.0, 1.0)));
+        let lift = close_lift(p);
         let slope = close_slope(p, 0.0);
         let axes = close_ups.items[p.k];
         let rise = axes.east.xyz * slope.x + axes.north.xyz * slope.y;
