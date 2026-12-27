@@ -65,7 +65,9 @@ impl TerrainSampler {
         /// cells' centres it has it.
         const RISE: f64 = 0.15;
         let shore = coast::shore(&self.macro_h, dir);
-        let smooth = self.macro_h.sample_smooth(dir);
+        // The floor of the sea doesn't know how high the land is: a mountain at the coast had the curve
+        // swing below its cells, and there was a row of pits, one to a cell, off every steep coast.
+        let smooth = if shore.land > 0.0 { self.macro_h.sample_smooth(dir) } else { self.macro_h.sample_smooth_of(dir, |h| h.min(0.0)) };
         let own = |m: f64| if shore.land > 0.0 { m.max(shore.least_m) } else { m.min(shore.least_m) };
         let height = own(smooth) + (own(shore.own_m) - own(smooth)) * shore.near_coast;
         let rise = (shore.land.abs() / shore.at_centres.min(RISE)).min(1.0);
@@ -83,6 +85,25 @@ impl TerrainSampler {
 mod tests {
     use super::*;
     use rg_geo::{CubeFace, DetMath};
+
+    #[test]
+    fn no_pits_off_a_steep_coast() {
+        // Mountains straight from a shelf that is 60 m deep everywhere, on a slanted coast.
+        let f = Arc::new(CubeField::from_fn(64, |d| if d.y + 0.4 * d.z > 0.013 { 2500.0f32 } else { -60.0 }));
+        let s = TerrainSampler::new(f, 6_371_000.0);
+        let (mut sea, mut deepest) = (0, 0.0f64);
+        for k in 0..40_000 {
+            let (y, z) = ((k % 200) as f64 * 0.001 - 0.15, (k / 200) as f64 * 0.002 - 0.2);
+            let h = s.macro_height(DVec3::new(1.0, y, z).normalize());
+            if h <= 0.0 {
+                sea += 1;
+                deepest = deepest.min(h);
+            }
+        }
+        assert!(sea > 10_000);
+        // The curve may swing a little by itself.
+        assert!(deepest > -75.0, "{deepest} m");
+    }
 
     #[test]
     fn passes_through_samples_and_keeps_the_coast() {

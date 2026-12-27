@@ -140,6 +140,11 @@ impl CubeField<f32> {
     /// never use it for routing or as the detail network's cap. It's for the macro-only
     /// display, where bilinear facets and creases showed at high relief (s02).
     pub fn sample_smooth(&self, dir: DVec3) -> f64 {
+        self.sample_smooth_of(dir, |v| v)
+    }
+
+    /// The same of another value of each sample.
+    pub fn sample_smooth_of(&self, dir: DVec3, value: impl Fn(f32) -> f32) -> f64 {
         let (face, u, v) = CubeFace::from_dir(dir);
         let r = self.res as f64;
         let x = ((u + 1.0) * 0.5 * r).clamp(0.0, r);
@@ -147,7 +152,7 @@ impl CubeField<f32> {
         let last = self.res as i64;
         let (i0, j0) = ((x.floor() as i64).min(last - 1), (y.floor() as i64).min(last - 1));
         let (fx, fy) = (x - i0 as f64, y - j0 as f64);
-        let at = |i: i64, j: i64| self.data[self.index(face, i.clamp(0, last) as u32, j.clamp(0, last) as u32)] as f64;
+        let at = |i: i64, j: i64| value(self.data[self.index(face, i.clamp(0, last) as u32, j.clamp(0, last) as u32)]) as f64;
         // Catmull-Rom through p1 (t = 0) and p2 (t = 1), with p0 and p3 as the outer points.
         let cr = |p0: f64, p1: f64, p2: f64, p3: f64, t: f64| {
             p1 + 0.5 * t * (p2 - p0 + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + t * (3.0 * (p1 - p2) + p3 - p0)))

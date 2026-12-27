@@ -25,8 +25,8 @@ pub const MOST: usize = 8;
 /// lake shores. 3: the planet's own fjords. 4: rivers that cut a corner outside keep their water.
 /// 5 to 8: rock, crests and massifs. 9: valleys that compete for land (`rg_regional::evolve`).
 /// 10: no pits from tiny glaciers. 11: fault fronts worn back.
-/// 12: no straight creases along coasts.
-const MADE_BY: u32 = 12;
+/// 12: no straight creases along coasts. 13: no pits in the sea off steep coasts.
+const MADE_BY: u32 = 13;
 
 /// What stands on a sample, apart from lakes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
