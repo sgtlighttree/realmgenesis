@@ -46,16 +46,21 @@ fn layers(d: DVec3, radius: f64, (place, squeezed): (f64, f64), finest_m: f64, s
     1.35 * v / (v * v + 0.16).sqrt()
 }
 
+/// Across a fault the ground changes from sinking to rising over about this much to each side, m.
+const FRONT_M: f64 = 900.0;
+
 /// A net of faults: `(broken, side)`. `broken`: 1 on the fault, 0 beside it. `side`: how far the
 /// ground was pushed up (1) or down (-1), less with the distance.
 fn faults(d: DVec3, radius: f64, q: DVec3, apart_m: f64, s: u32) -> (f64, f64) {
-    let v = rg_noise::gradient3(q, s) + 0.18 * rg_noise::gradient3(q * 3.7, s.wrapping_add(1));
+    let v = rg_noise::gradient3(q, s) + 0.18 * rg_noise::gradient3(q * 3.7, s.wrapping_add(1)) + 0.05 * rg_noise::gradient3(q * 12.0, s.wrapping_add(3));
     // The noise climbs from 0 to about 1 within half a wave.
     let away_m = v.abs() * apart_m * 0.6;
     // They end somewhere, and most are weak.
     let strong = smoothstep(-0.05, 0.4, rg_noise::gradient3(d * (radius / 95_000.0), s.wrapping_add(2)));
     let broken = (-(away_m / 900.0).powi_det(2)).exp_det();
-    (strong * broken, strong * v.signum() * (-away_m / 9_000.0).exp_det())
+    // The front has worn back unevenly. As a clean cut it was a step one sample wide, dead straight.
+    let front = v * apart_m * 0.6 / FRONT_M;
+    (strong * broken, strong * front / (1.0 + front * front).sqrt() * (-away_m / 9_000.0).exp_det())
 }
 
 impl Fabric {

@@ -109,9 +109,11 @@ pub fn rivers(world: &World) -> Vec<(usize, Vec<RiverPoint>)> {
     /// The same river is at most this far aside in the next close-up, in samples, and at most this
     /// many times as big or small.
     const ASIDE: f64 = 24.0;
-    const UNLIKE: f32 = 2.0;
+    const UNLIKE: f32 = 3.0;
     /// So many samples of a river may lie on the other one's side.
     const AWAY: usize = 40;
+    /// Shorter ones that end at the seam for good are left out, in points.
+    const SCRAP: usize = 40;
     let all = &world.close_ups;
     let mut out: Vec<(usize, Vec<RiverPoint>)> = Vec::new();
     // Lines that were cut where another close-up takes over, at their upper and their lower end.
@@ -149,12 +151,14 @@ pub fn rivers(world: &World) -> Vec<(usize, Vec<RiverPoint>)> {
         }
     }
     // There they go on to the same river of the other one.
+    let mut scraps = Vec::new();
     for e in ends {
         let (k, line) = &out[e];
         let end = line[line.len() - 2];
-        let reach = ASIDE * all[*k].window.cell_m() / world.params.tectonics.radius_m;
         let same = |b: &&usize| {
             let (j, other) = &out[**b];
+            // The coarser one of the two knows less well where it is.
+            let reach = ASIDE * all[*k].window.cell_m().max(all[*j].window.cell_m()) / world.params.tectonics.radius_m;
             let bigger = other[1].area_km2 / end.area_km2;
             j != k && other[1].dir.distance(end.dir) < reach && (1.0 / UNLIKE..UNLIKE).contains(&bigger)
         };
@@ -164,8 +168,13 @@ pub fn rivers(world: &World) -> Vec<(usize, Vec<RiverPoint>)> {
             let line = &mut out[e].1;
             line.pop();
             line.extend(next);
+        } else if line.len() < SCRAP {
+            scraps.push(e);
         }
     }
+    // Nor the short bits of streams that the other one has elsewhere.
+    let mut number = 0..;
+    out.retain(|_| !scraps.contains(&number.next().unwrap_or(usize::MAX)));
     out
 }
 
@@ -579,8 +588,9 @@ impl CloseUp {
         let straight = own.len().saturating_sub(beside + 1);
         let mut found = None;
         for k in (least..own.len()).rev() {
-            match bigger.iter().copied().min_by_key(|&b| apart(own[k], b)).filter(|&b| apart(own[k], b) <= beside) {
-                Some(b) if k < straight => found = Some((own[k], b)),
+            match (0..bigger.len()).map(|b| (apart(own[k], bigger[b]), b)).min().filter(|b| b.0 <= beside) {
+                // Not straight across: streams meet at a sharp angle, pointing down the river.
+                Some((far, b)) if k < straight => found = Some((own[k], bigger[b.saturating_sub(2 * far)])),
                 Some(_) => (),
                 None => break,
             }
