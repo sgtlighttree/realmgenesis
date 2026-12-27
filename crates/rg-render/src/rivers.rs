@@ -44,6 +44,20 @@ pub struct CloseRiver {
     pub half_m: f32,
     /// It appears where a pixel covers fewer metres than this.
     pub seen_m: f32,
+    /// What it looks like in a photo, sRGB.
+    pub rgb: [u8; 3],
+    /// A sand bar beside the water. Only photos show those.
+    pub sand: bool,
+}
+
+/// The colour's alpha says what a line is: the shader has the same steps.
+fn colour(p: &RiverPoint) -> [u8; 4] {
+    let (rgb, a) = match (p.water, p.close) {
+        (Some(w), _) => (w.rgb, 255),
+        (_, Some(c)) => (c.rgb, if c.sand { 60 } else { 100 }),
+        _ => ([0; 3], 0),
+    };
+    [rgb[0], rgb[1], rgb[2], a]
 }
 
 /// Lines are grouped by the cube tile (of this level) they start in: a group is culled and
@@ -290,7 +304,7 @@ impl RiverLines {
                         bonus: if guide { -1.0 } else { p.bonus },
                         half_m: p.water.map_or(p.close.map_or(0.0, |c| c.half_m), |w| w.half_m.max(1.0) * if w.fades { -1.0 } else { 1.0 }),
                         seen_m: p.close.map_or(0.0, |c| c.seen_m),
-                        colour: p.water.map_or([0; 4], |w| [w.rgb[0], w.rgb[1], w.rgb[2], 255]),
+                        colour: colour(p),
                         group: slot as u32,
                     });
                 }
@@ -397,7 +411,7 @@ impl RiverLines {
                         bonus: if guide { -1.0 } else { p.bonus },
                         half_px: (half_m as f64 / m_per_px) as f32,
                         place: [lon as f32, lat as f32],
-                        colour: p.water.map_or([0; 4], |w| [w.rgb[0], w.rgb[1], w.rgb[2], 255]),
+                        colour: colour(p),
                         seen_m: p.close.map_or(0.0, |c| c.seen_m),
                         north,
                     }

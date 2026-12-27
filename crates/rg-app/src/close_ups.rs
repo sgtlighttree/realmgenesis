@@ -292,10 +292,12 @@ pub fn river_lines(world: &World, tiles: &TileGenerator, field_width: u32) -> Ve
         height_m: p.height_m.max(mesh_height(&tiles.sampler, level, p.dir) as f32),
         bonus: rg_pipeline::river_lines::bonus_of(p.area_km2 as f64, field_width) as f32,
         water: None,
-        close: Some(CloseRiver { half_m: 0.5 * p.width_m, seen_m: p.seen_m }),
+        close: Some(CloseRiver { half_m: 0.5 * p.width_m, seen_m: p.seen_m, rgb: p.rgb, sand: p.kind == close_up::Kind::Sand }),
     };
     let levels: Vec<u8> = world.close_ups.iter().map(|c| tiles.patch_level(&c.window)).collect();
-    close_up::rivers(world).iter().map(|(k, line)| line.iter().map(|p| point(p, levels[*k])).collect()).collect()
+    // The larger rivers run on through the finest close-ups.
+    let level = |k: usize, d: DVec3| rg_geo::layered(world.close_ups.iter().map(|c| &c.window), d).map_or(levels[k], |l| levels[l.main()]);
+    close_up::rivers(world).iter().map(|(k, line)| line.iter().map(|p| point(p, level(*k, p.dir))).collect()).collect()
 }
 
 /// Metres between the finest samples at a place, for how near the camera may get. It rises evenly

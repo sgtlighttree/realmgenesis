@@ -23,7 +23,8 @@ struct RiverIn {
     @location(5) end_bonus: f32,
     @location(6) group: u32,
     // Half-width in metres (fjords, rivers of close-ups; else 0). Negative: it fades out towards there. Colour, sRGB, with alpha 1 for
-    // water that has a colour of its own (fjords).
+    // water that has a colour of its own (fjords); about 0.4 for what a river of a close-up looks like
+    // in a photo, 0.24 for the sand beside it.
     @location(7) start_half_m: f32,
     @location(8) end_half_m: f32,
     @location(9) colour: vec4<f32>,
@@ -43,7 +44,7 @@ struct RiverOut {
     // Map: which way north is on the screen (x right, y up).
     @location(4) up: vec3<f32>,
     @location(5) height_m: f32,
-    // Linear colour of the water; negative for rivers, which take the layer's river tint.
+    // Linear colour of the water; negative for rivers that take the layer's river tint.
     @location(6) @interpolate(flat) colour: vec3<f32>,
     @location(7) @interpolate(flat) seen_m: f32,
 };
@@ -94,8 +95,13 @@ fn from_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
 }
 
-fn water_colour(v: RiverIn) -> vec3<f32> {
-    return select(vec3<f32>(-1.0), from_srgb(v.colour.rgb), v.colour.a > 0.5);
+fn water_colour(colour: vec4<f32>) -> vec3<f32> {
+    return select(vec3<f32>(-1.0), from_srgb(colour.rgb), colour.a > 0.5 || (colour.a > 0.2 && as_photo()));
+}
+
+// Sand bars are only in photos.
+fn no_sand_here(colour: vec4<f32>) -> bool {
+    return colour.a > 0.2 && colour.a < 0.3 && !as_photo();
 }
 
 // The offset (px) from joint `b` to the ribbon's corner, between the pieces a–b and b–c. Both
@@ -154,7 +160,7 @@ fn vs_river(v: RiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
         river_on_globe(v.end, v.group),
         river_on_globe(v.after, v.group),
     );
-    if (too_small(v.seen_m, vec2<f32>(length(p[1]), length(p[2])) / g.lod.x)) {
+    if (no_sand_here(v.colour) || too_small(v.seen_m, vec2<f32>(length(p[1]), length(p[2])) / g.lod.x)) {
         return nowhere();
     }
     // Scaling a position towards the eye changes its depth but not its place on the screen.
@@ -200,7 +206,7 @@ fn vs_river(v: RiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
     o.half_px = half_px;
     o.fade = select(clamp(1.5 * slant / tpp, 0.35, 1.0) * river_strength(v.seen_m, dist / g.lod.x) * as_seen(half_m / (dist / g.lod.x), v.seen_m), water_fade(signed_half_m, dist / g.lod.x), is_wide);
     o.seen_m = v.seen_m;
-    o.colour = water_colour(v);
+    o.colour = water_colour(v.colour);
     o.at = p[k];
     o.up = up;
     o.height_m = select(v.start.w, v.end.w, at_end);
@@ -238,13 +244,13 @@ fn fs_river(i: RiverOut) -> @location(0) vec4<f32> {
     let grid = graticule(lon, lat);
     let on_face = cube_face(up);
     // Wide water is lit as the sea is: flat.
-    let is_wide = i.colour.x >= 0.0;
+    let is_wide = i.colour.x >= 0.0 && i.seen_m == 0.0;
     let p = close_up_globe(up, pixel_m(up));
     var ground = ground_at(up, on_face.xy, u32(on_face.z + 0.5), 1.0, p);
     ground.water = is_wide;
     // Among the real slopes of a close-up a river is flat, or it would flicker from bank to bank.
     ground.normal = select(ground.normal, up, i.seen_m > 0.0);
-    let lit = shade_ground(select(river_colour(), i.colour, is_wide), up, ground, i.at, grid);
+    let lit = shade_ground(select(river_colour(), i.colour, i.colour.x >= 0.0), up, ground, i.at, grid);
     return vec4<f32>(lit, river_cover(i) * river_place(p, i.seen_m, is_wide));
 }
 
@@ -266,7 +272,7 @@ fn vs_river_map(v: RiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
     if (v.start_bonus < 0.0 || v.end_bonus < 0.0) {
         return nowhere();
     }
-    if (too_small(v.seen_m, vec2<f32>(g.river_lod.w * g.river_lod.z))) {
+    if (no_sand_here(v.colour) || too_small(v.seen_m, vec2<f32>(g.river_lod.w * g.river_lod.z))) {
         return nowhere();
     }
     var ll = array<vec2<f32>, 4>(
@@ -306,7 +312,7 @@ fn vs_river_map(v: RiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
     o.half_px = half_px;
     o.fade = select(clamp(1.5 / tpp, 0.35, 1.0) * river_strength(v.seen_m, m_per_px) * as_seen(half_m / m_per_px, v.seen_m), water_fade(signed_half_m, m_per_px), is_wide);
     o.seen_m = v.seen_m;
-    o.colour = water_colour(v);
+    o.colour = water_colour(v.colour);
     o.at = vec3<f32>(ll[k], 0.0);
     o.up = vec3<f32>(0.0, 1.0, 0.0);
     o.height_m = select(v.start.w, v.end.w, at_end);
@@ -316,11 +322,11 @@ fn vs_river_map(v: RiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
 @fragment
 fn fs_river_map(i: RiverOut) -> @location(0) vec4<f32> {
     let grid = graticule(i.at.x, i.at.y);
-    let is_wide = i.colour.x >= 0.0;
+    let is_wide = i.colour.x >= 0.0 && i.seen_m == 0.0;
     north = normalize(i.up.xy); // a river is lit as the ground beside it
     let p = close_up_map(i.at.x, i.at.y, map_pixel_m());
     let shade = select(map_hillshade(lonlat_to_uv(i.at.x, i.at.y), i.at.y, p), 1.0, i.seen_m > 0.0);
-    var water = select(river_colour() * shade, i.colour, is_wide);
+    var water = select(river_colour() * shade, i.colour, i.colour.x >= 0.0);
     if (as_photo()) {
         water = developed(water * select(1.0, DARK_WATER, is_wide));
     }
@@ -353,7 +359,7 @@ struct FlatRiverIn {
 
 @vertex
 fn vs_river_flat(v: FlatRiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
-    if (v.start_bonus < 0.0 || v.end_bonus < 0.0) {
+    if (v.start_bonus < 0.0 || v.end_bonus < 0.0 || no_sand_here(v.colour)) {
         return nowhere();
     }
     let px = array<vec2<f32>, 4>(v.before, v.start, v.end, v.after);
@@ -373,8 +379,7 @@ fn vs_river_flat(v: FlatRiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
     o.half_px = half_px;
     o.fade = select(clamp(1.5 / tpp, 0.35, 1.0) * river_strength(v.seen_m, tpp * g.river_lod.z) * as_seen(abs(own), v.seen_m), water_fade(own, 1.0), is_wide);
     o.seen_m = v.seen_m;
-    let c = from_srgb(v.colour.rgb);
-    o.colour = select(vec3<f32>(-1.0), c, is_wide);
+    o.colour = water_colour(v.colour);
     // Unwrapped next to the start point, for a piece across 180 degrees.
     let lon = v.start_place.x + select(0.0, wrap_pi(v.end_place.x - v.start_place.x), at_end);
     o.at = vec3<f32>(lon, select(v.start_place.y, v.end_place.y, at_end), 0.0);

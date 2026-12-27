@@ -6,6 +6,7 @@ use crate::fjords::FjordPoint;
 use crate::layers::{self, Layer};
 use crate::regional::{crust_history, erosion_params, ice_line, planet_input, CrustHistory};
 use crate::alive::Alive;
+use crate::meanders::{self, Course, Oxbow, Place, MOST_FREE};
 use crate::{Progress, Stage, World};
 use rg_geo::{CubeField, DetMath, Window};
 use rg_noise::gradient3;
@@ -13,6 +14,7 @@ use rg_regional::{Bake, BakeParams, Planet};
 use rg_terrain::{Patch, TerrainSampler};
 use rg_world::{Chunk, WorldFile};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Samples along each side: one layer of the renderer's textures.
@@ -105,24 +107,41 @@ pub fn crowd(a: &Window, b: &Window) -> bool {
     touch(&inner(a), &inner(b))
 }
 
-/// The rivers of all close-ups with the number of theirs, each where that close-up is what shows.
+/// The rivers of all close-ups with the number of theirs, each where that close-up is what shows, and
+/// the oxbow lakes beside them.
 pub fn rivers(world: &World) -> Vec<(usize, Vec<RiverPoint>)> {
     /// The same river is at most this far aside in the next close-up, in samples, and at most this
     /// many times as big or small.
     const ASIDE: f64 = 24.0;
     const UNLIKE: f32 = 3.0;
     /// So many samples of a river may lie on the other one's side.
-    const AWAY: usize = 40;
-    /// Shorter ones that end at the seam for good are left out, in points.
-    const SCRAP: usize = 40;
+    const AWAY: f64 = 40.0;
+    /// Shorter ones that end at the seam for good are left out, in samples.
+    const SCRAP: f64 = 40.0;
     let all = &world.close_ups;
     let mut out: Vec<(usize, Vec<RiverPoint>)> = Vec::new();
+    let mut lines: Vec<Vec<Vec<RiverPoint>>> = Vec::with_capacity(all.len());
+    let mut oxbows = Vec::new();
+    for c in all {
+        let (rivers, lakes) = c.waters();
+        lines.push(rivers);
+        oxbows.push(lakes);
+    }
+    // The finest ones have the larger rivers of the one around them, bend for bend.
+    let around: Vec<Option<usize>> = all.iter().map(|c| holder(all.iter().map(|o| &o.window), &c.window)).collect();
+    for (k, of) in around.iter().enumerate().filter_map(|(k, o)| Some((k, (*o)?))) {
+        lines[k] = up_to(std::mem::take(&mut lines[k]), &lines[of], &all[k].window, 1.5 * all[of].window.cell_m());
+        oxbows[k].clear();
+    }
     // Lines that were cut where another close-up takes over, at their upper and their lower end.
     let (mut begins, mut ends) = (Vec::new(), Vec::new());
     for (k, c) in all.iter().enumerate() {
         let alone = !all.iter().enumerate().any(|(j, o)| j != k && touch(&o.window, &c.window));
-        let shows = |p: &RiverPoint| rg_geo::layered(all.iter().map(|c| &c.window), p.dir).is_none_or(|l| l.main() == k);
-        for line in c.rivers() {
+        let shows = |p: &RiverPoint| {
+            rg_geo::layered(all.iter().map(|c| &c.window), p.dir).is_none_or(|l| l.main() == k || around[l.main()] == Some(k) && p.area_km2 >= HOLD_KM2)
+        };
+        out.extend(std::mem::take(&mut oxbows[k]).into_iter().filter(|l| l.iter().all(shows)).map(|l| (k, l)));
+        for line in std::mem::take(&mut lines[k]) {
             if alone {
                 out.push((k, line));
                 continue;
@@ -130,10 +149,11 @@ pub fn rivers(world: &World) -> Vec<(usize, Vec<RiverPoint>)> {
             // The first and the last point only give the direction there.
             let mut shown: Vec<bool> = line.iter().map(shows).collect();
             // One that is back after a short way was never gone: the other one's may run on this side.
+            let far = lengths(&line, c.window.cell_m() / c.window.radius_m);
             let mut left = None;
             for i in 0..shown.len() {
                 if shown[i] {
-                    if let Some(l) = left.filter(|l| i - l <= AWAY) {
+                    if let Some(l) = left.filter(|&l| far[i] - far[l] <= AWAY) {
                         shown[l..i].fill(true);
                     }
                     left = Some(i + 1);
@@ -166,21 +186,186 @@ pub fn rivers(world: &World) -> Vec<(usize, Vec<RiverPoint>)> {
         };
         let far = |b: &usize| out[*b].1[1].dir.distance_squared(end.dir);
         if let Some(&b) = begins.iter().filter(same).min_by(|a, b| far(a).total_cmp(&far(b))) {
-            let next = [out[b].1[1], out[b].1[2]];
+            // Both bend a little on the way there, so that they meet halfway.
+            let start = out[b].1[1].dir;
+            let half = 0.5 * (start - end.dir);
             let line = &mut out[e].1;
             line.pop();
-            line.extend(next);
+            line.reverse();
+            pull(line, half);
+            line.reverse();
+            pull(&mut out[b].1[1..], -half);
+            let next = [out[b].1[1], out[b].1[2]];
+            out[e].1.extend(next);
         } else if let Some(next) = beside(&out, all, e, radius_m) {
             let line = &mut out[e].1;
             line.pop();
             line.extend(next);
-        } else if line.len() < SCRAP {
+        } else if lengths(line, all[*k].window.cell_m() / radius_m)[line.len() - 1] < SCRAP {
             scraps.push(e);
         }
     }
     // Nor the short bits of streams that the other one has elsewhere.
     let mut number = 0..;
     out.retain(|_| !scraps.contains(&number.next().unwrap_or(usize::MAX)));
+    // Sand lies under the water: it comes first. A bigger river covers the ends of those that flow into it.
+    out.sort_by(|a, b| a.1[a.1.len() - 1].area_km2.total_cmp(&b.1[b.1.len() - 1].area_km2));
+    let mut all = rg_tectonics::util::par_map_heavy(out.len(), |i| sand_bars(world, &out[i].1).into_iter().map(|l| (out[i].0, l)).collect::<Vec<_>>()).concat();
+    all.extend(rg_tectonics::util::par_map_heavy(out.len(), |i| (out[i].0, as_in_a_photo(world, &out[i].1))));
+    all
+}
+
+/// How much a river bends at each point: 1 is a circle as wide around as the river. Above 0 to the left.
+fn bends(line: &[RiverPoint], radius_m: f64) -> Vec<f64> {
+    let mut bend = vec![0.0; line.len()];
+    for i in 1..line.len() - 1 {
+        let (a, b, c) = (line[i - 1].dir, line[i].dir, line[i + 1].dir);
+        let (u, v) = (b - a, c - b);
+        let (l, m) = (u.length(), v.length());
+        if l > 0.0 && m > 0.0 {
+            bend[i] = u.cross(v).dot(b) / (l * m) * 2.0 / (l + m) * line[i].width_m as f64 / radius_m;
+        }
+    }
+    // Even over about the river's width, however close the points are.
+    let apart = lengths(line, 1.0 / radius_m)[line.len() - 1] / line.len() as f64;
+    let wide = line[line.len() / 2].width_m as f64 / apart.max(1.0);
+    for _ in 0..(wide * wide).clamp(3.0, 60.0) as usize {
+        bend = (0..line.len()).map(|i| (bend[i.saturating_sub(1)] + 2.0 * bend[i] + bend[(i + 1).min(line.len() - 1)]) / 4.0).collect();
+    }
+    bend
+}
+
+/// Rivers on their way out of mountains and through dry land carry mud, those of old forests are dark
+/// and clear. No river is as wide everywhere.
+fn as_in_a_photo(world: &World, line: &[RiverPoint]) -> Vec<RiverPoint> {
+    const CLEAR: [f64; 3] = [38.0, 66.0, 74.0];
+    const MUDDY: [f64; 3] = [130.0, 114.0, 84.0];
+    /// Neighbours can differ, but a river keeps its colour for so far, m.
+    const ALIKE_M: f64 = 500_000.0;
+    let radius_m = world.params.tectonics.radius_m;
+    // One reading of the climate does for the whole line: they are short, or the land around is alike.
+    let bare = |p: &RiverPoint| {
+        let (lat, lon) = (p.dir.z.asin_det().to_degrees(), p.dir.y.atan2_det(p.dir.x).to_degrees());
+        let rain: f32 = layers::ClimateSample::at(world, lat, lon, p.height_m).p.iter().sum();
+        1.0 - rg_tectonics::util::smoothstep(250.0, 1_300.0, rain as f64)
+    };
+    let (dry_up, dry_down) = (bare(&line[0]), bare(&line[line.len() - 1]));
+    let bend = bends(line, radius_m);
+    (0..line.len())
+        .map(|i| {
+            let p = line[i];
+            let t = i as f64 / (line.len() - 1) as f64;
+            let own = 1.3 * gradient3(p.dir * (radius_m / ALIKE_M), 0x5117);
+            let wide = p.width_m as f64;
+            // In an oxbow lake the mud has settled.
+            let mud = if p.kind == Kind::Oxbow { 0.12 } else { 1.0 } * (0.45 + own + 0.45 * (dry_up + (dry_down - dry_up) * t)).clamp(0.0, 1.0) * rg_tectonics::util::smoothstep(8.0, 160.0, wide);
+            let rgb = std::array::from_fn(|k| (CLEAR[k] + (MUDDY[k] - CLEAR[k]) * mud).round() as u8);
+            let wider = 1.0 + 0.35 * gradient3(p.dir * (radius_m / (7.0 * wide)), 0x5118) + 0.35 * bend[i].abs().min(0.6);
+            RiverPoint { rgb, width_m: (wide * wider) as f32, ..p }
+        })
+        .collect()
+}
+
+/// Sand gathers on the inside of bends, where the water is slow.
+fn sand_bars(world: &World, line: &[RiverPoint]) -> Vec<Vec<RiverPoint>> {
+    /// From how sharp a bend on there is some, and from how wide a river, m.
+    const BENDS: f64 = 0.10;
+    const LEAST_M: f32 = 25.0;
+    if line.iter().all(|p| p.width_m < LEAST_M) || line[0].kind == Kind::Oxbow {
+        return Vec::new();
+    }
+    let radius_m = world.params.tectonics.radius_m;
+    let bend = bends(line, radius_m);
+    // The river's direction is read over about half its width to both sides.
+    let apart = lengths(line, 1.0 / radius_m)[line.len() - 1] / line.len() as f64;
+    let beside = (0.5 * line[1].width_m as f64 / apart.max(1.0)).ceil().max(1.0) as usize;
+    let mut out = Vec::new();
+    let mut bar: Vec<RiverPoint> = Vec::new();
+    for i in 1..line.len() {
+        let p = line[i];
+        let sandy = (0.55 + 0.9 * gradient3(p.dir * (radius_m / (25.0 * p.width_m as f64)), 0x5119)).clamp(0.0, 1.0);
+        let much = (0.9 * sandy * rg_tectonics::util::smoothstep(BENDS, 0.45, bend[i].abs())) as f32;
+        let goes_on = i + 1 < line.len() && much > 0.04 && p.width_m >= LEAST_M && bar.last().is_none_or(|_| bend[i] * bend[i - 1] > 0.0);
+        if goes_on {
+            let along = (line[(i + beside).min(line.len() - 1)].dir - line[i.saturating_sub(beside)].dir).normalize_or_zero();
+            let left = p.dir.cross(along) * bend[i].signum();
+            // It reaches from under the water to `much` widths beside it.
+            let width_m = p.width_m * (0.3 + much);
+            let by = 0.5 * (p.width_m as f64 + 2.0 * (much * p.width_m) as f64 - width_m as f64) / radius_m;
+            bar.push(RiverPoint { dir: (p.dir + left * by).normalize(), width_m, seen_m: 1.2 * p.width_m, rgb: crate::beaches::SAND, kind: Kind::Sand, ..p });
+        } else if !bar.is_empty() {
+            let bar = std::mem::take(&mut bar);
+            if bar.len() > 3 {
+                out.push([&bar[..1], &bar, &bar[bar.len() - 1..]].concat());
+            }
+        }
+    }
+    out
+}
+
+/// Moves the first point by `by`, those after it less and less.
+fn pull(line: &mut [RiverPoint], by: DVec3) {
+    /// Over so many times that way.
+    const EASED: f64 = 5.0;
+    let far = lengths(line, EASED * by.length().max(1e-12));
+    for (p, far) in line.iter_mut().zip(far) {
+        p.dir = (p.dir + by * rg_tectonics::util::smoothstep(1.0, 0.0, far)).normalize();
+    }
+}
+
+/// How far along the line each point is, in units of `unit` radians.
+fn lengths(line: &[RiverPoint], unit: f64) -> Vec<f64> {
+    let mut far = 0.0;
+    (0..line.len())
+        .map(|i| {
+            far += if i > 0 { line[i].dir.distance(line[i - 1].dir) / unit } else { 0.0 };
+            far
+        })
+        .collect()
+}
+
+/// Rivers with at least so much land above them are the same in the finest close-ups as in the one
+/// around them.
+const HOLD_KM2: f32 = rg_regional::closer::HOLD_KM2 as f32;
+
+/// `own` rivers of the window `w` down to where they meet one of the `larger` ones, which take the
+/// place of the largest of its own. Those are at most `aside_m` beside them.
+fn up_to(own: Vec<Vec<RiverPoint>>, larger: &[Vec<RiverPoint>], w: &Window, aside_m: f64) -> Vec<Vec<RiverPoint>> {
+    let side = aside_m / w.cell_m();
+    let mut there = Pieces::new(side);
+    for pair in larger.iter().flat_map(|l| l[1..l.len() - 1].windows(2)).filter(|p| p[0].area_km2 >= HOLD_KM2) {
+        let (Some(from), Some(to)) = (w.place(pair[0].dir), w.place(pair[1].dir)) else { continue };
+        if w.contains(from) || w.contains(to) {
+            there.add(Piece { from, to, area_km2: pair[0].area_km2, width: pair[0].width_m as f64 / w.cell_m(), down: Some(pair[1]) });
+        }
+    }
+    let mut out = Vec::new();
+    for mut line in own {
+        let last = line.len() - 2;
+        // The first point that is in the water of a larger one, or beside it and as large itself, or
+        // whose way on crosses it.
+        let end = (1..=last).find_map(|k| {
+            let p = w.place(line[k].dir)?;
+            let gap = |of: &Piece| of.nearest(p).0 - BANK * of.width;
+            let joins = line[k].area_km2 >= 0.8 * HOLD_KM2 || k == last;
+            let reach = if joins { side } else { 0.0 };
+            if let Some(of) = there.near(p, p, reach).filter(|of| gap(of) <= reach).min_by(|a, b| gap(a).total_cmp(&gap(b))) {
+                let (far, on) = of.nearest(p);
+                let t = (gap(of) / far.max(1e-9)).clamp(0.0, 1.0);
+                return Some((k, (p.0 + (on.0 - p.0) * t, p.1 + (on.1 - p.1) * t), of.down));
+            }
+            let q = if k < last { w.place(line[k + 1].dir)? } else { return None };
+            there.near(p, q, 0.0).find_map(|of| Some((k, meanders::crossing(p, q, of.from, of.to)?, of.down)))
+        });
+        if let Some((k, at, down)) = end {
+            line.truncate(k + 1);
+            line.push(RiverPoint { dir: w.dir(at.0, at.1), ..line[k] });
+            line.extend(down);
+        }
+        if line.len() > 5 {
+            out.push(line);
+        }
+    }
     out
 }
 
@@ -383,6 +568,19 @@ pub struct RiverPoint {
     /// It shows where a pixel covers fewer metres than this: rivers further apart are seen from
     /// further off.
     pub seen_m: f32,
+    /// What it looks like in a photo, sRGB (from [`rivers`] only).
+    pub rgb: [u8; 3],
+    pub kind: Kind,
+}
+
+/// What a line of [`RiverPoint`]s is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    River,
+    /// A loop that the river has left behind.
+    Oxbow,
+    /// Sand on the inside of a bend (from [`rivers`] only).
+    Sand,
 }
 
 impl RiverPoint {
@@ -390,9 +588,121 @@ impl RiverPoint {
         // Widths of real rivers: about 50 m with 1,000 km² of land, 1.5 km with a million. Rivers with
         // an area A lie about its root apart; 25 pixels between them look right.
         let root_km = area_km2.sqrt();
-        Self { dir, height_m, area_km2, width_m: 1.5 * root_km, seen_m: 1000.0 / 25.0 * root_km }
+        Self { dir, height_m, area_km2, width_m: 1.5 * root_km, seen_m: 1000.0 / 25.0 * root_km, rgb: [0; 3], kind: Kind::River }
     }
 }
+
+/// Where the rivers are drawn, in samples.
+struct Drawn {
+    /// Each sample.
+    at: Vec<Place>,
+    /// The bends on the way to the next sample, for the larger rivers.
+    between: BTreeMap<u32, Vec<Place>>,
+    /// With the sample of the river that they lie beside.
+    oxbows: Vec<(u32, Oxbow)>,
+}
+
+/// A point of a river, `at` in samples.
+#[derive(Clone, Copy)]
+struct Spot {
+    at: Place,
+    height_m: f32,
+    area_km2: f32,
+}
+
+/// Pieces of rivers, looked up by place.
+struct Pieces {
+    /// Side of the squares, in samples.
+    side: f64,
+    squares: BTreeMap<(i32, i32), Vec<Piece>>,
+}
+
+#[derive(Clone, Copy)]
+struct Piece {
+    from: Place,
+    to: Place,
+    area_km2: f32,
+    /// In samples.
+    width: f64,
+    /// Its lower end.
+    down: Option<RiverPoint>,
+}
+
+/// Smaller rivers end so far inside a bigger one, as a share of its width from the middle: just
+/// behind its bank.
+const BANK: f64 = 0.4;
+
+impl Pieces {
+    fn new(side: f64) -> Self {
+        Self { side, squares: BTreeMap::new() }
+    }
+
+    /// The squares between two places and `more` around them.
+    fn over(&self, a: Place, b: Place, more: f64) -> impl Iterator<Item = (i32, i32)> + use<> {
+        let side = self.side;
+        let of = move |v: f64| (v / side).floor() as i32;
+        let (x, y) = ((of(a.0.min(b.0) - more), of(a.0.max(b.0) + more)), (of(a.1.min(b.1) - more), of(a.1.max(b.1) + more)));
+        (y.0..=y.1).flat_map(move |v| (x.0..=x.1).map(move |u| (v, u)))
+    }
+
+    fn add(&mut self, p: Piece) {
+        self.over(p.from, p.to, BANK * p.width).for_each(|q| self.squares.entry(q).or_default().push(p));
+    }
+
+    fn near(&self, a: Place, b: Place, more: f64) -> impl Iterator<Item = &Piece> {
+        self.over(a, b, more).filter_map(|q| self.squares.get(&q)).flatten()
+    }
+
+    /// Whether a place is in the water of a river bigger than this.
+    fn in_water(&self, at: Place, area_km2: f32) -> bool {
+        self.near(at, at, 0.0).any(|p| p.area_km2 > area_km2 && p.nearest(at).0 < BANK * p.width)
+    }
+}
+
+impl Piece {
+    /// How far away it is, and the place on it that is nearest.
+    fn nearest(&self, at: Place) -> (f64, Place) {
+        let (dx, dy) = (self.to.0 - self.from.0, self.to.1 - self.from.1);
+        let t = (((at.0 - self.from.0) * dx + (at.1 - self.from.1) * dy) / (dx * dx + dy * dy).max(1e-12)).clamp(0.0, 1.0);
+        let on = (self.from.0 + dx * t, self.from.1 + dy * t);
+        ((on.0 - at.0).hypot_det(on.1 - at.1), on)
+    }
+}
+
+/// Where the bends of a bigger river have come across a smaller one, that ends there. Also gives all
+/// that is left, to look up.
+fn end_at_bigger(mut lines: Vec<Vec<Spot>>, cell_m: f64) -> (Vec<Vec<Spot>>, Pieces) {
+    let mut order: Vec<usize> = (0..lines.len()).collect();
+    let size = |l: &[Spot]| l[l.len() - 1].area_km2;
+    order.sort_by(|&a, &b| size(&lines[b]).total_cmp(&size(&lines[a])).then(a.cmp(&b)));
+    let mut there = Pieces::new(4.0);
+    for l in order {
+        let line = &mut lines[l];
+        let cut = (0..line.len() - 1).find_map(|k| {
+            let (a, b) = (line[k], line[k + 1]);
+            if there.in_water(b.at, a.area_km2) {
+                return Some((k, b));
+            }
+            there.near(a.at, b.at, 0.0).filter(|p| p.area_km2 > a.area_km2).find_map(|p| meanders::crossing(a.at, b.at, p.from, p.to)).map(|at| (k, Spot { at, ..a }))
+        });
+        if let Some((k, end)) = cut {
+            line.truncate(k + 1);
+            line.push(end);
+        }
+        if there.in_water(line[0].at, line[0].area_km2) {
+            line.clear();
+        }
+        for pair in line.windows(2) {
+            let width = RiverPoint::new(DVec3::X, 0.0, pair[0].area_km2).width_m as f64 / cell_m;
+            there.add(Piece { from: pair[0].at, to: pair[1].at, area_km2: pair[0].area_km2, width, down: None });
+        }
+    }
+    lines.retain(|l| l.len() > 1);
+    (lines, there)
+}
+
+/// Oxbow lakes show where a pixel covers fewer metres than so many widths of their river.
+const OXBOW_SEEN: f32 = 1.5;
 
 /// Rivers with less land than this many samples aren't drawn at any zoom.
 const RIVER_SAMPLES: f64 = 300.0;
@@ -556,41 +866,59 @@ impl CloseUp {
     /// As with the planet's (`river_lines`) the first and last point of each only give the direction
     /// there.
     pub fn rivers(&self) -> Vec<Vec<RiverPoint>> {
+        self.waters().0
+    }
+
+    /// Its rivers and the oxbow lakes beside them.
+    pub fn waters(&self) -> (Vec<Vec<RiverPoint>>, Vec<Vec<RiverPoint>>) {
         let n = self.window.n;
         let river = |i: usize| self.is_river(i);
         let donor = self.donors(&river);
-        let at = self.curves(&donor, &river);
-        let point = |i: usize, size_of: usize| RiverPoint::new(self.window.dir(at[i].0, at[i].1), self.top_m(i).max(0.0), self.drainage_km2[size_of]);
+        let drawn = self.curves(&donor, &river);
+        let spot = |i: usize, size_of: usize| Spot { at: drawn.at[i], height_m: self.top_m(i).max(0.0), area_km2: self.drainage_km2[size_of] };
         // Water that leaves the window runs along its edge. A river that has both ends there is only that.
         let edge = |i: usize| (i % n).min(i / n).min(n - 1 - i % n).min(n - 1 - i / n);
         let near = |a: usize, b: usize| (a % n).abs_diff(b % n).max((a / n).abs_diff(b / n)) < 12;
         let only_edge = |a: usize, b: usize| edge(a) < 4 && edge(b) < 4 && near(a, b);
         let mut lines = Vec::new();
         for spring in (0..n * n).filter(|&i| river(i) && donor[i] == u32::MAX) {
-            let mut line = vec![point(spring, spring), point(spring, spring)];
-            let mut i = spring;
+            let mut line = vec![spot(spring, spring)];
+            let (mut i, mut samples) = (spring, 1);
             let early = self.joins_early(spring, &donor, &river);
             loop {
                 if let Some((_, there)) = early.filter(|e| e.0 == i) {
-                    line.push(point(there, i));
+                    line.push(spot(there, i));
                     break;
                 }
                 let next = self.receiver[i] as usize;
+                let here = spot(i, i);
+                line.extend(drawn.between.get(&(i as u32)).into_iter().flatten().map(|&at| Spot { at, ..here }));
                 // Where it joins a bigger one it still has its own size.
-                line.push(point(next, i));
+                line.push(spot(next, i));
+                samples += 1;
                 if !river(next) || donor[next] != i as u32 {
                     break;
                 }
                 i = next;
             }
-            line.push(line[line.len() - 1]);
             // Short stubs along every stream would look like thorns.
-            let stub = line.len() < SHORTEST && river(self.receiver[i] as usize);
+            let stub = samples + 2 < SHORTEST && river(self.receiver[i] as usize);
             if !stub && !only_edge(spring, i) {
                 lines.push(line);
             }
         }
-        lines
+        let point = |s: &Spot| RiverPoint::new(self.window.dir(s.at.0, s.at.1), s.height_m, s.area_km2);
+        let ends = |line: Vec<RiverPoint>| [&line[..1], &line, &line[line.len() - 1..]].concat();
+        let (lines, there) = end_at_bigger(lines, self.window.cell_m());
+        let rivers = lines.iter().map(|l| ends(l.iter().map(point).collect())).collect();
+        let oxbow = |(i, o): &(u32, Oxbow)| {
+            let river = spot(*i as usize, *i as usize);
+            let line = o.line.iter().map(|&at| point(&Spot { at, ..river }));
+            // They fill up from the banks.
+            ends(line.map(|p| RiverPoint { width_m: p.width_m * (0.85 - 0.5 * o.age) as f32, seen_m: OXBOW_SEEN * p.width_m, kind: Kind::Oxbow, ..p }).collect())
+        };
+        let dry = |o: &&(u32, Oxbow)| !o.1.line.iter().any(|&p| there.in_water(p, 0.0));
+        (rivers, drawn.oxbows.iter().filter(dry).map(oxbow).collect())
     }
 
     /// On a grid a stream can run right beside the bigger river for a while before they meet. From
@@ -660,7 +988,7 @@ impl CloseUp {
     /// Where each sample is drawn. From sample to sample a river has only eight directions. The mean
     /// with its neighbours up and down the stream, a few times, makes curves of them. On level ground,
     /// where the water found its way straight across, a river wanders to both sides.
-    fn curves(&self, donor: &[u32], river: &dyn Fn(usize) -> bool) -> Vec<(f64, f64)> {
+    fn curves(&self, donor: &[u32], river: &(dyn Fn(usize) -> bool + Sync)) -> Drawn {
         let n = self.window.n;
         let mut at: Vec<(f64, f64)> = (0..n * n).map(|i| ((i % n) as f64, (i / n) as f64)).collect();
         for i in (0..n * n).filter(|&i| river(i)) {
@@ -700,7 +1028,140 @@ impl CloseUp {
             let new: Vec<(f64, f64)> = rivers.iter().map(|&i| of(i)).collect();
             rivers.iter().zip(new).for_each(|(&i, p)| at[i] = p);
         }
-        at
+        self.wound(at, donor, river)
+    }
+
+    /// The larger rivers wind over their plains (`crate::meanders`), and those that flow into them follow.
+    fn wound(&self, at: Vec<Place>, donor: &[u32], river: &(dyn Fn(usize) -> bool + Sync)) -> Drawn {
+        /// Rivers at least so wide, in samples.
+        const LEAST_WIDE: f64 = 0.12;
+        /// They wind freely below the first slope, hardly above the second.
+        const SLOPES: (f64, f64) = (0.0006, 0.005);
+        /// It is measured over so many samples to both sides.
+        const OVER: usize = 10;
+        /// Banks up to so high give way, m; from the second height on it is the side of the valley. For a
+        /// river `MIGHTY_M` wide twice as high.
+        const BANKS_M: (f64, f64) = (5.0, 14.0);
+        const MIGHTY_M: f64 = 500.0;
+        /// The largest rivers wind less: half as freely when so wide, m.
+        const SEDATE_M: f64 = 900.0;
+        /// Bends are smaller towards the edge of the window, over this share of it.
+        const CALM: f64 = 0.07;
+        /// Some reaches wind more than others: places this far apart differ, m.
+        const DIFFER_M: f64 = 70_000.0;
+        let (n, cell_m) = (self.window.n, self.window.cell_m());
+        let wide = |i: usize| RiverPoint::new(DVec3::X, 0.0, self.drainage_km2[i]).width_m as f64 / cell_m;
+        // From each spring to where it joins a bigger one, that sample included.
+        let mut ways: Vec<Vec<usize>> = Vec::new();
+        for spring in (0..n * n).filter(|&i| river(i) && donor[i] == u32::MAX) {
+            let mut way = vec![spring];
+            loop {
+                let i = way[way.len() - 1];
+                let next = self.receiver[i] as usize;
+                way.push(next);
+                if !river(next) || donor[next] != i as u32 {
+                    break;
+                }
+            }
+            ways.push(way);
+        }
+        // The biggest first: the ones that flow into them have to know where they are.
+        let size = |w: &[usize]| self.drainage_km2[w[w.len() - 2]];
+        ways.sort_by(|a, b| size(b).total_cmp(&size(a)).then(a[0].cmp(&b[0])));
+        let mut rank_of = vec![0u32; n * n];
+        let mut ranks: Vec<Vec<usize>> = Vec::new();
+        for (k, way) in ways.iter().enumerate() {
+            let end = way[way.len() - 1];
+            let rank = if river(end) { rank_of[end] + 1 } else { 0 };
+            way[..way.len() - 1].iter().for_each(|&i| rank_of[i] = rank);
+            ranks.resize_with(ranks.len().max(rank as usize + 1), Vec::new);
+            ranks[rank as usize].push(k);
+        }
+        let ground = |p: Place| {
+            let low = |v: f64| (v.max(0.0) as usize).min(n - 2);
+            let (x, y) = (low(p.0), low(p.1));
+            let (u, v) = ((p.0 - x as f64).clamp(0.0, 1.0), (p.1 - y as f64).clamp(0.0, 1.0));
+            let of = |j: usize| if self.is_sea(j) || self.is_lake(j) { f64::INFINITY } else { self.height_m[j] as f64 };
+            let i = y * n + x;
+            (of(i) * (1.0 - u) + of(i + 1) * u) * (1.0 - v) + (of(i + n) * (1.0 - u) + of(i + n + 1) * u) * v
+        };
+        let mut drawn = Drawn { at: at.clone(), between: BTreeMap::new(), oxbows: Vec::new() };
+        for rank in ranks {
+            let new = rg_tectonics::util::par_map_heavy(rank.len(), |k| {
+                let way = &ways[rank[k]];
+                let mut line: Vec<Place> = way.iter().map(|&i| at[i]).collect();
+                // To where the bigger one runs now.
+                let last = way.len() - 1;
+                let to = drawn.at[way[last]];
+                let by = (to.0 - line[last].0, to.1 - line[last].1);
+                let far = f64::max(3.0 * by.0.hypot_det(by.1), 4.0);
+                for (j, p) in line.iter_mut().enumerate() {
+                    let share = rg_tectonics::util::smoothstep(0.0, 1.0, 1.0 - (last - j) as f64 / far);
+                    *p = (p.0 + by.0 * share, p.1 + by.1 * share);
+                }
+                let from = way.iter().position(|&i| wide(i) >= LEAST_WIDE).unwrap_or(last);
+                if last - from < 12 {
+                    return (line, Vec::new(), Vec::new());
+                }
+                let level = |j: usize| self.top_m(way[j.min(last)]).max(0.0) as f64;
+                let free: Vec<f64> = (from..=last)
+                    .map(|j| {
+                        let (a, b) = (j.saturating_sub(OVER), (j + OVER).min(last));
+                        let slope = (level(a) - level(b)) / ((b - a) as f64 * 1.15 * cell_m);
+                        let d = self.window.dir(line[j].0, line[j].1) * (self.window.radius_m / DIFFER_M);
+                        let differ = (0.5 + 1.1 * gradient3(d, 0x3EA2)).clamp(0.12, MOST_FREE);
+                        let sedate = 1.0 / (1.0 + (wide(way[j.min(last - 1)]) * cell_m / SEDATE_M).powi_det(2));
+                        (1.0 - rg_tectonics::util::smoothstep(SLOPES.0, SLOPES.1, slope)) * differ * sedate
+                    })
+                    .collect();
+                if free.iter().all(|f| *f == 0.0) {
+                    return (line, Vec::new(), Vec::new());
+                }
+                let width: Vec<f64> = (from..=last).map(|j| wide(way[j.min(last - 1)])).collect();
+                let room = |s: f64, p: Place| {
+                    let inside = p.0.min(p.1).min((n - 1) as f64 - p.0).min((n - 1) as f64 - p.1);
+                    let (j, t) = (from + s as usize, s.fract());
+                    let bank = ground(p) - (level(j) * (1.0 - t) + level(j + 1) * t);
+                    ((inside - 4.0) / (CALM * n as f64)).clamp(0.0, 1.0) * (1.0 - rg_tectonics::util::smoothstep(BANKS_M.0, BANKS_M.1, bank / (1.0 + wide(way[j.min(last - 1)]) * cell_m / MIGHTY_M)))
+                };
+                // Something has to be uneven for bends to grow from.
+                let mut bent = line[from..].to_vec();
+                for j in 1..bent.len() - 1 {
+                    let d = self.window.dir(bent[j].0, bent[j].1) * (self.window.radius_m / cell_m / (9.0 * width[j]).max(3.0));
+                    let aside = (width[j] * gradient3(d, 0x3EA3), width[j] * gradient3(d, 0x3EA4));
+                    // Not up the walls of a gorge.
+                    let much = 0.5 * free[j] * room(j as f64, (bent[j].0 + aside.0, bent[j].1 + aside.1));
+                    bent[j] = (bent[j].0 + much * aside.0, bent[j].1 + much * aside.1);
+                }
+                let (winding, oxbows) = meanders::wind(&Course { at: bent, width, free }, &room);
+                // Samples lie on it where it passes their place, the other points between them.
+                let mut between: Vec<(u32, Vec<Place>)> = Vec::new();
+                let mut j = 0;
+                for (s, i) in (0..=last - from).map(|s| (s as f64, from + s)) {
+                    while j + 2 < winding.len() && winding[j + 1].0 < s {
+                        j += 1;
+                    }
+                    let (a, b) = (winding[j], winding[j + 1]);
+                    let t = ((s - a.0) / (b.0 - a.0).max(1e-9)).clamp(0.0, 1.0);
+                    line[i] = (a.1.0 + (b.1.0 - a.1.0) * t, a.1.1 + (b.1.1 - a.1.1) * t);
+                }
+                for (s, p) in winding.iter().filter(|w| w.0.fract() > 0.0) {
+                    let i = way[from + *s as usize] as u32;
+                    match between.last_mut().filter(|b| b.0 == i) {
+                        Some(b) => b.1.push(*p),
+                        None => between.push((i, vec![*p])),
+                    }
+                }
+                (line, between, oxbows.into_iter().map(|o| (way[from + o.from] as u32, o)).collect())
+            });
+            for (k, (line, between, oxbows)) in rank.iter().zip(new) {
+                let way = &ways[*k];
+                way[..way.len() - 1].iter().zip(line).for_each(|(&i, p)| drawn.at[i] = p);
+                drawn.between.extend(between);
+                drawn.oxbows.extend(oxbows);
+            }
+        }
+        drawn
     }
 
     /// How much of a plain and how much of a shallow valley a river runs through, 0..1. Both are 0 in
@@ -731,23 +1192,33 @@ impl CloseUp {
         if of.is_empty() {
             return Default::default();
         }
-        let at = self.curves(&self.donors(&river), &river);
+        let drawn = self.curves(&self.donors(&river), &river);
         let number = |i: usize| of.binary_search(&i).ok().map(|k| k as u32);
-        (of.iter().map(|&i| self.window.dir(at[i].0, at[i].1)).collect(), of.iter().map(|&i| number(self.receiver[i] as usize)).collect())
+        let mut points: Vec<Place> = of.iter().map(|&i| drawn.at[i]).collect();
+        let mut next: Vec<Option<u32>> = of.iter().map(|&i| number(self.receiver[i] as usize)).collect();
+        // The bends between two samples come after all the samples.
+        for (i, more) in &drawn.between {
+            let Some(from) = number(*i as usize) else { continue };
+            let first = points.len() as u32;
+            let on = next[from as usize].replace(first);
+            points.extend(more);
+            next.extend((1..more.len() as u32).map(|k| Some(first + k)));
+            next.push(on);
+        }
+        (points.iter().map(|p| self.window.dir(p.0, p.1)).collect(), next)
     }
 
     /// Its rivers, for boats to follow.
     pub fn waterways(&self) -> Waterways<'_> {
         let river = |i: usize| self.is_river(i);
-        Waterways { of: self, at: self.curves(&self.donors(&river), &river) }
+        Waterways { of: self, drawn: self.curves(&self.donors(&river), &river) }
     }
 }
 
 /// The rivers of a close-up, for lines that follow them.
 pub struct Waterways<'a> {
     of: &'a CloseUp,
-    /// Where each sample is drawn.
-    at: Vec<(f64, f64)>,
+    drawn: Drawn,
 }
 
 impl Waterways<'_> {
@@ -792,7 +1263,7 @@ impl Waterways<'_> {
         let (c, w) = (self.of, &self.of.window);
         let place = |d: DVec3| w.place(d).unwrap_or((f64::INFINITY, f64::INFINITY));
         let cell_km = w.cell_m() / 1000.0;
-        let far = |i: usize, to: (f64, f64)| (self.at[i].0 - to.0).hypot_det(self.at[i].1 - to.1) * cell_km;
+        let far = |i: usize, to: (f64, f64)| (self.drawn.at[i].0 - to.0).hypot_det(self.drawn.at[i].1 - to.1) * cell_km;
         let (first, last) = (place(way[0]), place(way[way.len() - 1]));
         let reach = BESIDE_KM / cell_km;
         let range = |v: f64| (v - reach).max(0.0) as usize..=((v + reach) as usize).min(w.n - 1);
@@ -818,9 +1289,16 @@ impl Waterways<'_> {
             }
             (end, k + 1)
         };
-        // Every other sample, and the last one.
-        let line = (0..=end).filter(|k| k % 2 == 0 || *k == end).map(|k| self.at[river[k]]).map(|(x, y)| w.dir(x, y));
-        (end > 0).then(|| (line.collect(), upto))
+        // Every other sample, all of the bends, and the last one.
+        let mut line = Vec::new();
+        for (k, i) in river.iter().enumerate().take(end + 1) {
+            let more = self.drawn.between.get(&(*i as u32)).filter(|_| k < end);
+            if k % 2 == 0 || k == end || more.is_some() {
+                line.push(self.drawn.at[*i]);
+            }
+            line.extend(more.into_iter().flatten());
+        }
+        (end > 0).then(|| (line.into_iter().map(|(x, y)| w.dir(x, y)).collect(), upto))
     }
 }
 
@@ -1093,13 +1571,17 @@ pub(crate) mod tests {
         assert_eq!(lines.len(), 2);
         lines.sort_by_key(|l| l.len());
         let at = |p: &RiverPoint| c.window.place(p.dir).unwrap();
-        // With a guide at each end: 200 samples to the bigger river, 800 to the first of the sea.
-        assert_eq!((lines[0].len(), lines[1].len()), (203, 803));
-        let (join, mouth) = (at(&lines[0][201]), at(&lines[1][801]));
-        assert!((join.0 - 500.0).abs() < 0.01 && (join.1 - 400.0).abs() < 0.01, "{join:?}");
-        assert!((mouth.0 - 500.0).abs() < 0.01 && (mouth.1 - 900.0).abs() < 0.01 && lines[1][801].height_m == 0.0, "{mouth:?}");
+        // With a guide at each end: from the springs to the bigger river's bank, and to the first
+        // sample of the sea.
+        let last = |l: &[RiverPoint]| l[l.len() - 2];
+        assert!((at(&lines[0][1]).1 - 200.0).abs() < 1.0 && (at(&lines[1][1]).1 - 100.0).abs() < 1.0);
+        let (join, mouth) = (at(&last(&lines[0])), at(&last(&lines[1])));
+        assert!((join.0 - 500.0).abs() < 1.0 && (join.1 - 400.0).abs() < 1.0, "{join:?}");
+        assert!((mouth.0 - 500.0).abs() < 0.01 && (mouth.1 - 900.0).abs() < 0.01 && last(&lines[1]).height_m == 0.0, "{mouth:?}");
+        // They stay in their valleys, two samples wide.
+        assert!(lines[1].iter().all(|p| (at(p).0 - 500.0).abs() < 0.4));
         // The small one keeps its size to the end, and bigger rivers are seen from further off.
-        assert_eq!(lines[0][201].area_km2, 699.0);
+        assert_eq!(last(&lines[0]).area_km2, 699.0);
         assert!(lines[1][700].seen_m > lines[0][100].seen_m && lines[1][700].width_m > lines[1][10].width_m);
     }
 
@@ -1112,13 +1594,15 @@ pub(crate) mod tests {
         let line: Vec<(f64, f64)> = lines[1].iter().map(|p| c.window.place(p.dir).unwrap()).collect();
         let off = |p: &(f64, f64)| p.0 - 500.0;
         let (least, most) = (line.iter().map(off).fold(0.0, f64::min), line.iter().map(off).fold(0.0, f64::max));
-        assert!(least < -1.5 && most > 1.5 && least > -12.0 && most < 12.0, "{least} {most}");
+        assert!(least < -1.5 && most > 1.5 && least > -16.0 && most < 16.0, "{least} {most}");
         // No sudden steps, also not at the sea, where it still ends.
         assert!(line.windows(2).all(|p| (p[1].0 - p[0].0).hypot_det(p[1].1 - p[0].1) < 3.0));
-        assert!(off(&line[801]).abs() < 0.01);
-        // The small one still meets it.
-        let join = lines[0][201].dir;
-        assert!(lines[1].iter().any(|p| p.dir == join));
+        assert!(off(&line[line.len() - 2]).abs() < 0.01);
+        // The small one still meets it: it ends at its bank.
+        let join = lines[0][lines[0].len() - 2];
+        let (x, y) = c.window.place(join.dir).unwrap();
+        let far = line.iter().map(|p| (p.0 - x).hypot_det(p.1 - y)).fold(f64::MAX, f64::min);
+        assert!(far < 1.0, "{far} samples beside it");
     }
 
     #[test]
@@ -1224,6 +1708,7 @@ pub(crate) mod tests {
         assert!(crowd(&one.window, &Window { centre: one.window.dir(half, half + 0.6 * SAMPLES as f64), ..one.window }));
         let whole = one.rivers();
         w.close_ups = vec![Arc::new(one.clone())];
+        let rivers = |w: &World| rivers(w).into_iter().filter(|l| l.1[0].kind == Kind::River).collect::<Vec<_>>();
         assert_eq!(rivers(&w).len(), whole.len());
         w.close_ups.push(Arc::new(other));
         let lines = rivers(&w);

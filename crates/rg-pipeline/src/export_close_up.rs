@@ -165,7 +165,7 @@ mod tests {
         assert_eq!((land[0], land[50 * n + 50], land[950 * n]), (255, 255, 0));
         assert_eq!((lakes[0], lakes[50 * n + 50]), (0, 255));
         // The big river, dry land beside it, and the sea it ends in.
-        assert_eq!((rivers[700 * n + 500], rivers[700 * n + 510], rivers[901 * n + 500]), (255, 0, 0));
+        assert_eq!((rivers[700 * n + 500] > 240, rivers[700 * n + 510], rivers[901 * n + 500]), (true, 0, 0));
         assert!(rivers[300 * n + 400] > 100, "the small one");
     }
 }

@@ -43,7 +43,7 @@ const STAGES: [(usize, u32); 4] = [(8, 40), (4, 30), (2, 24), (1, 16)];
 const BED_M: f64 = 2.0;
 /// Rivers with at least so much land above them stay exactly where they were, km². Smaller ones may
 /// settle in the finer valley.
-const HOLD_KM2: f64 = 60.0;
+pub const HOLD_KM2: f64 = 60.0;
 /// Rivers from outside get their water at least so many samples from the edge: beyond the edge's blocks
 /// in the coarsest stage. Any nearer it ran right back out.
 const COMES_IN: usize = 2 * STAGES[0].0 + 1;
