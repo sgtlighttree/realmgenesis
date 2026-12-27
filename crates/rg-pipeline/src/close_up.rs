@@ -312,10 +312,10 @@ const WANDER_SAMPLES: f64 = 7.0;
 const VALLEY_BEND_SAMPLES: f64 = 10.0;
 const VALLEY_WANDER_SAMPLES: f64 = 2.2;
 /// How often its line is smoothed, and how high above the water the ground below it may be, m.
-const SMOOTHINGS: u32 = 24;
+const SMOOTHINGS: u32 = 40;
 /// The last ones, which only round corners.
 const ROUNDING: u32 = 4;
-const FLOOR_M: f32 = 12.0;
+const FLOOR_M: f32 = 35.0;
 
 /// One point of a close-up's river, for drawing.
 #[derive(Clone, Copy, Debug)]
@@ -563,6 +563,7 @@ impl CloseUp {
             }
         }
         let ground = |p: (f64, f64)| self.top_m((p.1.round() as usize).min(n - 1) * n + (p.0.round() as usize).min(n - 1));
+        let rivers: Vec<usize> = (0..n * n).filter(|&i| river(i)).collect();
         for pass in 0..SMOOTHINGS {
             // Small bends come last, or they would be smoothed away.
             if pass + ROUNDING == SMOOTHINGS {
@@ -584,7 +585,8 @@ impl CloseUp {
                 // the corners where it was held back.
                 if pass + ROUNDING >= SMOOTHINGS || ground(new) <= self.top_m(i) + FLOOR_M || ground(new) <= ground(b) { new } else { b }
             };
-            at = (0..n * n).map(of).collect();
+            let new: Vec<(f64, f64)> = rivers.iter().map(|&i| of(i)).collect();
+            rivers.iter().zip(new).for_each(|(&i, p)| at[i] = p);
         }
         at
     }

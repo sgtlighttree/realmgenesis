@@ -35,7 +35,7 @@ Status: **draft, 2026-11-02, revised after the advisor-stand-in review (s01).** 
 | `rg-climate` | Physics climate on the CPU (heat, wind, currents, water), Köppen | rg-geo |
 | `rg-terrain` | Macro height composition, fine-detail amplification, erosion, hydrology (M2+) | rg-geo, rg-noise |
 | `rg-erosion` | River erosion of whole planets: stream-power solver, land with ages, finer presets | rg-geo, rg-noise, rg-tectonics |
-| `rg-regional` | A window of 150-600 km solved on its own fine grid | rg-erosion, rg-terrain |
+| `rg-regional` | A window of 150-600 km solved on its own fine grid, and 50 km ones inside it | rg-erosion, rg-terrain |
 | `rg-settle` | Where people live: towns, their size, ports | rg-geo, rg-tectonics, rg-climate |
 | `rg-realms` | Cultures, states, provinces, borders | rg-geo, rg-tectonics, rg-climate |
 | `rg-routes` | Roads, ships, river boats, journeys | rg-realms |

@@ -31,6 +31,10 @@ pub struct Coarse<'a> {
     pub least_km2: f64,
 }
 
+/// Shores are rounded over so many of the coarser samples (Gaussian σ), and water is where at least so
+/// much of the ground around is wet: a channel one sample wide stays open.
+const ROUND: f64 = 0.8;
+const WET: f64 = 0.42;
 /// Heights averaged over so many of the coarser samples (Gaussian σ) stay as they were.
 const AGREE: f64 = 2.5;
 /// Steps on blocks of so many samples, from the coarsest that is finer than the land around.
@@ -51,14 +55,23 @@ pub fn closer(planet: &Planet, coarse: &Coarse, w: &Window, on_round: &dyn Fn(u3
 
     // --- What is there already ---
     // Shores follow the coarser ones, but not their cells.
-    let water: Vec<(f64, f64)> = par_map(n, |i| {
-        let aside = |k: u32| 0.6 * roughness(grid.dir[i], radius, 4.0 * step, 2.0 * cell, salt(seed, 101 + k));
-        let p = (at[i].0 + aside(0), at[i].1 + aside(1));
-        (between(size, p, &|j| coarse.sea[j] as u8 as f64), between(size, p, &|j| coarse.lake_level_m[j].is_finite() as u8 as f64))
-    });
-    let sea: Vec<bool> = water.iter().map(|&(s, l)| s + l > 0.5 && s >= l).collect();
+    let round = |v: &(dyn Fn(usize) -> f64 + Sync)| {
+        let there = par_map(n, |i| {
+            let aside = |k: u32| 0.8 * roughness(grid.dir[i], radius, 5.0 * step, 2.0 * cell, salt(seed, 101 + k));
+            between(size, (at[i].0 + aside(0), at[i].1 + aside(1)), v)
+        });
+        smooth(w.n, &there, ROUND * step / cell)
+    };
+    let seas = round(&|j| coarse.sea[j] as u8 as f64);
+    let lakes = round(&|j| coarse.lake_level_m[j].is_finite() as u8 as f64);
+    let water: Vec<(f64, f64)> = seas.into_iter().zip(lakes).collect();
+    let wet_share = |i: usize| water[i].0 + water[i].1;
+    let sea: Vec<bool> = (0..n).map(|i| wet_share(i) > WET && water[i].0 >= water[i].1).collect();
+    // The beds of the water alone, or the cells of the land would show in them.
+    let beds = round(&|j| if coarse.sea[j] || coarse.lake_level_m[j].is_finite() { coarse.height_m[j] as f64 } else { 0.0 });
+    let bed_m = |i: usize| beds[i] / wet_share(i);
     let level: Vec<f32> = par_map(n, |i| {
-        if sea[i] || water[i].0 + water[i].1 <= 0.5 {
+        if sea[i] || wet_share(i) <= WET {
             return f32::NAN;
         }
         nearest(size, at[i], &|j| coarse.lake_level_m[j].is_finite()).map_or(f32::NAN, |j| coarse.lake_level_m[j])
@@ -69,9 +82,9 @@ pub fn closer(planet: &Planet, coarse: &Coarse, w: &Window, on_round: &dyn Fn(u3
     let top = |j: usize| if coarse.sea[j] { 0.0 } else { coarse.height_m[j].max(coarse.lake_level_m[j]) as f64 };
     let surface: Vec<f64> = par_map(n, |i| {
         if sea[i] {
-            smooth_between(size, at[i], &|j| coarse.height_m[j] as f64).min(-1.0)
+            bed_m(i).min(-1.0)
         } else if level[i].is_finite() {
-            smooth_between(size, at[i], &|j| coarse.height_m[j] as f64).min(level[i] as f64 - 1.0)
+            bed_m(i).min(level[i] as f64 - 1.0)
         } else {
             smooth_between(size, at[i], &top).max(0.5)
         }

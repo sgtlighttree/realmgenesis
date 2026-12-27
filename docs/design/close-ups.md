@@ -15,6 +15,7 @@ Zoom in and hold still: the land in view is worked out as a close-up that is **o
 
 - **When:** the view shows less than 700 km from north to south, has been still for 0.8 s, and nothing else is going on (no tool in hand, no other job, no finished map). The preparation starts at 1,600 km already, on the way down.
 - **Where:** 150, 300 or 600 km, whichever fits the view. One square covers the view from north to south (150 km up to 112 km of view, 300 up to 225). **Squares overlap (2026-12-27):** the next one lies three quarters of its size further on, so both show all their detail where one passes into the other. The solver makes nearly the same land in both, so no seam shows. Finer ones lie over coarser ones. The rule is `rg_geo::layered`, the same in `planet.wgsl`; heights, colours and rivers all follow it. One that overlaps a kept one can't be kept. Not for open sea. First the middle of the view, then what is still bare at its sides, if that is worth it (a sixth of the view). **In a tilted view** squares of 600 km then go under the land far behind, up to 1200 km away, where most of the picture is still bare (`far_behind` in `detail.rs`); it was smooth pillows. Two of the six are left for them.
+- **The finest ones, 50 km wide, points 49 m apart (2026-12-27; `img/regional/near-range.jpg`, `near-fjord.jpg`):** for views that show up to 37 km. Baked from the planet they had other valleys, so the land changed on the way down. Now each takes its land from the close-up that it lies in (`rg_regional::closer`): heights averaged over 2.5 of that one's samples, shores, lakes and rivers stay; the solve adds only the smaller valleys and ribs. The parent can have any size, kept or not, and comes first. The finest ones are never kept: "Keep it" keeps the parent. They go when their parent goes (`close_ups::is_orphan`), and a parent doesn't go before them (`goes_next`). 11-20 s in the cloud, 25 s with the app running; the camera's nearest view is about as before (`texel_m`, `LEAST_M`).
 - **It stops** when the square is out of the view, or with "Stop" and Esc; then not again until the view shows another place.
 - **Room:** six of them stay for when the view comes back, the oldest goes first; those at the sides never push each other out of the view. They lie where a new one goes: they go. Kept and passing ones together are at most 8.
 - **Files, exports and finished maps have only kept ones** (`CloseUp::kept`, `close_up::only_kept`), and only those count as unsaved work.
@@ -22,7 +23,7 @@ Zoom in and hold still: the land in view is worked out as a close-up that is **o
 - **Waiting:** a new world keeps the history of its crust (`World::history`, 70 MB, not in files), so only the bake is left. For an opened world the history is worked out first (26 s on 4 cloud cores, in many small steps).
 - **No stop when it arrives:** the job also works out all that the app draws of it (rivers, borders and roads that follow them, colors). Main thread 3.4 -> 0.5 s with the software renderer. It comes in over 0.7 s.
 
-Not yet: a coarse version first; one level deeper than 150 m; neighbors that fit together: a blurry strip of up to some 40 km stays between two squares.
+Not yet: a coarse version first; the finest ones in finished maps and exports, which only have what is kept.
 
 ## Data
 
