@@ -95,28 +95,35 @@ impl Layered {
 /// Finer windows lie over coarser ones. Where the top one fades into the planet, the other takes over.
 /// `planet.wgsl` has the same in `layered`.
 pub fn layered<'a>(windows: impl Iterator<Item = &'a Window>, dir: DVec3) -> Option<Layered> {
+    // From where to where one comes in.
+    const FROM: f64 = FADES - 0.015;
     const FULL: f64 = FADES + 0.015;
-    // Its place among the others, and the distance to its edge as a share of its size.
-    let mut two: [Option<(f64, usize, f64)>; 2] = [None; 2];
+    // Its place among the others, its number, the distance to its edge as a share of its size, and
+    // which lies on top (the higher one).
+    let mut two: [Option<(f64, usize, f64, f64)>; 2] = [None; 2];
     for (k, w) in windows.enumerate() {
         let Some((x, y)) = w.place(dir).filter(|&at| w.contains(at)) else { continue };
         let last = (w.n - 1) as f64;
         let edge = x.min(y).min(last - x).min(last - y) / last;
-        let rank = if edge >= FULL { 2.0 - w.cell_m() * 1.0e-4 - k as f64 * 1.0e-4 } else { edge };
+        let layer = 2.0 - w.cell_m() * 1.0e-4 - k as f64 * 1.0e-4;
+        let rank = if edge >= FROM { layer } else { edge };
         if two[0].is_none_or(|t| rank > t.0) {
-            two = [Some((rank, k, edge)), two[0]];
+            two = [Some((rank, k, edge, layer)), two[0]];
         } else if two[1].is_none_or(|t| rank > t.0) {
-            two[1] = Some((rank, k, edge));
+            two[1] = Some((rank, k, edge, layer));
         }
     }
-    let (_, top, edge) = two[0]?;
-    let under = two[1].map(|(_, k, other)| {
+    if let [Some(a), Some(b)] = two && b.3 > a.3 {
+        two = [Some(b), Some(a)];
+    }
+    let (_, top, edge, _) = two[0]?;
+    let under = two[1].map(|(_, k, other, _)| {
         let step = |from: f64, to: f64, x: f64| {
             let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
             t * t * (3.0 - 2.0 * t)
         };
-        // The first one is the finer one, or the one with more room to its edge.
-        let share = step(FADES - 0.015, FULL, edge).max(1.0 - step(-0.015, 0.015, other - edge));
+        // All of it where it has its detail; else whichever has more room to its edge.
+        let share = step(FROM, FULL, edge).max(1.0 - step(-0.015, 0.015, other - edge));
         (k, share)
     });
     Some(Layered { top, under: under.filter(|u| u.1 < 1.0) })

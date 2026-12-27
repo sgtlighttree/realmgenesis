@@ -104,7 +104,7 @@ struct Found {
 
 // Finer ones lie over coarser ones, and where one fades into the planet the next takes over
 // (`rg_geo::layered` has the same rule and numbers).
-const FADES: f32 = 0.125;
+const FROM: f32 = 0.11;
 const FULL: f32 = 0.14;
 
 fn nothing_found() -> Found {
@@ -119,7 +119,7 @@ fn found(before: Found, k: i32, flat_at: vec2<f32>) -> Found {
     if (edge <= 0.0) {
         return before;
     }
-    let rank = select(edge, 2.0 - close_ups.items[k].place.z * 1e-4 - f32(k) * 1e-4, edge >= FULL);
+    let rank = select(edge, layer_of(k), edge >= FROM);
     let uv = (at + 0.5) / n;
     if (rank > before.rank.x) {
         return Found(vec2<i32>(k, before.k.x), vec2<f32>(rank, before.rank.x), vec2<f32>(edge, before.edge.x), uv, before.uv);
@@ -130,10 +130,19 @@ fn found(before: Found, k: i32, flat_at: vec2<f32>) -> Found {
     return before;
 }
 
-fn inside_of(f: Found, m_per_px: f32) -> Inside {
+// Finer ones on top, then those that come first.
+fn layer_of(k: i32) -> f32 {
+    return 2.0 - close_ups.items[k].place.z * 1e-4 - f32(k) * 1e-4;
+}
+
+fn inside_of(two: Found, m_per_px: f32) -> Inside {
     var o: Inside;
-    if (f.k.x < 0) {
+    if (two.k.x < 0) {
         return o;
+    }
+    var f = two;
+    if (f.k.y >= 0 && layer_of(max(f.k.y, 0)) > layer_of(f.k.x)) {
+        f = Found(two.k.yx, two.rank.yx, two.edge.yx, two.uv2, two.uv);
     }
     let cell = close_ups.items[f.k.x].place.z;
     // New ones come in slowly.
@@ -146,7 +155,7 @@ fn inside_of(f: Found, m_per_px: f32) -> Inside {
     o.own = 1.0;
     if (f.k.y >= 0) {
         let there2 = close_ups.items[f.k.y].place.w;
-        let share = max(smoothstep(FADES - 0.015, FULL, f.edge.x), 1.0 - smoothstep(-0.015, 0.015, f.edge.y - f.edge.x));
+        let share = max(smoothstep(FROM, FULL, f.edge.x), 1.0 - smoothstep(-0.015, 0.015, f.edge.y - f.edge.x));
         o.own = mix(share * there, 1.0, 1.0 - there2);
         o.k2 = f.k.y;
         o.uv2 = f.uv2;
