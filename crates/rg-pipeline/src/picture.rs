@@ -133,6 +133,9 @@ pub fn ground_with(world: &World, view: &View, layer: Layer, over: &[Over]) -> R
         (if g.fjord && layer == Layer::Satellite { g.height_m.max(-60.0) } else { g.height_m }, g.lake)
     });
     let mut out = layers::paint_places(world, layer, &places, &seen);
+    if layer == Layer::Satellite {
+        close_up_photos(world, &places, &mut out);
+    }
     for o in over {
         let top = layers::paint_places(world, o.layer, &places, &seen);
         let water = o.water && !o.layer.lies_as_areas();
@@ -173,6 +176,25 @@ pub fn ground_with(world: &World, view: &View, layer: Layer, over: &[Over]) -> R
         px.iter_mut().for_each(|v| *v = (*v as f32 * l).min(255.0) as u8);
     }
     Ok(out)
+}
+
+/// Close-ups look like the app shows them: patches of growth, sand along the shore, mud in the sea.
+fn close_up_photos(world: &World, places: &[DVec3], rgb: &mut [u8]) {
+    let shown: Vec<Option<usize>> = par_map(places.len(), |i| rg_geo::layered(world.close_ups.iter().map(|c| &c.window), places[i]).map(|l| l.main()));
+    for (k, c) in world.close_ups.iter().enumerate().filter(|(k, _)| shown.contains(&Some(*k))) {
+        let photo = c.paint(world, Layer::Satellite, None);
+        let n = c.window.n;
+        for (i, px) in rgb.as_chunks_mut::<3>().0.iter_mut().enumerate().filter(|(i, _)| shown[*i] == Some(k)) {
+            let Some((x, y)) = c.window.place(places[i]) else { continue };
+            let (x0, y0) = ((x as usize).min(n - 2), (y as usize).min(n - 2));
+            let (fx, fy) = (x - x0 as f64, y - y0 as f64);
+            for (v, to) in px.iter_mut().enumerate() {
+                let at = |x: usize, y: usize| photo[4 * (y * n + x) + v] as f64;
+                let row = |y: usize| at(x0, y) * (1.0 - fx) + at(x0 + 1, y) * fx;
+                *to = (row(y0) * (1.0 - fy) + row(y0 + 1) * fy).round() as u8;
+            }
+        }
+    }
 }
 
 /// The planet's rivers, up to the close-ups, which have their own.
@@ -280,6 +302,30 @@ mod tests {
                 assert_eq!(svg.contains("Map_edge"), what != MapProjection::default(), "{what:?}");
             }
         }
+    }
+
+    #[test]
+    fn close_ups_have_the_colours_of_the_app() {
+        let mut w = crate::alive::tests::small_world();
+        let c = crate::close_up::tests::made_up(0, 10.0);
+        let photo = c.paint(&w, Layer::Satellite, None);
+        w.close_ups = vec![std::sync::Arc::new(c)];
+        let v = View { map: Some(RegionalMap { centre_deg: [10.0, 30.0], size_km: [30.0, 20.0] }), world: MapProjection::default(), long_side: 300 };
+        let rgb = ground(&w, &v, Layer::Satellite).unwrap();
+        let c = &w.close_ups[0];
+        // Level water has no shading: there both are the same.
+        let mut seen = 0;
+        for i in (0..300 * 200).filter(|i| i % 7 == 0) {
+            let (x, y) = c.window.place(v.dir(&w, (i % 300) as f64 + 0.5, (i / 300) as f64 + 0.5).unwrap()).unwrap();
+            let at = y.round() as usize * c.window.n + x.round() as usize;
+            let sea = [0, 1, c.window.n, c.window.n + 1].iter().all(|o| c.is_sea(y as usize * c.window.n + x as usize + o));
+            if sea {
+                seen += 1;
+                assert!((0..3).all(|k| rgb[3 * i + k].abs_diff(photo[4 * at + k]) < 25), "{:?} {:?}", &rgb[3 * i..][..3], &photo[4 * at..][..3]);
+            }
+        }
+        println!("{seen} of the sea");
+        assert!(seen > 100);
     }
 
     #[test]
