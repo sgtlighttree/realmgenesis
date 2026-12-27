@@ -318,6 +318,21 @@ const SMOOTHINGS: u32 = 40;
 const ROUNDING: u32 = 4;
 const FLOOR_M: f32 = 35.0;
 
+/// Averages over squares of `2 r + 1` samples a side, cut off at the edge.
+fn box_mean(n: usize, v: &[f64], r: usize) -> Vec<f64> {
+    // Along rows, turned around, twice.
+    let turn = |v: &[f64]| {
+        let rows = rg_tectonics::util::par_map_heavy(n, |y| {
+            let row = &v[y * n..(y + 1) * n];
+            let mut upto = vec![0.0; n + 1];
+            (0..n).for_each(|x| upto[x + 1] = upto[x] + row[x]);
+            (0..n).map(|x| (x.saturating_sub(r), (x + r + 1).min(n))).map(|(a, b)| (upto[b] - upto[a]) / (b - a) as f64).collect::<Vec<_>>()
+        });
+        (0..n * n).map(|i| rows[i % n][i / n]).collect::<Vec<_>>()
+    };
+    turn(&turn(v))
+}
+
 /// One point of a close-up's river, for drawing.
 #[derive(Clone, Copy, Debug)]
 pub struct RiverPoint {
@@ -402,7 +417,53 @@ impl CloseUp {
         // Fjords are deep, but they look like the coastal water they open into, as the planet's do.
         let of = |i: usize| if self.water[i] == Water::Fjord { self.height_m[i].max(-60.0) } else { self.height_m[i] };
         let heights: Vec<f32> = (0..self.height_m.len()).map(of).collect();
-        layers::paint_window(world, layer, people, &self.window, &heights, &lakes)
+        let mut rgba = layers::paint_window(world, layer, people, &self.window, &heights, &lakes);
+        self.vary(&mut rgba);
+        rgba
+    }
+
+    /// The climate gives wide country a single colour. From the air it has patches: denser and thinner
+    /// growth, darker where it is damp, paler on dry rises. In the
+    /// same places on every close-up; none where the window fades into the planet.
+    fn vary(&self, rgba: &mut [u8]) {
+        /// Patches from so wide to so narrow, m, and how much each kind changes the brightness.
+        const WIDEST_M: f64 = 14_000.0;
+        const NARROWEST_M: f64 = 220.0;
+        const PATCHES: f64 = 0.20;
+        const RISES: f64 = 0.07;
+        /// Ground this far around counts for what is a rise and what a hollow, m.
+        const AROUND_M: f64 = 1_200.0;
+        let (n, cell_m) = (self.window.n, self.window.cell_m());
+        let heights: Vec<f64> = (0..n * n).map(|i| self.top_m(i) as f64).collect();
+        let around = (AROUND_M / cell_m).max(1.0) as usize;
+        let mean = box_mean(n, &heights, around);
+        let rise: Vec<f64> = heights.iter().zip(&mean).map(|(h, m)| h - m).collect();
+        let rough = box_mean(n, &rise.iter().map(|r| r.abs()).collect::<Vec<_>>(), around);
+        let varied = rg_tectonics::util::par_map(n * n, |i| {
+            let old = [rgba[4 * i], rgba[4 * i + 1], rgba[4 * i + 2]];
+            if self.is_sea(i) || self.is_lake(i) {
+                return old;
+            }
+            let d = self.window.dir((i % n) as f64, (i / n) as f64) * self.window.radius_m;
+            let (mut sum, mut norm, mut wave, mut much, mut octave) = (0.0, 0.0, WIDEST_M, 1.0, 0);
+            while wave >= NARROWEST_M.max(2.5 * cell_m) {
+                sum += much * gradient3(d / wave, 0x6E33 + octave);
+                norm += much;
+                (wave, much, octave) = (0.5 * wave, 0.8 * much, octave + 1);
+            }
+            let patch = (2.4 * sum / norm).clamp(-1.0, 1.0);
+            // On plains a few metres count as much as a hundred in the mountains.
+            let up = (rise[i] / (2.0 * rough[i] + 3.0)).clamp(-1.0, 1.0);
+            // Snow and pale desert show little of it.
+            let colour = old.map(|c| c as f64);
+            let bright = (colour[0] + colour[1] + colour[2]) / 765.0;
+            let edge = (self.window.from_edge(i) as f64 / (0.12 * n as f64)).min(1.0);
+            let share = edge * (1.0 - bright).powi_det(2);
+            let dry = share * (PATCHES * patch + RISES * up);
+            // Drier is brighter, and more yellow than green.
+            [(colour[0], 1.6), (colour[1], 1.0), (colour[2], 0.8)].map(|(c, k)| (c * (1.0 + k * dry)).round().clamp(0.0, 255.0) as u8)
+        });
+        varied.iter().enumerate().for_each(|(i, c)| rgba[4 * i..4 * i + 3].copy_from_slice(c));
     }
 
     fn at_edge(&self, dir: DVec3) -> bool {
