@@ -48,6 +48,12 @@ struct RiverOut {
     @location(7) @interpolate(flat) seen_m: f32,
 };
 
+// On a photo a river is as clear as it is wide: `half_px` is its real half-width. The line itself is
+// never thinner than a pixel, so creeks are fainter instead. Trees along them show a little, too.
+fn as_seen(half_px: f32, seen_m: f32) -> f32 {
+    return select(1.0, clamp(0.08 + pow(2.0 * half_px, 0.75), 0.0, 1.0), as_photo() && seen_m > 0.0);
+}
+
 fn viewport_px() -> vec2<f32> {
     return vec2<f32>(g.river.w, g.river.w / g.map.w);
 }
@@ -192,7 +198,7 @@ fn vs_river(v: RiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
     o.clip.y += off.y / half_view.y * clip[k].w;
     o.across_px = reach * which.y;
     o.half_px = half_px;
-    o.fade = select(clamp(1.5 * slant / tpp, 0.35, 1.0) * river_strength(v.seen_m, dist / g.lod.x), water_fade(signed_half_m, dist / g.lod.x), is_wide);
+    o.fade = select(clamp(1.5 * slant / tpp, 0.35, 1.0) * river_strength(v.seen_m, dist / g.lod.x) * as_seen(half_m / (dist / g.lod.x), v.seen_m), water_fade(signed_half_m, dist / g.lod.x), is_wide);
     o.seen_m = v.seen_m;
     o.colour = water_colour(v);
     o.at = p[k];
@@ -298,7 +304,7 @@ fn vs_river_map(v: RiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
     o.clip = vec4<f32>((px[k] + off) / half_view, 0.0, 1.0);
     o.across_px = reach * which.y;
     o.half_px = half_px;
-    o.fade = select(clamp(1.5 / tpp, 0.35, 1.0) * river_strength(v.seen_m, m_per_px), water_fade(signed_half_m, m_per_px), is_wide);
+    o.fade = select(clamp(1.5 / tpp, 0.35, 1.0) * river_strength(v.seen_m, m_per_px) * as_seen(half_m / m_per_px, v.seen_m), water_fade(signed_half_m, m_per_px), is_wide);
     o.seen_m = v.seen_m;
     o.colour = water_colour(v);
     o.at = vec3<f32>(ll[k], 0.0);
@@ -314,7 +320,11 @@ fn fs_river_map(i: RiverOut) -> @location(0) vec4<f32> {
     north = normalize(i.up.xy); // a river is lit as the ground beside it
     let p = close_up_map(i.at.x, i.at.y, map_pixel_m());
     let shade = select(map_hillshade(lonlat_to_uv(i.at.x, i.at.y), i.at.y, p), 1.0, i.seen_m > 0.0);
-    let c = select(g.river.xyz * shade, i.colour, is_wide);
+    var water = select(river_colour() * shade, i.colour, is_wide);
+    if (as_photo()) {
+        water = developed(water * select(1.0, DARK_WATER, is_wide));
+    }
+    let c = water;
     return vec4<f32>(mix(c, vec3<f32>(1.0), grid), river_cover(i) * river_place(p, i.seen_m, is_wide));
 }
 
@@ -361,7 +371,7 @@ fn vs_river_flat(v: FlatRiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
     o.clip = vec4<f32>((px[k] + off) / (0.5 * viewport_px()), 0.0, 1.0);
     o.across_px = reach * which.y;
     o.half_px = half_px;
-    o.fade = select(clamp(1.5 / tpp, 0.35, 1.0) * river_strength(v.seen_m, tpp * g.river_lod.z), water_fade(own, 1.0), is_wide);
+    o.fade = select(clamp(1.5 / tpp, 0.35, 1.0) * river_strength(v.seen_m, tpp * g.river_lod.z) * as_seen(abs(own), v.seen_m), water_fade(own, 1.0), is_wide);
     o.seen_m = v.seen_m;
     let c = from_srgb(v.colour.rgb);
     o.colour = select(vec3<f32>(-1.0), c, is_wide);

@@ -159,6 +159,9 @@ pub struct RenderStyle {
     /// 0 = flat colour, 1 = full relief shading.
     pub relief_shading: f32,
     pub ocean_specular: bool,
+    /// The satellite layer as a photo: more contrast, dark water, creeks as faint as they are narrow.
+    /// Off: the layer's own colours.
+    pub photo: bool,
     /// How strongly the sea floor's relief shows through the water, 0..1.
     pub sea_floor: f32,
     pub radius_m: f64,
@@ -182,6 +185,7 @@ impl Default for RenderStyle {
             sun_dir: DVec3::new(1.0, 0.6, 0.35),
             relief_shading: 1.0,
             ocean_specular: true,
+            photo: false,
             sea_floor: 0.7,
             radius_m: 6_371_000.0,
             map_exaggeration: 12.0,
@@ -930,7 +934,7 @@ impl PlanetRenderer {
             over_kind,
             view_proj: cam.view_proj(aspect, clearance_m).to_cols_array_2d(),
             sun_dir: [s.x as f32, s.y as f32, s.z as f32, style.sea_floor],
-            eye: [eye.x as f32, eye.y as f32, eye.z as f32, 1.0],
+            eye: [eye.x as f32, eye.y as f32, eye.z as f32, if style.photo { 1.0 } else { 0.0 }],
             params: [style.relief_shading, if style.ocean_specular { 1.0 } else { 0.0 }, style.radius_m as f32, w],
             map: grid.map_or([0.0, 0.0, map_across as f32, aspect as f32], |g| [g.center_lon as f32, g.center_lat as f32, g.width_rad as f32, aspect as f32]),
             lod: [

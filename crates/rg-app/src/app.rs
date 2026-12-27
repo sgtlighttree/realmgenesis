@@ -321,7 +321,7 @@ impl RealmApp {
             view: ViewMode::Globe,
             camera: EarthCamera::new(6_371_000.0),
             map: FlatMap::new(ui::view_bar::last_projection(&cc.egui_ctx)),
-            style: RenderStyle { graticule: false, background: { let bg = ui::theme::BG; [bg.r(), bg.g(), bg.b()] }, ..Default::default() },
+            style: RenderStyle { graticule: false, photo: true, background: { let bg = ui::theme::BG; [bg.r(), bg.g(), bg.b()] }, ..Default::default() },
             stats: FrameStats::default(),
             adapter_info: String::new(),
             busy: None,

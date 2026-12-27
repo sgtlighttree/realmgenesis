@@ -7,7 +7,7 @@
 struct Globals {
     view_proj: mat4x4<f32>,
     sun_dir: vec4<f32>,  // xyz towards the sun (planet frame), w: how strongly the sea floor's relief shows
-    eye: vec4<f32>,      // xyz camera position (globe)
+    eye: vec4<f32>,      // xyz camera position (globe), w: 1 to show the satellite layer as a photo (`developed`)
     params: vec4<f32>,   // x: relief shading strength, y: ocean specular on/off, z: radius m, w: exaggeration (globe) / hillshade exaggeration (map)
     map: vec4<f32>,      // x: centre lon (rad), y: centre lat (rad), z: view width (rad of lon), w: aspect (w/h)
     lod: vec4<f32>,      // x: px per radian, y: cell px where tiles show their parent surface, z: morph range px, w: lat/lon grid spacing in degrees (0 = off)
@@ -999,6 +999,13 @@ fn parts(cover: vec2<f32>, has_lake: bool, wet: f32, p: Inside) -> vec3<f32> {
     return vec3<f32>(cover.x * (1.0 - lake), 1.0 - cover.x, cover.x * lake);
 }
 
+// Seen from above water is darker than the land beside it.
+const DARK_WATER: f32 = 0.66;
+
+fn as_photo() -> bool {
+    return g.look.x == 3.0 && g.eye.w > 0.5;
+}
+
 // The satellite layer as a photograph is developed: more contrast between dark and middle tones, while
 // the brightest level off, so snow keeps its slopes. Contrast makes colours stronger too, so they lose a
 // little first.
@@ -1012,7 +1019,7 @@ fn developed(colour: vec3<f32>) -> vec3<f32> {
 
 // Rivers on the satellite layer are dark water, not the blue of a map.
 fn river_colour() -> vec3<f32> {
-    return select(g.river.xyz, mix(g.river.xyz, vec3<f32>(0.022, 0.062, 0.088), 0.65), g.look.x == 3.0);
+    return select(g.river.xyz, mix(g.river.xyz, vec3<f32>(0.022, 0.062, 0.088), 0.65), as_photo());
 }
 
 // ---------------------------------------------------------------- air
@@ -1094,9 +1101,8 @@ fn shade_ground(colour: vec3<f32>, up: vec3<f32>, ground: GroundAt, rel: vec3<f3
     if (!ocean) {
         lit *= mix(1.0, shade_of_sides(ground.open), g.params.x);
     }
-    if (g.look.x == 3.0) {
-        // Seen from above water is darker than the land beside it.
-        lit = developed(lit * select(1.0, 0.66, ocean));
+    if (as_photo()) {
+        lit = developed(lit * select(1.0, DARK_WATER, ocean));
     }
     if (ocean && g.params.y > 0.5) {
         let hlf = normalize(sun + view);
@@ -1206,13 +1212,22 @@ fn map_colour(lon: f32, lat: f32, cover: vec2<f32>, p: Inside, grid: f32) -> vec
         wet = close_water(p).z;
     }
     let part = parts(cover, colour.has_lake, wet, p);
-    var c = part.z * colour.lake;
+    let photo = as_photo();
+    var land = colour.land;
+    var water = colour.lake * part.z;
     if (part.x > 0.0) {
-        c += part.x * colour.land * map_hillshade(uv, lat, p);
+        land *= map_hillshade(uv, lat, p);
     }
     if (part.y > 0.0) {
-        c += part.y * colour.sea * sea_floor_shade(colour.sea, lon, lat, p);
+        water += part.y * colour.sea * sea_floor_shade(colour.sea, lon, lat, p);
     }
+    // Each developed by itself, as on the globe, or shores would get an edge.
+    if (photo) {
+        let share = max(part.y + part.z, 1e-4);
+        land = developed(land);
+        water = developed(water / share * DARK_WATER) * share;
+    }
+    let c = part.x * land + water;
     return vec4<f32>(mix(c, vec3<f32>(1.0), grid), 1.0);
 }
 
