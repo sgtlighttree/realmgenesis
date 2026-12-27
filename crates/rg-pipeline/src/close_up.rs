@@ -105,8 +105,14 @@ pub fn crowd(a: &Window, b: &Window) -> bool {
 
 /// The rivers of all close-ups with the number of theirs, each where that close-up is what shows.
 pub fn rivers(world: &World) -> Vec<(usize, Vec<RiverPoint>)> {
+    /// The same river is at most this far aside in the next close-up, in samples, and at most this
+    /// many times as big or small.
+    const ASIDE: f64 = 24.0;
+    const UNLIKE: f32 = 2.0;
     let all = &world.close_ups;
-    let mut out = Vec::new();
+    let mut out: Vec<(usize, Vec<RiverPoint>)> = Vec::new();
+    // Lines that were cut where another close-up takes over, at their upper and their lower end.
+    let (mut begins, mut ends) = (Vec::new(), Vec::new());
     for (k, c) in all.iter().enumerate() {
         let alone = !all.iter().enumerate().any(|(j, o)| j != k && touch(&o.window, &c.window));
         let shows = |p: &RiverPoint| rg_geo::layered(all.iter().map(|c| &c.window), p.dir).is_none_or(|l| l.main() == k);
@@ -121,10 +127,30 @@ pub fn rivers(world: &World) -> Vec<(usize, Vec<RiverPoint>)> {
             while i + 1 < line.len() {
                 let run = shown[i..line.len() - 1].iter().take_while(|s| **s).count();
                 if run >= 2 {
+                    begins.extend((i > 1).then_some(out.len()));
+                    ends.extend((i + run + 1 < line.len()).then_some(out.len()));
                     out.push((k, line[i - 1..=i + run].to_vec()));
                 }
                 i += run + 1;
             }
+        }
+    }
+    // There they go on to the same river of the other one.
+    for e in ends {
+        let (k, line) = &out[e];
+        let end = line[line.len() - 2];
+        let reach = ASIDE * all[*k].window.cell_m() / world.params.tectonics.radius_m;
+        let same = |b: &&usize| {
+            let (j, other) = &out[**b];
+            let bigger = other[1].area_km2 / end.area_km2;
+            j != k && other[1].dir.distance(end.dir) < reach && (1.0 / UNLIKE..UNLIKE).contains(&bigger)
+        };
+        let far = |b: &usize| out[*b].1[1].dir.distance_squared(end.dir);
+        if let Some(&b) = begins.iter().filter(same).min_by(|a, b| far(a).total_cmp(&far(b))) {
+            let next = [out[b].1[1], out[b].1[2]];
+            let line = &mut out[e].1;
+            line.pop();
+            line.extend(next);
         }
     }
     out
@@ -937,7 +963,9 @@ pub(crate) mod tests {
         // The same land again, three quarters of a square to the north.
         let half = (SAMPLES / 2) as f64;
         let centre = one.window.dir(half, half - 0.75 * (SAMPLES - 1) as f64);
-        let other = CloseUp { id: 1, window: Window { centre, ..one.window }, ..one.clone() };
+        let mut other = CloseUp { id: 1, window: Window { centre, ..one.window }, ..one.clone() };
+        // Its river comes out as big as the other one's begins.
+        other.drainage_km2.iter_mut().for_each(|a| *a *= 0.45);
         assert!(touch(&one.window, &other.window) && !crowd(&one.window, &other.window));
         assert!(crowd(&one.window, &Window { centre: one.window.dir(half, half + 0.6 * SAMPLES as f64), ..one.window }));
         let whole = one.rivers();
@@ -949,12 +977,17 @@ pub(crate) mod tests {
         let seam = 0.125 * SAMPLES as f64;
         for (k, line) in &lines {
             let window = &w.close_ups[*k].window;
-            for p in &line[1..line.len() - 1] {
+            // The last point may be the first one of the other's line.
+            for p in &line[1..line.len() - 2] {
                 let (_, y) = window.place(p.dir).unwrap();
                 assert!(if *k == 0 { y > seam - 3.0 } else { y < SAMPLES as f64 - seam + 3.0 }, "{k}: {y}");
             }
         }
-        assert!((0..2).all(|k| lines.iter().any(|l| l.0 == k)));
+        let of = |k: usize| lines.iter().filter(move |l| l.0 == k);
+        assert!(of(0).count() > 0 && of(1).count() > 0);
+        // No gap: each line that ends at the seam ends where one of the other begins.
+        let joined = |a: usize, b: usize| of(a).filter(|l| of(b).any(|o| o.1[1].dir == l.1[l.1.len() - 2].dir)).count();
+        assert!(joined(0, 1) + joined(1, 0) > 0);
     }
 
     /// The whole way, on a small world: prepared, baked and painted. The planet and its people stay.
