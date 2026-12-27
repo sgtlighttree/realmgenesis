@@ -75,7 +75,7 @@ Matt: "Go for it, your items first, then summon a bunch of subagents… And of c
 - **Questions for Matt:** on by default on the fanless Mac (every core for about half a minute per place)? Passing detail left out of exports and maps until kept? Older ones stand in HANDOFF.
 - **"Maybe it's the shading, but it looks the same to me" (Matt):** right on both counts. Land and light changed (`MADE_BY` 8); causes, numbers and what is still off in `regional-bakes.md`. Lesson: compare in plain gray first, side by side, before trusting numbers. Tests: rg-regional 13, rg-render with its GPU tests, rg-app 37, rg-pipeline `close_up` 14 and `layers` 4; clippy. Flat map and fjord coasts not looked at with version 8.
 
-## Natural land: valleys that compete (prototype, behind `RG_EVO=1`)
+## Natural land: valleys that compete (version 9)
 
 Goal set by Matt: natural, Earth-like terrain without an artificial look.
 
@@ -83,5 +83,9 @@ Goal set by Matt: natural, Earth-like terrain without an artificial look.
 - **`crates/rg-regional/src/evolve.rs`:** the land wears down step by step (100 steps at 1/4 of the detail, 60 at 1/2, 30 in full): uplift = what was lost, flood, flow split over all lower neighbours, implicit cutting, landslides. The points stand unevenly (0.35 cell), or valleys follow the grid. Numbers now match the Rockies: bed slope % 28/22/15/11/6/3 against 24/18/14/9/6/3, catchment shape p90 1.9-2.0.
 - **Glaciers made cliffs at divides:** `ice::carve` lowered whole catchments by 400 m and the rebound lifted their neighbours. Now `ice::thickness`: ground worn under ice is the ice's surface, the bed is that minus the ice (at most 0.7 of the valley's depth).
 - **Floors:** `floors::fill` fills valleys with gravel, so the edge follows the hillsides; `widen` cut ragged ones.
-- Good settings: `RG_ROUNDS=2 RG_CREEP=0.02 RG_STEEP=1.0`. About 100 s with four at once; has to get faster.
-- **Next:** look in the app, make it the only way (remove switches and the old solver), speed, `MADE_BY` 9, tests, docs.
+- **Now the only solver** (old one and its switches removed). What it does, numbers and pictures: `docs/design/regional-bakes.md`, "A new solver".
+- **Flat country took minutes:** hollows that spill into each other were filled over and over. After so much work `flood_all` fills the rest in one go.
+- **Shores in close-ups are smooth** (`close_water` in `planet.wgsl`), fjords have bays and capes.
+- **Matt: "Watch the rivers, the diagonals and sharp turns are coming back again."** The valleys themselves had them, from the coarse passes. `bent` moves the ground aside before each finer pass. Bending after the finest pass too looked crumpled, so it isn't done.
+- **Squares of detail overlap now**, no blur between them, and wide views are filled at their sides too (only the middle square of the view was looked at before).
+- **Open:** keeping a square that overlaps a kept one (needs exports, regional maps and vector files that follow `rg_geo::layered`); speed on the M1.

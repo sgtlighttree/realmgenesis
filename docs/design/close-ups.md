@@ -7,14 +7,14 @@ A **close-up** is a square window baked at 150-600 m by `rg-regional` (see `regi
 - Panel section **Close-ups**: a size (150, 300 or 600 km; 1024 samples a side, so 147, 293 or 587 m) and **Choose a place**. The square then follows the pointer over the globe or map; a click starts the bake, Esc puts the tool down.
 - It takes 20-60 s in the background (longer the first time: the crust's history is made again). Progress and cancel (Esc) as for generating.
 - A list: go there, save as pictures, remove. Up to 8.
-- Two close-ups may not overlap: each fades to the planet at its edge, so an overlap would show a seam. The square turns red there.
+- Two close-ups that belong to the world may not overlap (exports and regional maps would have both). The square turns red there. Those that are only to look at may, see below.
 
 ## Detail that comes by itself (s12, 2026-12-26)
 
 Zoom in and hold still: the land in view is worked out as a close-up that is **only to look at**. "Keep it" at the bottom of the view makes it a part of the world. Picture: `img/regional/by-itself.jpg` (before, after). Code: `rg-app/src/detail.rs` (when and where), `close_ups.rs` (the job), `shown.rs` (what is drawn of it).
 
 - **When:** the view shows less than 700 km from north to south, has been still for 0.8 s, and nothing else is going on (no tool in hand, no other job, no finished map). The preparation starts at 1,600 km already, on the way down.
-- **Where:** 150, 300 or 600 km, whichever fits the view. On fixed places a third of its size apart, so coming back shows the same mountains. Beside kept ones without touching them. Not for open sea. First the middle of the view, then what is still bare at its sides, if that is worth it (a sixth of the view).
+- **Where:** 150, 300 or 600 km, whichever fits the view. One square covers the view from north to south (150 km up to 112 km of view, 300 up to 225). **Squares overlap (2026-12-27):** the next one lies three quarters of its size further on, so both show all their detail where one passes into the other. The solver makes nearly the same land in both, so no seam shows. Finer ones lie over coarser ones. The rule is `rg_geo::layered`, the same in `planet.wgsl`; heights, colours and rivers all follow it. One that overlaps a kept one can't be kept. Not for open sea. First the middle of the view, then what is still bare at its sides, if that is worth it (a sixth of the view).
 - **It stops** when the square is out of the view, or with "Stop" and Esc; then not again until the view shows another place.
 - **Room:** six of them stay for when the view comes back, the oldest goes first; those at the sides never push each other out of the view. They lie where a new one goes: they go. Kept and passing ones together are at most 8.
 - **Files, exports and finished maps have only kept ones** (`CloseUp::kept`, `close_up::only_kept`), and only those count as unsaved work.

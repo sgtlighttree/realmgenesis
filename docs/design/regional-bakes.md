@@ -162,3 +162,31 @@ Both were at fault. Drawn in plain gray (`img/regional/gray.jpg`: Rockies, Andes
 **Still off:** side valleys are still too gentle; gullies run in parallel combs on some slopes; dots in a few narrow gorges; some straight fault lines.
 
 **Open:** variety is still less than the Alps' (the planet's own heights set the frame); steps along divides on plains; long parallel ridges like the Zagros' rarely show; the rocks layer (`rg-pipeline/src/rocks.rs`) doesn't know this fabric; dark specks beside a few of the highest peaks.
+
+### A new solver: valleys that compete for land (Matt's goal, 2026-12-27; `MADE_BY` 9)
+
+Goal: natural, Earth-like terrain without an artificial look. Pictures: `img/regional/compete.jpg` (the real Rockies left, ours right, plain gray, heights as they are) and `img/regional/natural.jpg` (in the app).
+
+**The root cause of the fake look** was the solver, not the light. It drew one river tree and set all heights from it, so streams never took land from each other: long thin catchments side by side, like a comb. Catchment length / √area (90th percentile, 3-10 km²) was 5-7; the Rockies have 2.3, version 9 has 2.0.
+
+How a bake works now:
+
+1. **`evolve.rs`:** the land wears down step by step. What it lost lately comes back as uplift, hollows fill, water splits over all lower neighbours, rivers cut, slopes slide. Coarse cells first (100 steps at up to 1.7 km), then finer (60, 30, 16).
+2. **Bends (`bent` in `bake.rs`):** water on a grid runs in eight directions, so coarse passes left straight 8 km pieces with 45° turns (Matt saw them). Before each finer pass the ground is moved aside a little, here one way and there another. River cells that run dead straight: 2.3 % before, 0.9 % after. Not after the finest pass: slopes looked crumpled.
+3. **Dry country** has at least as many gullies as wet (`head_m2` counts rain only up to the average): deserts were bald.
+4. **Glaciers (`ice::thickness`):** the ground worn under ice is the ice's surface, the bed is that minus the ice. The old way lowered whole catchments and left cliffs at divides.
+5. **Floors (`floors::fill`):** gravel up to a level, so edges follow the hillsides.
+6. **Fjords:** the middle 55 % of the width is always water; low ground beside it drowns too (bays where valleys come in, capes between).
+
+Rivers are drawn smoothed, as long as the line stays on its valley's floor; in shallow valleys they wind a little.
+
+| | Rockies | version 9 |
+|---|---|---|
+| River bed slope, % at 0.3-1 / 1-3 / 3-10 / 10-30 / 30-100 / 100-300 km² | 24 / 18 / 14 / 9 / 6 / 3 | 29 / 22 / 15 / 10 / 6 / 3 |
+| Catchment length / √area, median and p90 | p90 2.3 | 1.66, p90 2.0 |
+
+A bake takes about 20-30 s alone in the cloud (1024²). The same land comes out at any window size and place, but for its edge.
+
+Looked at in the app: snowy ranges, a desert, forest hills, a fjord coast, a high plateau, tilted views, on seeds 1 and 50.
+
+**Still off:** the smallest creeks have short straight pieces; two streams can run side by side for a moment before they join; our ranges are more regular than the Rockies.
