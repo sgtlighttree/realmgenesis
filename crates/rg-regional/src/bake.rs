@@ -62,6 +62,46 @@ impl Bake {
     }
 }
 
+/// The rock under each sample.
+pub(crate) struct Rock {
+    /// Where the history is read.
+    pub under: Vec<DVec3>,
+    /// How fast rivers cut: `k · area^m`.
+    pub k: Vec<f64>,
+    pub m: Vec<f64>,
+    /// How soft it is, how fast it rises, and how much land its smallest streams need.
+    pub fabric: Vec<[f32; 3]>,
+    pub head_m2: Vec<f64>,
+}
+
+pub(crate) fn rock(planet: &Planet, grid: &Grid, w: &Window, sea: &[bool], strength: f64) -> Rock {
+    let (n, seed, radius, cell) = (grid.n, planet.input.erosion.seed, w.radius_m, w.cell_m());
+    // The history's cells are 31 km wide and read linearly, so a change of rock from one to the
+    // next showed as a straight line on the map. Looking a few km to the side bends it.
+    let under: Vec<DVec3> = par_map(n, |i| {
+        let d = grid.dir[i];
+        let aside = |k: u32| ASIDE_M / radius * roughness(d, radius, 60_000.0, 2_000.0, salt(seed, 82).wrapping_add(100 * k));
+        (d + DVec3::new(aside(0), aside(1), aside(2))).normalize()
+    });
+    let band: Vec<f32> = par_map(n, |i| if sea[i] { 0.0 } else { planet.band(under[i]) as f32 });
+    let (k, m): (Vec<f64>, Vec<f64>) = par_map(n, |i| planet.erodibility(under[i], band[i] as f64, 2.0 * cell)).into_iter().unzip();
+    let fabric: Vec<[f32; 3]> = par_map(n, |i| {
+        let f = Fabric::at(planet, grid.dir[i], cell);
+        [(strength * f.soft) as f32, (strength * f.lift).exp_det() as f32, (strength * f.head).exp_det() as f32]
+    });
+    let k: Vec<f64> = par_map(n, |i| k[i] * (fabric[i][0] as f64).exp_det());
+    // Above the stream heads nothing cuts deeper than the smallest stream would.
+    // Areas count by their rain, but dry country is bare and has at least as many gullies as wet.
+    let head_m2: Vec<f64> = par_map(n, |i| HEAD_M2 * fabric[i][2] as f64 * planet.runoff(grid.dir[i]).min(1.0));
+    Rock { under, k, m, fabric, head_m2 }
+}
+
+/// Hard rock stands in steeper walls: about 27 degrees between samples 300 m apart in clay, 40 in
+/// granite.
+pub(crate) fn steepest(soft: f64) -> f64 {
+    1.7 * STEEPEST_M * (-0.22 * soft).exp_det().clamp(0.7, 1.3)
+}
+
 /// Bake one window. The same planet, window and parameters always give the same bytes.
 /// `on_round(k, of)` returns false to stop (then the result is None).
 pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, u32) -> bool) -> Option<Bake> {
@@ -124,27 +164,9 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
         .collect();
 
     // --- Rock and uplift ---
-    // The history's cells are 31 km wide and read linearly, so a change of rock from one to the
-    // next showed as a straight line on the map. Looking a few km to the side bends it.
-    let under: Vec<DVec3> = par_map(n, |i| {
-        let d = grid.dir[i];
-        let aside = |k: u32| ASIDE_M / radius * roughness(d, radius, 60_000.0, 2_000.0, salt(seed, 82).wrapping_add(100 * k));
-        (d + DVec3::new(aside(0), aside(1), aside(2))).normalize()
-    });
-    let band: Vec<f32> = par_map(n, |i| if sea[i] { 0.0 } else { planet.band(under[i]) as f32 });
-    let (k, m): (Vec<f64>, Vec<f64>) = par_map(n, |i| planet.erodibility(under[i], band[i] as f64, 2.0 * cell)).into_iter().unzip();
-    let fabric: Vec<[f32; 3]> = par_map(n, |i| {
-        let f = Fabric::at(planet, grid.dir[i], cell);
-        [(p.fabric * f.soft) as f32, (p.fabric * f.lift).exp_det() as f32, (p.fabric * f.head).exp_det() as f32]
-    });
-    let k: Vec<f64> = par_map(n, |i| k[i] * (fabric[i][0] as f64).exp_det());
+    let Rock { under, k, m, fabric, head_m2 } = rock(planet, &grid, w, &sea, p.fabric);
     let uneven: Vec<f32> = par_map(n, |i| uneven_ground(grid.dir[i], radius, cell, seed) as f32);
-    // Above the stream heads nothing cuts deeper than the smallest stream would.
-    // Areas count by their rain, but dry country is bare and has at least as many gullies as wet.
-    let head_m2: Vec<f64> = par_map(n, |i| HEAD_M2 * fabric[i][2] as f64 * planet.runoff(grid.dir[i]).min(1.0));
-    // Hard rock stands in steeper walls: about 27 degrees between samples 300 m apart in clay, 40 in
-    // granite.
-    let steepest = |i: usize| 1.7 * STEEPEST_M * (-0.22 * fabric[i][0] as f64).exp_det().clamp(0.7, 1.3);
+    let steepest = |i: usize| steepest(fabric[i][0] as f64);
 
     // --- The land wears down ---
     // How hard flat ground is to cross, 1/8 to 8: rivers wind through the easy parts.
@@ -404,7 +426,7 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
 
 /// Every cell stands at least a little above the next one downstream. `lowest`: the least a cell can
 /// have. `sill`: in a hollow, the cell that holds the water back; it counts for the whole hollow.
-fn keep_falling(net: &Network, given: &[bool], lowest: &[f64], sill: Option<&[u32]>, top: &mut [f64]) {
+pub(crate) fn keep_falling(net: &Network, given: &[bool], lowest: &[f64], sill: Option<&[u32]>, top: &mut [f64]) {
     let sill = |i: usize| sill.map_or(i, |s| s[i] as usize);
     (0..top.len()).filter(|&i| !given[i]).for_each(|i| top[i] = top[i].max(lowest[i]));
     for &i in net.stack.iter().rev() {
@@ -419,7 +441,7 @@ fn keep_falling(net: &Network, given: &[bool], lowest: &[f64], sill: Option<&[u3
 /// Fill hollows so that every cell drains to a sink (Priority-Flood, Barnes et al. 2014, as
 /// `rg_erosion::priority_flood_fill`). The fall across filled ground varies with `rough`, so
 /// the way out winds; with the same fall everywhere it ran dead straight along the grid.
-fn flood(grid: &Grid, h: &mut [f64], sink: &[bool], stands: &[f64], rough: &[f32]) {
+pub(crate) fn flood(grid: &Grid, h: &mut [f64], sink: &[bool], stands: &[f64], rough: &[f32]) {
     // Whole tenths of a micrometre: a heap needs an exact order.
     let key = |h: f64| Reverse((h * 1.0e7) as i64);
     let mut done = sink.to_vec();
@@ -475,7 +497,7 @@ fn length_m(grid: &Grid, net: &Network, i: usize, radius: f64) -> f64 {
 }
 
 /// Every cell stands at least this much above the next one downstream, m.
-const LEAST_FALL_M: f64 = 0.02;
+pub(crate) const LEAST_FALL_M: f64 = 0.02;
 
 /// Fall across filled ground, m per radian: about 1 mm per km.
 const FLAT_FALL: f64 = 6_371.0e-3;

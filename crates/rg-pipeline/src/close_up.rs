@@ -190,12 +190,51 @@ pub fn make(world: &World, prepared: &Preparation, window: Window, on: &dyn Fn(P
     bake(world, prepared, window, on)
 }
 
+/// The size of the finest ones, km. They need one of the others around them ([`parent`]).
+pub const FINEST_KM: f64 = 50.0;
+
+/// The close-up that a finer one takes its land from: the finest that has all of it, with all its
+/// own detail.
+pub fn parent<'a>(world: &'a World, w: &Window) -> Option<&'a CloseUp> {
+    let fits = |c: &&Arc<CloseUp>| can_hold(&c.window, w);
+    world.close_ups.iter().filter(fits).min_by(|a, b| a.window.size_m.total_cmp(&b.window.size_m)).map(|c| &**c)
+}
+
+/// Whether a finer window lies in the middle part of this one, clear of its edge.
+pub fn can_hold(of: &Window, w: &Window) -> bool {
+    let last = (of.n - 1) as f64;
+    let clear = |(x, y): (f64, f64)| x.min(y).min(last - x).min(last - y) > rg_geo::window::FADES * last;
+    let end = (w.n - 1) as f64;
+    of.size_m > 1.5 * w.size_m && of.size_m < 4.0 * w.size_m && [(0.0, 0.0), (end, 0.0), (0.0, end), (end, end)].iter().all(|&(x, y)| of.place(w.dir(x, y)).is_some_and(clear))
+}
+
+/// A finer one inside `of`: the same land, with what was too small to be in it.
+fn inside(planet: &Planet, of: &CloseUp, window: Window, on: &dyn Fn(u32, u32) -> bool) -> Option<Bake> {
+    let river = |p: &RiverPoint| (p.dir, p.height_m as f64, p.area_km2 as f64);
+    let coarse = rg_regional::Coarse {
+        window: of.window,
+        height_m: &of.height_m,
+        lake_level_m: &of.lake_level_m,
+        sea: of.water.iter().map(|w| *w != Water::None).collect(),
+        fjord: of.water.iter().map(|w| *w == Water::Fjord).collect(),
+        drainage_km2: &of.drainage_km2,
+        receiver: &of.receiver,
+        rivers: of.rivers().iter().map(|l| l[1..l.len() - 1].iter().map(river).collect()).collect(),
+        least_km2: of.least_river_km2() as f64,
+    };
+    rg_regional::closer(planet, &coarse, &window, on)
+}
+
 /// [`make`] at any number of samples.
 fn bake(world: &World, prepared: &Preparation, window: Window, on: &dyn Fn(Progress) -> bool) -> Option<CloseUp> {
     let hydrology = world.hydrology.as_ref()?;
     let erosion = erosion_params(&world.params);
     let planet = Planet::new(planet_input(world, hydrology, &prepared.history, prepared.ice_line_m.as_ref(), &erosion));
-    let b = rg_regional::bake(&planet, &window, &BakeParams::default(), &|step, steps| on(Progress { stage: Stage::CloseUp, step, steps }))?;
+    let on = |step, steps| on(Progress { stage: Stage::CloseUp, step, steps });
+    let b = match parent(world, &window).filter(|_| window.size_m <= FINEST_KM * 1000.0) {
+        Some(of) => inside(&planet, of, window, &on)?,
+        None => rg_regional::bake(&planet, &window, &BakeParams::default(), &on)?,
+    };
     let id = world.close_ups.iter().map(|c| c.id + 1).max().unwrap_or(0);
     Some(CloseUp::new(id, b))
 }
@@ -469,12 +508,15 @@ impl CloseUp {
         found
     }
 
+    fn least_river_km2(&self) -> f32 {
+        (RIVER_SAMPLES * (self.window.cell_m() * 1e-3).powi_det(2)) as f32
+    }
+
     fn is_river(&self, i: usize) -> bool {
         let n = self.window.n;
         // On the outermost samples all the water that leaves runs along the edge to the lowest place.
         let on_edge = [i % n, i / n].iter().any(|&v| v == 0 || v == n - 1);
-        let least_km2 = (RIVER_SAMPLES * (self.window.cell_m() * 1e-3).powi_det(2)) as f32;
-        self.drainage_km2[i] >= least_km2 && !self.is_sea(i) && !self.is_lake(i) && self.receiver[i] as usize != i && !on_edge
+        self.drainage_km2[i] >= self.least_river_km2() && !self.is_sea(i) && !self.is_lake(i) && self.receiver[i] as usize != i && !on_edge
     }
 
     /// The biggest river that flows into each sample; `u32::MAX`: none.

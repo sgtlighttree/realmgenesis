@@ -11,10 +11,12 @@
 //! - [`fabric`]: rock layers, faults and blocks finer than the planet knows them.
 //! - [`bake`]: puts a window together.
 //! - [`evolve`]: the solve.
+//! - [`closer`]: a finer window inside one that is baked already.
 //! - [`floors`]: the flat floors of larger valleys.
 //! - [`ice`]: what the glaciers of the ice ages did to it.
 
 pub mod bake;
+pub mod closer;
 pub mod evolve;
 pub mod fabric;
 pub mod floors;
@@ -26,6 +28,7 @@ pub mod window;
 mod tests;
 
 pub use bake::{bake, Bake, BakeParams};
+pub use closer::{closer, Coarse};
 pub use ice::IceAge;
 pub use planet::{FjordBed, Planet, PlanetInput};
 pub use rg_geo::Window;
