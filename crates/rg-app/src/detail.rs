@@ -6,6 +6,7 @@ use crate::app::{now_s, RealmApp};
 use crate::close_ups;
 use glam::DVec3;
 use rg_geo::Window;
+use rg_render::earth_camera::EarthCamera;
 use std::f64::consts::{FRAC_PI_2, TAU};
 use rg_pipeline::close_up::{self, CloseUp, SIZES_KM};
 
@@ -26,6 +27,12 @@ const APART: f64 = 0.75;
 /// The middle part of a square that shows all its detail, and a little more so that none is missing
 /// between two.
 const CLEAR: f64 = 0.8;
+/// A view tilted more than this, in radians, shows land far behind its middle.
+const TILTED: f64 = 0.35;
+/// Land farther away than this from the middle stays the planet's, km.
+const FAR_KM: f64 = 1200.0;
+/// So many are left for the land far behind.
+const FOR_FAR: usize = 2;
 /// How long a new one takes to come in, s.
 const FADE_S: f64 = 0.7;
 
@@ -58,12 +65,25 @@ struct View {
     km: f64,
     /// From west to east, as a share of that.
     aspect: f64,
+    /// Where it is seen from, if it is tilted.
+    tilted: Option<EarthCamera>,
 }
 
 impl View {
+    /// Places all over the picture, as far apart as the eye sees them, if it is tilted. None in the
+    /// sky and none too far away.
+    fn seen(&self) -> Vec<DVec3> {
+        const ACROSS: usize = 24;
+        const DOWN: usize = 16;
+        let Some(c) = self.tilted else { return Vec::new() };
+        let at = |k: usize| c.pick(((k % ACROSS) as f64 + 0.5) / ACROSS as f64, ((k / ACROSS) as f64 + 0.5) / DOWN as f64, self.aspect);
+        let places = (0..ACROSS * DOWN).filter_map(at).map(|(lat, lon)| rg_render::earth_camera::dir(lat, lon));
+        places.filter(|d| d.angle_between(self.middle) * c.radius_m < FAR_KM * 1000.0).collect()
+    }
+
     /// Whether some of a square shows, out to the corners.
     fn shows(&self, w: &Window) -> bool {
-        w.distance_m(self.middle) < 0.7 * self.km * 1000.0
+        w.distance_m(self.middle) < 0.7 * self.km * 1000.0 || self.seen().iter().any(|&d| inside(w, d))
     }
 }
 
@@ -96,7 +116,10 @@ impl Detail {
 fn view(app: &RealmApp) -> Option<View> {
     let r = app.shown_region()?;
     let [lat, lon] = r.centre_deg.map(f64::to_radians);
-    Some(View { middle: DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()), km: r.size_km[1], aspect: r.size_km[0] / r.size_km[1] })
+    let tilted = app.view == rg_render::ViewMode::Globe && app.camera.tilt > TILTED;
+    // The ground under it moves a little while finer tiles come in: that is no other view.
+    let tilted = tilted.then_some(EarthCamera { target_height_m: 0.0, ..app.camera });
+    Some(View { middle: DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()), km: r.size_km[1], aspect: r.size_km[0] / r.size_km[1], tilted })
 }
 
 fn inside(w: &Window, d: DVec3) -> bool {
@@ -122,9 +145,34 @@ struct Place {
     kept: bool,
 }
 
-/// What to work out for this view: first the land in its middle, then what is still bare around it.
-/// `land`: whether a place is on land.
+/// What to work out for this view: first the land in its middle, then what is still bare around it,
+/// then coarse squares for the land far behind it. `land`: whether a place is on land.
 fn wanted(there: &[Place], v: &View, radius_m: f64, land: &dyn Fn(DVec3) -> bool) -> Option<Window> {
+    around(there, v, radius_m, land).or_else(|| far_behind(there, v, radius_m, land))
+}
+
+/// Whether the oldest one that isn't kept would have to go for a new one although it shows.
+fn no_room(there: &[Place], v: &View) -> bool {
+    let full = there.len() >= close_up::MOST || there.iter().filter(|p| !p.kept).count() >= close_ups::PASSING;
+    full && there.iter().find(|p| !p.kept).is_none_or(|oldest| v.shows(&oldest.window))
+}
+
+/// A square of the largest size where most of the picture is still bare. They lie below finer ones.
+fn far_behind(there: &[Place], v: &View, radius_m: f64, land: &dyn Fn(DVec3) -> bool) -> Option<Window> {
+    /// How many of the places in the picture a square must add to be worth it.
+    const WORTH: usize = 10;
+    if v.km > NEAR_KM || no_room(there, v) {
+        return None;
+    }
+    let bare = |d: &DVec3| !there.iter().any(|p| clear(&p.window, *d));
+    let empty: Vec<DVec3> = v.seen().into_iter().filter(|d| bare(d) && land(*d)).collect();
+    let adds = |w: &Window| empty.iter().filter(|&&d| clear(w, d)).count();
+    // A few of them will do to find the best one.
+    let squares = empty.iter().step_by(5).filter_map(|&d| square_at(there, d, SIZES_KM[2], radius_m, false));
+    squares.map(|w| (adds(&w), w)).filter(|(n, w)| *n >= WORTH && has_land(w, land)).max_by_key(|x| x.0).map(|x| x.1)
+}
+
+fn around(there: &[Place], v: &View, radius_m: f64, land: &dyn Fn(DVec3) -> bool) -> Option<Window> {
     /// Places looked at from north to south, and how many of all a square must add to be worth it.
     const SIDE: i32 = 7;
     const WORTH: usize = 8;
@@ -140,8 +188,8 @@ fn wanted(there: &[Place], v: &View, radius_m: f64, land: &dyn Fn(DVec3) -> bool
         return Some(w);
     }
     // Those at the sides never push each other out of the view: it would go on forever.
-    let full = there.len() >= close_up::MOST || there.iter().filter(|p| !p.kept).count() >= close_ups::PASSING;
-    if full && there.iter().find(|p| !p.kept).is_none_or(|oldest| v.shows(&oldest.window)) {
+    let shown = there.iter().filter(|p| !p.kept && v.shows(&p.window)).count();
+    if no_room(there, v) || (v.tilted.is_some() && shown + FOR_FAR >= close_ups::PASSING) {
         return None;
     }
     let (east, north) = Window { centre: v.middle, ..close_ups::window(0.0, 0.0, km, radius_m) }.axes();
@@ -257,7 +305,36 @@ mod tests {
 
     fn view_of(lat: f64, lon: f64, km: f64) -> View {
         let (lat, lon) = (lat.to_radians(), lon.to_radians());
-        View { middle: DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()), km, aspect: 1.4 }
+        View { middle: DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()), km, aspect: 1.4, tilted: None }
+    }
+
+    /// The same from a height that shows as much, looking north.
+    fn tilted(v: View, tilt: f64) -> View {
+        let mut c = EarthCamera::new(R);
+        (c.lat, c.lon, c.tilt) = (v.middle.z.asin(), v.middle.y.atan2(v.middle.x), tilt);
+        c.distance_m = v.km * 1000.0 / (2.0 * (0.5 * c.fov_y).tan());
+        View { tilted: Some(c), ..v }
+    }
+
+    #[test]
+    fn a_tilted_view_gets_detail_far_behind_too() {
+        for km in [60.0, 110.0, 300.0, 600.0] {
+            for tilt in [0.5, 0.8, 1.1] {
+                let v = tilted(view_of(20.0, 7.6, km), tilt);
+                let mut there: Vec<Place> = Vec::new();
+                while let Some(window) = choose(&there, &v) {
+                    there.retain(|p| !close_ups::takes_room(&window, &p.window));
+                    if there.len() >= close_ups::PASSING {
+                        there.remove(0);
+                    }
+                    there.push(Place { window, kept: false });
+                    assert!(there.len() <= close_ups::PASSING && v.shows(&window), "{km} km, tilt {tilt}");
+                }
+                let seen = v.seen();
+                let covered = seen.iter().filter(|&&d| there.iter().any(|p| inside(&p.window, d))).count();
+                assert!(covered * 10 > seen.len() * 8, "{km} km, tilt {tilt}: {covered} of {} with {}", seen.len(), there.len());
+            }
+        }
     }
 
     fn choose(there: &[Place], v: &View) -> Option<Window> {

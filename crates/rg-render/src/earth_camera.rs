@@ -8,7 +8,7 @@ use crate::camera::{look_at_rh, perspective_infinite_reverse_rh};
 use glam::{DMat4, DVec3, Mat4};
 use std::f64::consts::{PI, TAU};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EarthCamera {
     pub radius_m: f64,
     /// Target latitude/longitude (radians) on the sea-level sphere.
