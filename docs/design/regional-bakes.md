@@ -176,7 +176,7 @@ How a bake works now:
 3. **Dry country** has at least as many gullies as wet (`head_m2` counts rain only up to the average): deserts were bald.
 4. **Glaciers (`ice::thickness`):** the ground worn under ice is the ice's surface, the bed is that minus the ice. The old way lowered whole catchments and left cliffs at divides.
 5. **Floors (`floors::fill`):** gravel up to a level, so edges follow the hillsides.
-6. **Fjords:** the middle 55 % of the width is always water; low ground beside it drowns too (bays where valleys come in, capes between).
+6. **Fjords:** the planet's lines are coarse, so they were tubes with elbows. They bend now, each shore wanders by itself (0.6 to 2 times the width), and low ground beside them drowns too. Less than 600 m from the middle to the shore: a river. Inside a close-up the planet's own ribbons aren't drawn (`has_own_fjords`). Picture: `img/regional/fjords.jpg`.
 
 Rivers are drawn smoothed, as long as the line stays on its valley's floor; in shallow valleys they wind a little.
 
@@ -189,4 +189,6 @@ A bake takes about 20-30 s alone in the cloud (1024²). The same land comes out 
 
 Looked at in the app: snowy ranges, a desert, forest hills, a fjord coast, a high plateau, tilted views, on seeds 1 and 50.
 
-**Still off:** the smallest creeks have short straight pieces; two streams can run side by side for a moment before they join; our ranges are more regular than the Rockies.
+A stream that runs right beside the bigger river before they meet goes straight over to it (`joins_early`).
+
+**Still off:** the smallest creeks are fairly straight, as the gullies they run in; our ranges are more regular than the Rockies.

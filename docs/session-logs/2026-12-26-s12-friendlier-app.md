@@ -93,3 +93,5 @@ Goal set by Matt: natural, Earth-like terrain without an artificial look.
 - **Overlap rule fixed:** a finer square popped in at its edge over a coarser one (the test found it). `rg_geo::layered` and `planet.wgsl`.
 - **Flat map light:** shaded slopes were cut off to flat gray patches. They level off softly now, and close-ups get the globe's lift (`close_lift`).
 - **Not looked at with version 9:** finished maps, globe pictures with a close-up on the M1. No fresh-context review of the solver yet.
+- **Fjords (looked at again, desert too):** they were tubes, and in 600 km squares their tips were dashes. Bent, uneven, cut off in metres. A first try left the planet's straight ribbons on top; seen only in the app, not in the bake's own picture: always look in the app.
+- Bends of streams were smoothed away again by the passes after them; they come last now. In deep valleys streams stay on the floor.

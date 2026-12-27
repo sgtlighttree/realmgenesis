@@ -218,9 +218,9 @@ pub fn without_own_fjords(world: &World, lines: Vec<(DVec3, Vec<FjordPoint>)>) -
     }
     let mut out = Vec::new();
     for (mouth, line) in lines {
-        let line = with_ends(line, &|p| !world.close_ups.iter().any(|c| c.has_fjord_near(p.dir, p.half_m) && !c.at_edge(p.dir)));
         // At its very edge a close-up fades into the globe: there both are drawn.
-        let stays = |p: &FjordPoint| !world.close_ups.iter().any(|c| c.has_fjord_near(p.dir, p.half_m) && !c.at_edge(p.dir));
+        let stays = |p: &FjordPoint| !world.close_ups.iter().any(|c| c.has_own_fjords(p) && !c.at_edge(p.dir));
+        let line = with_ends(line, &stays);
         // The first and last point are guides.
         let mut k = 1;
         while k + 1 < line.len() {
@@ -260,10 +260,12 @@ fn with_ends(line: Vec<FjordPoint>, stays: &dyn Fn(&FjordPoint) -> bool) -> Vec<
 const BEND_SAMPLES: f64 = 16.0;
 const WANDER_SAMPLES: f64 = 7.0;
 /// The same in a shallow valley, where it only winds a little.
-const VALLEY_BEND_SAMPLES: f64 = 7.0;
+const VALLEY_BEND_SAMPLES: f64 = 10.0;
 const VALLEY_WANDER_SAMPLES: f64 = 2.2;
 /// How often its line is smoothed, and how high above the water the ground below it may be, m.
 const SMOOTHINGS: u32 = 24;
+/// The last ones, which only round corners.
+const ROUNDING: u32 = 4;
 const FLOOR_M: f32 = 12.0;
 
 /// One point of a close-up's river, for drawing.
@@ -354,6 +356,15 @@ impl CloseUp {
         self.window.place(dir).is_none_or(|(x, y)| x.min(y).min(last - x).min(last - y) < 0.015 * last)
     }
 
+    /// Whether its own fjords take the place of the planet's there. They bend away from the coarse
+    /// lines (not at the edge of the window), and end earlier.
+    fn has_own_fjords(&self, p: &FjordPoint) -> bool {
+        let last = (self.window.n - 1) as f64;
+        let inside = |(x, y): (f64, f64)| x.min(y).min(last - x).min(last - y) / last;
+        let bends = self.made_by >= 9 && self.window.place(p.dir).is_some_and(|at| inside(at) > 0.06);
+        bends || self.has_fjord_near(p.dir, p.half_m)
+    }
+
     fn has_fjord_near(&self, dir: DVec3, reach_m: f64) -> bool {
         let Some((x, y)) = self.window.place(dir).filter(|&at| self.window.contains(at)) else { return false };
         let n = self.window.n;
@@ -398,7 +409,12 @@ impl CloseUp {
         for spring in (0..n * n).filter(|&i| river(i) && donor[i] == u32::MAX) {
             let mut line = vec![point(spring, spring), point(spring, spring)];
             let mut i = spring;
+            let early = self.joins_early(spring, &donor, &river);
             loop {
+                if let Some((_, there)) = early.filter(|e| e.0 == i) {
+                    line.push(point(there, i));
+                    break;
+                }
                 let next = self.receiver[i] as usize;
                 // Where it joins a bigger one it still has its own size.
                 line.push(point(next, i));
@@ -413,6 +429,44 @@ impl CloseUp {
             }
         }
         lines
+    }
+
+    /// On a grid a stream can run right beside the bigger river for a while before they meet. From
+    /// which sample it goes straight over to which one of the bigger river instead.
+    fn joins_early(&self, spring: usize, donor: &[u32], river: &dyn Fn(usize) -> bool) -> Option<(usize, usize)> {
+        /// So close, in samples, for at most so many of them.
+        const BESIDE: usize = 2;
+        const LONG: usize = 60;
+        let n = self.window.n;
+        let mut own = vec![spring];
+        let meet = loop {
+            let i = own[own.len() - 1];
+            let next = self.receiver[i] as usize;
+            if !river(next) {
+                return None;
+            }
+            if donor[next] != i as u32 {
+                break next;
+            }
+            own.push(next);
+        };
+        // The bigger river, upwards from where they meet.
+        let up = |&i: &usize| (donor[i] != u32::MAX).then_some(donor[i] as usize);
+        let bigger: Vec<usize> = std::iter::successors(Some(meet), up).take(LONG).collect();
+        let apart = |a: usize, b: usize| (a % n).abs_diff(b % n).max((a / n).abs_diff(b / n));
+        // Upwards from there as long as it is beside it, if that is longer than a stream that comes
+        // straight takes. Some of it always stays.
+        let least = own.len().saturating_sub(LONG).max(own.len() / 3);
+        let straight = own.len().saturating_sub(BESIDE + 1);
+        let mut found = None;
+        for k in (least..own.len()).rev() {
+            match bigger.iter().copied().min_by_key(|&b| apart(own[k], b)).filter(|&b| apart(own[k], b) <= BESIDE) {
+                Some(b) if k < straight => found = Some((own[k], b)),
+                Some(_) => (),
+                None => break,
+            }
+        }
+        found
     }
 
     fn is_river(&self, i: usize) -> bool {
@@ -442,26 +496,37 @@ impl CloseUp {
         let n = self.window.n;
         let mut at: Vec<(f64, f64)> = (0..n * n).map(|i| ((i % n) as f64, (i / n) as f64)).collect();
         for i in (0..n * n).filter(|&i| river(i)) {
-            let [level, shallow] = self.levelness(i);
-            if shallow > 0.0 {
+            let [level, _] = self.levelness(i);
+            if level > 0.0 {
                 // One smooth shift of the whole country, so that side rivers still meet the bigger one.
                 let d = self.window.dir(at[i].0, at[i].1);
                 let turns = |samples: f64| d * (self.window.radius_m / (samples * self.window.cell_m()));
-                let (wide, small) = (turns(BEND_SAMPLES), turns(VALLEY_BEND_SAMPLES));
-                let shift = |salt| WANDER_SAMPLES * level * (gradient3(wide, salt) + 0.5 * gradient3(2.0 * wide, salt + 7)) + VALLEY_WANDER_SAMPLES * shallow * gradient3(small, salt + 14);
+                let wide = turns(BEND_SAMPLES);
+                let shift = |salt| WANDER_SAMPLES * level * (gradient3(wide, salt) + 0.5 * gradient3(2.0 * wide, salt + 7));
                 at[i] = (at[i].0 + shift(0xBE4D), at[i].1 + shift(0xBE4E));
             }
         }
         let ground = |p: (f64, f64)| self.top_m((p.1.round() as usize).min(n - 1) * n + (p.0.round() as usize).min(n - 1));
-        for _ in 0..SMOOTHINGS {
+        for pass in 0..SMOOTHINGS {
+            // Small bends come last, or they would be smoothed away.
+            if pass + ROUNDING == SMOOTHINGS {
+                for i in (0..n * n).filter(|&i| river(i)) {
+                    let much = VALLEY_WANDER_SAMPLES * self.levelness(i)[1];
+                    if much > 0.0 {
+                        let d = self.window.dir((i % n) as f64, (i / n) as f64) * (self.window.radius_m / (VALLEY_BEND_SAMPLES * self.window.cell_m()));
+                        at[i] = (at[i].0 + much * gradient3(d, 0xBE5B), at[i].1 + much * gradient3(d, 0xBE5C));
+                    }
+                }
+            }
             let of = |i: usize| {
                 if donor[i] == u32::MAX || !river(i) {
                     return at[i];
                 }
                 let (a, b, c) = (at[donor[i] as usize], at[i], at[self.receiver[i] as usize]);
                 let new = (0.25 * a.0 + 0.5 * b.0 + 0.25 * c.0, 0.25 * a.1 + 0.5 * b.1 + 0.25 * c.1);
-                // It stays on the floor of its valley.
-                if ground(new) <= self.top_m(i) + FLOOR_M || ground(new) <= ground(b) { new } else { b }
+                // It stays on the floor of its valley. The last times go everywhere: they only round
+                // the corners where it was held back.
+                if pass + ROUNDING >= SMOOTHINGS || ground(new) <= self.top_m(i) + FLOOR_M || ground(new) <= ground(b) { new } else { b }
             };
             at = (0..n * n).map(of).collect();
         }
@@ -914,6 +979,13 @@ pub(crate) mod tests {
         let line: Vec<FjordPoint> = (0..=20).map(|k| point(k as f64 * 50.0)).collect();
         let lines = vec![(DVec3::X, line)];
         assert_eq!(without_own_fjords(&w, lines.clone())[0].1.len(), 21);
+        // Fjords that bend away from the planet's lines: none of these but at the edge.
+        w.close_ups = vec![Arc::new(c.clone())];
+        let near_edge = |p: &FjordPoint| (c.window.place(p.dir).unwrap().1 - 500.0).abs() > 420.0;
+        let left = without_own_fjords(&w, lines.clone());
+        assert!(left.iter().all(|l| l.1[1..l.1.len() - 1].iter().all(near_edge)));
+        // Older ones follow them.
+        c.made_by = 8;
         w.close_ups = vec![Arc::new(c)];
         let left = without_own_fjords(&w, lines);
         // Up to its water at 400 and on from 600, both cut exactly there.

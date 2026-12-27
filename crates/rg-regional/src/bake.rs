@@ -559,17 +559,35 @@ fn bent(h: &[f64], w: &Window, grid: &Grid, coarse_m: f64, salt: u32) -> Vec<f64
 /// The planet's fjords: their beds in `surface`, where their middle part is, and how far each place
 /// is from the middle line, in half widths. The rivers find them as sea.
 fn fjords(planet: &Planet, w: &Window, grid: &Grid, surface: &mut [f64]) -> (Vec<bool>, Vec<f32>) {
-    /// Widths wander by up to this share, over about this many metres.
-    const UNEVEN: f64 = 0.6;
+    /// Widths wander, each shore by itself, over about this many metres, between these shares.
+    const UNEVEN: f64 = 1.7;
     const UNEVEN_M: f64 = 6_000.0;
+    const WIDTHS: (f64, f64) = (0.6, 2.0);
+    /// The planet's lines are coarse: straight pieces with corners. They bend by this many metres,
+    /// over about so many.
+    const ASIDE_M: f64 = 3_600.0;
+    const APART_M: f64 = 13_000.0;
+    /// Narrower than this from the middle to the shore it is a river. The water of the others is at
+    /// least so many samples wide to each side, or it would fall apart.
+    const NARROW_M: f64 = 600.0;
+    const LEAST: f64 = 0.9;
     let cell = w.cell_m();
+    let seed = planet.input.erosion.seed;
+    // At the edge they are where and as wide as the globe's, which go on there.
+    let own = |i: usize| smoothstep(0.0, 0.1 * (w.n - 1) as f64, w.from_edge(i) as f64);
+    let aside: Vec<(f64, f64)> = if planet.input.fjords.is_empty() {
+        vec![(0.0, 0.0); surface.len()]
+    } else {
+        let one = |i: usize, k: u32| own(i) * ASIDE_M / cell * roughness(grid.dir[i], w.radius_m, APART_M, 2_000.0, salt(seed, k));
+        par_map(surface.len(), |i| (one(i, 97), one(i, 98)))
+    };
     // How far each sample is inside a fjord: 0 at the shore, 1 in the middle, and the depth there.
     let mut inside = vec![(0.0f64, 0.0f64); surface.len()];
     let mut to_middle = vec![f32::INFINITY; surface.len()];
     for line in &planet.input.fjords {
         for pair in line.windows(2) {
             let (Some(p), Some(q)) = (w.place(pair[0].dir), w.place(pair[1].dir)) else { continue };
-            let reach = FJORD_BAYS * (1.0 + UNEVEN) * pair[0].half_m.max(pair[1].half_m) / cell;
+            let reach = (FJORD_BAYS * WIDTHS.1 * pair[0].half_m.max(pair[1].half_m) + ASIDE_M) / cell;
             let last = (w.n - 1) as f64;
             let (left, right) = (p.0.min(q.0) - reach, p.0.max(q.0) + reach);
             let (top, bottom) = (p.1.min(q.1) - reach, p.1.max(q.1) + reach);
@@ -579,14 +597,17 @@ fn fjords(planet: &Planet, w: &Window, grid: &Grid, surface: &mut [f64]) -> (Vec
             let (dx, dy) = (q.0 - p.0, q.1 - p.1);
             for y in top.max(0.0).ceil() as usize..=bottom.min(last) as usize {
                 for x in left.max(0.0).ceil() as usize..=right.min(last) as usize {
-                    let (ex, ey) = (x as f64 - p.0, y as f64 - p.1);
+                    let i = y * w.n + x;
+                    let (ex, ey) = (x as f64 + aside[i].0 - p.0, y as f64 + aside[i].1 - p.1);
                     let t = ((ex * dx + ey * dy) / (dx * dx + dy * dy).max(1e-12)).clamp(0.0, 1.0);
                     let mix = |a: f64, b: f64| a + (b - a) * t;
-                    let i = y * w.n + x;
-                    // At the edge as wide as the globe's, which goes on there.
-                    let own = smoothstep(0.0, 0.1 * last, w.from_edge(i) as f64);
-                    let uneven = UNEVEN * own * roughness(grid.dir[i], w.radius_m, UNEVEN_M, 2.0 * cell, salt(planet.input.erosion.seed, 83));
-                    let half = mix(pair[0].half_m, pair[1].half_m) * (1.0 + uneven);
+                    let own = own(i);
+                    let uneven = UNEVEN * own * roughness(grid.dir[i], w.radius_m, UNEVEN_M, 2.0 * cell, salt(seed, 83));
+                    let half = mix(pair[0].half_m, pair[1].half_m);
+                    if half < NARROW_M && own >= 1.0 {
+                        continue;
+                    }
+                    let half = (half * (1.0 + uneven).clamp(WIDTHS.0, WIDTHS.1)).max(own * LEAST * cell / FJORD_CORE);
                     let far = (ex - t * dx).hypot_det(ey - t * dy) * cell;
                     let share = 1.0 - far / (half * (1.0 + (FJORD_CORE - 1.0) * own)).max(1.0);
                     if own >= 1.0 {
