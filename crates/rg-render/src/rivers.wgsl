@@ -238,7 +238,7 @@ fn fs_river(i: RiverOut) -> @location(0) vec4<f32> {
     ground.water = is_wide;
     // Among the real slopes of a close-up a river is flat, or it would flicker from bank to bank.
     ground.normal = select(ground.normal, up, i.seen_m > 0.0);
-    let lit = shade_ground(select(g.river.xyz, i.colour, is_wide), up, ground, i.at, grid);
+    let lit = shade_ground(select(river_colour(), i.colour, is_wide), up, ground, i.at, grid);
     return vec4<f32>(lit, river_cover(i) * river_place(p, i.seen_m, is_wide));
 }
 

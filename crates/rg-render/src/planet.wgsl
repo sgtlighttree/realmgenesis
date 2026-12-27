@@ -278,10 +278,45 @@ fn close_lift(p: Inside) -> f32 {
     return min(exag, 1.25 * pow(max(exag, 1.0), clamp(p.lod / as_planet, 0.0, 1.0)));
 }
 
+// Gentle land gets more of it than steep land, up to `1 + GENTLE` times: real hills and plains are so
+// flat that the light barely tells their slopes apart. Steeper always stays steeper.
+const GENTLE: f32 = 2.6;
+
+fn gentle_lift(slope: vec2<f32>, lift: f32) -> f32 {
+    let steep = length(slope) * lift / 0.12;
+    return lift * (1.0 + GENTLE / (1.0 + steep * steep));
+}
+
+// How much of the sky the ground sees, 1 on a plain: valleys lie in the shade of their sides, which
+// the light alone doesn't show. The steepest look up to two distances, all around.
+fn open_sky(p: Inside, lift: f32) -> f32 {
+    let cell = close_ups.items[p.k].place.z;
+    let here = close_ground_at(p, vec2<f32>(0.0), 1.0).z;
+    var hidden = 0.0;
+    for (var k = 0; k < 8; k++) {
+        let a = f32(k) * PI / 4.0 + 0.4;
+        let way = vec2<f32>(cos(a), sin(a));
+        var up = 0.0;
+        for (var ring = 0; ring < 2; ring++) {
+            // In texels of the picture's level: near and far.
+            let far = exp2(p.lod) * select(5.0, 16.0, ring == 1);
+            let there = close_ground_at(p, way * far / close_ups.info.y, select(1.0, 2.5, ring == 1)).z;
+            up = max(up, (there - here) * lift / (far * cell));
+        }
+        hidden += up / sqrt(1.0 + up * up) / 8.0;
+    }
+    return 1.0 - hidden;
+}
+
+fn shade_of_sides(open: f32) -> f32 {
+    return mix(0.45, 1.06, smoothstep(0.62, 0.99, open));
+}
+
 // Relief on the map. Real slopes need less exaggeration than the planet's smooth ones.
 fn close_map_shade(p: Inside) -> f32 {
-    let ex = close_lift(p);
-    return mix(1.0, slope_shade(close_ground_at(p, vec2<f32>(0.0), 0.0).xy, ex), g.params.x);
+    let slope = close_ground_at(p, vec2<f32>(0.0), 0.0).xy;
+    let lift = close_lift(p);
+    return mix(1.0, slope_shade(slope, gentle_lift(slope, lift)) * shade_of_sides(open_sky(p, lift)), g.params.x);
 }
 
 // Which way north is on the screen (x right, y up), of length 1: not up everywhere on every map.
@@ -308,6 +343,7 @@ struct GroundAt {
     water: bool,
     wet: f32,          // how much of the pixel is water, in a close-up
     real: f32,         // 1 where the slopes are a close-up's
+    open: f32,         // how much of the sky it sees
 };
 
 fn ground_at(up: vec3<f32>, st: vec2<f32>, face: u32, land: f32, p: Inside) -> GroundAt {
@@ -317,13 +353,16 @@ fn ground_at(up: vec3<f32>, st: vec2<f32>, face: u32, land: f32, p: Inside) -> G
     o.steep = 1.0 - dot(o.normal, up);
     o.water = land < 0.5;
     o.real = p.weight;
+    o.open = 1.0;
     if (p.weight > 0.0) {
         let lift = close_lift(p);
         let slope = close_slope(p, 0.0);
         let axes = close_ups.items[p.k];
         let rise = axes.east.xyz * slope.x + axes.north.xyz * slope.y;
         let own = normalize(up - lift * (rise - up * dot(rise, up)));
-        o.normal = normalize(mix(o.normal, own, p.weight));
+        let shown = normalize(up - gentle_lift(slope, lift) * (rise - up * dot(rise, up)));
+        o.normal = normalize(mix(o.normal, shown, p.weight));
+        o.open = mix(1.0, open_sky(p, lift), p.weight);
         // Near, real slopes show rock where they are steep; from afar it is the planet's rule.
         let steep = mix(1.0 - inverseSqrt(1.0 + dot(slope, slope)), 1.0 - dot(own, up), smoothstep(1.5, 8.0, lift));
         o.steep = mix(o.steep, steep, p.weight);
@@ -960,6 +999,22 @@ fn parts(cover: vec2<f32>, has_lake: bool, wet: f32, p: Inside) -> vec3<f32> {
     return vec3<f32>(cover.x * (1.0 - lake), 1.0 - cover.x, cover.x * lake);
 }
 
+// The satellite layer as a photograph is developed: more contrast between dark and middle tones, while
+// the brightest level off, so snow keeps its slopes. Contrast makes colours stronger too, so they lose a
+// little first.
+fn developed(colour: vec3<f32>) -> vec3<f32> {
+    let gray = max(dot(colour, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-5);
+    let toned = pow(gray, 1.25);
+    // 0.03 becomes 0.025, 0.09 0.1, 0.3 0.35, 0.7 0.67 and 1 0.82.
+    let becomes = 2.12 * toned / (1.0 + 1.59 * toned);
+    return mix(vec3<f32>(gray), colour, 0.94) * (becomes / gray);
+}
+
+// Rivers on the satellite layer are dark water, not the blue of a map.
+fn river_colour() -> vec3<f32> {
+    return select(g.river.xyz, mix(g.river.xyz, vec3<f32>(0.022, 0.062, 0.088), 0.65), g.look.x == 3.0);
+}
+
 // Light the ground: `colour` is its own colour, `rel` its position relative to the eye, `grid`
 // the lat/lon grid's strength there. River lines (rivers.wgsl) are lit by this too.
 fn shade_ground(colour: vec3<f32>, up: vec3<f32>, ground: GroundAt, rel: vec3<f32>, grid: f32) -> vec3<f32> {
@@ -986,9 +1041,18 @@ fn shade_ground(colour: vec3<f32>, up: vec3<f32>, ground: GroundAt, rel: vec3<f3
     }
     let day = smoothstep(-0.2, 0.2, dot(up, sun));
     var lit = base * (0.03 + 1.05 * diffuse * day);
+    if (!ocean) {
+        lit *= mix(1.0, shade_of_sides(ground.open), g.params.x);
+    }
+    if (g.look.x == 3.0) {
+        // Seen from above water is darker than the land beside it.
+        lit = developed(lit * select(1.0, 0.66, ocean));
+    }
     if (ocean && g.params.y > 0.5) {
         let hlf = normalize(sun + view);
-        lit += vec3<f32>(1.0, 0.95, 0.85) * pow(max(dot(n, hlf), 0.0), 400.0) * 0.12 * day;
+        // Waves spread the sun out: a wide shimmer that is a little brighter in the middle.
+        let facing = max(dot(n, hlf), 0.0);
+        lit += vec3<f32>(1.0, 0.93, 0.80) * (0.030 * pow(facing, 45.0) + 0.022 * pow(facing, 260.0)) * day;
     }
     // Atmosphere: a rim at grazing angles from orbit, aerial haze with distance near the
     // ground (scaled to the planet radius so it works for any planet size).
