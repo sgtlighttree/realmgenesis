@@ -95,3 +95,4 @@ Goal set by Matt: natural, Earth-like terrain without an artificial look.
 - **Not looked at with version 9:** finished maps, globe pictures with a close-up on the M1. No fresh-context review of the solver yet.
 - **Fjords (looked at again, desert too):** they were tubes, and in 600 km squares their tips were dashes. Bent, uneven, cut off in metres. A first try left the planet's straight ribbons on top; seen only in the app, not in the bake's own picture: always look in the app.
 - Bends of streams were smoothed away again by the passes after them; they come last now. In deep valleys streams stay on the floor.
+- **Softer than real ranges at the finest scale (0.09-0.11 of the relief at 0.3 km, real 0.11-0.15): tried and dropped.** Creep 0.004 -> 0.0005, and water spread less over the lower neighbours (fall^4 instead of ^2.5): at most 0.01 more, and steep sides look scratched. The solver stays as it is. **Waits for Matt's verdict on the terrain.**
