@@ -41,6 +41,9 @@ const AGREE: f64 = 2.5;
 const STAGES: [(usize, u32); 4] = [(8, 40), (4, 30), (2, 24), (1, 16)];
 /// How deep the rivers are drawn into the ground to begin with, m: water finds them again.
 const BED_M: f64 = 2.0;
+/// Rivers with at least so much land above them stay exactly where they were, km². Smaller ones may
+/// settle in the finer valley.
+const HOLD_KM2: f64 = 60.0;
 /// Water comes in so many samples inside the edge, or it would run out right there.
 const COMES_IN: usize = 3;
 
@@ -114,7 +117,7 @@ pub fn closer(planet: &Planet, coarse: &Coarse, w: &Window, on_round: &dyn Fn(u3
     }
     let given: Vec<bool> = (0..n).map(|i| wet_here(i) || edge(i) || sink[i]).collect();
     let mut h: Vec<f64> = (0..n).map(|i| if given[i] { stands[i] } else { surface[i] + 0.3 * uneven_ground(grid.dir[i], radius, cell, seed) }).collect();
-    // Where the rivers are drawn, and how high; infinite elsewhere.
+    // Where the large rivers are drawn, and how high; infinite elsewhere.
     let mut bed = vec![f64::INFINITY; n];
     for line in &coarse.rivers {
         for pair in line.windows(2) {
@@ -132,13 +135,21 @@ pub fn closer(planet: &Planet, coarse: &Coarse, w: &Window, on_round: &dyn Fn(u3
                 if w.contains(there) {
                     let i = cell_of(there, 0);
                     if !given[i] {
-                        bed[i] = bed[i].min((pair[0].1 + (pair[1].1 - pair[0].1) * t - BED_M).max(0.5));
-                        h[i] = h[i].min(bed[i]);
+                        let water = (pair[0].1 + (pair[1].1 - pair[0].1) * t - BED_M).max(0.5);
+                        if pair[0].2 >= HOLD_KM2 {
+                            bed[i] = bed[i].min(water);
+                            h[i] = h[i].min(bed[i]);
+                        } else {
+                            h[i] = h[i].min(water.max(surface[i] - 2.0 * BED_M));
+                        }
                     }
                 }
             }
         }
     }
+
+    let is_bed: Vec<bool> = (0..n).map(|i| bed[i].is_finite() && !given[i]).collect();
+    banks(w.n, cell, &is_bed, &given, &mut h);
 
     // --- The land wears down ---
     let rock = rock(planet, &grid, w, &sea, 1.0);
@@ -207,9 +218,10 @@ pub fn closer(planet: &Planet, coarse: &Coarse, w: &Window, on_round: &dyn Fn(u3
         }
         // Rivers stay where they were: over a flat floor the water would take the grid's directions.
         let dug: Vec<f64> = par_map(n, |i| if bed[i].is_finite() { grid.neighbors(i).iter().map(|&j| h[j as usize]).fold(h[i], f64::min) - BED_M } else { h[i] });
-        for i in (0..n).filter(|&i| bed[i].is_finite() && !held[i]) {
+        for i in (0..n).filter(|&i| is_bed[i] && !held[i]) {
             h[i] = if pass == 0 { dug[i].min(bed[i]) } else { dug[i] }.max(0.5);
         }
+        banks(w.n, cell, &is_bed, &held, &mut h);
         flood(&grid, &mut h, &sink, &stands, &rough);
         net.route(&grid, &h, &sea);
         (0..n).filter(|&i| sink[i]).for_each(|i| net.receiver[i] = i as u32);
@@ -236,6 +248,26 @@ pub fn closer(planet: &Planet, coarse: &Coarse, w: &Window, on_round: &dyn Fn(u3
         band_m,
         corrected_m,
     })
+}
+
+/// The ground slopes down to the rivers: gently at the water, then steeper than any hillside, so
+/// that only what is close to them changes. Dug alone they lie in trenches.
+fn banks(side: usize, cell_m: f64, bed: &[bool], keep: &[bool], h: &mut [f64]) {
+    const SLOPE: f64 = 0.2;
+    const STEEPER_M: f64 = 350.0;
+    const REACH: i64 = 6;
+    let mut most = vec![f64::INFINITY; h.len()];
+    for i in (0..h.len()).filter(|&i| bed[i]) {
+        let (x, y) = ((i % side) as i64, (i / side) as i64);
+        for v in (y - REACH).max(0)..=(y + REACH).min(side as i64 - 1) {
+            for u in (x - REACH).max(0)..=(x + REACH).min(side as i64 - 1) {
+                let far = ((u - x) as f64).hypot_det((v - y) as f64) * cell_m;
+                let j = v as usize * side + u as usize;
+                most[j] = most[j].min(h[i] + far * (SLOPE + far / STEEPER_M));
+            }
+        }
+    }
+    (0..h.len()).filter(|&i| !keep[i]).for_each(|i| h[i] = h[i].min(most[i]).max(0.5));
 }
 
 /// Read linearly between four samples.
