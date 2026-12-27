@@ -129,3 +129,10 @@ Goal set by Matt: natural, Earth-like terrain without an artificial look.
 - **In photos:** muddy or clear water by place and rain, pale sand bars inside bends, dark oxbows, widths that vary (`as_in_a_photo`, `sand_bars`, `Kind`). Picture: `docs/design/img/regional/rivers-wind.jpg`.
 - The 28-cell straight wall in the desert at -29/36.4 was in an old world file (made before d59f07b). A fresh seed 50 has at most 13 cells in a row.
 - Next: deltas and muddy plumes at mouths (a river of 5.9 million km² ends in a blunt stump).
+- **Deltas (`rg-pipeline/src/deltas.rs`), close-ups version 14.** Rivers with 12,000 km² or more that end in the open sea:
+  - *Committed when a close-up is made* (`build_deltas`): low land built out into sea shallower than 70 m (1.5 to 14 km), a levelled plain behind it (hills stay), shallows before it. The river and the creeks run on through it, never uphill. Skipped near a square's edge, where it fades into the planet. The finest squares take theirs from the square around them.
+  - *Worked out when drawn:* arms (`arms`, `CloseUp::split`), mouths that open like a funnel, mud drifting in the sea (`drifting_mud`, over water only, so not behind the next cape). Clear rivers have hardly any mud.
+  - Between hills into deep sea: one mouth, no new land. Not done: tides and waves as causes of different delta shapes.
+- **Ragged banks in the mouths** came from noise read at `position / width`: where the width changes, the place in the noise jumps. `by_width` blends between fixed sizes. `bends` and `sand_bars` assumed evenly spaced points; now they go by distance.
+- Tested: clippy clean for the workspace; rg-pipeline 188, rg-regional 17, rg-render 26 + GPU tests, rg-app 39, rg-mcp 3 pass. Looked at seven mouths of seed 50 in the app (`docs/design/img/regional/deltas.jpg`).
+- Next: the same look in exports and finished maps, then clouds.

@@ -26,6 +26,7 @@ pub mod river_lines;
 pub mod rocks;
 pub mod masks;
 mod meanders;
+mod deltas;
 mod palette;
 pub mod svg;
 pub mod vector;

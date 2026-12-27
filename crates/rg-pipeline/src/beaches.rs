@@ -18,6 +18,10 @@ pub const SAND: [u8; 3] = [214, 197, 158];
 /// Shallow water over sand.
 const SHALLOW: [f64; 3] = [128.0, 190.0, 186.0];
 
+/// Mud in the sea before a mouth, and further out.
+const MUD_NEAR: [f64; 3] = [176.0, 160.0, 118.0];
+const MUD_FAR: [f64; 3] = [104.0, 158.0, 142.0];
+
 impl CloseUp {
     /// Per sample how far it is to the inner edge of the beach, m: above 0 on sand and in the water before
     /// it, below 0 inland. `-SPAN_M` where there is none.
@@ -81,12 +85,25 @@ impl CloseUp {
         }
     }
 
+    /// Mud from the rivers colours the sea before their mouths.
+    fn muddy(&self, rgba: &mut [u8], world: &crate::World) {
+        let mud = self.drifting_mud(&|i| self.mud_at(world, i));
+        for (px, much) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(&mud).filter(|(_, m)| **m > 0.0) {
+            // Thick brown at the mouth, then green where it thins out.
+            let (thick, much) = (*much as f64 * *much as f64, 0.8 * *much as f64);
+            for ((c, near), far) in px.iter_mut().zip(MUD_NEAR).zip(MUD_FAR) {
+                *c = (*c as f64 + (far + (near - far) * thick - *c as f64) * much).round() as u8;
+            }
+        }
+    }
+
     /// The colours of the Satellite layer for the renderer, RGBA8: ground and water, and in alpha where
     /// the beaches end ([`SPAN_M`]). It draws the sand itself, so its edge is sharp at any zoom.
     pub fn photo(&self, world: &crate::World) -> Vec<u8> {
         let mut rgba = self.satellite(world);
         let sand = self.beaches(world.params.tectonics.seed);
         self.shallows(&mut rgba, &sand);
+        self.muddy(&mut rgba, world);
         for (px, past) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(&sand) {
             px[3] = ((0.5 + past / (2.0 * SPAN_M)).clamp(0.0, 1.0) * 255.0).round() as u8;
         }
@@ -98,6 +115,7 @@ impl CloseUp {
         let mut rgba = self.satellite(world);
         let sand = self.beaches(world.params.tectonics.seed);
         self.shallows(&mut rgba, &sand);
+        self.muddy(&mut rgba, world);
         let cell = self.window.cell_m();
         for (i, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate().filter(|(i, _)| !self.is_sea(*i) && !self.is_lake(*i)) {
             let snow = smoothstep(480.0, 600.0, px[..3].iter().map(|&c| c as f64).sum());
