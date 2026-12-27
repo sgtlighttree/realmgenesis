@@ -1,6 +1,7 @@
 //! Small shared helpers: easing curves, noise wrappers and a bisection solver.
 
-use rg_geo::DetMath;
+use crate::grid::Grid;
+use rg_geo::{CubeFace, CubeField, DetMath};
 use glam::DVec3;
 use rg_noise::Fbm;
 
@@ -162,4 +163,57 @@ where
             (a, hb.join().expect("worker thread panicked"))
         })
     }
+}
+
+/// Gaussian-ish blur of a per-node field over `sigma_m` on the sphere (`sigma_m` ≤ 0 returns
+/// it unchanged). Done on a coarse grid whose cells are σ/2 wide, so the cost and the result
+/// don't depend on the world's resolution: average the field into the coarse cells (a box
+/// filter), run 6 neighbour-averaging passes (≈ 1.5·(σ/cell)² for a 3×3 kernel), then read it
+/// back bilinearly. The coarse grid can't be finer than the world's, so on worlds coarser
+/// than ~σ/2 per cell (res < ~100 at σ = 200 km) the blur comes out wider than σ (s03
+/// review: ~310 km at res 64).
+pub fn smooth_on_sphere(grid: &Grid, values: &[f64], sigma_m: f64, radius_m: f64) -> Vec<f64> {
+    if sigma_m <= 0.0 {
+        return values.to_vec();
+    }
+    let field = smooth_field(grid, |i| values[i], sigma_m, radius_m);
+    (0..grid.n).map(|i| field.sample(grid.dir[i]) as f64).collect()
+}
+
+/// [`smooth_on_sphere`], but only its coarse grid.
+pub fn smooth_field(grid: &Grid, values: impl Fn(usize) -> f64, sigma_m: f64, radius_m: f64) -> CubeField<f32> {
+    let cell_m = sigma_m * 0.5;
+    let res = ((std::f64::consts::FRAC_PI_2 * radius_m / cell_m).round() as u32).clamp(4, grid.res.max(4));
+    let coarse = Grid::new(res);
+    let probe = CubeField::<u8>::new(res);
+    let coarse_node = |d: DVec3| -> usize {
+        let (face, u, v) = CubeFace::from_dir(d);
+        let r = res as f64;
+        let i = ((u + 1.0) * 0.5 * r).round().clamp(0.0, r) as u32;
+        let j = ((v + 1.0) * 0.5 * r).round().clamp(0.0, r) as u32;
+        coarse.sample_node[probe.index(face, i, j)] as usize
+    };
+    // 1. Area-weighted average into the coarse cells.
+    let (mut sum, mut wsum) = (vec![0.0f64; coarse.n], vec![0.0f64; coarse.n]);
+    for (i, (dir, &w)) in grid.dir.iter().zip(&grid.weight).enumerate() {
+        let c = coarse_node(*dir);
+        sum[c] += values(i) * w as f64;
+        wsum[c] += w as f64;
+    }
+    let mut v: Vec<f64> = (0..coarse.n).map(|c| if wsum[c] > 0.0 { sum[c] / wsum[c] } else { 1.0 }).collect();
+    // 2. Neighbour averaging.
+    for _ in 0..6 {
+        v = (0..coarse.n)
+            .map(|a| {
+                let nb = coarse.neighbors(a);
+                (v[a] + nb.iter().map(|&b| v[b as usize]).sum::<f64>()) / (1 + nb.len()) as f64
+            })
+            .collect();
+    }
+    // 3. Back to samples of a field.
+    let mut field = CubeField::<f32>::new(res);
+    for (k, s) in field.data.iter_mut().enumerate() {
+        *s = v[coarse.sample_node[k] as usize] as f32;
+    }
+    field
 }

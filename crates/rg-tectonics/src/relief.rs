@@ -385,6 +385,23 @@ pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Compo
     Composed { parts, basin: basin_out, margin_w, dyn_topo }
 }
 
+/// Bays and capes narrower than about this don't show in the edge of the shelf, m.
+const SHELF_BENDS_M: f64 = 90_000.0;
+
+/// How far out a place on the sea floor counts as, m, for one `far_m` from the coast. The edge of
+/// a shelf is the old edge of the continent and bends less than the coast does: far out in front
+/// of a bay, close to a cape. By plain distance it copied every cape as a round halo. `land`: the
+/// share of land around; `rough`: noise that cuts the edge (about -0.5 to 0.5).
+fn shelf_distance(far_m: f64, land: f64, rough: f64) -> f64 {
+    // Along a straight coast this is the distance: the share of land falls off like a bell's side.
+    let land = land.clamp(0.002, 0.998);
+    let even_m = SHELF_BENDS_M / 1.7 * ((1.0 - land) / land).ln_det();
+    // Further out there is no land around to go by.
+    let near = 1.0 - smoothstep(1.2 * SHELF_BENDS_M, 2.8 * SHELF_BENDS_M, far_m);
+    let m = lerp(far_m, 0.25 * far_m + 0.75 * even_m, near);
+    m.clamp(0.3 * far_m, 2.5 * far_m) * (1.6 * rough).exp_det()
+}
+
 /// Height of sea floor at `depth` (m, positive) that is raised by `rise`, m. It can lose only part
 /// of its depth, 60% on a shelf and nearly all in the deep, so a shelf always slopes away from the
 /// coast. (Cut off at -1 m instead, nearly half of all shelf was one flat sheet.)
@@ -576,12 +593,14 @@ pub fn finish(grid: &Grid, p: &Params, crust: &Crust, c: &Composed, offset: f32,
     }
     let near = grid.nearest_source(&coast, PI as f32);
     let half_cell = 0.5 * grid.spacing_rad() * r;
+    let land_around = crate::util::smooth_field(grid, |a| (h0[a] > 0.0) as u8 as f64, SHELF_BENDS_M, r);
     par_map(n, |a| {
         let mut h = h0[a] as f64;
         if h0[a] <= 0.0 {
             let dc = (near.dist_rad[a] as f64 * r - half_cell).max(0.0);
             let src = near.src[a];
             let cont_src = src != u32::MAX && crust.cont[src as usize];
+            let dc = shelf_distance(dc, land_around.sample_smooth(grid.dir[a]), fbm(grid.dir[a], salt(p.seed, 93), r / 420_000.0, 5, 0.6));
             let act = crust.activity[a] as f64;
             let var = 0.7 + 0.6 * c.margin_w[a] as f64;
             // Mean widths on Earth: 88 km on passive margins, 31 km on active ones (Harris et al. 2014).
@@ -629,4 +648,29 @@ pub fn finish(grid: &Grid, p: &Params, crust: &Crust, c: &Composed, offset: f32,
         }
         h as f32
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The share of land around that a straight coast has at `m` from it: half at the shore.
+    fn land_at(m: f64) -> f64 {
+        1.0 / (1.0 + (1.7 * m / SHELF_BENDS_M).exp_det())
+    }
+
+    /// Off a straight coast the shelf goes by distance; at the same distance it reaches further
+    /// out in front of a bay (more land around) than off a cape (less).
+    #[test]
+    fn shelves_fill_bays_and_leave_capes() {
+        for far in [20_000.0, 60_000.0, 100_000.0] {
+            let along = shelf_distance(far, land_at(far), 0.0);
+            assert!((along - far).abs() < 0.02 * far, "straight coast: {along:.0} m for {far:.0} m");
+            let (bay, cape) = (shelf_distance(far, land_at(far) + 0.15, 0.0), shelf_distance(far, land_at(far) * 0.5, 0.0));
+            assert!(bay < 0.85 * far && cape > 1.2 * far, "at {far:.0} m: bay {bay:.0}, cape {cape:.0}");
+        }
+        assert_eq!(shelf_distance(0.0, 0.1, 0.3), 0.0, "the shore is the shore");
+        let far = 900_000.0;
+        assert_eq!(shelf_distance(far, 0.0, 0.0), far, "far out the land around doesn't count");
+    }
 }

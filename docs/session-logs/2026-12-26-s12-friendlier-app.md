@@ -160,4 +160,7 @@ Goal set by Matt: natural, Earth-like terrain without an artificial look.
   - **Worlds made anew differ from before; kept ones stay as they are.**
 - **Desert lakes are no longer polygons with a canal** (picture `img/regional/desert-lake.jpg`, seed 50 at 30/95). Outlines, levels and depths of inland seas are read from the same wandering place as everything else of Normal's. Strips of water one or two cells wide on a wider lake are river beds and become rivers again (`strips` in `refine_aged.rs`; the "canal" was the flooded outlet). Finger lakes stay. Test `a_lake_has_no_canals`.
 - All tests of the workspace pass on this code, clippy is clean.
-- **Next:** Matt's verdict on the land. Then clouds. Seen: the shelf's edge at sea is still at an even distance from the coast.
+- **Shelves are no longer an even rim** (`shelf_distance` in `rg-tectonics/src/relief.rs`, picture `img/shelves.jpg`). Depth went by plain distance from the shore, so the shelf's edge copied every cape as a round halo. Now it goes by the land around within some 90 km as well: wide in front of bays, narrow off capes, cut by noise. Seed 50: 7.2% of the sea shallower than 130 m (was 8.3, Earth about 7), mean depth 3,677 m (Earth 3,688). Test `shelves_fill_bays_and_leave_capes`. `smooth_on_sphere` moved from rg-erosion to `rg_tectonics::util`.
+- The straightest walls left on seed 50 (14 cells) looked at in the app: a mountain spine, desert ranges, a scarp in the ice. Fine.
+- All 542 tests of the workspace pass, clippy is clean. CI on 20498aa: the same worlds on Linux, Windows and macOS.
+- **Next:** Matt's verdict on the land. Then clouds.
