@@ -44,7 +44,7 @@ use rg_geo::{CubeFace, CubeField};
 use rg_noise::salt;
 use rg_tectonics::grid::Grid;
 use rg_tectonics::plates::{Kind, PlateModel};
-use rg_tectonics::util::{bell, fbm, fbm01, par_map, ridged, smoothstep, warp3};
+use rg_tectonics::util::{bell, fbm, fbm01, lerp, par_map, ridged, smoothstep, warp3};
 use rg_tectonics::{TectonicSnapshot, TectonicsParams};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -348,6 +348,10 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
         let mut from_border = 0.0;
         if near_cc.src[a] != u32::MAX {
             let dist = near_cc.dist_rad[a] as f64 * r * bw / belt_width;
+            // Behind the first range the belt bends in arcs of its own. The border of two plates
+            // can be straight for 1,000 km, and everything beside it was a copy of that line.
+            let bend = 450_000.0 * fbm(d, salt(tp.seed, 94), r / 1_300_000.0, 3, 0.5) * smoothstep(0.0, 400_000.0, dist);
+            let dist = (dist + bend).max(0.0);
             let s = s_cc[a] * mscale;
             let w = 0.35 + 0.65 * smoothstep(-100_000.0, 100_000.0, e);
             // A block of thickened crust that ends at a front, with the main range on it. The
@@ -362,6 +366,7 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
             let front = (230_000.0 + 330_000.0 * reach + 600_000.0 * great) * (1.0 + 0.8 * fbm(d, salt(tp.seed, 81), 14.0, 4, 0.6));
             let fall = 60_000.0 + 200_000.0 * smoothstep(-0.1, 0.35, fbm(d, salt(tp.seed, 82), 5.0, 2, 0.5));
             let high = 2700.0 * s * (1.0 - smoothstep(front - fall, front + fall, dist)) + 1800.0 * s * bell(dist, 120_000.0);
+            let high = high * ranges_and_blocks(d, dist, great, r, tp.seed);
             o.young += (high - 500.0 * s * bell(dist - front - 150_000.0, 70_000.0)) * w;
             positive += high * w;
             src = near_cc.src[a];
@@ -458,6 +463,27 @@ pub fn history(tp: &TectonicsParams, grid: &Grid, snap: &TectonicSnapshot, pm: &
         },
     )
 }
+
+/// How a wide collision belt rises unevenly behind its first range, as a factor: in ranges along
+/// the belt with lower ground between, and around old stiff blocks that hardly rise at all (the
+/// Tarim, the Qaidam and Sichuan between the ranges of Central Asia). With one even sheet of
+/// uplift, 1,500 km of land became the same crumpled ridges from end to end. `dist`: m from the
+/// border of the plates; `great`: 1 in the greatest collisions. Their plateaus stand as high as crust
+/// can, so their ranges only leave gaps.
+fn ranges_and_blocks(d: DVec3, dist: f64, great: f64, r: f64, seed: u64) -> f64 {
+    let behind = smoothstep(150_000.0, 400_000.0, dist);
+    if behind == 0.0 {
+        return 1.0;
+    }
+    let block = smoothstep(BLOCK_FROM[0], BLOCK_FROM[1], fbm(d, salt(seed, 95), r / 900_000.0, 4, 0.5));
+    // Noise that changes over 500 km across the belt and 1,400 km along it: the crust bends too
+    // little to keep anything finer.
+    let q = d * (r / 1_400_000.0) + DVec3::splat(dist / 500_000.0 / 3f64.sqrt());
+    let ranges = (1.45 + 2.4 * fbm(q, salt(seed, 96), 1.0, 2, 0.5)).clamp(0.35, lerp(2.5, 1.2, great));
+    1.0 + behind * (ranges * (1.0 - 0.95 * block) - 1.0)
+}
+/// Where the noise of [`ranges_and_blocks`] begins and ends to make a block: about a third of a belt.
+const BLOCK_FROM: [f64; 2] = [0.0, 0.12];
 
 /// What [`solve_history`] returns, per node.
 pub struct Transient {
@@ -807,6 +833,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         // not (uplift at a steady rate began twice its mean age ago). So a province's edge climbs
         // to its rim instead of ending in a cliff.
         let mut reached_yr = vec![0.0; n];
+        let mut rim = vec![false; n];
         for &i in &net.stack {
             let i = i as usize;
             let rcv = net.receiver[i] as usize;
@@ -827,6 +854,7 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
             if held[i] {
                 continue; // rivers above it answer to its fixed height, not to the sea
             }
+            rim[i] = newly_cut[i] > 0.0 && (rim[rcv] || late > reached_yr[rcv] + link[i]);
             reached_yr[i] = (reached_yr[rcv] + link[i]).max(if newly_cut[i] > 0.0 { late } else { 0.0 });
             link[i] = reached_yr[i] - reached_yr[rcv];
         }
@@ -890,6 +918,8 @@ pub fn solve_history(grid: &Grid, radius_m: f64, tectonic_h: &[f64], ocean: &[bo
         for i in (0..n).filter(|&i| !ocean[i] && !closed[i] && !held[i]) {
             (z[i], mean[i]) = (crust_holds(z[i]), crust_holds(mean[i]));
         }
+
+        rims_like_plateaus(grid, &mut z, &mut mean, &rim, &|i| closed[i] || newly_cut[i] > 0.0, radius_m);
 
         // Receivers first, so the plain rule can lean on the finished height below.
         let mut change = 0.0;
@@ -1278,6 +1308,30 @@ pub(crate) fn wear_rims(grid: &Grid, h: &mut [f64], closed: &[bool], ocean: &[bo
         }
     }
 }
+
+/// The rim of a province that the sea's rivers reached only lately stands as high as if they had
+/// not, but hardly higher than the ground behind it. That ground may have been worn down long since
+/// by a river that leaves on another side: then the rim stood as a wall one cell wide, 1 km above
+/// its own plateau. `rim`: ground that stands high because it, or ground its river crosses, was
+/// reached late; `behind`: other ground of the province. It counts by its average within some
+/// [`RIM_WIDE_M`]: spreading from cell to cell instead, it left steps along the grid.
+pub(crate) fn rims_like_plateaus(grid: &Grid, h: &mut [f64], mean: &mut [f64], rim: &[bool], behind: &(dyn Fn(usize) -> bool + Sync), radius_m: f64) {
+    if !rim.contains(&true) {
+        return;
+    }
+    let part: Vec<f64> = par_map(grid.n, |i| (!rim[i] && behind(i)) as u8 as f64);
+    let high: Vec<f64> = h.iter().zip(&part).map(|(h, p)| h * p).collect();
+    let high = crate::uplift::smooth_on_sphere(grid, &high, RIM_WIDE_M, radius_m);
+    let part = crate::uplift::smooth_on_sphere(grid, &part, RIM_WIDE_M, radius_m);
+    for i in (0..grid.n).filter(|&i| rim[i] && part[i] > 0.0) {
+        let over = (h[i] - high[i] / part[i] - RIM_M).max(0.0) * smoothstep(0.02, 0.15, part[i]);
+        h[i] -= over;
+        mean[i] -= over;
+    }
+}
+/// How wide rims are, and how far one stands above the ground behind it at most, m.
+const RIM_WIDE_M: f64 = 40_000.0;
+const RIM_M: f64 = 150.0;
 
 /// Ground must stand this much too high before a river takes it over, m: less is ordinary valley
 /// sides, and re-routing those every round would straighten them.
@@ -2011,5 +2065,57 @@ mod tests {
         let heights: Vec<f64> = (0..100).map(|k| crust_holds(k as f64 * 100.0)).collect();
         assert!(heights.windows(2).all(|w| w[0] < w[1]), "a river would run uphill");
         assert!(heights[99] < 6500.0);
+    }
+
+    /// Behind its first range a collision belt has ranges, lower ground and blocks that stay low, in
+    /// every world. One even sheet of uplift gave 1,500 km of the same ridges.
+    #[test]
+    fn a_collision_belt_is_not_one_even_block() {
+        let r = 6_371_000.0;
+        let n = 4000;
+        let around = |seed: u64, dist: f64, great: f64| -> Vec<f64> {
+            // Evenly spread over the globe (Fibonacci).
+            let place = |k: usize| {
+                let z = 1.0 - (2.0 * k as f64 + 1.0) / n as f64;
+                let (s, c) = (k as f64 * 2.399_963).sin_cos_det();
+                let flat = (1.0 - z * z).sqrt();
+                DVec3::new(flat * c, flat * s, z)
+            };
+            (0..n).map(|k| ranges_and_blocks(place(k), dist, great, r, seed)).collect()
+        };
+        let share = |v: &[f64], within: std::ops::Range<f64>| v.iter().filter(|x| within.contains(x)).count() as f64 / n as f64;
+        for seed in [1, 3, 27, 50] {
+            assert!(around(seed, 100_000.0, 1.0).iter().all(|&f| f == 1.0), "the first range stays whole");
+            for great in [0.0, 1.0] {
+                let v = around(seed, 700_000.0, great);
+                let (low, high) = (share(&v, 0.0..0.4), share(&v, 0.9..9.0));
+                assert!((0.15..0.6).contains(&low), "seed {seed}, great {great}: {low} of the belt stays low");
+                assert!(high > 0.15, "seed {seed}, great {great}: {high} of the belt is ranges");
+            }
+            assert!(around(seed, 700_000.0, 1.0).iter().all(|&f| f <= 1.2), "the greatest plateaus can't rise much higher");
+        }
+    }
+
+    /// A rim reached late stands no wall above worn-down ground behind it, and keeps its height
+    /// where that ground is as high. (On seed 3 rims stood 1 km above their own plateau.)
+    #[test]
+    fn late_rims_stand_no_higher_than_their_plateau() {
+        let r = 6_371_000.0;
+        let g = Grid::new(320);
+        // The province lies west of longitude 0, its rim on the last 40 km.
+        let km = |i: usize| g.dir[i].y.atan2_det(g.dir[i].x) * r / 1000.0;
+        let near = |i: usize| g.dir[i].x > 0.0 && g.dir[i].z.abs() < 0.3;
+        let rim: Vec<bool> = (0..g.n).map(|i| near(i) && (-40.0..0.0).contains(&km(i))).collect();
+        let behind = |i: usize| near(i) && km(i) < 0.0;
+        for plateau in [2000.0, 3200.0] {
+            let before: Vec<f64> = (0..g.n).map(|i| if rim[i] { 3200.0 } else if behind(i) { plateau } else { 1000.0 }).collect();
+            let (mut h, mut mean) = (before.clone(), before.clone());
+            rims_like_plateaus(&g, &mut h, &mut mean, &rim, &behind, r);
+            for i in 0..g.n {
+                assert!(rim[i] || h[i] == before[i], "only the rim changes");
+                assert!(!rim[i] || (h[i] - plateau - RIM_M.min(3200.0 - plateau)).abs() < 1.0, "{} m beside {plateau} m", h[i]);
+                assert_eq!(h[i], mean[i]);
+            }
+        }
     }
 }

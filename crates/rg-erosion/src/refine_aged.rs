@@ -67,8 +67,19 @@ const BURY_M: f64 = 30.0;
 /// Rounds of "route rivers, then compute heights". Normal's valleys are the first guess. Divides
 /// move to where both sides are equally high: after 3 rounds some still stood as walls.
 const ROUNDS: u32 = 6;
+/// A drop to the other side of a divide that makes it a scarp, m. See [`holds_out`].
+const SCARP_M: f64 = 400.0;
 /// How far places wander when Normal's heights are read, in its cells (at most; most by half).
 const WANDER: f64 = 1.2;
+
+/// Whether strong rock still keeps the rivers below a scarp from taking over the cell at `d` above
+/// it. Each round they could take one cell, everywhere along the scarp at once: after 6 rounds
+/// ragged edges of plateaus were ruled lines with square corners. Now the scarp gives way in bays
+/// and leaves spurs and buttes. `round` counts from 0.
+fn holds_out(d: DVec3, round: u32, radius_m: f64, cell_m: f64, seed: u64) -> bool {
+    let strong = crate::jitter::roughness_at(d, radius_m, 40_000.0, 2.0 * cell_m, salt(seed, 97));
+    strong > 0.1 * round as f64 - 0.3
+}
 
 /// Sediment and soil creep level small bumps and dips and leave real hills alone: Earth's lowlands
 /// are flat with a few hills, not evenly bumpy. A height `d` above (or below) the land within
@@ -329,6 +340,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     }
     net.steer = Some(steer);
     let mut mean = h.clone();
+    let mut before: Vec<u32> = Vec::new(); // the receivers of the last round
     for round in 0..ROUNDS {
         if !on_round(round + 1, ROUNDS) {
             return None;
@@ -342,6 +354,16 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         priority_flood_fill_to(&grid, &mut ground, &base, Some(&base_h));
         drop(base_h);
         net.route(&grid, &ground, &ocean);
+        if round > 0 {
+            let stays: Vec<bool> = par_map(n, |i| {
+                let (next, own) = (net.receiver[i] as usize, before[i] as usize);
+                !base[i] && next != own && ground[own] < ground[i] && ground[i] - ground[next] > SCARP_M && holds_out(grid.dir[i], round, radius_m, cell_m, p.seed)
+            });
+            for i in (0..n).filter(|&i| stays[i]) {
+                net.receiver[i] = before[i];
+            }
+        }
+        before.clone_from(&net.receiver);
         drop(ground);
         for i in (0..n).filter(|&i| ends[i]) {
             net.receiver[i] = i as u32;
@@ -352,12 +374,14 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         let mut link: Vec<f64> = par_map(n, |i| if fixed[i] || on_water(i, net.receiver[i] as usize) { 0.0 } else { length(i) / (k[i] * net.area[i].powf_det(m[i])) / if drawn[i] { crate::by_hand::CUTS_FASTER } else { 1.0 } });
         // Rims of provinces the rivers reached only lately stand high (see `solve_history`).
         let mut reached = vec![0.0; n];
+        let mut rim = vec![false; n];
         for &i in &net.stack {
             let i = i as usize;
             if fixed[i] {
                 continue;
             }
             let r = net.receiver[i] as usize;
+            rim[i] = late[i] > 0.0 && (rim[r] || late[i] as f64 > reached[r] + link[i]);
             reached[i] = (reached[r] + link[i]).max(late[i] as f64);
             link[i] = reached[i] - reached[r];
         }
@@ -367,7 +391,8 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
                 out.resize(epochs + 1, h[i]);
             }
         };
-        let (bed, average, _) = Walk { receiver: &net.receiver, base: &fixed, floor: &floor, link_yr: &link, inside_yr: &inside, edges_yr: &c.edges_yr, uplift: &uplift, start_m: &start_m }.heights(false);
+        let (mut bed, mut average, _) = Walk { receiver: &net.receiver, base: &fixed, floor: &floor, link_yr: &link, inside_yr: &inside, edges_yr: &c.edges_yr, uplift: &uplift, start_m: &start_m }.heights(false);
+        crate::transient::rims_like_plateaus(&grid, &mut bed, &mut average, &rim, &|i| closed[i] || late[i] > 0.0, radius_m);
         let mut inland: Vec<bool> = (0..n).map(|i| ends[i] && !closed[i]).collect(); // rivers end in an inland sea
         for &i in &net.stack {
             let i = i as usize;
@@ -480,6 +505,21 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A scarp eaten away for all rounds keeps a ragged edge: some places give way at once, some
+    /// never. All at the same pace, it became a ruled line.
+    #[test]
+    fn scarps_give_way_unevenly() {
+        let (g, radius) = (Grid::new(1024), 6.371e6);
+        let cell_m = std::f64::consts::FRAC_PI_2 * radius / g.res as f64;
+        for seed in [1, 27] {
+            let some: Vec<usize> = (0..g.n).step_by(97).collect();
+            let rounds: Vec<u32> = some.iter().map(|&i| (1..ROUNDS).filter(|&k| !holds_out(g.dir[i], k, radius, cell_m, seed)).count() as u32).collect();
+            let share = |f: &dyn Fn(u32) -> bool| rounds.iter().filter(|&&k| f(k)).count() as f64 / rounds.len() as f64;
+            let (never, always) = (share(&|k| k == 0), share(&|k| k == ROUNDS - 1));
+            assert!((0.1..0.6).contains(&never) && (0.1..0.6).contains(&always), "seed {seed}: {never:.2} never, {always:.2} at once");
+        }
+    }
 
     /// Small bumps shrink, a mountain and the kept cells stay.
     #[test]

@@ -837,10 +837,10 @@ pub(crate) fn satellite(s: &ClimateSample, h: f32, lat: f64) -> Rgb {
     // Wetter = greener within a class; dry edges fade towards the steppe tone.
     let wet = ((annual_p - 400.0) / 1600.0).clamp(-1.0, 1.0);
     let mut c = if wet < 0.0 { palette::mix(base, [150, 136, 96], -wet * 0.35) } else { palette::mix(base, [36, 72, 34], wet * 0.25) };
-    // Bare rock above the tree line on cold, high ground.
-    if h > 2200.0 && warmest < 12.0 {
-        c = palette::mix(c, [120, 112, 106], ((h - 2200.0) / 1200.0).clamp(0.0, 0.8));
-    }
+    // Bare rock above the tree line on cold, high ground. It takes over within 1 km or so of climbing:
+    // switched on at once, high ground in the tropics looked like grey paper cut-outs.
+    let bare = ((12.0 - warmest) / 8.0).clamp(0.0, 1.0);
+    c = palette::mix(c, [120, 112, 106], ((h - 2200.0) / 1200.0).clamp(0.0, 0.8) * bare * bare * (3.0 - 2.0 * bare));
     // Snow cover where the year is cold enough.
     let snow = ((-(mean_t + snow_fine) - 7.0) / 9.0)
         .clamp(0.0, 0.85)
@@ -1105,6 +1105,28 @@ mod lake_tests {
             let shown = |v: &CubeField<f32>| v.data.iter().filter(|&&d| d > 0.0).count();
             assert_eq!(shown(&visible_lakes(&f, 4, &[])), 0, "too shallow");
             assert_eq!(shown(&visible_lakes(&f, 1000, &[at])), f.data.iter().filter(|&&d| d > 0.0).count());
+        }
+    }
+}
+
+#[cfg(test)]
+mod satellite_tests {
+    use super::{satellite, ClimateSample};
+
+    /// Bare rock comes gradually with the cold. It was switched on where the warmest month falls below
+    /// 12 °C, and high ground in the tropics looked cut out of grey paper.
+    #[test]
+    fn bare_rock_has_no_hard_edge() {
+        let at = |warmest: f32| {
+            let mut t = [warmest - 4.0; 12];
+            t[6] = warmest;
+            satellite(&ClimateSample { t, p: [90.0; 12], ice_fine: 0.0 }, 3400.0, 15.0)
+        };
+        for k in 0..150 {
+            let warmest = 1.5 + k as f32 * 0.1;
+            let (a, b) = (at(warmest), at(warmest + 0.1));
+            let step = (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap();
+            assert!(step <= 6, "{a:?} to {b:?} at {warmest} °C");
         }
     }
 }

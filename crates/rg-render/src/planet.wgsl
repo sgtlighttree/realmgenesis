@@ -662,9 +662,7 @@ fn satellite_ground(uv: vec2<f32>, lat: f32) -> vec3<f32> {
     var rgb = tone.rgb;
     let wet = clamp((rain - 400.0) / 1600.0, -1.0, 1.0);
     rgb = select(mix(rgb, vec3<f32>(36.0, 72.0, 34.0) / 255.0, wet * 0.25), mix(rgb, vec3<f32>(150.0, 136.0, 96.0) / 255.0, -wet * 0.35), wet < 0.0);
-    if (warmest < 12.0) {
-        rgb = mix(rgb, vec3<f32>(120.0, 112.0, 106.0) / 255.0, clamp((ground.x - 2200.0) / 1200.0, 0.0, 0.8));
-    }
+    rgb = mix(rgb, vec3<f32>(120.0, 112.0, 106.0) / 255.0, clamp((ground.x - 2200.0) / 1200.0, 0.0, 0.8) * (1.0 - smoothstep(4.0, 12.0, warmest)));
     let cold = clamp((10.0 - mean) / 15.0, 0.0, 1.0);
     let ragged = 0.5 * ground.y * cold * cold * (3.0 - 2.0 * cold);
     let snow = max(clamp((-(mean + ragged) - 7.0) / 9.0, 0.0, 0.85), clamp((-(warmest + ragged) + 1.5) / 4.0, 0.0, 1.0));

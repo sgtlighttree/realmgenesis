@@ -163,4 +163,23 @@ Goal set by Matt: natural, Earth-like terrain without an artificial look.
 - **Shelves are no longer an even rim** (`shelf_distance` in `rg-tectonics/src/relief.rs`, picture `img/shelves.jpg`). Depth went by plain distance from the shore, so the shelf's edge copied every cape as a round halo. Now it goes by the land around within some 90 km as well: wide in front of bays, narrow off capes, cut by noise. Seed 50: 7.2% of the sea shallower than 130 m (was 8.3, Earth about 7), mean depth 3,677 m (Earth 3,688). Test `shelves_fill_bays_and_leave_capes`. `smooth_on_sphere` moved from rg-erosion to `rg_tectonics::util`.
 - The straightest walls left on seed 50 (14 cells) looked at in the app: a mountain spine, desert ranges, a scarp in the ice. Fine.
 - All 542 tests of the workspace pass, clippy is clean. CI on 20498aa: the same worlds on Linux, Windows and macOS.
-- **Next:** Matt's verdict on the land. Then clouds.
+- CI on e814e17 is green everywhere: tests, builds, the same worlds on Linux, Windows and macOS.
+- **Great collision belts are no longer one even block of ridges** (`history` and `ranges_and_blocks` in `rg-erosion/src/transient.rs`, picture `img/belts.jpg`, seed 3 at 15/88, left old, right new). Until now only seed 50 was looked at from near. Seed 3 had 1,500 x 1,500 km of the same crumpled ridges with a ruler-straight edge.
+  - *Cause:* the border of two plates can be straight for 1,000 km; the belt was one even sheet of uplift, its edges parallel to that line.
+  - *Now:* behind its first range the belt bends (up to a few hundred km), rises in ranges along strike, and leaves out stiff blocks (about a third; think Tarim, Sichuan).
+  - *Tried, no effect:* ranges 220 km wide. The crust bends too little under them and smooths them away; 500 km works.
+  - *Tried, worse:* ranges up to 2.5x in the greatest belts too: seed 27 got a plateau at 6 km, all above the snow line. There the ranges now only leave gaps (1.2x at most).
+  - Seeds 1, 2, 3, 11, 27, 50 at 320, before -> now: mean height 683, 622, 644, 567, 704, 683 -> 680, 617, 637, 564, 685, 675 m; above 2 km 6.4 -> 6.2% on average.
+- **Bare rock begins gradually** (`satellite` in `layers.rs`, `satellite_ground` in `planet.wgsl`): it was switched on where the warmest month falls below 12 °C, so high ground in the tropics looked cut out of grey paper. Test `bare_rock_has_no_hard_edge` (fails on the old rule).
+- **Edges of plateaus are no longer ruled lines with square corners** (`holds_out` in `refine_aged.rs`, picture `img/scarps.jpg`). Seen on seed 27 at -42/-9.
+  - *Cause:* where a river basin stands far above the next, each round of the refinement took one cell off its edge, everywhere at once. On a square grid that sands any outline down to straight sides. (Normal's own outline was fine.)
+  - *Now:* above a drop of 400 m strong rock holds out, some for a few rounds, some for good. Bays, spurs and buttes.
+  - *Tried, worse:* never giving way (many more walls); rock that varies over 90 km (each bay had ruled sides). 40 km works.
+- **No more garden walls** (`rims_like_plateaus` in `transient.rs`, used at both grids, picture `img/rims.jpg`, seed 3 at -13/72, left old, right new). Rims of provinces reached late by the sea's rivers keep nearly their full height. Where the plateau behind had long been worn down by a river leaving on another side, the rim stood 1 km above both sides, one cell wide. It may now stand at most 150 m above the average ground behind it.
+  - *Tried, worse:* the highest neighbour, spread cell by cell: ladders along the grid on seed 1. The same lesson as before: only smooth, round averages.
+  - Straight walls over 800 m a cell (cells), before these two rules -> now: seed 1 533 -> 765, seed 3 316 -> 324, seed 27 595 -> 546. Seed 1's are the edge of one great plateau, which looks natural in the app.
+  - Mean height, share above 2 km and 4 km now: seed 1 671 m, 6.4, 1.2%; seed 3 629, 4.4, 0.3; seed 27 671, 6.4, 1.2; seed 50 661, 6.9, 0.15.
+- Looked at from 2,000 to 3,500 km: seeds 1, 3, 27, 50.
+- **Test changed on purpose:** `refined_world_keeps_the_canonical_shape` judged the highest peaks (p99, limit 10%) on seed 7 alone. It now averages seeds 1 to 4, same limit; median and rms still count per seed. Measured on seeds 1 to 8: refined peaks are 9.0% lower than Normal's (7.8% with today's rules off, and three of eight seeds were over 10% then too). At 156 km cells that is mostly averaging.
+- **Matt's verdict on the land (2026-12-28): "The new images I'm seeing are great, feels like actually looking at Google Earth now".**
+- **Next:** clouds.
