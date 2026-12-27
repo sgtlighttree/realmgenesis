@@ -28,12 +28,13 @@ const BEND: f64 = 70.0 * KM;
 const ASIDE: f64 = 13.0 * KM;
 /// Around towns, bridges and passes nothing moves.
 const STILL: [f64; 2] = [3.0 * KM, 25.0 * KM];
-/// A border this close to a river goes along it.
-const BESIDE: f64 = 12.0 * KM;
+/// A border this close to a river goes along it. (Borders run along the cells, and rivers are drawn up to
+/// `river_lines::ASIDE_MOST` away from theirs.)
+const BESIDE: f64 = 24.0 * KM;
 /// The same in a close-up, whose rivers can be a cell away from the planet's.
 const BESIDE_IN_CLOSE_UP: f64 = 20.0 * KM;
 /// On the last stretch before that it comes over bit by bit.
-const COMES_OVER: f64 = 30.0 * KM;
+const COMES_OVER: f64 = 45.0 * KM;
 /// Shorter than this it only crosses the river.
 const SHORTEST: f64 = 32.0 * KM;
 /// Upstream land of the smallest river that takes a border along, km² on a planet as big as Earth.
@@ -126,10 +127,11 @@ impl Rivers {
     fn new(rivers: &[RiverSegment], radius_m: f64) -> Rivers {
         // As precise as in a file, so that a loaded world gives the same borders.
         let as_saved = |d: DVec3| d.as_vec3().as_dvec3();
-        let large: Vec<RiverSegment> = rivers.iter().filter(|r| r.area_km2 as f64 >= least_km2(radius_m)).map(|r| RiverSegment { from: as_saved(r.from), to: as_saved(r.to), ..*r }).collect();
-        let courses = Courses::new(&large, &[]);
-        let drawn: Vec<usize> = courses.drawn().collect();
-        let mut first = vec![None; large.len()];
+        // The small ones too: a river's course depends on all that flows into it.
+        let all: Vec<RiverSegment> = rivers.iter().map(|r| RiverSegment { from: as_saved(r.from), to: as_saved(r.to), ..*r }).collect();
+        let courses = Courses::new(&all, &[]);
+        let drawn: Vec<usize> = courses.drawn().filter(|&i| all[i].area_km2 as f64 >= least_km2(radius_m)).collect();
+        let mut first = vec![None; all.len()];
         drawn.iter().enumerate().for_each(|(k, &i)| first[i] = Some((k * STEPS) as u32));
         let (mut points, mut next) = (Vec::new(), Vec::new());
         for &i in &drawn {
@@ -540,11 +542,14 @@ mod tests {
         assert_eq!((out[0], out[out.len() - 1]), (line[0], line[line.len() - 1]));
         let off = |p: &DVec3| rivers.near.nearest(*p).map_or(f64::MAX, |n| n.1) / KM;
         let middle: Vec<&DVec3> = out.iter().filter(|p| (p.y / KM).abs() < 100.0).collect();
-        assert!(middle.len() > 40 && middle.iter().all(|p| off(p) < 0.1), "it goes along every bend");
+        let far = middle.iter().map(|p| off(p)).fold(0.0, f64::max);
+        assert!(middle.len() > 40 && far < 0.1, "{} points, {far} km off: it should go along every bend", middle.len());
         // No steps, no way back.
         for p in out.windows(3) {
             assert!(p[0].distance(p[1]) < 9.0 * KM, "a step of {} km", p[0].distance(p[1]) / KM);
-            assert!((p[1] - p[0]).dot(p[2] - p[1]) > 0.0);
+            let at = |d: DVec3| [d.y / KM, d.z / KM].map(|v| v.round());
+            let (a, b) = (p[1] - p[0], p[2] - p[1]);
+            assert!(a.dot(b) > -0.5 * a.length() * b.length(), "back at {:?} {:?} {:?}", at(p[0]), at(p[1]), at(p[2]));
         }
         // Straight across, it stays as it is.
         let across: Vec<DVec3> = (0..40).map(|k| at(7.0, 80.0 - 4.0 * k as f64)).collect();

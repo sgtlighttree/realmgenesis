@@ -61,6 +61,92 @@ pub struct Courses<'a> {
     /// Drawn as a straight line: across the edge of a close-up, whose own river starts or ends where
     /// the straight line between the nodes cuts the edge.
     straight: Vec<bool>,
+    /// Where each segment is drawn from and to, see [`relaxed`].
+    ends: Vec<[DVec3; 2]>,
+}
+
+/// How far from its cell a river is drawn at most, in planet radii: 18 km on the Earth. Borders must
+/// still find it.
+const ASIDE_MOST: f64 = 18.0 / 6371.0;
+
+/// Water on a grid runs in eight directions: long straight pieces, corners and stairs. The nodes move
+/// aside to where the river takes them evenly, then all of them a little with a slow noise, so that
+/// even a straight piece bends. Rivers side by side move alike and don't meet.
+///
+/// `fixed`: segments whose ends stay. `up` and `down`: the neighbours along the main stem.
+fn relaxed(rivers: &[RiverSegment], down: &[Option<usize>], up: &[Option<usize>], fixed: &[bool]) -> Vec<[DVec3; 2]> {
+    /// How far a node may go, in lengths of its reach, and how much less for each one nearer to a
+    /// mouth or a spring: there it has to meet a place.
+    ///
+    /// Measured on seed 50: with 1.8, 0.1 % of the large rivers' bends are corners of over 60° instead of
+    /// 9.5 %, and 2 reaches cross another instead of 28.
+    const FAR: f64 = 1.8;
+    const NEARER: f64 = 0.5;
+    const ROUNDS: usize = 24;
+    /// Bends of the noise, in lengths of a reach: how long and how far aside.
+    const LONG: f64 = 5.0;
+    const ASIDE: f64 = 0.8;
+    let n = rivers.len();
+    let length = |i: usize| rivers[i].from.distance(rivers[i].to);
+    // All reaches are about as long as a cell: one size for the noise, or it would tear rivers apart.
+    let usual = rivers.iter().map(|s| s.from.distance(s.to)).sum::<f64>() / n.max(1) as f64;
+    // Reaches to the mouth, and to the farthest spring that is its main stem's.
+    let mut to_mouth = vec![0u32; n];
+    let mut to_spring = vec![0u32; n];
+    for i in (0..n).filter(|&i| down[i].is_none()) {
+        // Upstream from every mouth, side rivers later from where they join.
+        let mut at = Some(i);
+        let mut hops = 1;
+        while let Some(k) = at {
+            to_mouth[k] = hops;
+            hops += 1;
+            at = up[k];
+        }
+    }
+    for i in (0..n).filter(|&i| up[i].is_none()) {
+        let mut at = Some(i);
+        let mut hops = 0;
+        while let Some(k) = at {
+            to_spring[k] = to_spring[k].max(hops);
+            hops += 1;
+            at = down[k].filter(|&d| up[d] == Some(k));
+        }
+        // A side river: it is as far from a mouth as the river it joins.
+        let mut run = vec![i];
+        while let Some(d) = down[run[run.len() - 1]] {
+            if to_mouth[run[run.len() - 1]] > 0 {
+                break;
+            }
+            run.push(d);
+        }
+        let last = run[run.len() - 1];
+        for (hops, &k) in run.iter().rev().enumerate().skip(1) {
+            if to_mouth[k] == 0 {
+                to_mouth[k] = to_mouth[last] + hops as u32;
+            }
+        }
+    }
+    let mut stays = vec![false; n];
+    for i in (0..n).filter(|&i| fixed[i]) {
+        stays[i] = true;
+        if let Some(d) = down[i] {
+            stays[d] = true;
+        }
+    }
+    let most: Vec<f64> = (0..n).map(|i| if stays[i] { 0.0 } else { (NEARER * to_mouth[i].min(to_spring[i]) as f64).min(FAR) * length(i).min(ASIDE_MOST / FAR) }).collect();
+    let moved = |i: usize, to: DVec3| {
+        let by = to - rivers[i].from;
+        (rivers[i].from + by * (most[i] / by.length().max(1e-12)).min(1.0)).normalize()
+    };
+    let mut at: Vec<DVec3> = rivers.iter().map(|s| s.from).collect();
+    let end = |i: usize, at: &[DVec3]| down[i].map_or(rivers[i].to, |d| at[d]);
+    for _ in 0..ROUNDS {
+        at = (0..n).map(|i| up[i].map_or(at[i], |u| moved(i, 0.5 * at[i] + 0.25 * (at[u] + end(i, &at))))).collect();
+    }
+    let slow = |d: DVec3, salt: u32| rg_noise::gradient3(d / (LONG * usual), salt) + 0.5 * rg_noise::gradient3(d / (0.45 * LONG * usual), salt + 7);
+    let bent = |i: usize| moved(i, at[i] + DVec3::new(slow(at[i], 0x51D0), slow(at[i], 0x51D1), slow(at[i], 0x51D2)) * (ASIDE * most[i].min(usual)));
+    let at: Vec<DVec3> = (0..n).map(bent).collect();
+    (0..n).map(|i| [at[i], end(i, &at)]).collect()
 }
 
 impl<'a> Courses<'a> {
@@ -102,8 +188,9 @@ impl<'a> Courses<'a> {
             }
         }
         let inside = |w: &Window, d: DVec3| w.place(d).is_some_and(|at| w.contains(at));
-        let straight = rivers.iter().map(|s| windows.iter().any(|w| inside(w, s.from) != inside(w, s.to))).collect();
-        Self { rivers, next, donor, hidden, straight }
+        let straight: Vec<bool> = rivers.iter().map(|s| windows.iter().any(|w| inside(w, s.from) != inside(w, s.to))).collect();
+        let ends = relaxed(rivers, &next, &donor, &straight);
+        Self { rivers, next, donor, hidden, straight, ends }
     }
 
     /// The segments that are drawn, in order.
@@ -138,11 +225,11 @@ impl<'a> Courses<'a> {
         let far = |p: DVec3, q: DVec3| p.distance(q) * radius_km;
         // Of the rivers beside the town the largest, from the point nearest to the town on. That may
         // be on an arm of it, if the arm isn't much smaller.
-        let mut beside: Vec<usize> = self.drawn().filter(|&i| far(self.rivers[i].from, first) < BESIDE_KM).collect();
+        let mut beside: Vec<usize> = self.drawn().filter(|&i| far(self.ends[i][0], first) < BESIDE_KM).collect();
         let area = |i: usize| self.rivers[i].area_km2;
         let largest = beside.iter().copied().max_by(|&i, &j| area(i).total_cmp(&area(j)).then(j.cmp(&i)))?;
         beside.retain(|&i| area(i) >= ARM * area(largest));
-        beside.sort_by(|&i, &j| far(self.rivers[i].from, first).total_cmp(&far(self.rivers[j].from, first)));
+        beside.sort_by(|&i, &j| far(self.ends[i][0], first).total_cmp(&far(self.ends[j][0], first)));
         let leads_there = |i: usize| std::iter::successors(Some(i), |&k| self.next[k]).take_while(|&k| area(k) <= area(largest)).any(|k| k == largest);
         let start = beside.into_iter().find(|&i| leads_there(i))?;
         let mut way: Vec<DVec3> = Vec::new();
@@ -150,7 +237,7 @@ impl<'a> Courses<'a> {
         // The nearest it has come to the other town, and where.
         let mut best = (BESIDE_KM, None);
         while let Some(i) = at {
-            let here = self.rivers[i].from;
+            let here = self.ends[i][0];
             if line.iter().all(|&p| far(p, here) > ASTRAY_KM) {
                 break;
             }
@@ -177,18 +264,18 @@ impl<'a> Courses<'a> {
     /// The curve of segment `i`.
     pub fn reach(&self, i: usize) -> Reach {
         let s = &self.rivers[i];
-        let (p1, p2) = (s.from, s.to);
+        let [p1, p2] = self.ends[i];
         let chord = p2 - p1;
         let w1 = width_of(s.area_km2 as f64);
         Reach {
             // Neighbours along the main stem give the spline its direction at each end.
-            p0: self.drawn_donor(i).map_or(p1 - (p2 - p1), |d| self.rivers[d].from),
+            p0: self.drawn_donor(i).map_or(p1 - (p2 - p1), |d| self.ends[d][0]),
             p1,
             p2,
-            p3: self.next[i].map_or(p2 + (p2 - p1), |j| self.rivers[j].to),
+            p3: self.next[i].map_or(p2 + (p2 - p1), |j| self.ends[j][1]),
             straight: self.straight[i],
             side: p1.cross(chord).normalize_or_zero() * chord.length(),
-            wander: (wander(p1, 1), wander(p1, 2)),
+            wander: (wander(s.from, 1), wander(s.from, 2)),
             w1,
             w2: self.next[i].map_or(w1, |j| width_of(self.rivers[j].area_km2 as f64)),
         }
@@ -220,7 +307,7 @@ impl Reach {
         let c = 0.5 * ((2.0 * p1) + (p2 - p0) * t + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 + (3.0 * p1 - p0 - 3.0 * p2 + p3) * t3);
         // Sideways wander, zero (and flat) at both nodes so reaches join smoothly.
         let (sp, s2p) = ((PI * t).sin_det(), (2.0 * PI * t).sin_det());
-        (c + self.side * (0.22 * self.wander.0 * sp * sp + 0.12 * self.wander.1 * s2p * sp)).normalize()
+        (c + self.side * (0.14 * self.wander.0 * sp * sp + 0.09 * self.wander.1 * s2p * sp)).normalize()
     }
 
     /// Size bonus at `t`, in px of a 2048-wide image (see [`bonus_texels`]).
@@ -459,7 +546,7 @@ mod tests {
         assert_eq!((way[0], way[way.len() - 1]), (line[0], line[2]));
         let to_river = |d: DVec3| courses.drawn().flat_map(|i| (0..=STEPS).map(move |k| (i, k))).map(|(i, k)| courses.reach(i).at(k as f64 / STEPS as f64).distance(d)).fold(f64::INFINITY, f64::min);
         assert!(way[1..way.len() - 1].iter().all(|&d| to_river(d) < 1e-9));
-        assert!(way.iter().any(|d| d.distance(nodes[3]) < 1e-9), "it goes round the bend");
+        assert!(way.iter().any(|d| d.distance(courses.ends[3][0]) < 1e-9), "it goes round the bend");
         assert!(way.windows(2).all(|p| p[1].z < p[0].z + 2e-3), "and never back up");
         // With nodes close together it still starts at the town, not at the lowest node beside it.
         let many: Vec<DVec3> = (0..=40).map(|k| at(0.0, 3.0 - 0.05 * k as f64)).collect();
