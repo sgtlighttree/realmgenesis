@@ -109,6 +109,8 @@ pub fn rivers(world: &World) -> Vec<(usize, Vec<RiverPoint>)> {
     /// many times as big or small.
     const ASIDE: f64 = 24.0;
     const UNLIKE: f32 = 2.0;
+    /// So many samples of a river may lie on the other one's side.
+    const AWAY: usize = 40;
     let all = &world.close_ups;
     let mut out: Vec<(usize, Vec<RiverPoint>)> = Vec::new();
     // Lines that were cut where another close-up takes over, at their upper and their lower end.
@@ -122,7 +124,17 @@ pub fn rivers(world: &World) -> Vec<(usize, Vec<RiverPoint>)> {
                 continue;
             }
             // The first and the last point only give the direction there.
-            let shown: Vec<bool> = line.iter().map(shows).collect();
+            let mut shown: Vec<bool> = line.iter().map(shows).collect();
+            // One that is back after a short way was never gone: the other one's may run on this side.
+            let mut left = None;
+            for i in 0..shown.len() {
+                if shown[i] {
+                    if let Some(l) = left.filter(|l| i - l <= AWAY) {
+                        shown[l..i].fill(true);
+                    }
+                    left = Some(i + 1);
+                }
+            }
             let mut i = 1;
             while i + 1 < line.len() {
                 let run = shown[i..line.len() - 1].iter().take_while(|s| **s).count();
