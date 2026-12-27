@@ -1015,6 +1015,56 @@ fn river_colour() -> vec3<f32> {
     return select(g.river.xyz, mix(g.river.xyz, vec3<f32>(0.022, 0.062, 0.088), 0.65), g.look.x == 3.0);
 }
 
+// ---------------------------------------------------------------- air
+//
+// Thickness of the air if it were all as dense as at the ground, by the planet's radius (8.5 km of the
+// Earth's 6371); how much of red, green and blue is scattered on the way straight up; and its colour
+// where so much is in between that nothing else is seen: whitish at the horizon.
+const AIR: f32 = 0.00133;
+const SCATTERS: vec3<f32> = vec3<f32>(0.060, 0.118, 0.262);
+const AIR_LIGHT: vec3<f32> = vec3<f32>(0.40, 0.56, 0.76);
+
+struct SkyOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) at: vec2<f32>,
+};
+
+@vertex
+fn vs_sky(@builtin(vertex_index) vi: u32) -> SkyOut {
+    var o: SkyOut;
+    o.at = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u)) * 2.0 - 1.0;
+    o.clip = vec4<f32>(o.at, 0.0, 1.0);
+    return o;
+}
+
+// The sky behind the globe: as much air as the look crosses. Whitish at the horizon, blue above it,
+// black from high up; from orbit a thin line of light around the planet.
+@fragment
+fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
+    // The camera's axes are the rows of the matrix (it only turns, the eye is the origin).
+    let m = transpose(g.view_proj);
+    let right = m[0].xyz;
+    let top = m[1].xyz;
+    let look = normalize(normalize(m[3].xyz) + right * (i.at.x / dot(right, right)) + top * (i.at.y / dot(top, top)));
+    let far = length(g.eye.xyz);
+    let radius = g.params.z;
+    let rise = dot(look, g.eye.xyz / far);
+    // Where the look comes nearest to the ground, if that is ahead.
+    let ahead = max(-rise, 0.0) * far;
+    let nearest = g.eye.xyz + look * ahead;
+    let height = max(length(nearest) - radius, 0.0);
+    // At least two pixels, or it would flicker from far off.
+    let thick = max(AIR * radius, 2.0 * ahead / g.lod.x);
+    // Air crossed along the ground, from its edge to the lowest point.
+    let level = sqrt(0.5 * PI * radius / thick);
+    let up_from = level / (1.0 + level * max(rise, 0.0));
+    let crossed = exp(-height / thick) * up_from * (1.0 + smoothstep(0.0, 0.05, -rise));
+    let day = smoothstep(-0.2, 0.2, dot(normalize(nearest), normalize(g.sun_dir.xyz)));
+    let space = vec3<f32>(0.0012, 0.0016, 0.0030);
+    let through = exp(-SCATTERS * crossed);
+    return vec4<f32>(space * through + AIR_LIGHT * day * (1.0 - through), 1.0);
+}
+
 // Light the ground: `colour` is its own colour, `rel` its position relative to the eye, `grid`
 // the lat/lon grid's strength there. River lines (rivers.wgsl) are lit by this too.
 fn shade_ground(colour: vec3<f32>, up: vec3<f32>, ground: GroundAt, rel: vec3<f32>, grid: f32) -> vec3<f32> {
@@ -1054,20 +1104,20 @@ fn shade_ground(colour: vec3<f32>, up: vec3<f32>, ground: GroundAt, rel: vec3<f3
         let facing = max(dot(n, hlf), 0.0);
         lit += vec3<f32>(1.0, 0.93, 0.80) * (0.030 * pow(facing, 45.0) + 0.022 * pow(facing, 260.0)) * day;
     }
-    // Atmosphere: a rim at grazing angles from orbit, aerial haze with distance near the
-    // ground (scaled to the planet radius so it works for any planet size).
+    // Air: a rim at grazing angles from orbit, haze near the ground (all by the planet's radius, so it
+    // works for any size).
     let rim = pow(1.0 - max(dot(up, view), 0.0), 3.0);
-    let sky = vec3<f32>(0.147, 0.319, 0.827) * (0.25 + 0.75 * day);
     lit += vec3<f32>(0.30, 0.50, 0.90) * rim * 0.16 * (0.2 + 0.8 * day);
-    // Haze only matters near the ground: from orbit a ray crosses little air (the rim
-    // covers the limb). Fade it in below ~3% of the radius in altitude.
+    // From orbit the rim alone does.
     let altitude = length(g.eye.xyz) - g.params.z;
     let near_ground = 1.0 - smoothstep(0.004 * g.params.z, 0.03 * g.params.z, altitude);
-    // Nearly all air lies in the lowest 8 km (of the Earth's 6371): a look down crosses little of
-    // it from any height, a look along the ground a lot.
-    let air = min(dist, 0.0013 * g.params.z / max(dot(up, view), 0.01));
-    let haze = (1.0 - exp(-air / (g.params.z * 0.02))) * near_ground;
-    lit = mix(lit, sky, clamp(haze, 0.0, 1.0) * 0.6);
+    // A look down crosses little air from any height, a look along the ground a lot.
+    let thick = AIR * g.params.z;
+    let above = 1.0 - exp(-max(altitude, 0.0) / thick);
+    let crossed = min(dist / thick, above / max(dot(up, view), 0.01));
+    // On a clear day: less than the sky has, or contrast would be lost nearby. The horizon still fades.
+    let through = exp(-0.2 * SCATTERS * crossed * near_ground);
+    lit = lit * through + AIR_LIGHT * day * (1.0 - through);
     return mix(lit, vec3<f32>(1.0), grid);
 }
 

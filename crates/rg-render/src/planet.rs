@@ -257,6 +257,7 @@ struct FlatDraw {
 
 pub struct PlanetRenderer {
     tile_pipeline: wgpu::RenderPipeline,
+    sky_pipeline: wgpu::RenderPipeline,
     map_pipeline: wgpu::RenderPipeline,
     flat_pipeline: wgpu::RenderPipeline,
     flat: FlatDraw,
@@ -428,6 +429,7 @@ impl PlanetRenderer {
             })
         };
         let tile_pipeline = make_pipeline("tiles", "vs_tile", "fs_tile", &tile_buffers, true, Some(wgpu::Face::Back));
+        let sky_pipeline = make_pipeline("sky", "vs_sky", "fs_sky", &[], false, None);
         let map_pipeline = make_pipeline("map", "vs_map", "fs_map", &[], false, None);
         let flat_attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x3];
         let flat_buffer = Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<FlatVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &flat_attrs });
@@ -462,6 +464,7 @@ impl PlanetRenderer {
         let close_rivers = RiverLines::new(device, &bgl, SAMPLES);
         let mut r = Self {
             tile_pipeline,
+            sky_pipeline,
             map_pipeline,
             flat_pipeline,
             flat,
@@ -944,23 +947,8 @@ impl PlanetRenderer {
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
 
-        // Background: space from orbit, blending to a daytime sky as the camera descends
-        // into the atmosphere (globe view only).
-        let space = [0.0012, 0.0016, 0.0030];
-        let sky = [0.073, 0.196, 0.604];
-        let t = match mode {
-            ViewMode::Globe => {
-                let alt = eye.length() - style.radius_m;
-                let x = ((alt - 0.004 * style.radius_m) / (0.03 * style.radius_m - 0.004 * style.radius_m)).clamp(0.0, 1.0);
-                1.0 - x * x * (3.0 - 2.0 * x)
-            }
-            ViewMode::Map => 0.0,
-        };
-        let mix = |a: f64, b: f64| a + (b - a) * t;
-        let clear = match mode {
-            ViewMode::Globe => wgpu::Color { r: mix(space[0], sky[0]), g: mix(space[1], sky[1]), b: mix(space[2], sky[2]), a: 1.0 },
-            ViewMode::Map => wgpu::Color { r: beside[0] as f64, g: beside[1] as f64, b: beside[2] as f64, a: 1.0 },
-        };
+        // Beside the map; behind the globe the sky is drawn over it.
+        let clear = wgpu::Color { r: beside[0] as f64, g: beside[1] as f64, b: beside[2] as f64, a: 1.0 };
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("planet") });
         {
             let t = self.targets.as_ref().unwrap();
@@ -987,6 +975,8 @@ impl PlanetRenderer {
             pass.set_bind_group(0, &self.bind_group, &[]);
             match mode {
                 ViewMode::Globe => {
+                    pass.set_pipeline(&self.sky_pipeline);
+                    pass.draw(0..3, 0..1);
                     pass.set_pipeline(&self.tile_pipeline);
                     self.tiles.draw(device, queue, &mut pass);
                 }
