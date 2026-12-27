@@ -191,4 +191,13 @@ Looked at in the app: snowy ranges, a desert, forest hills, a fjord coast, a hig
 
 A stream that runs right beside the bigger river before they meet goes straight over to it (`joins_early`).
 
-**Still off:** the smallest creeks are fairly straight, as the gullies they run in; our ranges are more regular than the Rockies.
+**Beside four real ranges** (`img/regional/real-and-ours.jpg`: Rockies, Alps, Zagros, New Zealand; z1 to z4 are ours, seeds 1 and 50; 150 km each, plain gray):
+
+| | the four real ones | our four |
+|---|---|---|
+| Bed slope, % at 1-3 km² | 18-27 | 22-26 |
+| at 30-100 km² | 4-7 | 5-9 |
+| Catchment length / √area at 3-10 km², p90 | 2.3-2.4 | 2.0-2.3 |
+| Share of the relief at 0.3 km | 0.11-0.15 | 0.09-0.11 |
+
+**Still off:** ours are a little softer at the finest scale; the smallest creeks are fairly straight, as the gullies they run in; our ranges are more regular than the Rockies.
