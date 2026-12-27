@@ -299,13 +299,13 @@ pub fn river_lines(world: &World, tiles: &TileGenerator, field_width: u32) -> Ve
 }
 
 /// Metres between the finest samples at a place, for how near the camera may get. It rises evenly
-/// with the distance from a close-up, so the view never jumps at its edge. The finest ones don't let
-/// it come nearer than the others, or it would only show a blur again.
+/// with the distance from a close-up, so the view never jumps at its edge. It stops
+/// where the finest ones are still sharp, with about 10 km in the picture.
 pub fn texel_m(world: &World, dir: DVec3, planet_m: f64) -> f64 {
     /// Texel per distance: at the usual 32 pixels a texel the camera may then be about as near as
     /// the close-up's edge is.
     const RISE: f64 = 1.0 / 40.0;
-    const LEAST_M: f64 = 130.0;
+    const LEAST_M: f64 = 290.0;
     world.close_ups.iter().map(|c| c.window.cell_m() + RISE * c.window.distance_m(dir)).fold(planet_m, f64::min).max(LEAST_M)
 }
 
