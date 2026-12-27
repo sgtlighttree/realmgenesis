@@ -186,6 +186,9 @@ fn with_ends(line: Vec<FjordPoint>, stays: &dyn Fn(&FjordPoint) -> bool) -> Vec<
 /// How far apart the bends of a river on a plain are, and how far they reach to each side, in samples.
 const BEND_SAMPLES: f64 = 16.0;
 const WANDER_SAMPLES: f64 = 7.0;
+/// The same in a shallow valley, where it only winds a little.
+const VALLEY_BEND_SAMPLES: f64 = 7.0;
+const VALLEY_WANDER_SAMPLES: f64 = 2.2;
 
 /// One point of a close-up's river, for drawing.
 #[derive(Clone, Copy, Debug)]
@@ -357,22 +360,23 @@ impl CloseUp {
     }
 
     /// Where each sample is drawn. From sample to sample a river has only eight directions. The mean
-    /// with its neighbours up and down the stream, twice, makes curves of them. On level ground, where
-    /// the water found its way straight across, a river wanders to both sides.
+    /// with its neighbours up and down the stream, a few times, makes curves of them. On level ground,
+    /// where the water found its way straight across, a river wanders to both sides.
     fn curves(&self, donor: &[u32], river: &dyn Fn(usize) -> bool) -> Vec<(f64, f64)> {
         let n = self.window.n;
         let mut at: Vec<(f64, f64)> = (0..n * n).map(|i| ((i % n) as f64, (i / n) as f64)).collect();
         for i in (0..n * n).filter(|&i| river(i)) {
-            let level = self.levelness(i);
-            if level > 0.0 {
-                // One smooth shift of the whole plain, so that side rivers still meet the bigger one.
+            let [level, shallow] = self.levelness(i);
+            if shallow > 0.0 {
+                // One smooth shift of the whole country, so that side rivers still meet the bigger one.
                 let d = self.window.dir(at[i].0, at[i].1);
-                let turns = self.window.radius_m / (BEND_SAMPLES * self.window.cell_m());
-                let shift = |salt| WANDER_SAMPLES * level * (gradient3(d * turns, salt) + 0.5 * gradient3(d * 2.0 * turns, salt + 7));
+                let turns = |samples: f64| d * (self.window.radius_m / (samples * self.window.cell_m()));
+                let (wide, small) = (turns(BEND_SAMPLES), turns(VALLEY_BEND_SAMPLES));
+                let shift = |salt| WANDER_SAMPLES * level * (gradient3(wide, salt) + 0.5 * gradient3(2.0 * wide, salt + 7)) + VALLEY_WANDER_SAMPLES * shallow * gradient3(small, salt + 14);
                 at[i] = (at[i].0 + shift(0xBE4D), at[i].1 + shift(0xBE4E));
             }
         }
-        for _ in 0..2 {
+        for _ in 0..5 {
             let of = |i: usize| {
                 if donor[i] == u32::MAX || !river(i) {
                     return at[i];
@@ -385,14 +389,15 @@ impl CloseUp {
         at
     }
 
-    /// 1 on a plain, 0 where a river has a valley to stay in and at the edge of the window.
-    fn levelness(&self, i: usize) -> f64 {
+    /// How much of a plain and how much of a shallow valley a river runs through, 0..1. Both are 0 in
+    /// a deep valley and at the edge of the window.
+    fn levelness(&self, i: usize) -> [f64; 2] {
         const AROUND: usize = 4;
         let n = self.window.n;
         let (x, y) = (i % n, i / n);
         let to_edge = x.min(y).min(n - 1 - x).min(n - 1 - y);
         if to_edge <= AROUND {
-            return 0.0;
+            return [0.0; 2];
         }
         let rise = [-1i64, 0, 1]
             .iter()
@@ -401,7 +406,7 @@ impl CloseUp {
             .map(|j| if self.is_sea(j) || self.is_lake(j) { f32::MAX } else { (self.height_m[j] - self.height_m[i]).abs() })
             .fold(0.0, f32::max);
         // Four samples are 600 m to 2 km.
-        (1.0 - (rise as f64 - 4.0) / 11.0).clamp(0.0, 1.0) * ((to_edge - AROUND) as f64 / 12.0).min(1.0)
+        [(4.0, 11.0), (10.0, 28.0)].map(|(from, over)| (1.0 - (rise as f64 - from) / over).clamp(0.0, 1.0) * ((to_edge - AROUND) as f64 / 12.0).min(1.0))
     }
 
     /// The rivers with at least so much land above them, for borders: the points where they are drawn,
