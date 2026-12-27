@@ -167,29 +167,34 @@ pub fn takes_room(new: &Window, old: &Window) -> bool {
 /// Which one goes when there are too many: the oldest that isn't kept, but none that a finer one
 /// lies in. `new`: the one that needs the room.
 pub fn goes_next(all: &[(Window, bool)], new: Option<&Window>) -> Option<usize> {
-    let holds = |of: &Window| all.iter().map(|o| &o.0).chain(new).any(|w| close_up::can_hold(of, w));
-    all.iter().position(|(w, kept)| !kept && !holds(w))
+    let holders: Vec<usize> = all.iter().map(|o| &o.0).chain(new).filter_map(|w| close_up::holder(all.iter().map(|o| &o.0), w)).collect();
+    (0..all.len()).find(|k| !all[*k].1 && !holders.contains(k))
 }
 
-/// The finest ones can't be without the one that they took their land from.
-fn drop_orphans(close_ups: &mut Vec<Arc<CloseUp>>) {
-    let windows: Vec<Window> = close_ups.iter().map(|c| c.window).collect();
-    close_ups.retain(|c| !close_up::is_finest(&c.window) || windows.iter().any(|w| close_up::can_hold(w, &c.window)));
+/// The finest ones can't be without the one that they took their land from, nor in a `new` one.
+pub fn is_orphan(all: &[Window], new: Option<&Window>, w: &Window) -> bool {
+    close_up::is_finest(w) && close_up::holder(all.iter(), w).is_none_or(|k| Some(&all[k]) == new)
+}
+
+fn drop_orphans(close_ups: &mut Vec<Arc<CloseUp>>, new: Option<&Window>) {
+    let all: Vec<Window> = close_ups.iter().map(|c| c.window).collect();
+    close_ups.retain(|c| !is_orphan(&all, new, &c.window));
 }
 
 /// Put one into the world. Those that are only to look at make room: where it lies, and the oldest
 /// when there are too many.
 fn put_in(close_ups: &mut Vec<Arc<CloseUp>>, new: CloseUp) {
-    // A coarser one stays below a finer one. Those in the new one had their land from another.
-    close_ups.retain(|c| c.kept || !(takes_room(&new.window, &c.window) || close_up::can_hold(&new.window, &c.window)));
+    // A coarser one stays below a finer one.
+    close_ups.retain(|c| c.kept || !takes_room(&new.window, &c.window));
     let most = if new.kept { usize::MAX } else { PASSING - 1 };
     while close_ups.len() >= close_up::MOST || close_ups.iter().filter(|c| !c.kept).count() > most {
         let all: Vec<_> = close_ups.iter().map(|c| (c.window, c.kept)).collect();
         let Some(oldest) = goes_next(&all, Some(&new.window)) else { return };
         close_ups.remove(oldest);
     }
+    let window = new.window;
     close_ups.push(Arc::new(new));
-    drop_orphans(close_ups);
+    drop_orphans(close_ups, Some(&window));
 }
 
 /// One that was only to look at now belongs to the world.
@@ -210,7 +215,7 @@ pub fn remove(app: &mut RealmApp, rs: &egui_wgpu::RenderState, id: u32) {
     let Some(world) = &mut app.world else { return };
     let close_ups = &mut Arc::make_mut(world).close_ups;
     close_ups.retain(|c| c.id != id);
-    drop_orphans(close_ups);
+    drop_orphans(close_ups, None);
     app.close_ups.painted.remove(&id); // the next one can get the same id
     app.after_close_ups_changed(rs, None);
 }

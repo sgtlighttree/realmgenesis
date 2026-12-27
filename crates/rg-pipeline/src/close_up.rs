@@ -195,9 +195,13 @@ pub const FINEST_KM: f64 = 50.0;
 
 /// The close-up that a finer one takes its land from: the finest that has all of it, with all its
 /// own detail.
-pub fn parent<'a>(world: &'a World, w: &Window) -> Option<&'a CloseUp> {
-    let fits = |c: &&Arc<CloseUp>| can_hold(&c.window, w);
-    world.close_ups.iter().filter(fits).min_by(|a, b| a.window.size_m.total_cmp(&b.window.size_m)).map(|c| &**c)
+fn parent<'a>(world: &'a World, w: &Window) -> Option<&'a CloseUp> {
+    holder(world.close_ups.iter().map(|c| &c.window), w).map(|k| &*world.close_ups[k])
+}
+
+/// Which of several windows that is.
+pub fn holder<'a>(all: impl Iterator<Item = &'a Window>, w: &Window) -> Option<usize> {
+    all.enumerate().filter(|(_, of)| can_hold(of, w)).min_by(|a, b| a.1.size_m.total_cmp(&b.1.size_m)).map(|x| x.0)
 }
 
 /// Whether a window of the finest size, as far as it shows its own detail, lies where this one shows
@@ -207,7 +211,7 @@ pub fn can_hold(of: &Window, w: &Window) -> bool {
     let clear = |(x, y): (f64, f64)| x.min(y).min(last - x).min(last - y) > rg_geo::window::FADES * last;
     let (from, to) = (0.1 * (w.n - 1) as f64, 0.9 * (w.n - 1) as f64);
     let corners = [(from, from), (to, from), (from, to), (to, to)];
-    is_finest(w) && !is_finest(of) && of.size_m < 4.0 * w.size_m && corners.iter().all(|&(x, y)| of.place(w.dir(x, y)).is_some_and(clear))
+    is_finest(w) && !is_finest(of) && corners.iter().all(|&(x, y)| of.place(w.dir(x, y)).is_some_and(clear))
 }
 
 pub fn is_finest(w: &Window) -> bool {
@@ -1146,6 +1150,25 @@ pub(crate) mod tests {
         for layer in Layer::ALL {
             assert_eq!(c.paint(&w, layer, None).len(), 4 * 256 * 256);
         }
+        // A finer one inside it is the same land: heights, sea and the big rivers.
+        let place = (0..256 * 256).filter(|i| c.window.from_edge(*i) > 50 && !c.is_sea(*i) && !c.is_lake(*i)).max_by(|a, b| c.drainage_km2[*a].total_cmp(&c.drainage_km2[*b])).unwrap();
+        let near = Window { centre: c.window.dir((place % 256) as f64, (place / 256) as f64), size_m: FINEST_KM * 1000.0, ..window };
+        assert!(can_hold(&c.window, &near) && !can_hold(&near, &c.window));
+        let mut with = w.clone();
+        with.close_ups = vec![Arc::new(c.clone())];
+        let f = bake(&with, &ready, near, &|_| true).unwrap();
+        assert!(f.height_m == bake(&with, &ready, near, &|_| true).unwrap().height_m, "not the same each time");
+        let coarse = |i: usize| c.window.place(near.dir((i % 256) as f64, (i / 256) as f64)).map(|(x, y)| y.round() as usize * 256 + x.round() as usize).unwrap();
+        let off = (0..256 * 256).map(|i| (f.top_m(i) - c.top_m(coarse(i))) as f64).sum::<f64>() / 65536.0;
+        assert!(off.abs() < 40.0, "{off} m higher than before");
+        let unlike = (0..256 * 256).filter(|&i| (f.is_sea(i) || f.is_lake(i)) != (c.is_sea(coarse(i)) || c.is_lake(coarse(i)))).count();
+        assert!(unlike < 65536 / 20, "{unlike} samples of water have become land or land water");
+        let most = (0..256 * 256).map(|i| f.drainage_km2[i]).fold(0.0, f32::max);
+        assert!((0.8..1.5).contains(&(most / c.drainage_km2[place])), "the river has {most} km² instead of {}", c.drainage_km2[place]);
+        for i in 0..256 * 256 {
+            assert!(f.is_sea(i) || f.top_m(f.receiver[i] as usize) <= f.top_m(i), "uphill");
+        }
+
         // Without the history that came with the world, as after loading, it is the same land.
         assert!(w.history.is_some());
         let mut loaded = w.clone();

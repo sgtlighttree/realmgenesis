@@ -196,6 +196,8 @@ fn around(there: &[Place], v: &View, km: f64, radius_m: f64, land: &dyn Fn(DVec3
     /// Places looked at from north to south, and how many of all a square must add to be worth it.
     const SIDE: i32 = 7;
     const WORTH: usize = 8;
+    /// Beside the finest ones the others look blurred.
+    const WORTH_FINEST: usize = 2;
     if v.km > NEAR_KM || there.iter().filter(|p| p.kept).count() >= close_up::MOST {
         return None;
     }
@@ -223,7 +225,7 @@ fn around(there: &[Place], v: &View, km: f64, radius_m: f64, land: &dyn Fn(DVec3
     let mut empty: Vec<DVec3> = all.filter(|&d| bare(d) && land(d)).collect();
     empty.sort_by(|a, b| b.dot(v.middle).total_cmp(&a.dot(v.middle)));
     let adds = |w: &Window| empty.iter().filter(|&&d| clear(w, d)).count();
-    empty.iter().filter_map(|&d| square_at(there, d, km, radius_m, false)).find(|w| adds(w) >= WORTH && has_land(w, land))
+    empty.iter().filter_map(|&d| square_at(there, d, km, radius_m, false)).find(|w| adds(w) >= if kept_will_do { WORTH } else { WORTH_FINEST } && has_land(w, land))
 }
 
 /// A square with this place in it that takes no other's room: right beside one of them, else as near
@@ -360,14 +362,15 @@ mod tests {
 
     /// As `close_ups::put_in` does it.
     fn put_in(there: &mut Vec<Place>, window: Window) {
-        there.retain(|p| p.kept || !(close_ups::takes_room(&window, &p.window) || close_up::can_hold(&window, &p.window)));
+        there.retain(|p| p.kept || !close_ups::takes_room(&window, &p.window));
         while there.len() >= close_up::MOST || there.iter().filter(|p| !p.kept).count() >= close_ups::PASSING {
             let all: Vec<_> = there.iter().map(|p| (p.window, p.kept)).collect();
             there.remove(close_ups::goes_next(&all, Some(&window)).expect("something can go"));
         }
         there.push(Place { window, kept: false });
         let all: Vec<Window> = there.iter().map(|p| p.window).collect();
-        assert!(all.iter().all(|w| !close_up::is_finest(w) || all.iter().any(|o| close_up::can_hold(o, w))), "one lies in nothing");
+        there.retain(|p| !close_ups::is_orphan(&all, Some(&window), &p.window));
+        assert!(there.iter().any(|p| p.window == window), "it goes at once");
     }
 
     #[test]
@@ -450,6 +453,9 @@ mod tests {
         let near = view_of(53.2, 7.6, 80.0);
         assert!(choose(&[place(600.0, 7.6, false)], &near).is_some());
         assert!(choose(&[place(600.0, 7.6, true)], &near).is_none());
+        // Nearer still it gets a finest one, from whichever is there.
+        let nearest = view_of(53.2, 7.6, 25.0);
+        assert!([150.0, 300.0, 600.0].iter().all(|&km| choose(&[place(km, 7.6, true)], &nearest).is_some_and(|w| close_up::is_finest(&w))));
         // Beside others, without taking their room.
         let kept = place(300.0, 4.6, true);
         let beside = choose(std::slice::from_ref(&kept), &v).expect("there is room");

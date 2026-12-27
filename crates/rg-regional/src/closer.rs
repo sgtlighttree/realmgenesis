@@ -33,8 +33,8 @@ pub struct Coarse<'a> {
 
 /// Heights averaged over so many of the coarser samples (Gaussian σ) stay as they were.
 const AGREE: f64 = 2.5;
-/// Steps on blocks of two samples and on single ones.
-const STAGES: [(usize, u32); 2] = [(2, 24), (1, 16)];
+/// Steps on blocks of so many samples, from the coarsest that is finer than the land around.
+const STAGES: [(usize, u32); 4] = [(8, 40), (4, 30), (2, 24), (1, 16)];
 /// How deep the rivers are drawn into the ground to begin with, m: water finds them again.
 const BED_M: f64 = 2.0;
 /// Water comes in so many samples inside the edge, or it would run out right there.
@@ -101,6 +101,8 @@ pub fn closer(planet: &Planet, coarse: &Coarse, w: &Window, on_round: &dyn Fn(u3
     }
     let given: Vec<bool> = (0..n).map(|i| wet_here(i) || edge(i) || sink[i]).collect();
     let mut h: Vec<f64> = (0..n).map(|i| if given[i] { stands[i] } else { surface[i] + 0.3 * uneven_ground(grid.dir[i], radius, cell, seed) }).collect();
+    // Where the rivers are drawn, and how high; infinite elsewhere.
+    let mut bed = vec![f64::INFINITY; n];
     for line in &coarse.rivers {
         for pair in line.windows(2) {
             let (Some(p), Some(q)) = (w.place(pair[0].0), w.place(pair[1].0)) else { continue };
@@ -117,7 +119,8 @@ pub fn closer(planet: &Planet, coarse: &Coarse, w: &Window, on_round: &dyn Fn(u3
                 if w.contains(there) {
                     let i = cell_of(there, 0);
                     if !given[i] {
-                        h[i] = h[i].min(pair[0].1 + (pair[1].1 - pair[0].1) * t - BED_M).max(0.5);
+                        bed[i] = bed[i].min((pair[0].1 + (pair[1].1 - pair[0].1) * t - BED_M).max(0.5));
+                        h[i] = h[i].min(bed[i]);
                     }
                 }
             }
@@ -136,9 +139,10 @@ pub fn closer(planet: &Planet, coarse: &Coarse, w: &Window, on_round: &dyn Fn(u3
     };
     let lift: Vec<f64> = (0..n).map(|i| rock.fabric[i][1] as f64).collect();
     let walls: Vec<f64> = (0..n).map(|i| (-0.1 * soft(i)).exp_det()).collect();
-    let all: u32 = STAGES.iter().map(|s| s.1).sum();
+    let stages = || STAGES.into_iter().filter(|s| s.0 == 1 || s.0 as f64 * cell < 0.9 * step);
+    let all: u32 = stages().map(|s| s.1).sum();
     let mut done = 0;
-    for (b, steps) in STAGES {
+    for (b, steps) in stages() {
         let mean = |v: &[f64]| coarser(w.n, b, v, false);
         let fixed = coarser(w.n, b, &given.iter().map(|&g| g as u8 as f64).collect::<Vec<_>>(), true);
         let held = coarser(w.n, b, &(0..n).map(|i| if given[i] { stands[i] } else { 0.0 }).collect::<Vec<_>>(), true);
@@ -187,6 +191,11 @@ pub fn closer(planet: &Planet, coarse: &Coarse, w: &Window, on_round: &dyn Fn(u3
             floors::fill(w.n, cell, &net, &held, &half, &mut h);
             landslides_by(&grid, &mut h, &held, radius, &steepest);
             floors::open_corners(&grid, &net, &(0..n).map(|i| net.area[i] > 1.0e6).collect::<Vec<_>>(), &held, &mut h);
+        }
+        // Rivers stay where they were: over a flat floor the water would take the grid's directions.
+        let dug: Vec<f64> = par_map(n, |i| if bed[i].is_finite() { grid.neighbors(i).iter().map(|&j| h[j as usize]).fold(h[i], f64::min) - BED_M } else { h[i] });
+        for i in (0..n).filter(|&i| bed[i].is_finite() && !held[i]) {
+            h[i] = if pass == 0 { dug[i].min(bed[i]) } else { dug[i] }.max(0.5);
         }
         flood(&grid, &mut h, &sink, &stands, &rough);
         net.route(&grid, &h, &sea);
