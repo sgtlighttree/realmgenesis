@@ -8,7 +8,8 @@ use glam::DVec3;
 use rg_geo::Window;
 use rg_render::earth_camera::EarthCamera;
 use std::f64::consts::{FRAC_PI_2, TAU};
-use rg_pipeline::close_up::{self, CloseUp, SIZES_KM};
+use std::sync::Arc;
+use rg_pipeline::close_up::{self, CloseUp, FINEST_KM, SIZES_KM};
 
 /// The view holds still for so long before anything starts, s.
 const REST_S: f64 = 0.8;
@@ -135,7 +136,9 @@ fn clear(w: &Window, d: DVec3) -> bool {
 pub fn shown(app: &RealmApp) -> Option<&CloseUp> {
     let v = view(app)?;
     let all = &app.world.as_ref()?.close_ups;
-    let c = &all[rg_geo::layered(all.iter().map(|c| &c.window), v.middle)?.main()];
+    // The finest ones are never kept, but the one around them can be.
+    let others: Vec<&Arc<CloseUp>> = all.iter().filter(|c| !close_up::is_finest(&c.window)).collect();
+    let c = others[rg_geo::layered(others.iter().map(|c| &c.window), v.middle)?.main()];
     (!c.kept && v.km < 2.0 * c.window.size_m / 1000.0).then_some(c)
 }
 
@@ -146,15 +149,31 @@ struct Place {
 }
 
 /// What to work out for this view: first the land in its middle, then what is still bare around it,
-/// then coarse squares for the land far behind it. `land`: whether a place is on land.
+/// then the finest ones in that if the view is near enough, then coarse squares for the land far
+/// behind it. `land`: whether a place is on land.
 fn wanted(there: &[Place], v: &View, radius_m: f64, land: &dyn Fn(DVec3) -> bool) -> Option<Window> {
-    around(there, v, radius_m, land).or_else(|| far_behind(there, v, radius_m, land))
+    let km = SIZES_KM.into_iter().find(|&s| FILLS * s >= v.km).unwrap_or(SIZES_KM[2]);
+    let finest = || (v.km <= FILLS * FINEST_KM).then(|| around(there, v, FINEST_KM, radius_m, land)).flatten();
+    around(there, v, km, radius_m, land).or_else(finest).or_else(|| far_behind(there, v, radius_m, land))
+}
+
+/// The one that goes for a new one when there are too many.
+fn oldest(there: &[Place]) -> Option<&Place> {
+    let all: Vec<_> = there.iter().map(|p| (p.window, p.kept)).collect();
+    close_ups::goes_next(&all, None).map(|k| &there[k])
 }
 
 /// Whether the oldest one that isn't kept would have to go for a new one although it shows.
 fn no_room(there: &[Place], v: &View) -> bool {
     let full = there.len() >= close_up::MOST || there.iter().filter(|p| !p.kept).count() >= close_ups::PASSING;
-    full && there.iter().find(|p| !p.kept).is_none_or(|oldest| v.shows(&oldest.window))
+    full && oldest(there).is_none_or(|p| v.shows(&p.window))
+}
+
+/// Whether something can go for this one if there are too many.
+fn fits(there: &[Place], new: &Window) -> bool {
+    let all: Vec<_> = there.iter().map(|p| (p.window, p.kept)).collect();
+    let full = there.len() >= close_up::MOST || all.iter().filter(|p| !p.1).count() >= close_ups::PASSING;
+    !full || close_ups::goes_next(&all, Some(new)).is_some()
 }
 
 /// A square of the largest size where most of the picture is still bare. They lie below finer ones.
@@ -172,18 +191,21 @@ fn far_behind(there: &[Place], v: &View, radius_m: f64, land: &dyn Fn(DVec3) -> 
     squares.map(|w| (adds(&w), w)).filter(|(n, w)| *n >= WORTH && has_land(w, land)).max_by_key(|x| x.0).map(|x| x.1)
 }
 
-fn around(there: &[Place], v: &View, radius_m: f64, land: &dyn Fn(DVec3) -> bool) -> Option<Window> {
+/// Squares of this size, first in the middle of the view, then beside that.
+fn around(there: &[Place], v: &View, km: f64, radius_m: f64, land: &dyn Fn(DVec3) -> bool) -> Option<Window> {
     /// Places looked at from north to south, and how many of all a square must add to be worth it.
     const SIDE: i32 = 7;
     const WORTH: usize = 8;
     if v.km > NEAR_KM || there.iter().filter(|p| p.kept).count() >= close_up::MOST {
         return None;
     }
-    let km = SIZES_KM.into_iter().find(|&s| FILLS * s >= v.km).unwrap_or(SIZES_KM[2]);
-    let covers = |p: &Place, d: DVec3| clear(&p.window, d) && (p.kept || p.window.size_m <= COARSER * km * 1000.0);
+    let kept_will_do = km > FINEST_KM;
+    let covers = |p: &Place, d: DVec3| clear(&p.window, d) && (p.kept && kept_will_do || p.window.size_m <= COARSER * km * 1000.0);
     let bare = |d: DVec3| !there.iter().any(|p| covers(p, d));
-    if bare(v.middle)
-        && let Some(w) = square_at(there, v.middle, km, radius_m, true).filter(|w| has_land(w, land))
+    // A finest one in the middle needs all the detail around it.
+    let ready = |p: &Place| v.km > FILLS * FINEST_KM || p.kept || inside(&Window { size_m: 0.75 * p.window.size_m, ..p.window }, v.middle);
+    if !there.iter().any(|p| covers(p, v.middle) && (!kept_will_do || ready(p)))
+        && let Some(w) = square_at(there, v.middle, km, radius_m, true).filter(|w| has_land(w, land) && fits(there, w))
     {
         return Some(w);
     }
@@ -209,7 +231,10 @@ fn around(there: &[Place], v: &View, radius_m: f64, land: &dyn Fn(DVec3) -> bool
 /// `instead`: else one in place of others that aren't kept.
 fn square_at(there: &[Place], middle: DVec3, km: f64, radius_m: f64, instead: bool) -> Option<Window> {
     let free = |w: &Window, over_passing: bool| {
-        !there.iter().any(|p| if p.kept { close_up::crowd(&p.window, w) } else { !over_passing && close_ups::takes_room(w, &p.window) })
+        // The finest ones lie in others, kept or not.
+        let finest = close_up::is_finest(w);
+        (!finest || there.iter().any(|p| close_up::can_hold(&p.window, w)))
+            && !there.iter().any(|p| if p.kept && !finest { close_up::crowd(&p.window, w) } else { !over_passing && close_ups::takes_room(w, &p.window) })
     };
     let near = |w: &Window| w.centre.dot(middle);
     let around = |p: &Place| {
@@ -323,16 +348,46 @@ mod tests {
                 let v = tilted(view_of(20.0, 7.6, km), tilt);
                 let mut there: Vec<Place> = Vec::new();
                 while let Some(window) = choose(&there, &v) {
-                    there.retain(|p| !close_ups::takes_room(&window, &p.window));
-                    if there.len() >= close_ups::PASSING {
-                        there.remove(0);
-                    }
-                    there.push(Place { window, kept: false });
+                    put_in(&mut there, window);
                     assert!(there.len() <= close_ups::PASSING && v.shows(&window), "{km} km, tilt {tilt}");
                 }
                 let seen = v.seen();
                 let covered = seen.iter().filter(|&&d| there.iter().any(|p| inside(&p.window, d))).count();
                 assert!(covered * 10 > seen.len() * 8, "{km} km, tilt {tilt}: {covered} of {} with {}", seen.len(), there.len());
+            }
+        }
+    }
+
+    /// As `close_ups::put_in` does it.
+    fn put_in(there: &mut Vec<Place>, window: Window) {
+        there.retain(|p| p.kept || !(close_ups::takes_room(&window, &p.window) || close_up::can_hold(&window, &p.window)));
+        while there.len() >= close_up::MOST || there.iter().filter(|p| !p.kept).count() >= close_ups::PASSING {
+            let all: Vec<_> = there.iter().map(|p| (p.window, p.kept)).collect();
+            there.remove(close_ups::goes_next(&all, Some(&window)).expect("something can go"));
+        }
+        there.push(Place { window, kept: false });
+        let all: Vec<Window> = there.iter().map(|p| p.window).collect();
+        assert!(all.iter().all(|w| !close_up::is_finest(w) || all.iter().any(|o| close_up::can_hold(o, w))), "one lies in nothing");
+    }
+
+    #[test]
+    fn a_near_view_gets_the_finest_ones() {
+        for (km, aspect) in [(6.0, 1.4), (20.0, 1.4), (37.0, 1.7)] {
+            for kept in [0, 2, 5, 6, 7] {
+                // Going along, across the seams of the squares that the finest ones lie in.
+                let mut there: Vec<Place> = (0..kept).map(|k| Place { window: close_ups::window(-30.0, 10.0 * k as f64, 300.0, R), kept: true }).collect();
+                for step in 0..30 {
+                    let v = View { aspect, ..view_of(53.2, 7.6 + 0.15 * step as f64, km) };
+                    let mut made = 0;
+                    while let Some(window) = choose(&there, &v) {
+                        assert!(v.shows(&window));
+                        put_in(&mut there, window);
+                        made += 1;
+                        assert!(made < 12, "no end at {km} km beside {kept} kept ones");
+                    }
+                    let fine = |p: &&Place| close_up::is_finest(&p.window) && clear(&p.window, v.middle);
+                    assert!(kept == 7 || there.iter().any(|p| fine(&p)), "{km} km, step {step}, {kept} kept: {}", there.len());
+                }
             }
         }
     }
@@ -370,12 +425,7 @@ mod tests {
                 let mut made = 0;
                 while let Some(window) = choose(&there, &v) {
                     assert!(v.shows(&window), "given up as soon as it starts");
-                    // As `close_ups::put_in` does it.
-                    there.retain(|p| p.kept || !close_ups::takes_room(&window, &p.window));
-                    if there.len() >= close_up::MOST || there.len() - kept >= close_ups::PASSING {
-                        there.remove(kept);
-                    }
-                    there.push(Place { window, kept: false });
+                    put_in(&mut there, window);
                     made += 1;
                     assert!(made < 12, "no end at {km} km beside {kept} kept ones");
                 }

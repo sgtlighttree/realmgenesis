@@ -164,17 +164,32 @@ pub fn takes_room(new: &Window, old: &Window) -> bool {
     (0.67..1.5).contains(&(new.size_m / old.size_m)) && close_up::crowd(new, old)
 }
 
+/// Which one goes when there are too many: the oldest that isn't kept, but none that a finer one
+/// lies in. `new`: the one that needs the room.
+pub fn goes_next(all: &[(Window, bool)], new: Option<&Window>) -> Option<usize> {
+    let holds = |of: &Window| all.iter().map(|o| &o.0).chain(new).any(|w| close_up::can_hold(of, w));
+    all.iter().position(|(w, kept)| !kept && !holds(w))
+}
+
+/// The finest ones can't be without the one that they took their land from.
+fn drop_orphans(close_ups: &mut Vec<Arc<CloseUp>>) {
+    let windows: Vec<Window> = close_ups.iter().map(|c| c.window).collect();
+    close_ups.retain(|c| !close_up::is_finest(&c.window) || windows.iter().any(|w| close_up::can_hold(w, &c.window)));
+}
+
 /// Put one into the world. Those that are only to look at make room: where it lies, and the oldest
 /// when there are too many.
 fn put_in(close_ups: &mut Vec<Arc<CloseUp>>, new: CloseUp) {
-    // A coarser one stays below a finer one.
-    close_ups.retain(|c| c.kept || !takes_room(&new.window, &c.window));
+    // A coarser one stays below a finer one. Those in the new one had their land from another.
+    close_ups.retain(|c| c.kept || !(takes_room(&new.window, &c.window) || close_up::can_hold(&new.window, &c.window)));
     let most = if new.kept { usize::MAX } else { PASSING - 1 };
     while close_ups.len() >= close_up::MOST || close_ups.iter().filter(|c| !c.kept).count() > most {
-        let Some(oldest) = close_ups.iter().position(|c| !c.kept) else { break };
+        let all: Vec<_> = close_ups.iter().map(|c| (c.window, c.kept)).collect();
+        let Some(oldest) = goes_next(&all, Some(&new.window)) else { return };
         close_ups.remove(oldest);
     }
     close_ups.push(Arc::new(new));
+    drop_orphans(close_ups);
 }
 
 /// One that was only to look at now belongs to the world.
@@ -193,7 +208,9 @@ pub fn keep(app: &mut RealmApp, id: u32) {
 pub fn remove(app: &mut RealmApp, rs: &egui_wgpu::RenderState, id: u32) {
     app.finished_maps.forget_ground();
     let Some(world) = &mut app.world else { return };
-    Arc::make_mut(world).close_ups.retain(|c| c.id != id);
+    let close_ups = &mut Arc::make_mut(world).close_ups;
+    close_ups.retain(|c| c.id != id);
+    drop_orphans(close_ups);
     app.close_ups.painted.remove(&id); // the next one can get the same id
     app.after_close_ups_changed(rs, None);
 }
@@ -277,12 +294,14 @@ pub fn river_lines(world: &World, tiles: &TileGenerator, field_width: u32) -> Ve
 }
 
 /// Metres between the finest samples at a place, for how near the camera may get. It rises evenly
-/// with the distance from a close-up, so the view never jumps at its edge.
+/// with the distance from a close-up, so the view never jumps at its edge. The finest ones don't let
+/// it come nearer than the others, or it would only show a blur again.
 pub fn texel_m(world: &World, dir: DVec3, planet_m: f64) -> f64 {
     /// Texel per distance: at the usual 32 pixels a texel the camera may then be about as near as
     /// the close-up's edge is.
     const RISE: f64 = 1.0 / 40.0;
-    world.close_ups.iter().map(|c| c.window.cell_m() + RISE * c.window.distance_m(dir)).fold(planet_m, f64::min)
+    const LEAST_M: f64 = 130.0;
+    world.close_ups.iter().map(|c| c.window.cell_m() + RISE * c.window.distance_m(dir)).fold(planet_m, f64::min).max(LEAST_M)
 }
 
 #[cfg(test)]

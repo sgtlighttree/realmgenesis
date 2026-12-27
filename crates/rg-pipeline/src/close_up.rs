@@ -200,12 +200,18 @@ pub fn parent<'a>(world: &'a World, w: &Window) -> Option<&'a CloseUp> {
     world.close_ups.iter().filter(fits).min_by(|a, b| a.window.size_m.total_cmp(&b.window.size_m)).map(|c| &**c)
 }
 
-/// Whether a finer window lies in the middle part of this one, clear of its edge.
+/// Whether a window of the finest size, as far as it shows its own detail, lies where this one shows
+/// all of its own.
 pub fn can_hold(of: &Window, w: &Window) -> bool {
     let last = (of.n - 1) as f64;
     let clear = |(x, y): (f64, f64)| x.min(y).min(last - x).min(last - y) > rg_geo::window::FADES * last;
-    let end = (w.n - 1) as f64;
-    of.size_m > 1.5 * w.size_m && of.size_m < 4.0 * w.size_m && [(0.0, 0.0), (end, 0.0), (0.0, end), (end, end)].iter().all(|&(x, y)| of.place(w.dir(x, y)).is_some_and(clear))
+    let (from, to) = (0.1 * (w.n - 1) as f64, 0.9 * (w.n - 1) as f64);
+    let corners = [(from, from), (to, from), (from, to), (to, to)];
+    is_finest(w) && !is_finest(of) && of.size_m < 4.0 * w.size_m && corners.iter().all(|&(x, y)| of.place(w.dir(x, y)).is_some_and(clear))
+}
+
+pub fn is_finest(w: &Window) -> bool {
+    w.size_m <= FINEST_KM * 1000.0
 }
 
 /// A finer one inside `of`: the same land, with what was too small to be in it.
@@ -231,7 +237,7 @@ fn bake(world: &World, prepared: &Preparation, window: Window, on: &dyn Fn(Progr
     let erosion = erosion_params(&world.params);
     let planet = Planet::new(planet_input(world, hydrology, &prepared.history, prepared.ice_line_m.as_ref(), &erosion));
     let on = |step, steps| on(Progress { stage: Stage::CloseUp, step, steps });
-    let b = match parent(world, &window).filter(|_| window.size_m <= FINEST_KM * 1000.0) {
+    let b = match parent(world, &window) {
         Some(of) => inside(&planet, of, window, &on)?,
         None => rg_regional::bake(&planet, &window, &BakeParams::default(), &on)?,
     };
@@ -331,6 +337,8 @@ impl RiverPoint {
 
 /// Rivers with less land than this many samples aren't drawn at any zoom.
 const RIVER_SAMPLES: f64 = 300.0;
+/// Nor are streams with fewer samples than this that flow into another.
+const SHORTEST: usize = 12;
 
 impl CloseUp {
     /// Values are rounded to the file's steps here, so a world is the same before and after saving.
@@ -463,7 +471,9 @@ impl CloseUp {
                 i = next;
             }
             line.push(line[line.len() - 1]);
-            if !only_edge(spring, i) {
+            // Short stubs along every stream would look like thorns.
+            let stub = line.len() < SHORTEST && river(self.receiver[i] as usize);
+            if !stub && !only_edge(spring, i) {
                 lines.push(line);
             }
         }
