@@ -3,7 +3,9 @@
 The current state, for the next session. History lives in `docs/session-logs/`. The newest log is the detail behind this file. **What to do next: `ROADMAP.md`.**
 
 
-**Newest (2026-12-27, evening):** rivers seen from afar no longer climb in stairs (`relaxed` in `rg-pipeline/src/river_lines.rs`, `docs/design/img/regional/rivers-far.jpg`); coasts bend more; mouths fade into the sea; exports show close-ups in the app's colours. **New worlds have natural coasts** instead of round arcs with pointed capes (`inside` in `rg-tectonics/src/crust.rs`, `docs/design/img/coasts.jpg`, measured against Earth in the s12 log). **Next:** angular desert lakes, clouds. The goal (natural land, no artificial look) waits for Matt's eye on rivers, deltas and coasts.
+**Newest (2026-12-27, night):** new worlds have natural divides, no more tablelands shaped like an octagon, longer ranges, and desert lakes with natural shores (`refine_aged.rs`, `docs/design/img/regional/{divides,desert-lake}.jpg`).
+
+**Before that (2026-12-27, evening):** rivers seen from afar no longer climb in stairs (`relaxed` in `rg-pipeline/src/river_lines.rs`, `docs/design/img/regional/rivers-far.jpg`); coasts bend more; mouths fade into the sea; exports show close-ups in the app's colours. **New worlds have natural coasts** instead of round arcs with pointed capes (`inside` in `rg-tectonics/src/crust.rs`, `docs/design/img/coasts.jpg`, measured against Earth in the s12 log). **Next:** angular desert lakes, clouds. The goal (natural land, no artificial look) waits for Matt's eye on rivers, deltas and coasts.
 
 **Before that (2026-12-27):** rivers wind and leave oxbow lakes (`rg-pipeline/src/meanders.rs`), large ones build deltas and split into arms (`deltas.rs`, close-ups version 14), with sand bars and mud in photos; no pits in the sea off steep coasts. Pictures: `docs/design/img/regional/rivers-wind.jpg`, `deltas.jpg`. **Next: the photo look (new colours, beaches, mud) in exports and finished maps, then clouds.** Waiting on Matt's word on rivers and deltas (the goal: natural land without an artificial look).
 

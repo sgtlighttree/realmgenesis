@@ -151,4 +151,13 @@ Goal set by Matt: natural, Earth-like terrain without an artificial look.
   - Places noted for seed 50 in this log are from the old land; many still fit roughly.
 - The new islets showed a bug in the people layer: a town alone on its island, where no culture has spread on the map, had no religion. It now follows the nearest people's, as names and cultures did already. The test for great markets now checks its own rule (large, or three and more ways meet there); it had counted large towns only.
 - All tests of the workspace pass, clippy is clean. CI on 2e96868 is green everywhere, the Mac included: the same worlds on Linux, Windows and macOS.
-- **Next:** clouds. Seen: large lakes in deserts have angular shapes; the shelf's edge at sea is still at an even distance from the coast.
+- **CI is green on the coasts commit too (Mac included).**
+- **No more tablelands with the outline of an octagon** (`refine_aged.rs`, picture `img/regional/divides.jpg`). Seen on seed 50 at 38.5/110 from 1,200 km: walls 1.5 km high in straight pieces of 60 to 100 km. It looked like a sunken basin, but was the highest ground there.
+  - *Cause:* the fine grid let rivers take over ground beyond a divide wherever it stood more than 450 m per 11 km too high, spreading cell by cell. An even spread on a square grid is an octagon. The rule was older than `capture`, with which Normal settles its divides by what a river can really hold, so it only did harm.
+  - *Tried, worse:* uneven rock from cell to cell in that rule (cliffs over 800 m a cell x3), `capture` on the fine grid too (x1.3). Best was without any such rule.
+  - *Now:* no taking over on the fine grid, 6 rounds of rivers and heights instead of 3 (not slower in all), and closed provinces have wandering outlines like the rest. Seed 50 at 1024: straight pieces of wall over 800 m a cell 1,435 -> 551 cells. Mountain country gained as well: long parallel ranges instead of blocks.
+  - Test `high_ground_has_no_edges_along_the_grid` (rg-pipeline `tests/cliffs.rs`, 100 s): 340 cells now, 754 with the old rule, limit 500. Left over: some stiff ridge lines from Normal's own divides (-52/84).
+  - **Worlds made anew differ from before; kept ones stay as they are.**
+- **Desert lakes are no longer polygons with a canal** (picture `img/regional/desert-lake.jpg`, seed 50 at 30/95). Outlines, levels and depths of inland seas are read from the same wandering place as everything else of Normal's. Strips of water one or two cells wide on a wider lake are river beds and become rivers again (`strips` in `refine_aged.rs`; the "canal" was the flooded outlet). Finger lakes stay. Test `a_lake_has_no_canals`.
+- All tests of the workspace pass on this code, clippy is clean.
+- **Next:** Matt's verdict on the land. Then clouds. Seen: the shelf's edge at sea is still at an even distance from the coast.

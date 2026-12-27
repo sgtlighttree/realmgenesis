@@ -64,17 +64,11 @@ pub const PATCH_K: f64 = 0.2;
 /// See [`bury`].
 const BURY_WITHIN_M: f64 = 22_000.0;
 const BURY_M: f64 = 30.0;
-/// Rounds of "route rivers, then compute heights". Normal's valleys are the first guess.
-const ROUNDS: u32 = 3;
-/// Steps higher than this over 11 km let the lower river capture the ground above, m.
-const CAPTURE_M: f64 = 450.0;
+/// Rounds of "route rivers, then compute heights". Normal's valleys are the first guess. Divides
+/// move to where both sides are equally high: after 3 rounds some still stood as walls.
+const ROUNDS: u32 = 6;
 /// How far places wander when Normal's heights are read, in its cells (at most; most by half).
 const WANDER: f64 = 1.2;
-
-/// How unevenly rivers of the fine grid eat back into steps in the ground, so that their edges have
-/// bays and spurs. At 2.5 some edges stay straight; at 8 every river sits in a gorge.
-const WEAK_ROCK: f64 = 3.0;
-const WEAK_ROCK_M: f64 = 110_000.0;
 
 /// Sediment and soil creep level small bumps and dips and leave real hills alone: Earth's lowlands
 /// are flat with a few hills, not evenly bumpy. A height `d` above (or below) the land within
@@ -91,6 +85,17 @@ fn bury(grid: &Grid, h: &mut [f64], keep: &[bool], radius_m: f64) {
         let depth = BURY_M * (1.0 - smoothstep(800.0, 2500.0, around));
         h[i] = (around + d * d.abs() / (d.abs() + depth).max(1e-6)).max(1.0);
     }
+}
+
+/// Water one or two cells wide that hangs on a wider lake: it looked like a canal. A lake that is
+/// narrow all over (a finger lake) has none.
+fn strips(grid: &Grid, wet: &[bool]) -> Vec<usize> {
+    let open: Vec<bool> = (0..grid.n).map(|i| wet[i] && grid.neighbors(i).iter().all(|&j| wet[j as usize])).collect();
+    let beside_open = |i: usize| open[i] || grid.neighbors(i).iter().any(|&j| open[j as usize]);
+    let lake = crate::transient::patches(grid, &mut wet.to_vec(), 1);
+    let mut wide = vec![false; lake.iter().max().map_or(0, |&m| m as usize) + 1];
+    (0..grid.n).filter(|&i| open[i]).for_each(|i| wide[lake[i] as usize] = true);
+    (0..grid.n).filter(|&i| wet[i] && wide[lake[i] as usize] && !beside_open(i)).collect()
 }
 
 /// Imported land at the output resolution.
@@ -133,8 +138,8 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
 
     // Shares of Normal's four nodes around a node, sea nodes left out. All zero on an island too
     // small for Normal.
-    let around = |i: usize| -> ([usize; 4], [f64; 4]) {
-        let (at, [x, y]) = corners(&cg, grid.dir[i]);
+    let around_place = |d: DVec3| -> ([usize; 4], [f64; 4]) {
+        let (at, [x, y]) = corners(&cg, d);
         let (x, y) = (x as f64, y as f64);
         let at = at.map(|a| a as usize);
         let mut w = [(1.0 - x) * (1.0 - y), x * (1.0 - y), (1.0 - x) * y, x * y];
@@ -144,10 +149,12 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         let sum: f64 = w.iter().sum();
         (at, if sum > 0.0 { w.map(|v| v / sum) } else { w })
     };
-    let read = |i: usize, f: &dyn Fn(usize) -> f64| -> f64 {
-        let (at, w) = around(i);
+    let around = |i: usize| around_place(grid.dir[i]);
+    let read_place = |d: DVec3, f: &dyn Fn(usize) -> f64| -> f64 {
+        let (at, w) = around_place(d);
         (0..4).filter(|&k| w[k] > 0.0).map(|k| w[k] * f(at[k])).sum()
     };
+    let read = |i: usize, f: &dyn Fn(usize) -> f64| read_place(grid.dir[i], f);
 
     // Rock bands: noise that is stretched along the belt.
     let s_band = salt(p.seed, 74);
@@ -200,7 +207,6 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         out.iter_mut().for_each(|o| *o *= if *o > 0.0 { fold } else { 1.0 });
     };
     let start_m: Vec<f64> = par_map(n, |i| if ocean[i] { 0.0 } else { read(i, &|a| c.start_m[a] as f64) });
-    let mut late: Vec<f64> = par_map(n, |i| if ocean[i] { 0.0 } else { read(i, &|a| c.late_yr[a] as f64) });
     let inside: Vec<f64> = par_map(n, |i| if ocean[i] { 0.0 } else { hilltop_yr(area[i], wet[i], k[i], m[i], a.stream_head_km2) });
     let uneven: Vec<f32> = par_map(n, |i| uneven_ground(grid.dir[i], radius_m, cell_m, p.seed) as f32);
 
@@ -209,13 +215,14 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     for (s, &a) in field.data.iter_mut().zip(&cg.sample_node) {
         *s = c.height_m[a as usize].max(0.0);
     }
-    // Divides and scarps run along its grid for a hundred km here and there. Read from a place that
-    // wanders by less than one of its cells, they wander too. Not at provinces and seas, whose
-    // outlines are read on their own.
+    // Everything that is its own work (divides, scarps, the outlines of closed provinces and
+    // inland seas) runs along its grid here and there, or in polygons with sides of two or three
+    // cells. So it's all read from the same place beside each node, which wanders by less than
+    // one of its cells.
     let coarse_m = std::f64::consts::FRAC_PI_2 * radius_m / c.res as f64;
     let wander = |i: usize| {
         let d = grid.dir[i];
-        if held[i] || read(i, &|a| (c.closed[a] || c.inland_sea_m[a].is_finite()) as u8 as f64) > 0.0 {
+        if held[i] {
             return d;
         }
         let by = |k: u32| crate::jitter::roughness_at(d, radius_m, 5.0 * coarse_m, 2.0 * cell_m, salt(p.seed, 85).wrapping_add(100 * k));
@@ -223,8 +230,9 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     };
     let normal: Vec<f32> = par_map(n, |i| if ocean[i] { t(i).min(-1.0) as f32 } else { field.sample_smooth(wander(i)).max(1.0) as f32 });
 
+    let mut late: Vec<f64> = par_map(n, |i| if ocean[i] { 0.0 } else { read_place(wander(i), &|a| c.late_yr[a] as f64) });
     // Closed provinces, with an outline that wanders within a Normal cell or two.
-    let mut closed: Vec<bool> = par_map(n, |i| !ocean[i] && !held[i] && read(i, &|a| c.closed[a] as u8 as f64) > 0.5 + 0.25 * (uneven[i] as f64 / 40.0) - 0.15 * bands[i] as f64);
+    let mut closed: Vec<bool> = par_map(n, |i| !ocean[i] && !held[i] && read_place(wander(i), &|a| c.closed[a] as u8 as f64) > 0.5 + 0.25 * (uneven[i] as f64 / 40.0) - 0.15 * bands[i] as f64);
     for (i, c) in closed.iter_mut().enumerate() {
         *c &= grid.neighbors(i).iter().all(|&j| !ocean[j as usize]);
     }
@@ -238,10 +246,10 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     // Inland seas: Normal's outlines, wandering within about one of its cells. (A lake of a single
     // Normal cell keeps its middle, so its basin never drains to the sea.)
     let mut sea_m: Vec<f32> = par_map(n, |i| {
-        if ocean[i] || held[i] || closed[i] || read(i, &|a| c.inland_sea_m[a].is_finite() as u8 as f64) < 0.5 + 0.35 * (uneven[i] as f64 / 40.0).clamp(-1.0, 1.0) {
+        if ocean[i] || held[i] || closed[i] || read_place(wander(i), &|a| c.inland_sea_m[a].is_finite() as u8 as f64) < 0.5 + 0.35 * (uneven[i] as f64 / 40.0).clamp(-1.0, 1.0) {
             return f32::NAN;
         }
-        let (at, w) = around(i);
+        let (at, w) = around_place(wander(i));
         (0..4).filter(|&k| w[k] > 0.0).map(|k| c.inland_sea_m[at[k]]).fold(f32::NAN, f32::max)
     });
     // Depths from Normal's sea nodes only: outside, `bare_m` is the rock under the sediment, and a
@@ -251,7 +259,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         if sea_m[i].is_nan() {
             return 0.0;
         }
-        let (at, w) = around(i);
+        let (at, w) = around_place(wander(i));
         let in_sea = |k: &usize| c.inland_sea_m[at[*k]].is_finite();
         let share: f64 = (0..4).filter(in_sea).map(|k| w[k]).sum();
         let bed: f64 = (0..4).filter(in_sea).map(|k| w[k] * c.bare_m[at[k]] as f64).sum();
@@ -320,11 +328,6 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         }
     }
     net.steer = Some(steer);
-    // How much of a step rivers leave standing: less where the rock is weak.
-    let weak: Vec<f32> = par_map(n, |i| {
-        let patch = crate::jitter::roughness_at(grid.dir[i], radius_m, WEAK_ROCK_M, cell_m, salt(p.seed, 86));
-        (WEAK_ROCK * (patch - 0.4)).exp_det().min(1.0) as f32
-    });
     let mut mean = h.clone();
     for round in 0..ROUNDS {
         if !on_round(round + 1, ROUNDS) {
@@ -332,9 +335,9 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         }
         let base_h: Vec<f64> = (0..n).map(|i| if ends[i] { h[i] } else { 0.0 }).collect();
         let mut ground: Vec<f64> = (0..n).map(|i| if base[i] { h[i] } else { h[i] + uneven[i] as f64 }).collect();
-        // Where a divide is a wall, the low side's rivers cut back into the high side. Cell by
-        // cell that takes hundreds of rounds, so the routing sees the wall already fallen in.
-        crate::transient::landslides_by(&grid, &mut ground, &fixed, radius_m, &|i| CAPTURE_M * weak[i] as f64);
+        // Rivers don't take over ground beyond a divide here: Normal has settled that (`capture`).
+        // Doing it again, so many metres per cell, moved divides along the grid and left
+        // tablelands with the outline of an octagon, 1.5 km high (s12).
         crate::by_hand::sink_lakes(&grid, &drawn_lakes, &mut ground);
         priority_flood_fill_to(&grid, &mut ground, &base, Some(&base_h));
         drop(base_h);
@@ -393,7 +396,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
 
     // The same world at every preset: what differs from Normal over ~3 of its cells goes.
     // Not judged at the rims of provinces and seas, where the outlines themselves differ.
-    let land: Vec<f64> = par_map(n, |i| (!fixed[i] && read(i, &|a| (c.closed[a] || c.inland_sea_m[a].is_finite()) as u8 as f64) == 0.0) as u8 as f64);
+    let land: Vec<f64> = par_map(n, |i| (!fixed[i] && read_place(wander(i), &|a| (c.closed[a] || c.inland_sea_m[a].is_finite()) as u8 as f64) == 0.0) as u8 as f64);
     let off: Vec<f64> = (0..n).map(|i| land[i] * (mean[i] - normal[i] as f64)).collect();
     let sigma = 1.5 * std::f64::consts::FRAC_PI_2 * radius_m / c.res as f64;
     let (shift, share) = (smooth_on_sphere(&grid, &off, sigma, radius_m), smooth_on_sphere(&grid, &land, sigma, radius_m));
@@ -420,7 +423,7 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
     // Lakes and the final rivers, as at Normal.
     // On imported land they see a copy without the drawing's shallow pits, as at Normal.
     let valley: Option<Vec<f64>> = import.and_then(|m| m.valley_m).map(|f| (0..n).map(|i| node(f, i)).collect());
-    let bed = match &given {
+    let mut bed = match &given {
         Some(g) => crate::condition::valley_bed(&grid, &h, valley.as_deref(), &ocean, g.weight),
         None => h.clone(),
     };
@@ -432,6 +435,11 @@ pub fn refine_aged(c: &AgedLand, fine_t: &CubeField<f32>, runoff: Option<&CubeFi
         for i in (0..n).filter(|&i| !ocean[i]) {
             level[i] = bed[i].max(if lk.level[i].is_nan() { bed[i] } else { lk.level[i] });
             sink[i] = lk.closed_lake[i];
+        }
+        // The bed of a river that leaves or enters a lake is no part of the lake.
+        let wet: Vec<bool> = (0..n).map(|i| !ocean[i] && level[i] > bed[i]).collect();
+        for i in strips(&grid, &wet).into_iter().filter(|&i| !held[i] && lake_at[i] == 0) {
+            (h[i], bed[i], sink[i]) = (level[i], level[i], false);
         }
     }
     let base_h: Vec<f64> = (0..n).map(|i| if !ocean[i] && level[i] > bed[i] { level[i] } else { 0.0 }).collect();
@@ -486,5 +494,18 @@ mod tests {
         assert!(spread(&h) < 0.5 * spread(&start), "bumps: {:.0} -> {:.0}", spread(&start), spread(&h));
         assert!(h[peak] > 2900.0, "peak {:.0}", h[peak]);
         assert!((0..g.n).all(|i| !keep[i] || h[i] == start[i]), "kept cells moved");
+    }
+
+    /// A round lake with a canal: the canal goes. A canal of its own is a narrow lake: it stays.
+    #[test]
+    fn a_lake_has_no_canals() {
+        let g = Grid::new(128);
+        let near = |i: usize, at: DVec3, r: f64| (g.dir[i] - at).length() < r;
+        let canal = |i: usize, y0: f64, y1: f64, z: f64| g.dir[i].x > 0.0 && (y0..y1).contains(&g.dir[i].y) && (g.dir[i].z - z).abs() < 0.007;
+        let wet: Vec<bool> = (0..g.n).map(|i| near(i, DVec3::X, 0.1) || canal(i, 0.05, 0.3, 0.0) || canal(i, 0.05, 0.3, 0.3)).collect();
+        let gone = strips(&g, &wet);
+        assert!(gone.len() > 10, "{} cells", gone.len());
+        assert!(gone.iter().all(|&i| canal(i, 0.08, 0.3, 0.0)), "more than the canal went");
+        assert!((0..g.n).filter(|&i| canal(i, 0.13, 0.3, 0.0)).all(|i| gone.contains(&i)), "some of the canal is left");
     }
 }
