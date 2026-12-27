@@ -595,7 +595,12 @@ mod tests {
         assert!(great > 3.0 * small, "finds and buyers: {buyers:?}");
         // Great markets are large towns or stand where ways meet, not hamlets.
         let first: Vec<_> = towns.iter().zip(&t.markets).filter(|m| m.1.rank <= 10).collect();
-        assert!(first.iter().filter(|m| m.0.population >= 20_000).count() >= 7, "{first:?}");
+        let ways = |t: &Settlement| {
+            let ends = a.routes.roads.iter().map(|r| r.ends).chain(a.routes.sea.iter().map(|r| r.ends)).flatten();
+            ends.filter(|&k| a.routes.knots[k as usize].town == Some(t.id.0)).count()
+        };
+        let large = |t: &Settlement| t.population >= 20_000;
+        assert!(first.iter().all(|m| large(m.0) || ways(m.0) >= 3) && first.iter().filter(|m| large(m.0)).count() >= 5, "{first:?}");
 
         // One small town less: hardly anyone sells something else.
         let mut edits = w.params.alive.edits.clone();

@@ -202,6 +202,14 @@ pub(super) fn religions(input: &Input) -> (Vec<Religion>, CubeField<u16>) {
         let Some(&old) = old_of.get(r.culture.data[sample] as usize) else { return NOBODY };
         nearest[a].and_then(|t| follows[t]).unwrap_or(old)
     }).collect();
+    // A town alone on its island, where no people has spread on the map, still belongs to the nearest one.
+    for (t, town) in towns.iter().enumerate() {
+        let (a, c) = (grid.sample_node[town.id.index()] as usize, super::culture_of(r, town.id.index(), town.dir));
+        if let (NOBODY, Some(c)) = (owner[a], c) {
+            let old = r.cultures.iter().position(|k| k.id == c.id).map_or(NOBODY, |k| old_of[k]);
+            owner[a] = follows[t].unwrap_or(old);
+        }
+    }
     // A people whose old beliefs are those of a related one: these.
     let index = |id: ReligionId| match id.people() {
         Some(c) => r.cultures.iter().position(|k| k.id.0 == c).map(|k| old_of[k]),
@@ -445,9 +453,11 @@ mod tests {
                 None => assert!(title.starts_with("Old Ways of the "), "{title}"),
             }
         }
-        // Wherever a culture lives, people believe something.
+        // Wherever a culture lives, people believe something, and so do towns alone on an island.
+        let grid = crate::alive::society_grid();
+        let towns: BTreeSet<u32> = a.society.settlements.iter().map(|t| grid.sample_node[t.id.index()]).collect();
         for (k, &c) in a.realms.culture.data.iter().enumerate() {
-            assert_eq!(c == NOBODY, a.religion.data[k] == NOBODY);
+            assert_eq!(c == NOBODY && !towns.contains(&grid.sample_node[k]), a.religion.data[k] == NOBODY);
         }
         let all: f64 = a.religions.iter().map(|r| r.people).sum();
         let of_cities: f64 = a.religions.iter().filter(|r| r.id.city().is_some()).map(|r| r.people).sum();

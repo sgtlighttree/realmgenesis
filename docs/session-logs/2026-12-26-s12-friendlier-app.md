@@ -140,4 +140,15 @@ Goal set by Matt: natural, Earth-like terrain without an artificial look.
 - **In deltas:** banks along the river, the last piece of an arm fades into the muddy sea, no loose arms, creeks no longer wriggle like springs.
 - **Rivers no longer climb in stairs from afar** (`relaxed` in `rg-pipeline/src/river_lines.rs`, picture `img/regional/rivers-far.jpg`, old left, new right). The planet's rivers were drawn from cell to cell. Now every node moves aside to where the river takes it evenly (18 km at most, mouths stay), plus a slow noise. Only drawn; the world file is the same. Seed 50: corners over 60 degrees on large rivers 9.5 % -> 0.1 %, reaches that cross another 28 -> 2, 40 ms for the planet. A larger limit gave *fewer* crossings than a small one. Borders look for their river up to 24 km away (was 12), and their courses are worked out from all rivers, not only the large ones, or they would differ from the drawn ones. Checked on Klerga: borders and boats lie on the rivers.
 - **Test replaced on purpose:** `river_field.rs` compared the far view byte by byte with the old curves. Now it checks that the picture shows every curve, reaches stay joined, mouths stay, and stairs aren't drawn (90 degrees on the old curves). In `a_border_along_a_river_lies_on_it` a border may now turn by up to 120 degrees where it comes over to its river (was 90).
-- **Next, seen in the same pictures:** from 2,000 km up, coasts are straight for 300 to 400 km with pointed capes (-4.4/-168.5). Then clouds.
+- **Coasts of new worlds are no longer scallops** (`inside` in `rg-tectonics/src/crust.rs`, picture `img/coasts.jpg`, old left, new right). Seen in the river pictures: from 2,000 km up, coasts were round arcs meeting in pointed capes. Cause: the land rose with the *distance* from the edge of the continent, and a line at the same distance from a ragged edge always looks like that. More octaves on the edge did nothing (tried). Now the ground goes by the continentalness itself, whose lines are natural at every level, with two finer octaves, weak in some regions and strong in others (smooth Africa, ragged Southeast Asia). Plates, crust and drawn coasts are unchanged. Worlds that exist keep their land.
+  - Measured on a land mask of 18 km cells to 60 degrees latitude, box dimension of the coast (Earth from WorldClim's mask):
+
+    | | 18-37 km | 37-74 | 74-148 | 148-296 | 296-670 |
+    |---|---|---|---|---|---|
+    | Earth | 0.92 | 1.03 | 1.12 | 1.20 | 1.25 |
+    | before (seeds 1, 7, 50) | 0.90 | 0.99 | 1.05 | 1.11 | 1.18 |
+    | now | 0.92 | 1.03 | 1.09 | 1.13 | 1.20 |
+  - Places noted for seed 50 in this log are from the old land; many still fit roughly.
+- The new islets showed a bug in the people layer: a town alone on its island, where no culture has spread on the map, had no religion. It now follows the nearest people's, as names and cultures did already. The test for great markets now checks its own rule (large, or three and more ways meet there); it had counted large towns only.
+- All tests of the workspace pass, clippy is clean. CI on 2e96868 is green everywhere, the Mac included: the same worlds on Linux, Windows and macOS.
+- **Next:** clouds. Seen: large lakes in deserts have angular shapes; the shelf's edge at sea is still at an even distance from the coast.

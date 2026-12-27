@@ -258,7 +258,7 @@ pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Compo
 
         // ---------- base
         let h = if cont {
-            let ease = smoothstep(0.0, 300_000.0, e);
+            let ease = smoothstep(0.0, 300_000.0, crust.inside_m.as_ref().map_or(e, |m| m[a] as f64));
             let interior = 1200.0 + 450.0 * reg + 500.0 * smoothstep(300_000.0, 1_600_000.0, e);
             // Continental dynamic topography: the same mantle-driven residual as on the sea
             // floor (one field across the margin), giving broad interior sags and swells
