@@ -24,7 +24,8 @@ pub const MOST: usize = 8;
 /// Goes up when bakes change, so a file says which rules made it. 2: the planet's own coasts and
 /// lake shores. 3: the planet's own fjords. 4: rivers that cut a corner outside keep their water.
 /// 5 to 8: rock, crests and massifs. 9: valleys that compete for land (`rg_regional::evolve`).
-const MADE_BY: u32 = 9;
+/// 10: no pits from tiny glaciers.
+const MADE_BY: u32 = 10;
 
 /// What stands on a sample, apart from lakes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -341,6 +342,8 @@ impl RiverPoint {
 
 /// Rivers with less land than this many samples aren't drawn at any zoom.
 const RIVER_SAMPLES: f64 = 300.0;
+/// Nor those with less land than this: on wet plains the finest squares were full of creeks side by side.
+const LEAST_RIVER_KM2: f64 = 4.0;
 /// Nor are streams with fewer samples than this that flow into another.
 const SHORTEST: usize = 12;
 
@@ -487,10 +490,12 @@ impl CloseUp {
     /// On a grid a stream can run right beside the bigger river for a while before they meet. From
     /// which sample it goes straight over to which one of the bigger river instead.
     fn joins_early(&self, spring: usize, donor: &[u32], river: &dyn Fn(usize) -> bool) -> Option<(usize, usize)> {
-        /// So close, in samples, for at most so many of them.
-        const BESIDE: usize = 2;
-        const LONG: usize = 60;
-        let n = self.window.n;
+        /// So close for at most so far, in samples, and at least so many metres of both.
+        const BESIDE: (usize, f64) = (2, 260.0);
+        const LONG: (usize, f64) = (60, 6_000.0);
+        let (n, cell_m) = (self.window.n, self.window.cell_m());
+        let samples = |(least, m): (usize, f64)| least.max((m / cell_m) as usize);
+        let (beside, long) = (samples(BESIDE), samples(LONG));
         let mut own = vec![spring];
         let meet = loop {
             let i = own[own.len() - 1];
@@ -505,15 +510,15 @@ impl CloseUp {
         };
         // The bigger river, upwards from where they meet.
         let up = |&i: &usize| (donor[i] != u32::MAX).then_some(donor[i] as usize);
-        let bigger: Vec<usize> = std::iter::successors(Some(meet), up).take(LONG).collect();
+        let bigger: Vec<usize> = std::iter::successors(Some(meet), up).take(long).collect();
         let apart = |a: usize, b: usize| (a % n).abs_diff(b % n).max((a / n).abs_diff(b / n));
         // Upwards from there as long as it is beside it, if that is longer than a stream that comes
         // straight takes. Some of it always stays.
-        let least = own.len().saturating_sub(LONG).max(own.len() / 3);
-        let straight = own.len().saturating_sub(BESIDE + 1);
+        let least = own.len().saturating_sub(long).max(own.len() / 3);
+        let straight = own.len().saturating_sub(beside + 1);
         let mut found = None;
         for k in (least..own.len()).rev() {
-            match bigger.iter().copied().min_by_key(|&b| apart(own[k], b)).filter(|&b| apart(own[k], b) <= BESIDE) {
+            match bigger.iter().copied().min_by_key(|&b| apart(own[k], b)).filter(|&b| apart(own[k], b) <= beside) {
                 Some(b) if k < straight => found = Some((own[k], b)),
                 Some(_) => (),
                 None => break,
@@ -523,7 +528,7 @@ impl CloseUp {
     }
 
     fn least_river_km2(&self) -> f32 {
-        (RIVER_SAMPLES * (self.window.cell_m() * 1e-3).powi_det(2)) as f32
+        (RIVER_SAMPLES * (self.window.cell_m() * 1e-3).powi_det(2)).max(LEAST_RIVER_KM2) as f32
     }
 
     fn is_river(&self, i: usize) -> bool {

@@ -31,6 +31,9 @@ const FALL_OVER_M: f64 = 5_000.0;
 /// Ice is at most this much thicker than its valley is deep: small valleys have small glaciers.
 const OF_VALLEY: f64 = 1.2;
 
+/// Glaciers narrower than this to each side dig no trough of their own, m.
+const LEAST_REACH_M: f64 = 400.0;
+
 /// The formula for thickness makes glaciers as big as river basins too thick, m.
 const THICKEST_M: f64 = 1500.0;
 
@@ -87,8 +90,9 @@ pub fn thickness(planet: &Planet, w: &Window, g: &Ground, age: &IceAge) -> Optio
         }
         let fall = (g.height_m[c] - g.height_m[at].max(0.0)).max(0.0) / far.max(1.0);
         let most = most * (USUAL_FALL / fall.max(1e-4)).powf_det(0.5).clamp(0.4, 2.5);
-        // Smaller glaciers than the cells can show leave no mark.
-        let most = most * smoothstep(1.0, 2.5, reach / w.cell_m());
+        // Smaller glaciers than the cells can show leave no mark. On finer cells small ones in every
+        // gully left rows of pits on steep slopes.
+        let most = most * smoothstep(1.0, 2.5, reach / w.cell_m().max(LEAST_REACH_M));
         // Ice fills a valley, it doesn't stand above it.
         let most = most.min(OF_VALLEY * crate::floors::walls_m(side, g.height_m, c, reach / w.cell_m()));
         let r = (reach / w.cell_m()) as i64;
