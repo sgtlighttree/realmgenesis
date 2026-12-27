@@ -150,7 +150,8 @@ pub fn rivers(world: &World) -> Vec<(usize, Vec<RiverPoint>)> {
             }
         }
     }
-    // There they go on to the same river of the other one.
+    let radius_m = world.params.tectonics.radius_m;
+    // There they go on to the same river of the other one, or into a larger one that runs past.
     let mut scraps = Vec::new();
     for e in ends {
         let (k, line) = &out[e];
@@ -158,13 +159,17 @@ pub fn rivers(world: &World) -> Vec<(usize, Vec<RiverPoint>)> {
         let same = |b: &&usize| {
             let (j, other) = &out[**b];
             // The coarser one of the two knows less well where it is.
-            let reach = ASIDE * all[*k].window.cell_m().max(all[*j].window.cell_m()) / world.params.tectonics.radius_m;
+            let reach = ASIDE * all[*k].window.cell_m().max(all[*j].window.cell_m()) / radius_m;
             let bigger = other[1].area_km2 / end.area_km2;
             j != k && other[1].dir.distance(end.dir) < reach && (1.0 / UNLIKE..UNLIKE).contains(&bigger)
         };
         let far = |b: &usize| out[*b].1[1].dir.distance_squared(end.dir);
         if let Some(&b) = begins.iter().filter(same).min_by(|a, b| far(a).total_cmp(&far(b))) {
             let next = [out[b].1[1], out[b].1[2]];
+            let line = &mut out[e].1;
+            line.pop();
+            line.extend(next);
+        } else if let Some(next) = beside(&out, all, e, radius_m) {
             let line = &mut out[e].1;
             line.pop();
             line.extend(next);
@@ -176,6 +181,30 @@ pub fn rivers(world: &World) -> Vec<(usize, Vec<RiverPoint>)> {
     let mut number = 0..;
     out.retain(|_| !scraps.contains(&number.next().unwrap_or(usize::MAX)));
     out
+}
+
+/// Where a stream cut off at the seam flows into a larger river of another close-up: two points, the
+/// second only for the direction.
+fn beside(lines: &[(usize, Vec<RiverPoint>)], all: &[Arc<CloseUp>], e: usize, radius_m: f64) -> Option<[RiverPoint; 2]> {
+    /// In samples of the coarser one. Nearer than for the same river: it is a guess.
+    const REACH: f64 = 8.0;
+    let (k, line) = &lines[e];
+    let end = line[line.len() - 2];
+    let mut found: Option<(f64, usize, usize)> = None;
+    for (l, (j, other)) in lines.iter().enumerate().filter(|(_, (j, _))| j != k) {
+        let reach = REACH * all[*k].window.cell_m().max(all[*j].window.cell_m()) / radius_m;
+        for (i, p) in other[1..other.len() - 2].iter().enumerate().filter(|(_, p)| p.area_km2 > end.area_km2) {
+            let far = p.dir.distance(end.dir);
+            if far < reach && found.is_none_or(|f| far < f.0) {
+                found = Some((far, l, i + 1));
+            }
+        }
+    }
+    let (far, l, i) = found?;
+    let river = &lines[l].1;
+    // Not straight across, but down the river, about as far as it is away.
+    let on = (i..river.len() - 2).find(|&m| river[m].dir.distance(river[i].dir) >= far).unwrap_or(river.len() - 3);
+    Some([river[on], river[on + 1]])
 }
 
 /// Straight lines on one window are straight on the other, so two squares are apart exactly when

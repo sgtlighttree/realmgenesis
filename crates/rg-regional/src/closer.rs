@@ -44,8 +44,14 @@ const BED_M: f64 = 2.0;
 /// Rivers with at least so much land above them stay exactly where they were, km². Smaller ones may
 /// settle in the finer valley.
 const HOLD_KM2: f64 = 60.0;
-/// Water comes in so many samples inside the edge, or it would run out right there.
-const COMES_IN: usize = 3;
+/// Rivers from outside get their water at least so many samples from the edge: beyond the edge's blocks
+/// in the coarsest stage. Any nearer it ran right back out.
+const COMES_IN: usize = 2 * STAGES[0].0 + 1;
+/// The edge is no way out so near to where a river comes in, in samples, unless one leaves there too.
+const NO_WAY_OUT: f64 = 24.0;
+const LEAVES: f64 = 5.0;
+/// Rivers are drawn at most so far beside where the coarser water runs, in its samples.
+const COMES_ASIDE: f64 = 4.0;
 
 /// None if `on_round(k, of)` returned false. `w` has to lie inside the coarse window.
 pub fn closer(planet: &Planet, coarse: &Coarse, w: &Window, on_round: &dyn Fn(u32, u32) -> bool) -> Option<Bake> {
@@ -92,48 +98,50 @@ pub fn closer(planet: &Planet, coarse: &Coarse, w: &Window, on_round: &dyn Fn(u3
             smooth_between(size, at[i], &top).max(0.5)
         }
     });
-    let stands: Vec<f64> = (0..n).map(|i| if sea[i] { 0.0 } else if level[i].is_finite() { level[i] as f64 } else { surface[i] }).collect();
+    let mut stands: Vec<f64> = (0..n).map(|i| if sea[i] { 0.0 } else if level[i].is_finite() { level[i] as f64 } else { surface[i] }).collect();
 
     // --- Water ---
     // It leaves over the edge, into the sea, and where it ended before.
     let edge = |i: usize| w.from_edge(i) == 0;
     let mut sink: Vec<bool> = (0..n).map(|i| sea[i] || edge(i)).collect();
     let mut wet: Vec<f64> = par_map(n, |i| grid.weight[i] as f64 * 4.0 * std::f64::consts::PI * radius * radius * planet.runoff(grid.dir[i]));
-    let cell_of = |(x, y): (f64, f64), inside: usize| {
-        let to = |v: f64| (v.round().max(0.0) as usize).clamp(inside, w.n - 1 - inside);
+    let cell_of = |(x, y): (f64, f64)| {
+        let to = |v: f64| (v.round().max(0.0) as usize).min(w.n - 1);
         to(y) * w.n + to(x)
     };
     let here = |d: DVec3| w.place(d).filter(|&p| w.contains(p));
     let place_of = |j: usize| here(coarse.window.dir((j % size) as f64, (j / size) as f64));
     let inside: Vec<Option<(f64, f64)>> = par_map(size * size, place_of);
     for (j, p) in inside.iter().enumerate() {
-        let r = coarse.receiver[j] as usize;
-        match (p, inside[r]) {
-            (Some(p), _) if r == j && !coarse.sea[j] => sink[cell_of(*p, 0)] = true,
-            // Rivers come in where they are drawn.
-            (None, Some(q)) if (coarse.drainage_km2[j] as f64) < coarse.least_km2 => wet[cell_of(q, COMES_IN)] += coarse.drainage_km2[j] as f64 * 1.0e6,
-            _ => {}
+        if let Some(p) = p.filter(|_| coarse.receiver[j] as usize == j && !coarse.sea[j]) {
+            sink[cell_of(p)] = true;
         }
     }
     let given: Vec<bool> = (0..n).map(|i| wet_here(i) || edge(i) || sink[i]).collect();
     let mut h: Vec<f64> = (0..n).map(|i| if given[i] { stands[i] } else { surface[i] + 0.3 * uneven_ground(grid.dir[i], radius, cell, seed) }).collect();
     // Where the large rivers are drawn, and how high; infinite elsewhere.
     let mut bed = vec![f64::INFINITY; n];
+    let (mut enter, mut leave) = (Vec::new(), Vec::new());
+    let mut drawn = vec![false; n];
     for line in &coarse.rivers {
         for pair in line.windows(2) {
             let (Some(p), Some(q)) = (w.place(pair[0].0), w.place(pair[1].0)) else { continue };
             if !w.contains(p) && !w.contains(q) {
                 continue;
             }
+            if !w.contains(q) {
+                leave.push(p);
+            }
             if !w.contains(p) {
-                wet[cell_of(q, COMES_IN)] += pair[0].2 * 1.0e6;
+                enter.push(q);
             }
             let parts = (2.0 * (q.0 - p.0).hypot_det(q.1 - p.1)).ceil().max(1.0);
             for k in 0..=parts as usize {
                 let t = k as f64 / parts;
                 let there = (p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t);
                 if w.contains(there) {
-                    let i = cell_of(there, 0);
+                    let i = cell_of(there);
+                    drawn[i] = true;
                     if !given[i] {
                         let water = (pair[0].1 + (pair[1].1 - pair[0].1) * t - BED_M).max(0.5);
                         if pair[0].2 >= HOLD_KM2 {
@@ -146,6 +154,31 @@ pub fn closer(planet: &Planet, coarse: &Coarse, w: &Window, on_round: &dyn Fn(u3
                 }
             }
         }
+    }
+
+    // What flows in from outside, along the coarser rivers to where they are deep enough inside. (Those
+    // that leave before that are gone again.) Rivers come in where they are drawn.
+    let aside = (COMES_ASIDE * step / cell).ceil() as i64;
+    for j in (0..size * size).filter(|&j| inside[j].is_none()) {
+        let mut on = coarse.receiver[j] as usize;
+        while let Some(p) = inside[on] {
+            let i = cell_of(p);
+            let next = coarse.receiver[on] as usize;
+            if w.from_edge(i) < COMES_IN && next != on {
+                on = next;
+                continue;
+            }
+            let river = coarse.drainage_km2[on] as f64 >= coarse.least_km2;
+            wet[nearest_of(w.n, i, if river { aside } else { 0 }, &drawn)] += coarse.drainage_km2[j] as f64 * 1.0e6;
+            break;
+        }
+    }
+
+    let near = |i: usize, all: &[(f64, f64)], reach: f64| all.iter().any(|p| (p.0 - (i % w.n) as f64).hypot_det(p.1 - (i / w.n) as f64) < reach);
+    let before = stands.clone();
+    for i in (0..n).filter(|&i| edge(i) && !wet_here(i) && near(i, &enter, NO_WAY_OUT) && !near(i, &leave, LEAVES)) {
+        stands[i] += 60.0;
+        h[i] = stands[i];
     }
 
     let is_bed: Vec<bool> = (0..n).map(|i| bed[i].is_finite() && !given[i]).collect();
@@ -236,7 +269,7 @@ pub fn closer(planet: &Planet, coarse: &Coarse, w: &Window, on_round: &dyn Fn(u3
         }
         keep_falling(&net, &held, &lowest, None, &mut h);
     }
-    let height_m = (0..n).map(|i| if wet_here(i) { surface[i] } else { h[i] } as f32).collect();
+    let height_m = (0..n).map(|i| if wet_here(i) { surface[i] } else if edge(i) { before[i] } else { h[i] } as f32).collect();
     Some(Bake {
         window: *w,
         height_m,
@@ -248,6 +281,14 @@ pub fn closer(planet: &Planet, coarse: &Coarse, w: &Window, on_round: &dyn Fn(u3
         band_m,
         corrected_m,
     })
+}
+
+/// The nearest of the marked samples, at most `reach` away along each side, or the place itself.
+fn nearest_of(side: usize, i: usize, reach: i64, marked: &[bool]) -> usize {
+    let (x, y, last) = ((i % side) as i64, (i / side) as i64, side as i64 - 1);
+    let around = ((y - reach).max(0)..=(y + reach).min(last)).flat_map(|v| ((x - reach).max(0)..=(x + reach).min(last)).map(move |u| (u, v)));
+    let found = around.filter(|&(u, v)| marked[v as usize * side + u as usize]).min_by_key(|&(u, v)| (u - x) * (u - x) + (v - y) * (v - y));
+    found.map_or(i, |(u, v)| v as usize * side + u as usize)
 }
 
 /// The ground slopes down to the rivers: gently at the water, then steeper than any hillside, so

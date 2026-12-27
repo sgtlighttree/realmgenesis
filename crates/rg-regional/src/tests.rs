@@ -2,7 +2,7 @@
 
 use rg_geo::DetMath;
 use crate::planet::Crossing;
-use crate::{bake, Bake, BakeParams, FjordBed, IceAge, Planet, PlanetInput, Window};
+use crate::{bake, closer, Bake, Coarse, BakeParams, FjordBed, IceAge, Planet, PlanetInput, Window};
 use glam::DVec3;
 use rg_erosion::refine_aged::AgedLand;
 use rg_erosion::{priority_flood_fill, ErosionParams, Network};
@@ -394,4 +394,49 @@ fn a_fjord_of_the_globe_is_water_that_rivers_flow_into() {
     let into = (0..b.fjord.len()).filter(|&i| !b.fjord[i] && b.fjord[b.receiver[i] as usize]).map(|i| b.drainage_km2[i]).fold(0.0, f32::max);
     println!("largest river into it: {into:.0} km2");
     assert!(into > 20.0);
+}
+
+/// In the finest close-ups large rivers once ran right back out over the edge where they came in.
+#[test]
+fn a_large_river_stays_in_a_finer_window() {
+    let w = world();
+    let p = planet(&w);
+    let of = Window { size_m: 150_000.0, n: 256, ..inland() };
+    let (n, step) = (of.n, of.cell_m());
+    // A wide, almost flat valley: the river runs east along row 128, and turns south-east halfway.
+    let bed = |x: usize| 128 + x.saturating_sub(128) / 2;
+    let height_m: Vec<f32> = (0..n * n).map(|i| (300.0 - 0.0001 * step * (i % n) as f64 + 0.01 * step * bed(i % n).abs_diff(i / n) as f64) as f32).collect();
+    let km2 = step * step * 1.0e-6;
+    // It comes with 9000 km², and every column flows into it.
+    let river = |x: usize| 9_000.0 + (n * (x + 1)) as f64 * km2;
+    let (mut drainage, mut receiver) = (vec![km2 as f32; n * n], vec![0; n * n]);
+    for x in 0..n {
+        for y in 0..n {
+            let (i, to) = (y * n + x, bed(x));
+            drainage[i] = if y == to { river(x) as f32 } else { (km2 * if y < to { y + 1 } else { n - y } as f64) as f32 };
+            receiver[i] = if y != to { if y < to { i + n } else { i - n } } else if x + 1 < n { bed(x + 1) * n + x + 1 } else { i } as u32;
+        }
+    }
+    let coarse = Coarse {
+        window: of,
+        height_m: &height_m,
+        lake_level_m: &vec![f32::NAN; n * n],
+        sea: vec![false; n * n],
+        fjord: vec![false; n * n],
+        drainage_km2: &drainage,
+        receiver: &receiver,
+        rivers: vec![(0..n).map(|x| (of.dir(x as f64, bed(x) as f64), height_m[bed(x) * n + x] as f64, river(x))).collect()],
+        least_km2: 200.0,
+    };
+    for at in [(128.0, 128.0), (110.0, 140.0), (150.0, 120.0), (128.0, 150.0)] {
+        let near = Window { centre: of.dir(at.0, at.1), size_m: 50_000.0, ..of };
+        let b = closer(&p, &coarse, &near, &|_, _| true).unwrap();
+        for x in 0..n {
+            let Some((u, v)) = near.place(of.dir(x as f64, bed(x) as f64)).filter(|p| p.0.min(p.1) > 26.0 && p.0.max(p.1) < 229.0) else { continue };
+            let around = (0..441).map(|j| (v as usize + j / 21 - 10) * near.n + u as usize + j % 21 - 10);
+            let most = around.map(|i| b.drainage_km2[i]).fold(0.0, f32::max);
+            // Side streams join a little earlier or later than in the coarser land.
+            assert!((0.9..1.1).contains(&(most as f64 / river(x))), "{most} km² instead of {} at {u:.0} {v:.0} of the window at {at:?}", river(x));
+        }
+    }
 }
