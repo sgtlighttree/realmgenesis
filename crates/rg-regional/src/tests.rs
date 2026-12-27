@@ -440,3 +440,57 @@ fn a_large_river_stays_in_a_finer_window() {
         }
     }
 }
+
+#[test]
+fn rock_and_uplift_pass_smoothly_from_cell_to_cell() {
+    /// The history knows the land less well than the heights do, so there is land in cells whose
+    /// corners are all sea, as on real planets.
+    const COARSE: u32 = 16;
+    let mut w = world();
+    let g = Grid::new(COARSE);
+    let old = &w.aged;
+    let ocean: Vec<bool> = g.dir.iter().map(|&d| w.height.sample(d) <= 0.0).collect();
+    let v: Vec<f32> = g.dir.iter().map(|&d| fbm(d, 77, 9.0, 3, 0.5) as f32).collect();
+    let only_land = |f: &dyn Fn(usize) -> f32| -> Vec<f32> { (0..g.n).map(|a| if ocean[a] { 0.0 } else { f(a) }).collect() };
+    let aged = AgedLand {
+        res: COARSE,
+        height_m: g.dir.iter().map(|&d| w.height.sample(d)).collect(),
+        uplift: (0..2 * g.n).map(|k| if ocean[k / 2] { 0.0 } else { 2.0e-4 * (1.0 + v[k / 2]) }).collect(),
+        softness: only_land(&|a| 1.0 + 0.5 * v[a]),
+        start_m: only_land(&|_| 100.0),
+        late_yr: vec![0.0; g.n],
+        ice_speed: vec![1.0; g.n],
+        grain: (0..g.n).map(|a| if ocean[a] { [0.0; 4] } else { [0.0, 0.0, 0.8, (g.dir[a].z * RADIUS_M) as f32] }).collect(),
+        closed: vec![false; g.n],
+        inland_sea_m: vec![f32::NAN; g.n],
+        bare_m: vec![0.0; g.n],
+        rivers: Vec::new(),
+        lakes: Vec::new(),
+        edges_yr: old.edges_yr.clone(),
+        ocean,
+    };
+    w.aged = aged;
+    let p = planet(&w);
+    // Nothing may jump where one cell of the history ends and the next begins, coasts above all.
+    let mut coasts = 0;
+    let face = rg_geo::CubeFace::from_dir(DVec3::X).0;
+    for (i, j) in (0..COARSE).flat_map(|i| (0..8 * COARSE).map(move |j| (i, j))) {
+        let at = |x: f64| face.uv_to_dir(x / COARSE as f64 * 2.0 - 1.0, (j as f64 + 0.37) / (4 * COARSE) as f64 - 1.0);
+        let read = |d: DVec3| {
+            let f = crate::fabric::Fabric::at(&p, d, 100.0);
+            let mut up = [0.0; 2];
+            p.uplift(d, 0.0, 100.0, &mut up);
+            [f.soft, f.lift, f.head, up[0] * 1.0e4, p.erodibility(d, 0.0, 200.0).0.ln_det()]
+        };
+        let (a, b) = (at(i as f64 - 1e-5), at(i as f64 + 1e-5));
+        let height = p.surface.macro_height(a);
+        if height <= 0.0 {
+            continue;
+        }
+        coasts += (height < 100.0) as usize;
+        for (a, b) in read(a).into_iter().zip(read(b)) {
+            assert!((a - b).abs() < 0.01, "cell {i}, {j}: {a} beside {b}");
+        }
+    }
+    assert!(coasts > 20, "only {coasts} places near the coast");
+}

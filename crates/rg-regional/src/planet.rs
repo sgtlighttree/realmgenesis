@@ -62,6 +62,35 @@ pub struct Planet<'a> {
     /// The grid of the history, and ln(rock erodibility / K) on it.
     coarse: Grid,
     ln_rock: Vec<f64>,
+    /// The history knows nothing of the sea. There it goes on as on the nearest land: the node to
+    /// read, and whether that is land itself or right beside it.
+    land_of: Vec<(u32, bool)>,
+}
+
+/// For every node the nearest land node, found ring by ring from the coasts out, and whether it is at
+/// most one step away. All of a planet without land reads itself, from far.
+fn nearest_land(grid: &Grid, ocean: &[bool]) -> Vec<(u32, bool)> {
+    let mut of: Vec<Option<u32>> = (0..ocean.len()).map(|a| (!ocean[a]).then_some(a as u32)).collect();
+    let mut close: Vec<bool> = ocean.iter().map(|o| !o).collect();
+    let mut bare: Vec<usize> = (0..ocean.len()).filter(|&a| ocean[a]).collect();
+    let mut ring = 0;
+    loop {
+        let far = |a: usize, b: u32| grid.dir[a].distance_squared(grid.dir[b as usize]);
+        let nearest = |&a: &usize| {
+            let around = grid.neighbors(a).iter().filter_map(|&b| of[b as usize]);
+            around.min_by(|&b, &c| far(a, b).total_cmp(&far(a, c)).then(b.cmp(&c))).map(|b| (a, b))
+        };
+        let found: Vec<(usize, u32)> = bare.iter().filter_map(nearest).collect();
+        if found.is_empty() {
+            break;
+        }
+        for (a, b) in found {
+            (of[a], close[a]) = (Some(b), ring == 0);
+        }
+        bare.retain(|&a| of[a].is_none());
+        ring += 1;
+    }
+    of.iter().zip(close).enumerate().map(|(a, (b, close))| (b.unwrap_or(a as u32), close)).collect()
 }
 
 /// A committed river link that crosses the window's edge.
@@ -86,6 +115,7 @@ impl<'a> Planet<'a> {
             surface: TerrainSampler::new(Arc::new(input.height_m.clone()), input.radius_m),
             rivers: Grid::new(input.flow_dir.res),
             ln_rock: rock.iter().map(|k| k.ln_det()).collect(),
+            land_of: nearest_land(&coarse, &input.history.ocean),
             coarse,
             input,
         }
@@ -101,30 +131,32 @@ impl<'a> Planet<'a> {
         self.input.runoff.map_or(1.0, |r| r.sample(dir).clamp(0.02, 6.0) as f64)
     }
 
-    /// The four history nodes around `dir` and their shares, sea nodes left out (all zero on an
-    /// island too small for the history's grid).
-    fn around(&self, dir: DVec3) -> ([usize; 4], [f64; 4]) {
+    /// The four history nodes around `dir`, each on land or the nearest to it, and their shares; and how
+    /// much of a coast or land this is: 1 there, 0 on an island far out, too small for the history's grid.
+    ///
+    /// Sea nodes were left out here once. The rest then changed from one cell to the next all at
+    /// once, which showed as straight creases along coasts.
+    fn around(&self, dir: DVec3) -> ([usize; 4], [f64; 4], f64) {
         let (at, [x, y]) = corners(&self.coarse, dir);
         let (x, y) = (x as f64, y as f64);
-        let at = at.map(|a| a as usize);
-        let mut w = [(1.0 - x) * (1.0 - y), x * (1.0 - y), (1.0 - x) * y, x * y];
-        for k in 0..4 {
-            w[k] = if self.input.history.ocean[at[k]] { 0.0 } else { w[k] + 1e-9 };
-        }
-        let sum: f64 = w.iter().sum();
-        (at, if sum > 0.0 { w.map(|v| v / sum) } else { w })
+        let w = [(1.0 - x) * (1.0 - y), x * (1.0 - y), (1.0 - x) * y, x * y];
+        let near = (0..4).map(|k| if self.land_of[at[k] as usize].1 { w[k] } else { 0.0 }).sum();
+        (at.map(|a| self.land_of[a as usize].0 as usize), w, near)
     }
 
-    fn read(&self, dir: DVec3, f: impl Fn(usize) -> f64) -> f64 {
-        let (at, w) = self.around(dir);
-        (0..4).filter(|&k| w[k] > 0.0).map(|k| w[k] * f(at[k])).sum()
+    /// `out_there`: the value on an island far out.
+    fn read(&self, dir: DVec3, out_there: f64, f: impl Fn(usize) -> f64) -> f64 {
+        let (at, w, near) = self.around(dir);
+        near * (0..4).map(|k| w[k] * f(at[k])).sum::<f64>() + (1.0 - near) * out_there
     }
 
     /// Hard (+) and soft (−) rock bands along mountain belts, −1..1. The same bands as
     /// `refine_aged` draws at the fine presets.
     /// `[strength, place]` in young mountain belts, then in old ones (`History::grain`).
     pub fn grain(&self, dir: DVec3) -> [f64; 4] {
-        std::array::from_fn(|k| self.read(dir, |a| self.input.history.grain[a][k] as f64))
+        let (at, w, near) = self.around(dir);
+        // The places go on out to sea, only the strengths end.
+        std::array::from_fn(|k| (0..4).map(|q| w[q] * self.input.history.grain[at[q]][k] as f64).sum::<f64>() * if k % 2 == 0 { near } else { 1.0 })
     }
 
     pub fn band(&self, dir: DVec3) -> f64 {
@@ -143,52 +175,49 @@ impl<'a> Planet<'a> {
     /// Erodibility, with patches of harder and softer rock down to `finest_m`, and the river
     /// exponent m that goes with it.
     pub fn erodibility(&self, dir: DVec3, band: f64, finest_m: f64) -> (f64, f64) {
-        let soft = self.read(dir, |a| self.input.history.softness[a] as f64);
+        let soft = self.read(dir, 1.0, |a| self.input.history.softness[a] as f64);
         let patch = roughness(dir, self.input.radius_m, 80_000.0, finest_m, salt(self.input.erosion.seed, 75));
         // Rock varies over hundreds of km: between two sea nodes the plain average will do.
         let (at, [x, y]) = corners(&self.coarse, dir);
         let l = at.map(|a| self.ln_rock[a as usize]);
         let (x, y) = (x as f64, y as f64);
         let ln_rock = (l[0] * (1.0 - x) + l[1] * x) * (1.0 - y) + (l[2] * (1.0 - x) + l[3] * x) * y;
-        let (ages, soft) = (&self.input.erosion.ages, if soft > 0.0 { soft } else { 1.0 });
+        let ages = &self.input.erosion.ages;
         let (k, m) = river_law(ages.k * soft * (ln_rock + PATCH_K * patch - BAND_K * band).exp_det(), soft, ages);
         (k * self.ice_speed(dir), m)
     }
 
     /// How many times faster than rivers alone glaciers made erosion here (part of the above).
     pub fn ice_speed(&self, dir: DVec3) -> f64 {
-        1.0 + self.read(dir, |a| self.input.history.ice_speed[a] as f64 - 1.0)
+        self.read(dir, 1.0, |a| self.input.history.ice_speed[a] as f64)
     }
 
     /// Uplift in each epoch, m/yr. `ground_m`: the committed height, for islands of their own.
     pub fn uplift(&self, dir: DVec3, band: f64, ground_m: f64, out: &mut [f64]) {
         let h = self.input.history;
         let epochs = h.edges_yr.len() - 1;
-        let (at, w) = self.around(dir);
+        let (at, w, near) = self.around(dir);
         out.fill(0.0);
-        if w.iter().all(|&w| w == 0.0) {
-            // As in `history`, such an island rose over the last 20 Myr.
-            for (o, e) in out.iter_mut().zip(h.edges_yr.windows(2)) {
-                *o = if e[1] <= 20.0e6 { ground_m.max(0.0) / 20.0e6 } else { 0.0 };
-            }
-            return;
-        }
-        for q in (0..4).filter(|&q| w[q] > 0.0) {
+        for q in 0..4 {
             for (o, &u) in out.iter_mut().zip(&h.uplift[at[q] * epochs..]) {
                 *o += w[q] * u as f64;
             }
         }
         let fold = 1.0 + BAND_UPLIFT * band;
-        out.iter_mut().for_each(|o| *o *= if *o > 0.0 { fold } else { 1.0 });
+        for (o, e) in out.iter_mut().zip(h.edges_yr.windows(2)) {
+            // As in `history`, an island far out rose over the last 20 Myr.
+            let island = if e[1] <= 20.0e6 { ground_m.max(0.0) / 20.0e6 } else { 0.0 };
+            *o = near * *o * if *o > 0.0 { fold } else { 1.0 } + (1.0 - near) * island;
+        }
     }
 
     pub fn start_m(&self, dir: DVec3) -> f64 {
-        self.read(dir, |a| self.input.history.start_m[a] as f64)
+        self.read(dir, 0.0, |a| self.input.history.start_m[a] as f64)
     }
 
     /// How late the sea's rivers reached this ground, years.
     pub fn late_yr(&self, dir: DVec3) -> f64 {
-        self.read(dir, |a| self.input.history.late_yr[a] as f64)
+        self.read(dir, 0.0, |a| self.input.history.late_yr[a] as f64)
     }
 
     // --- The committed rivers -------------------------------------------------------------

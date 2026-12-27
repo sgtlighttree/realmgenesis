@@ -269,13 +269,20 @@ fn close_floor_shade(p: Inside, strength: f32) -> f32 {
     return mix(1.0, slope_shade(slope, 25.0), strength);
 }
 
+// Metres that a pixel covers. What the light does goes by this and not by the samples of a close-up,
+// or there was a straight edge where a finer one took over.
+fn m_per_px_in(p: Inside) -> f32 {
+    return close_ups.items[p.k].place.z * exp2(p.lod) * p.px;
+}
+
 // How much the heights of a close-up are exaggerated for the light. From afar a lot, which suits
 // the planet's gentle slopes. Real ones are steep enough by themselves; the more ground a pixel
 // covers, the gentler they get and the more they need of it.
 fn close_lift(p: Inside) -> f32 {
     let exag = g.params.w;
-    let as_planet = log2(close_ups.info.z / close_ups.items[p.k].place.z);
-    return min(exag, 1.25 * pow(max(exag, 1.0), clamp(p.lod / as_planet, 0.0, 1.0)));
+    let real = 100.0; // metres per pixel up to which slopes are shown as they are
+    let part = log2(m_per_px_in(p) / real) / max(log2(close_ups.info.z / real), 1.0);
+    return min(exag, 1.25 * pow(max(exag, 1.0), clamp(part, 0.0, 1.0)));
 }
 
 // Gentle land gets more of it than steep land, up to `1 + GENTLE` times: real hills and plains are so
@@ -291,17 +298,19 @@ fn gentle_lift(slope: vec2<f32>, lift: f32) -> f32 {
 // the light alone doesn't show. The steepest look up to two distances, all around.
 fn open_sky(p: Inside, lift: f32) -> f32 {
     let cell = close_ups.items[p.k].place.z;
-    let here = close_ground_at(p, vec2<f32>(0.0), 1.0).z;
+    let unit = max(m_per_px_in(p), 49.0); // m
+    let near = max(log2(5.0 * unit / cell) - 1.4, 0.0) - p.lod;
+    let wide = max(log2(16.0 * unit / cell) - 1.4, 0.0) - p.lod;
+    let here = close_ground_at(p, vec2<f32>(0.0), near).z;
     var hidden = 0.0;
     for (var k = 0; k < 8; k++) {
         let a = f32(k) * PI / 4.0 + 0.4;
         let way = vec2<f32>(cos(a), sin(a));
         var up = 0.0;
         for (var ring = 0; ring < 2; ring++) {
-            // In texels of the picture's level: near and far.
-            let far = exp2(p.lod) * select(5.0, 16.0, ring == 1);
-            let there = close_ground_at(p, way * far / close_ups.info.y, select(1.0, 2.5, ring == 1)).z;
-            up = max(up, (there - here) * lift / (far * cell));
+            let far = unit * select(5.0, 16.0, ring == 1);
+            let there = close_ground_at(p, way * far / cell / close_ups.info.y, select(near, wide, ring == 1)).z;
+            up = max(up, (there - here) * lift / far);
         }
         hidden += up / sqrt(1.0 + up * up) / 8.0;
     }
@@ -976,7 +985,11 @@ fn fs_tile(i: TileOut) -> @location(0) vec4<f32> {
     var lit = vec3<f32>(0.0);
     if (part.x > 0.0) {
         ground.water = false;
-        lit += part.x * shade_ground(colour.land, up, ground, i.rel, grid);
+        var land = colour.land;
+        if (as_photo() && p.weight > 0.0) {
+            land = textured(land, up, p);
+        }
+        lit += part.x * shade_ground(land, up, ground, i.rel, grid);
     }
     // Water is lit as a flat surface; the floor below the sea only tints its colour.
     ground.water = true;
@@ -1070,6 +1083,56 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
     let space = vec3<f32>(0.0012, 0.0016, 0.0030);
     let through = exp(-SCATTERS * crossed);
     return vec4<f32>(space * through + AIR_LIGHT * day * (1.0 - through), 1.0);
+}
+
+// ---------------------------------------------------------------- texture of the ground
+//
+// What is too small for the samples of a close-up: clumps of trees, patches of bare ground, gravel. Only
+// light and dark, by the place on the planet, so it stays where it is.
+
+fn mixed_up(at: vec3<i32>) -> f32 {
+    var h = bitcast<u32>(at.x) * 0x9E3779B1u ^ bitcast<u32>(at.y) * 0x85EBCA77u ^ bitcast<u32>(at.z) * 0xC2B2AE3Du;
+    h = (h ^ (h >> 15u)) * 0x2C1B3C6Du;
+    h = (h ^ (h >> 12u)) * 0x297A2D39u;
+    return f32((h ^ (h >> 15u)) >> 8u) / 16777215.0;
+}
+
+// Smooth noise, -1 to 1, one bump per unit.
+fn bumps(at: vec3<f32>) -> f32 {
+    let first = vec3<i32>(floor(at));
+    let f = at - floor(at);
+    let w = f * f * (3.0 - 2.0 * f);
+    var sum = 0.0;
+    for (var k = 0; k < 8; k++) {
+        let off = vec3<i32>(k & 1, (k >> 1u) & 1, k >> 2u);
+        let share = mix(1.0 - w, w, vec3<f32>(off));
+        sum += share.x * share.y * share.z * mixed_up(first + off);
+    }
+    return 2.0 * sum - 1.0;
+}
+
+// A turn about a slanted axis: noise lines up with its grid, which would show as bands.
+const TURNED: mat3x3<f32> = mat3x3<f32>(0.0, 0.8, 0.6, -0.8, 0.36, -0.48, -0.6, -0.48, 0.64);
+
+fn textured(colour: vec3<f32>, up: vec3<f32>, p: Inside) -> vec3<f32> {
+    let m_per_px = m_per_px_in(p);
+    let bright = max(dot(colour, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-4);
+    // Woods are the most uneven, sand little, snow not at all.
+    let green = clamp((colour.g - max(colour.r, colour.b)) / bright * 2.5, 0.0, 1.0);
+    let much = mix(0.10, 0.24, green) * (1.0 - smoothstep(0.30, 0.55, bright));
+    var sum = 0.0;
+    var wave = 520.0;
+    var at = TURNED * up;
+    for (var k = 0; k < 4; k++) {
+        // Each only where it is a few pixels wide.
+        let seen = smoothstep(2.5, 6.0, wave / m_per_px);
+        if (seen > 0.0) {
+            sum += seen * bumps(at * (g.params.z / wave) + f32(k) * 17.3);
+        }
+        at = TURNED * at;
+        wave *= 0.42;
+    }
+    return colour * (1.0 + much * p.weight * clamp(sum, -1.6, 1.6));
 }
 
 // Light the ground: `colour` is its own colour, `rel` its position relative to the eye, `grid`
@@ -1216,6 +1279,12 @@ fn map_colour(lon: f32, lat: f32, cover: vec2<f32>, p: Inside, grid: f32) -> vec
     var land = colour.land;
     var water = colour.lake * part.z;
     if (part.x > 0.0) {
+        if (photo && p.weight > 0.0) {
+            // (sine, 1 - cosine)
+            let l = fine_sine(turn(lon));
+            let b = fine_sine(lat);
+            land = textured(land, vec3<f32>((1.0 - b.y) * vec2<f32>(1.0 - l.y, l.x), b.x), p);
+        }
         land *= map_hillshade(uv, lat, p);
     }
     if (part.y > 0.0) {
