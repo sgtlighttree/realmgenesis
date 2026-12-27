@@ -229,6 +229,20 @@ fn close_colour_at(p: Inside, off: vec2<f32>) -> vec3<f32> {
     return mix(textureSampleLevel(close_colour, close_smp, p.uv2 + off * finer, p.k2, p.lod2).rgb, one, p.own);
 }
 
+// How much of the ground here is beach. A close-up's alpha says how far it is to the inner edge of
+// the sand (`rg_pipeline::beaches`, which has the same span).
+fn sandy(p: Inside) -> f32 {
+    let one = textureSampleLevel(close_colour, close_smp, p.uv, p.k, p.lod).a;
+    var a = one;
+    if (p.own < 1.0) {
+        a = mix(textureSampleLevel(close_colour, close_smp, p.uv2, p.k2, p.lod2).a, one, p.own);
+    }
+    let m_per_px = m_per_px_in(p);
+    let past = (a - 0.5) * 1200.0;
+    // From far off it is thinner than a pixel.
+    return clamp(past / max(m_per_px, 12.0) + 0.5, 0.0, 1.0) * (1.0 - smoothstep(120.0, 500.0, m_per_px)) * p.weight;
+}
+
 // How much of a pixel in a close-up is water (z), and which way the water lies (x, y: a step of one
 // texel, or 0 away from shores). Samples are water or not, so four reads round the shore off, or
 // it would run in steps.
@@ -987,7 +1001,12 @@ fn fs_tile(i: TileOut) -> @location(0) vec4<f32> {
         ground.water = false;
         var land = colour.land;
         if (as_photo() && p.weight > 0.0) {
-            land = textured(land, up, p);
+            land = beach(textured(land, up, p), p);
+            // Sand lies flat before the slopes behind it.
+            let flat_part = 0.85 * sandy(p);
+            ground.normal = normalize(mix(ground.normal, up, flat_part));
+            ground.open = mix(ground.open, 1.0, flat_part);
+            ground.steep *= 1.0 - flat_part;
         }
         lit += part.x * shade_ground(land, up, ground, i.rel, grid);
     }
@@ -1133,6 +1152,12 @@ fn textured(colour: vec3<f32>, up: vec3<f32>, p: Inside) -> vec3<f32> {
         wave *= 0.42;
     }
     return colour * (1.0 + much * p.weight * clamp(sum, -1.6, 1.6));
+}
+
+// Sand over the ground, but not over snow.
+fn beach(colour: vec3<f32>, p: Inside) -> vec3<f32> {
+    let snow = smoothstep(0.35, 0.6, min(colour.b, colour.r));
+    return mix(colour, vec3<f32>(0.672, 0.558, 0.342), 0.85 * sandy(p) * (1.0 - snow));
 }
 
 // Light the ground: `colour` is its own colour, `rel` its position relative to the eye, `grid`
@@ -1283,9 +1308,13 @@ fn map_colour(lon: f32, lat: f32, cover: vec2<f32>, p: Inside, grid: f32) -> vec
             // (sine, 1 - cosine)
             let l = fine_sine(turn(lon));
             let b = fine_sine(lat);
-            land = textured(land, vec3<f32>((1.0 - b.y) * vec2<f32>(1.0 - l.y, l.x), b.x), p);
+            land = beach(textured(land, vec3<f32>((1.0 - b.y) * vec2<f32>(1.0 - l.y, l.x), b.x), p), p);
         }
-        land *= map_hillshade(uv, lat, p);
+        var relief = map_hillshade(uv, lat, p);
+        if (photo && p.weight > 0.0) {
+            relief = mix(relief, 1.0, 0.85 * sandy(p));
+        }
+        land *= relief;
     }
     if (part.y > 0.0) {
         water += part.y * colour.sea * sea_floor_shade(colour.sea, lon, lat, p);

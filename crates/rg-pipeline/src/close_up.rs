@@ -358,7 +358,7 @@ const ROUNDING: u32 = 4;
 const FLOOR_M: f32 = 35.0;
 
 /// Averages over squares of `2 r + 1` samples a side, cut off at the edge.
-fn box_mean(n: usize, v: &[f64], r: usize) -> Vec<f64> {
+pub(crate) fn box_mean(n: usize, v: &[f64], r: usize) -> Vec<f64> {
     // Along rows, turned around, twice.
     let turn = |v: &[f64]| {
         let rows = rg_tectonics::util::par_map_heavy(n, |y| {
@@ -453,10 +453,16 @@ impl CloseUp {
         if layer != Layer::Satellite {
             return layers::paint_window(world, layer, people, &self.window, &self.height_m, &lakes);
         }
+        self.sandy(world)
+    }
+
+    /// The Satellite layer without its beaches.
+    pub(crate) fn satellite(&self, world: &World) -> Vec<u8> {
+        let lakes: Vec<bool> = (0..self.height_m.len()).map(|i| self.is_lake(i)).collect();
         // Fjords are deep, but they look like the coastal water they open into, as the planet's do.
         let of = |i: usize| if self.water[i] == Water::Fjord { self.height_m[i].max(-60.0) } else { self.height_m[i] };
         let heights: Vec<f32> = (0..self.height_m.len()).map(of).collect();
-        let mut rgba = layers::paint_window(world, layer, people, &self.window, &heights, &lakes);
+        let mut rgba = layers::paint_window(world, Layer::Satellite, None, &self.window, &heights, &lakes);
         self.vary(&mut rgba);
         rgba
     }

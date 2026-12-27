@@ -45,7 +45,7 @@ impl CloseUpJob {
                 let shown = Shown::of(&with, planet_level);
                 (world, Arc::new(with), shown)
             });
-            let painted = ready.as_ref().zip(close_up.as_ref()).map(|((_, with, _), c)| c.paint(with, Layer::Satellite, None));
+            let painted = ready.as_ref().zip(close_up.as_ref()).map(|((_, with, _), c)| c.photo(with));
             Some(Made { prepared, close_up, ready, painted })
         })
     }
@@ -96,7 +96,7 @@ impl CloseUps {
         if layer != Layer::Satellite {
             return c.paint(world, layer, people);
         }
-        self.painted.entry(c.id).or_insert_with(|| c.paint(world, layer, None)).clone()
+        self.painted.entry(c.id).or_insert_with(|| c.photo(world)).clone()
     }
 
     /// The place of the one that the user asked for.
