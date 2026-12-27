@@ -24,8 +24,8 @@ pub const MOST: usize = 8;
 /// Goes up when bakes change, so a file says which rules made it. 2: the planet's own coasts and
 /// lake shores. 3: the planet's own fjords. 4: rivers that cut a corner outside keep their water.
 /// 5 to 8: rock, crests and massifs. 9: valleys that compete for land (`rg_regional::evolve`).
-/// 10: no pits from tiny glaciers.
-const MADE_BY: u32 = 10;
+/// 10: no pits from tiny glaciers. 11: fault fronts worn back.
+const MADE_BY: u32 = 11;
 
 /// What stands on a sample, apart from lakes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1241,8 +1241,11 @@ pub(crate) mod tests {
         assert!(off.abs() < 40.0, "{off} m higher than before");
         let unlike = (0..256 * 256).filter(|&i| (f.is_sea(i) || f.is_lake(i)) != (c.is_sea(coarse(i)) || c.is_lake(coarse(i)))).count();
         assert!(unlike < 65536 / 20, "{unlike} samples of water have become land or land water");
-        let most = (0..256 * 256).map(|i| f.drainage_km2[i]).fold(0.0, f32::max);
-        assert!((0.8..1.5).contains(&(most / c.drainage_km2[place])), "the river has {most} km² instead of {}", c.drainage_km2[place]);
+        // In the middle, within one coarse sample. (At the edge other rivers may join a little earlier or later.)
+        let by = (c.window.cell_m() / near.cell_m()).ceil() as usize;
+        let middle = |v: usize| v % 256 + by >= 128 && v % 256 <= 128 + by && v / 256 + by >= 128 && v / 256 <= 128 + by;
+        let most = (0..256 * 256).filter(|&i| middle(i)).map(|i| f.drainage_km2[i]).fold(0.0, f32::max);
+        assert!((0.9..1.1).contains(&(most / c.drainage_km2[place])), "the river has {most} km² instead of {}", c.drainage_km2[place]);
         for i in 0..256 * 256 {
             assert!(f.is_sea(i) || f.top_m(f.receiver[i] as usize) <= f.top_m(i), "uphill");
         }
