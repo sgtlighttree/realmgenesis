@@ -20,7 +20,7 @@ fn main() -> Result<(), String> {
     let width = rest.first().map_or(Ok(8192), |w| w.parse()).map_err(|_| "width must be a number")?;
     let name = format!("world-{}", world.params.tectonics.seed);
     let t = std::time::Instant::now();
-    for f in rg_pipeline::export_raster::export_rasters(&world, width, folder.as_ref(), &name, &|_| true)? {
+    for f in rg_pipeline::export_raster::export_rasters(&world, width, Default::default(), folder.as_ref(), &name, &|_| true)? {
         let mb = std::fs::metadata(&f).map_or(0, |m| m.len()) as f64 / 1e6;
         println!("{mb:8.1} MB  {}", f.display());
     }

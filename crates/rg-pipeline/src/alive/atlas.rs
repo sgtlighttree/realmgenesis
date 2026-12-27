@@ -591,7 +591,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let options = VectorOptions { spacing_km: 60.0, contours_m: vec![1000.0], ..VectorOptions::default() };
         export_vectors(&w, &options, &[], &dir, "w", &|_| true).unwrap();
-        export_rasters(&w, 1024, &dir, "w", &|_| true).unwrap();
+        export_rasters(&w, 1024, crate::clouds::Weather::default(), &dir, "w", &|_| true).unwrap();
         let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
 
         let sights = json_of(&read("w_landmarks.geojson"));

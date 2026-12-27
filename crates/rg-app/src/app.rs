@@ -29,6 +29,9 @@ pub const RIVER_FIELD_SIZE: (u32, u32) = (8192, 4096);
 #[cfg(target_arch = "wasm32")]
 pub const RIVER_FIELD_SIZE: (u32, u32) = (4096, 2048);
 
+/// Mountains are drawn at most this many times as high under clouds.
+const CLOUDY_EXAGGERATION: f64 = 12.0;
+
 /// Display-only settings (no regeneration needed).
 #[derive(Clone, Debug)]
 pub struct DisplayParams {
@@ -245,6 +248,7 @@ pub struct RealmApp {
     /// The surface-gradient bake in flight (per-pixel lighting; see `normals.rs`).
     #[cfg(not(target_arch = "wasm32"))]
     normals_job: Option<crate::normals::NormalsJob>,
+    pub clouds: crate::clouds::Clouds,
     /// Deepest tile level worth drawing: its cells are half a macro cell (finer would only
     /// re-sample the same smooth surface; lighting comes from the gradient texture).
     max_tile_level: u8,
@@ -344,6 +348,7 @@ impl RealmApp {
             world_history: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             normals_job: None,
+            clouds: Default::default(),
             max_tile_level: 4,
             fjords: Vec::new(),
             river_field: None,
@@ -424,6 +429,7 @@ impl RealmApp {
     /// `RG_KIND=<Earthlike, Islands, …>` starts with a kind of world from the first screen;
     /// `RG_QUIT=1` quits once the world is there, as ⌘Q does; `RG_SHOT` then shows the question. With
     /// `RG_QUIT=wait` somebody else quits it;
+    /// `RG_CLOUDS=<month, 1-12>` shows clouds;
     /// `RG_CLOSE_UP=<lat>,<lon>,<km>` makes a close-up there first;
     /// `RG_SELECT=<lat>,<lon>` opens the card of the state there.
     fn apply_env_overrides(&mut self) {
@@ -576,6 +582,12 @@ impl RealmApp {
                 && let [lat, lon, km] = v[..] {
                     self.close_ups.at_start = Some(crate::close_ups::window(lat, lon, km, self.params.tectonics.radius_m));
                 }
+            if let Some(month) = var("RG_CLOUDS") {
+                self.clouds.on = true;
+                if let Some(m) = month.parse::<u8>().ok().filter(|m| (1..=12).contains(m)) {
+                    self.layers.when = rg_pipeline::layers::When::Month(m - 1);
+                }
+            }
             if var("RG_PEOPLE").as_deref() == Some("0") {
                 self.people.shown = false;
             }
@@ -681,6 +693,9 @@ impl RealmApp {
         }
         if self.climate_jobs.running() {
             return Some(Work { what: "Wind and rain".into(), share: None, stops: false });
+        }
+        if self.clouds.busy() {
+            return Some(Work { what: "Clouds".into(), share: None, stops: false });
         }
         if let Some(job) = &self.people_job {
             let (what, from, _) = job.latest.map_or(("People settle", 0.85, 0.9), |p| step(p.stage));
@@ -1167,6 +1182,18 @@ impl RealmApp {
         }
     }
 
+    fn poll_clouds(&mut self, rs: &egui_wgpu::RenderState, ctx: &egui::Context) {
+        if let Some(image) = self.clouds.poll(self.world.as_ref(), self.layers.when)
+            && let Some(r) = self.renderer.as_mut()
+        {
+            r.set_clouds(&rs.device, &rs.queue, &image);
+            ctx.request_repaint();
+        }
+        if self.clouds.busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+
     /// The layer's picture. If the people changed, call `ui::people::rebuild` first.
     fn bake_layer(&mut self, rs: &egui_wgpu::RenderState) {
         let (Some(world), Some(eq), Some(r)) = (self.world.as_ref(), self.equirect.as_ref(), self.renderer.as_mut()) else {
@@ -1252,8 +1279,14 @@ impl RealmApp {
         let shown = self.layers.over.iter().filter(|o| !o.layer.is_people() || self.people.drawn.is_some());
         self.style.overlays = Default::default();
         self.style.overlays.iter_mut().zip(shown).for_each(|(s, o)| *s = o.strength);
+        // Over the planet as a photo; over a map of something they would be in the way.
+        self.style.clouds = if self.layer == Layer::Satellite && self.clouds.ready() { 1.0 } else { 0.0 };
         self.style.sea_floor = if shows_floor { self.display.sea_floor } else { 0.0 };
-        let exag = self.display.effective_exaggeration(self.camera.distance_m, radius);
+        let mut exag = self.display.effective_exaggeration(self.camera.distance_m, radius);
+        if self.style.clouds > 0.0 {
+            // Higher mountains would stand out through the clouds.
+            exag = exag.min(CLOUDY_EXAGGERATION);
+        }
         self.stats.exaggeration = exag;
         let ground_at = |t: &TerrainSampler, dir: glam::DVec3| t.macro_height(dir).max(0.0) * exag;
         // Orbit a point on the ground: track the displayed height under the target
@@ -1349,7 +1382,7 @@ impl RealmApp {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((path, wait)) = self.pending_shot.clone() {
             let asked = std::env::var_os("RG_QUIT").is_none() || self.document.asks();
-            let settled = asked && self.world.is_some() && self.gen_job.is_none() && !self.close_ups.busy() && self.normals_job.is_none() && !self.streaming;
+            let settled = asked && self.world.is_some() && self.gen_job.is_none() && !self.close_ups.busy() && self.normals_job.is_none() && !self.clouds.busy() && !self.streaming;
             // Borders and names are drawn over the planet by egui, so they are only in a picture
             // of the window.
             let people = self.people.shown && self.world.as_ref().is_some_and(|w| w.alive.is_some());
@@ -1432,6 +1465,7 @@ impl eframe::App for RealmApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_normals(&rs, ui.ctx());
+        self.poll_clouds(&rs, ui.ctx());
         // Deferred (slow) commands queued last frame run now, after their busy message
         // has been painted once.
         let deferred = std::mem::take(&mut self.deferred);

@@ -5,6 +5,7 @@
 #[path = "common/mod.rs"]
 mod common;
 
+use rg_geo::DetMath;
 use rg_pipeline::clouds::{clouds, Weather};
 use rg_pipeline::layers::{dir, lat_of_row, lon_of_col, Equirect, When};
 use rg_pipeline::Layer;
@@ -40,8 +41,8 @@ fn main() -> Result<(), String> {
             let lat = lat_of_row(y, WIDE / 2);
             for x in 0..WIDE {
                 let (thick, high) = c.at(dir(lat, lon_of_col(x, WIDE)));
-                hidden += thick * lat.cos();
-                area += lat.cos();
+                hidden += thick * lat.cos_det();
+                area += lat.cos_det();
                 rgb.extend([(thick * 255.0) as u8, (high * 255.0) as u8, 0]);
             }
         }

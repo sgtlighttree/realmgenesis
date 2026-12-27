@@ -15,6 +15,7 @@ For a world called `NAME`, one image grid (`width × width/2`, 8192 × 4096 by d
 | `NAME_land.png` | 8-bit grey | 255 = land (lakes included), 0 = ocean |
 | `NAME_lakes.png` | 8-bit grey | 255 = lake |
 | `NAME_rivers.png` | 8-bit grey | river lines about one pixel wide, soft-edged; not true widths |
+| `NAME_clouds.png` | 8-bit grey | how much of the ground the clouds of one day hide; the alpha of white (`clouds.md`). In the app: the month and day that are shown |
 | `NAME_fjords.png` | 8-bit grey | how much of each pixel is fjord, in true width (s11) |
 | `NAME_states.png`, `NAME_cultures.png` | 8-bit sRGB | who holds the land, in the app's colours |
 | `NAME_states_id.png`, `NAME_cultures_id.png` | 16-bit grey | one grey level per state or culture, 0 = sea or nobody. For masks: compare with the `grey` in the JSON (÷ 65535 where levels run 0..1) |

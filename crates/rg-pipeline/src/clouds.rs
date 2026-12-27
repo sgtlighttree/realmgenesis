@@ -40,7 +40,7 @@ impl Default for Weather {
 }
 
 /// Samples along a face for the way of the air, which is smooth.
-const WAY_RES: usize = 256;
+const WAY_RES: usize = 384;
 const HOUR_S: f64 = 3600.0;
 /// How long the air is followed back: for clouds of a few 10 km, of a few 100, and of 1000 km and
 /// more. Small ones don't live as long, and would be drawn out into threads.
@@ -49,21 +49,45 @@ const STEP_H: f64 = 1.0;
 
 const STREAM: u32 = 0xC10D;
 
-/// 4 s for 1024 samples along a face on four cloud cores.
+/// 6 s for 1024 samples along a face on four cloud cores.
 pub fn clouds(world: &World, weather: Weather, res: u32) -> Clouds {
     let seed = salt(world.params.tectonics.seed, STREAM).wrapping_add(weather.day.wrapping_mul(0x9E37_79B9));
     let sky = Sky::new(world, weather.when, seed);
     let ways = Ways::new(&sky);
     let n = res as usize + 1;
-    let samples = par_map(6 * n * n, |i| {
+    // `off`: from the sample's place, in cells.
+    let look = |i: usize, off: [f64; 2]| {
         let (face, y, x) = (i / (n * n), i / n % n, i % n);
-        let (u, v) = (x as f64 / res as f64, y as f64 / res as f64);
+        let (u, v) = ((x as f64 + off[0]) / res as f64, (y as f64 + off[1]) / res as f64);
         let d = CubeFace::ALL[face].uv_to_dir(u * 2.0 - 1.0, v * 2.0 - 1.0);
         let (thick, high) = sky.cloud(d, ways.at(face, u, v), weather.amount);
-        [thick, high].map(|x| (x * 255.0).round() as u8)
+        [thick, high]
+    };
+    let bytes = |s: [f64; 2]| s.map(|x| (x * 255.0).round() as u8);
+    let first = par_map(6 * n * n, |i| bytes(look(i, [0.0; 2])));
+    // Edges sharper than a cell would be drawn as stairs: there the mean of the cell counts.
+    let samples = par_map(6 * n * n, |i| {
+        let (y, x) = (i / n % n, i % n);
+        // The faces' outer samples stay as they are, or their neighbours on the next face wouldn't match.
+        if x == 0 || y == 0 || x == n - 1 || y == n - 1 {
+            return first[i];
+        }
+        let around = [first[i][0], first[i - 1][0], first[i + 1][0], first[i - n][0], first[i + n][0]];
+        if around.iter().max().unwrap_or(&0) - around.iter().min().unwrap_or(&0) < SHARP {
+            return first[i];
+        }
+        let mut sum = [0.0; 2];
+        for off in [[-0.375, -0.125], [0.125, -0.375], [0.375, 0.125], [-0.125, 0.375]] {
+            let one = look(i, off);
+            sum = [sum[0] + 0.25 * one[0], sum[1] + 0.25 * one[1]];
+        }
+        bytes(sum)
     });
     Clouds { res, data: samples.into_iter().flatten().collect() }
 }
+
+/// Of 255: neighbours that differ by so much are an edge.
+const SHARP: u8 = 90;
 
 impl Clouds {
     /// (how much of the ground is hidden, how high), 0 to 1.
@@ -240,8 +264,9 @@ impl Sky {
     fn cloud(&self, d: DVec3, from: [DVec3; 3], amount: f64) -> (f64, f64) {
         let [near, mid, long] = from;
         let here = self.air(d);
-        let there = self.air(long);
         let s = |k: u32| self.seed.wrapping_add(1000 * k);
+        // Ragged: the edge between warm and cold air is never as smooth as the flow alone draws it.
+        let there = self.air((long + warp3(mid, s(12), 7.0, 4) * 0.11).normalize());
         // Warm air that came to a cold place rises.
         let rises = (there.warmth - here.warmth).clamp(-14.0, 14.0);
         let cover = lerp(here.cover, there.cover, 0.45) + 0.24 * (rises / 5.0).tanh_det();
@@ -264,8 +289,8 @@ impl Sky {
         let mut thick = 1.0 - (-3.1 * depth * uneven - 0.5 * smoothstep(0.0, 0.25, depth)).exp_det();
         // Between them, in fair weather: specks in rows and patches.
         let patches = smoothstep(-0.1, 0.35, middle + 0.6 * large + 0.5 * (cover - 0.3));
-        let specks = smoothstep(0.12, 0.6, 1.6 * gradient3(near * 170.0, s(10)) + 1.2 * small) * patches * smoothstep(0.1, 0.35, cover);
-        thick = thick.max(0.62 * specks);
+        let specks = smoothstep(0.2, 0.8, 1.1 * gradient3(near * 120.0, s(10)) + 0.7 * gradient3(near * 260.0, s(11)) + 1.3 * small + 0.8 * middle);
+        thick = thick.max(0.6 * specks * patches * smoothstep(0.1, 0.35, cover));
         // Low sheets over cold water: closed cells with thin seams, open ones at the edges.
         if here.sheet > 0.02 {
             let cells = cells(near, 150.0, s(8));
@@ -352,11 +377,36 @@ impl Ways {
         Self { from }
     }
 
-    /// `u` and `v` from 0 to 1 across a face.
+    /// `u` and `v` from 0 to 1 across a face. Along curves, not straight from sample to sample: where
+    /// warm and cold air meet, the corners would show as steps.
     fn at(&self, face: usize, u: f64, v: f64) -> [DVec3; 3] {
-        let (cells, shares) = corners(face, u, v);
-        std::array::from_fn(|k| cells.iter().zip(shares).map(|(&c, share)| self.from[c][k] * share).sum::<DVec3>().normalize())
+        let n = WAY_RES + 1;
+        let cell = |t: f64| {
+            let t = t.clamp(0.0, 1.0) * WAY_RES as f64;
+            let first = (t as usize).min(WAY_RES - 1);
+            (first as i64, t - first as f64)
+        };
+        let ((x0, tx), (y0, ty)) = (cell(u), cell(v));
+        let (across, down) = (catmull_rom(tx), catmull_rom(ty));
+        let mut sum = [DVec3::ZERO; 3];
+        for (j, share_y) in down.into_iter().enumerate() {
+            let y = (y0 + j as i64 - 1).clamp(0, WAY_RES as i64) as usize;
+            for (i, share_x) in across.into_iter().enumerate() {
+                let x = (x0 + i as i64 - 1).clamp(0, WAY_RES as i64) as usize;
+                let from = &self.from[(face * n + y) * n + x];
+                for (sum, from) in sum.iter_mut().zip(from) {
+                    *sum += *from * (share_x * share_y);
+                }
+            }
+        }
+        sum.map(|d| d.normalize())
     }
+}
+
+/// The shares of four samples in a row for a place between the middle two.
+fn catmull_rom(t: f64) -> [f64; 4] {
+    let (t2, t3) = (t * t, t * t * t);
+    [0.5 * (-t3 + 2.0 * t2 - t), 0.5 * (3.0 * t3 - 5.0 * t2 + 2.0), 0.5 * (-3.0 * t3 + 4.0 * t2 + t), 0.5 * (t3 - t2)]
 }
 
 fn between(field: &[DVec3], face: usize, u: f64, v: f64) -> DVec3 {
@@ -372,4 +422,92 @@ fn corners(face: usize, u: f64, v: f64) -> ([usize; 4], [f64; 4]) {
     let (tx, ty) = (x - x0 as f64, y - y0 as f64);
     let k = (face * n + y0) * n + x0;
     ([k, k + 1, k + n, k + n + 1], [(1.0 - tx) * (1.0 - ty), tx * (1.0 - ty), (1.0 - tx) * ty, tx * ty])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layers::{dir, lat_of_row, lon_of_col};
+
+    fn world() -> World {
+        let mut p = crate::WorldParams::default();
+        p.tectonics.seed = 3;
+        p.tectonics.res = 48;
+        crate::generate(&p)
+    }
+
+    #[test]
+    fn skies_follow_the_climate() {
+        let world = world();
+        let c = clouds(&world, Weather::default(), 128);
+        assert_eq!(c.data, clouds(&world, Weather::default(), 128).data);
+        // The mean over many places, driest and wettest quarter of the warm ones.
+        let mut warm: Vec<(f32, f64)> = Vec::new();
+        let (mut hidden, mut area) = (0.0, 0.0);
+        let (w, h) = (world.climate.width, world.climate.height);
+        for y in 0..h {
+            for x in 0..w {
+                let (lat, k) = (lat_of_row(y, h), (y * w + x) as usize);
+                let thick = c.at(dir(lat, lon_of_col(x, w))).0;
+                hidden += thick * lat.cos_det();
+                area += lat.cos_det();
+                if world.climate.temp_c[k][6] > 20.0 && world.climate_heights.data[k] > 0.0 {
+                    warm.push((world.climate.precip_mm[k][6], thick));
+                }
+            }
+        }
+        // The Earth: about two thirds, thin clouds included.
+        let share = hidden / area;
+        assert!((0.25..0.65).contains(&share), "{share:.2} hidden");
+        warm.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let quarter = warm.len() / 4;
+        let mean = |part: &[(f32, f64)]| part.iter().map(|p| p.1).sum::<f64>() / part.len() as f64;
+        let (dry, wet) = (mean(&warm[..quarter]), mean(&warm[3 * quarter..]));
+        assert!(dry < 0.12 && wet > 0.3, "deserts {dry:.2}, rainy lands {wet:.2}");
+    }
+
+    #[test]
+    fn another_day_or_month_has_other_clouds() {
+        let world = world();
+        let one = Weather::default();
+        let first = clouds(&world, one, 48).data;
+        for other in [Weather { day: 1, ..one }, Weather { when: When::Month(0), ..one }, Weather { amount: 0.5, ..one }] {
+            let changed = clouds(&world, other, 48).data.iter().zip(&first).filter(|(a, b)| a.abs_diff(**b) > 20).count();
+            assert!(changed > first.len() / 20, "{other:?}: {changed}");
+        }
+        let hides = |data: &[u8]| data.iter().step_by(2).map(|&v| v as u64).sum::<u64>();
+        assert!(hides(&clouds(&world, Weather { amount: 0.5, ..one }, 48).data) < hides(&first));
+    }
+
+    /// The faces' shared edges are the same places, so they must have the same clouds.
+    #[test]
+    fn no_seams_between_the_faces() {
+        let world = world();
+        let res = 64;
+        let c = clouds(&world, Weather::default(), res);
+        let n = res as usize + 1;
+        let mut seen = std::collections::BTreeMap::new();
+        for i in 0..6 * n * n {
+            let (face, y, x) = (i / (n * n), i / n % n, i % n);
+            if x > 0 && y > 0 && x < n - 1 && y < n - 1 {
+                continue;
+            }
+            let uv = |k: usize| k as f64 / res as f64 * 2.0 - 1.0;
+            let d = CubeFace::ALL[face].uv_to_dir(uv(x), uv(y));
+            let key = (d * 1e6).round().as_ivec3().to_array();
+            let here = c.data[2 * i];
+            let before = *seen.entry(key).or_insert(here);
+            assert!(before.abs_diff(here) <= 3, "{before} and {here} at {d}");
+        }
+    }
+
+    #[test]
+    fn storms_turn_as_on_a_spinning_planet() {
+        let world = world();
+        let sky = Sky::new(&world, When::Month(6), 5);
+        assert!(sky.storms.len() > 8, "{} storms", sky.storms.len());
+        for s in &sky.storms {
+            assert_eq!(s.turn > 0.0, s.at.z > 0.0, "counterclockwise in the north, clockwise in the south");
+        }
+    }
 }

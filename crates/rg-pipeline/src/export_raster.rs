@@ -15,6 +15,7 @@ pub mod exr;
 
 use crate::layers::{self, dir, lat_of_row, lon_of_col, ClimateSample, Layer, RIVER_FIELD_BIAS, RIVER_FIELD_SPAN};
 use crate::alive::{Areas, atlas, rg_realms::NOBODY};
+use crate::clouds::{self, Weather};
 use crate::fjords::{coverage, fjord_lines};
 use crate::palette::Rgb;
 use crate::World;
@@ -195,19 +196,19 @@ fn river_coverage(field: u8) -> u8 {
 /// Export the world into the folder `dir` as `<name>.json` plus one file per product.
 /// Returns the files written.
 ///
-/// `on_progress` gets the finished share (0..1); returning false stops the export. Files
+/// `weather`: which clouds. `on_progress` gets the finished share (0..1); returning false stops the export. Files
 /// appear under their final names only when everything has been written, so a stopped export
 /// leaves an earlier one untouched.
-pub fn export_rasters(world: &World, width: u32, dir: &Path, name: &str, on_progress: &dyn Fn(f64) -> bool) -> Result<Vec<PathBuf>, String> {
+pub fn export_rasters(world: &World, width: u32, weather: Weather, dir: &Path, name: &str, on_progress: &dyn Fn(f64) -> bool) -> Result<Vec<PathBuf>, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
     let mut files = Files::default();
-    let written = write_all(world, width, dir, name, on_progress, &mut files);
+    let written = write_all(world, width, weather, dir, name, on_progress, &mut files);
     files.finish(written.is_ok())?;
     written?;
     Ok(files.names)
 }
 
-fn write_all(world: &World, width: u32, dir: &Path, name: &str, on_progress: &dyn Fn(f64) -> bool, files: &mut Files) -> Result<(), String> {
+fn write_all(world: &World, width: u32, weather: Weather, dir: &Path, name: &str, on_progress: &dyn Fn(f64) -> bool, files: &mut Files) -> Result<(), String> {
     let rows = RasterRows::new(world, width)?;
     let height = rows.height;
     let (lo, hi) = world.tectonics.height_m.min_max();
@@ -231,6 +232,9 @@ fn write_all(world: &World, width: u32, dir: &Path, name: &str, on_progress: &dy
     let (lakes_name, mut lakes_png) = mask("lakes", "255 = lake")?;
     let (rivers_name, mut rivers_png) = mask("rivers", "River line coverage, 0 to 255")?;
     let (fjords_name, mut fjords_png) = mask("fjords", "Part of the pixel that is fjord, 0 to 255")?;
+    let (clouds_name, mut clouds_png) = mask("clouds", "Clouds of one day: 0 = clear, 255 = nothing of the ground is seen")?;
+    // As fine as the picture, down to 5 km on the Earth.
+    let sky = clouds::clouds(world, weather, (width / 4).clamp(16, 2048));
     let fjords = world.hydrology.as_ref().map_or(BTreeMap::new(), |hy| coverage(&fjord_lines(hy, &rows.ground.sampler, 3), radius_m, width, height));
     // One byte per pixel for the whole image: the only product that isn't made in bands.
     let river_field = world.hydrology.as_ref().map(|hy| layers::bake_rivers(width, height, &hy.rivers, &[]));
@@ -284,6 +288,11 @@ fn write_all(world: &World, width: u32, dir: &Path, name: &str, on_progress: &dy
             })
             .collect();
         rivers_png.write_all(&river).map_err(text)?;
+        let cloud: Vec<u8> = par_map(h.len(), |k| {
+            let (x, y) = (k as u32 % width, y0 + k as u32 / width);
+            (sky.at(layers::dir(lat_of_row(y, height), lon_of_col(x, width))).0 * 255.0).round() as u8
+        });
+        clouds_png.write_all(&cloud).map_err(text)?;
         for (areas, color, id) in &mut people {
             let (mut colors, mut ids) = (Vec::with_capacity(h.len() * 3), Vec::with_capacity(h.len() * 2));
             for (k, &v) in h.iter().enumerate() {
@@ -307,7 +316,7 @@ fn write_all(world: &World, width: u32, dir: &Path, name: &str, on_progress: &dy
         out.write_all(serde_json::to_string_pretty(&atlas::key(a)).map_err(text)?.as_bytes()).map_err(text)?;
         out.flush().map_err(text)?;
     }
-    for p in [albedo, land_png, lakes_png, rivers_png, fjords_png] {
+    for p in [albedo, land_png, lakes_png, rivers_png, fjords_png, clouds_png] {
         p.finish().map_err(text)?;
     }
     png16.finish().map_err(text)?;
@@ -348,6 +357,7 @@ fn write_all(world: &World, width: u32, dir: &Path, name: &str, on_progress: &dy
             "lakes": { "file": lakes_name, "meaning": "255 = lake" },
             "rivers": { "file": rivers_name, "meaning": "0..255 line coverage; lines are about one pixel wide, not true widths" },
             "fjords": { "file": fjords_name, "meaning": "0..255 = part of the pixel that is fjord, in true width; heights and the land mask don't have them" },
+            "clouds": { "file": clouds_name, "meaning": "0..255 = how much of the ground clouds hide; use it as the alpha of white" },
         },
         "peoples": world.alive.as_ref().map(|_| format!("{name}_peoples.json")),
     });
@@ -590,7 +600,7 @@ mod tests {
     fn files_match_the_worlds_sampler() {
         let world = small_world();
         let out = folder("sampler");
-        let files = export_rasters(&world, 250, &out, "w", &|_| true).unwrap();
+        let files = export_rasters(&world, 250, Weather::default(), &out, "w", &|_| true).unwrap();
         assert!(files.iter().all(|f| f.exists()));
         let (w, h, metres) = exr::read_back(&std::fs::read(out.join("w_height.exr")).unwrap());
         assert_eq!((w, h), (250, 125));
@@ -599,6 +609,8 @@ mod tests {
         let num = |v: &serde_json::Value| v.as_f64().unwrap();
         let (scale, offset) = (num(&info["height_png"]["scale_m"]), num(&info["height_png"]["offset_m"]));
 
+        let (_, cloud) = read_png(&out.join(info["masks"]["clouds"]["file"].as_str().unwrap()));
+        let sky = clouds::clouds(&world, Weather::default(), 62);
         let sampler = crate::terrain_sampler(&world);
         for y in 0..h {
             for x in 0..w {
@@ -607,6 +619,7 @@ mod tests {
                 let lat = (90.0 - (y as f64 + 0.5) * 180.0 / h as f64).to_radians();
                 let truth = sampler.macro_height(dir(lat, lon));
                 let k = y * w + x;
+                assert_eq!(cloud[k], (sky.at(dir(lat, lon)).0 * 255.0).round() as u8, "cloud at {x},{y}");
                 assert!((metres[k] as f64 - truth).abs() < 0.01, "EXR at {x},{y}");
                 assert!((grey[k] as f64 * scale + offset - truth).abs() <= scale + 0.01, "PNG at {x},{y}");
             }
@@ -636,7 +649,7 @@ mod tests {
         hy.fjords = vec![rg_erosion::fjords::FjordReach { from: r.from, to: r.to, width_m: [6.0e4; 2], depth_m: [500.0; 2] }];
 
         let out = folder("colour");
-        export_rasters(&world, 512, &out, "w", &|_| true).unwrap();
+        export_rasters(&world, 512, Weather::default(), &out, "w", &|_| true).unwrap();
         let grey = read_grey16(&out.join("w_height.png"));
         let mask = |kind: &str| read_png(&out.join(format!("w_{kind}.png"))).1;
         let (land, lakes, rivers) = (mask("land"), mask("lakes"), mask("rivers"));
@@ -689,10 +702,10 @@ mod tests {
         let out = folder("stop");
         std::fs::create_dir_all(&out).unwrap();
         std::fs::write(out.join("w_height.png"), b"old").unwrap();
-        assert!(export_rasters(&world, 256, &out, "w", &|share| share < 0.4).is_err());
+        assert!(export_rasters(&world, 256, Weather::default(), &out, "w", &|share| share < 0.4).is_err());
         assert_eq!(std::fs::read(out.join("w_height.png")).unwrap(), b"old");
         assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1, "no leftovers");
-        assert!(export_rasters(&world, 255, &out, "w", &|_| true).is_err(), "odd width");
+        assert!(export_rasters(&world, 255, Weather::default(), &out, "w", &|_| true).is_err(), "odd width");
         std::fs::remove_dir_all(out).unwrap();
     }
 }

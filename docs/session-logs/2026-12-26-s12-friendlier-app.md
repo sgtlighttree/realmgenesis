@@ -182,4 +182,13 @@ Goal set by Matt: natural, Earth-like terrain without an artificial look.
 - Looked at from 2,000 to 3,500 km: seeds 1, 3, 27, 50.
 - **Test changed on purpose:** `refined_world_keeps_the_canonical_shape` judged the highest peaks (p99, limit 10%) on seed 7 alone. It now averages seeds 1 to 4, same limit; median and rms still count per seed. Measured on seeds 1 to 8: refined peaks are 9.0% lower than Normal's (7.8% with today's rules off, and three of eight seeds were over 10% then too). At 156 km cells that is mostly averaging.
 - **Matt's verdict on the land (2026-12-28): "The new images I'm seeing are great, feels like actually looking at Google Earth now".**
-- **Next:** clouds.
+
+## Clouds (2026-12-28)
+
+- **Matt:** "Go for it, start on the clouds, tho night lights are probably only for modern cities, yes?" Yes: dropped. No town before electricity can be seen from space.
+- **Built** (`docs/design/clouds.md`, `docs/design/img/clouds-app.jpg`): `rg-pipeline/src/clouds.rs` works out one day's sky from the planet's wind, warmth and rain: storms where warm and cold air meet, the air followed back for two days, so clouds roll up and streak by themselves; hurricanes over warm seas; low cell clouds over cold water; clear deserts. `fs_clouds` in `planet.wgsl` draws them with shadows, on the globe over Satellite; they fade on the way down.
+- **In the app:** Show > Clouds (off at first), "Another day", months above the globe. Worked out in the background, about 10 s on four cloud cores. `RG_CLOUDS=<1-12>`.
+- **Export:** `NAME_clouds.png` with the other world maps, the same sky as in the app: the alpha of a white shell in Blender or After Effects.
+- **Found on the way:** steps along the edges of large storms came from the 40 km grid of the air's ways, joined by straight lines; curves through 27 km samples fixed it. (Finer sampling of the edges alone did not.) Mountains at 35 times their height stood out through the clouds: at most 12 while clouds are shown.
+- **Tests:** four in `clouds.rs`, one of the export, one in the app, one on the GPU (`clouds_gpu.rs`). Clippy clean. Not measured on the M1.
+- **Next:** Matt's look at the clouds in the app. Open: moving clouds, clouds on flat maps.

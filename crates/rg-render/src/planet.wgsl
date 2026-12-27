@@ -20,6 +20,7 @@ struct Globals {
     // land, 1 areas of one colour each, 2 a picture over land and water.
     over_strength: vec4<f32>,
     over_kind: vec4<f32>,
+    clouds: vec4<f32>,   // x: how much of the clouds is there, 0..1; y: how high above the ground they are drawn, m
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -64,6 +65,8 @@ struct Zones {
 @group(0) @binding(14) var over_a: texture_2d<f32>;
 @group(0) @binding(15) var over_b: texture_2d<f32>;
 @group(0) @binding(16) var over_c: texture_2d<f32>;
+// Clouds on the cube's faces: how much they hide, and how high they stand (rg_pipeline::clouds).
+@group(0) @binding(17) var cloud_tex: texture_2d_array<f32>;
 
 const PI: f32 = 3.14159265358979;
 
@@ -1074,15 +1077,20 @@ fn vs_sky(@builtin(vertex_index) vi: u32) -> SkyOut {
     return o;
 }
 
-// The sky behind the globe: as much air as the look crosses. Whitish at the horizon, blue above it,
-// black from high up; from orbit a thin line of light around the planet.
-@fragment
-fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
+// Where the camera looks at a point of the screen.
+fn look_through(at: vec2<f32>) -> vec3<f32> {
     // The camera's axes are the rows of the matrix (it only turns, the eye is the origin).
     let m = transpose(g.view_proj);
     let right = m[0].xyz;
     let top = m[1].xyz;
-    let look = normalize(normalize(m[3].xyz) + right * (i.at.x / dot(right, right)) + top * (i.at.y / dot(top, top)));
+    return normalize(normalize(m[3].xyz) + right * (at.x / dot(right, right)) + top * (at.y / dot(top, top)));
+}
+
+// The sky behind the globe: as much air as the look crosses. Whitish at the horizon, blue above it,
+// black from high up; from orbit a thin line of light around the planet.
+@fragment
+fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
+    let look = look_through(i.at);
     let far = length(g.eye.xyz);
     let radius = g.params.z;
     let rise = dot(look, g.eye.xyz / far);
@@ -1158,6 +1166,11 @@ fn beach(colour: vec3<f32>, p: Inside) -> vec3<f32> {
     return mix(colour, vec3<f32>(0.672, 0.558, 0.342), 0.85 * sandy(p) * (1.0 - snow));
 }
 
+fn rim_light(up: vec3<f32>, view: vec3<f32>, day: f32) -> vec3<f32> {
+    let rim = pow(1.0 - max(dot(up, view), 0.0), 3.0);
+    return vec3<f32>(0.30, 0.50, 0.90) * rim * 0.16 * (0.2 + 0.8 * day);
+}
+
 // Light the ground: `colour` is its own colour, `rel` its position relative to the eye, `grid`
 // the lat/lon grid's strength there. River lines (rivers.wgsl) are lit by this too.
 fn shade_ground(colour: vec3<f32>, up: vec3<f32>, ground: GroundAt, rel: vec3<f32>, grid: f32) -> vec3<f32> {
@@ -1183,6 +1196,10 @@ fn shade_ground(colour: vec3<f32>, up: vec3<f32>, ground: GroundAt, rel: vec3<f3
         diffuse = min(level * pow(diffuse / level, 1.0 + 1.1 * ground.real), 1.3);
     }
     let day = smoothstep(-0.2, 0.2, dot(up, sun));
+    if (g.clouds.x > 0.0) {
+        // Daylight still comes from the rest of the sky.
+        diffuse *= 1.0 - 0.6 * cloud_shadow(up, sun);
+    }
     var lit = base * (0.03 + 1.05 * diffuse * day);
     if (!ocean) {
         lit *= mix(1.0, shade_of_sides(ground.open), g.params.x);
@@ -1198,8 +1215,7 @@ fn shade_ground(colour: vec3<f32>, up: vec3<f32>, ground: GroundAt, rel: vec3<f3
     }
     // Air: a rim at grazing angles from orbit, haze near the ground (all by the planet's radius, so it
     // works for any size).
-    let rim = pow(1.0 - max(dot(up, view), 0.0), 3.0);
-    lit += vec3<f32>(0.30, 0.50, 0.90) * rim * 0.16 * (0.2 + 0.8 * day);
+    lit += rim_light(up, view, day);
     // From orbit the rim alone does.
     let altitude = length(g.eye.xyz) - g.params.z;
     let near_ground = 1.0 - smoothstep(0.004 * g.params.z, 0.03 * g.params.z, altitude);
@@ -1211,6 +1227,75 @@ fn shade_ground(colour: vec3<f32>, up: vec3<f32>, ground: GroundAt, rel: vec3<f3
     let through = exp(-0.2 * SCATTERS * crossed * near_ground);
     lit = lit * through + AIR_LIGHT * day * (1.0 - through);
     return mix(lit, vec3<f32>(1.0), grid);
+}
+
+// ---------------------------------------------------------------- clouds
+
+fn clouds_at(d: vec3<f32>) -> vec2<f32> {
+    let at = on_cube(d);
+    return textureSampleLevel(cloud_tex, grad_smp, face_uv(at.xy, textureDimensions(cloud_tex).x), u32(at.z + 0.5), 0.0).rg;
+}
+
+// The way to the sun along the ground, for each unit of height.
+fn sunward(up: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
+    let height = max(dot(up, sun), 0.2);
+    return (sun - up * dot(up, sun)) / height;
+}
+
+fn cloud_shadow(up: vec3<f32>, sun: vec3<f32>) -> f32 {
+    return g.clouds.x * clouds_at(up + sunward(up, sun) * (g.clouds.y / g.params.z)).x;
+}
+
+// A shell of clouds around the globe, over everything else.
+@fragment
+fn fs_clouds(i: SkyOut) -> @location(0) vec4<f32> {
+    let look = look_through(i.at);
+    let far = length(g.eye.xyz);
+    let shell = g.params.z + g.clouds.y;
+    // Where the look enters the shell. Beside it, what counts is where it comes nearest, which
+    // gives the pixels next to the edge something to blend with.
+    let ahead = -dot(look, g.eye.xyz);
+    let inside = ahead * ahead - (far - shell) * (far + shell);
+    let there = select(ahead, (far - shell) * (far + shell) / max(ahead + sqrt(max(inside, 0.0)), 1.0), inside > 0.0);
+    let up = normalize(g.eye.xyz + look * there);
+    let m_per_px = max(length(dpdx(up)), length(dpdy(up))) * g.params.z;
+    // How far inside the edge, in pixels.
+    let edge = (shell - length(g.eye.xyz + look * ahead)) / (ahead / g.lod.x);
+
+    let c = clouds_at(up);
+    var thick = c.x;
+    // Finer than the picture: bumps where a cloud is neither thin nor closed.
+    var p = up * (g.params.z / 26000.0);
+    var length_m = 26000.0;
+    var size = 0.42;
+    for (var k = 0; k < 4; k++) {
+        let share = smoothstep(2.0, 5.0, length_m / max(m_per_px, 1.0));
+        if (share > 0.0) {
+            thick += share * size * bumps(p) * 4.0 * c.x * (1.0 - c.x);
+        }
+        p = TURNED * p * 2.1 + 17.3;
+        length_m /= 2.1;
+        size *= 0.72;
+    }
+    thick = clamp(thick, 0.0, 1.0);
+
+    let sun = normalize(g.sun_dir.xyz);
+    let height = dot(up, sun);
+    let day = smoothstep(-0.2, 0.2, height);
+    // Higher clouds towards the sun throw their shadow on this one.
+    let side = sunward(up, sun) * (g.clouds.y / g.params.z);
+    let before = clouds_at(up + side);
+    let steps = thick * (0.45 + c.y) - before.x * (0.45 + before.y);
+    let relief = clamp(0.88 + 0.55 * steps, 0.42, 1.06);
+    let diffuse = clamp((height + 0.25) / 1.25, 0.0, 1.0);
+    // Low light is warm.
+    let white = mix(vec3<f32>(1.0, 0.91, 0.83), vec3<f32>(0.93, 0.95, 0.98), smoothstep(-0.05, 0.22, height));
+    let view = -look;
+    let lit = white * (0.02 + 1.12 * diffuse * day * relief) + rim_light(up, view, day);
+    // A slanting look crosses more of it.
+    let slant = 1.0 / max(dot(up, view), 0.35);
+    let hides = 1.0 - pow(1.0 - 0.97 * thick, slant);
+    return vec4<f32>(min(lit, vec3<f32>(1.0)), hides * g.clouds.x * clamp(edge + 0.5, 0.0, 1.0));
 }
 
 // ---------------------------------------------------------------- map

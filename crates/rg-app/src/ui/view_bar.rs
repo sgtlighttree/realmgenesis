@@ -85,6 +85,15 @@ fn shown(app: &mut RealmApp, ui: &mut egui::Ui) {
         ui.checkbox(&mut app.display.legend, "Legend").on_hover_text("What the colors mean, bottom left.");
         ui.checkbox(&mut app.style.graticule, "Latitude and longitude");
         ui.separator();
+        ui.checkbox(&mut app.clouds.on, "Clouds").on_hover_text("The weather of one day, from this planet's own winds, warmth and rain. Over the globe on the layer Satellite; they fade away as you come closer.");
+        if app.clouds.on {
+            ui.horizontal(|ui| {
+                if ui.button("Another day").on_hover_text("Other weather. Choose the month above the globe.").clicked() {
+                    app.clouds.day += 1;
+                }
+            });
+        }
+        ui.separator();
         Slide::new("Height of the relief", 1.0..=60.0).suffix(" ×").tip("Mountains are drawn this many times as high, seen from far away. Close to the ground it fades to 1.5 ×.").show(ui, &mut app.display.exaggeration);
         Slide::new("Sea floor", 0.0..=1.0).decimals(1).ends("hidden", "clear").tip("How much of it shows through the water. 0 is what a satellite sees.").show_f32(ui, &mut app.display.sea_floor, 1.0);
         more(ui, |ui| {

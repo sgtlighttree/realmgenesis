@@ -4,6 +4,7 @@
 use rg_geo::{MapProjection, Window};
 use rg_pipeline::World;
 use rg_pipeline::close_up::only_kept;
+use rg_pipeline::clouds::Weather;
 use rg_pipeline::export_close_up::export_close_up;
 use rg_pipeline::export_game::{self, Engine, Source, What};
 use rg_pipeline::export_raster::{export_projected, export_rasters};
@@ -36,11 +37,11 @@ pub struct ExportJob {
 
 impl ExportJob {
     /// Write the maps of `world` (its own copy, so the app can go on to another world) into
-    /// `folder` as `<name>_height.png` and so on.
-    pub fn spawn(world: Arc<World>, width: u32, folder: PathBuf, name: String, vector: VectorOptions) -> Result<Self, String> {
+    /// `folder` as `<name>_height.png` and so on, with the clouds of that `weather`.
+    pub fn spawn(world: Arc<World>, width: u32, weather: Weather, folder: PathBuf, name: String, vector: VectorOptions) -> Result<Self, String> {
         let (world, dir) = (only_kept(world), folder.clone());
         Self::run(folder, move |report| {
-            let images = export_rasters(&world, width, &dir, &name, &|share| report(share * 0.75))?;
+            let images = export_rasters(&world, width, weather, &dir, &name, &|share| report(share * 0.75))?;
             let vectors = export_vectors(&world, &vector, &[], &dir, &name, &|share| report(0.75 + share * 0.25))?;
             Ok(images.len() + vectors.len())
         })
@@ -144,7 +145,7 @@ mod tests {
         p.tectonics.res = 32;
         p.erosion.enabled = false;
         let dir = std::env::temp_dir().join(format!("rg-export-test-{}", std::process::id()));
-        let job = ExportJob::spawn(Arc::new(rg_pipeline::generate(&p)), 256, dir.clone(), "world-1".into(), VectorOptions::default()).unwrap();
+        let job = ExportJob::spawn(Arc::new(rg_pipeline::generate(&p)), 256, Weather::default(), dir.clone(), "world-1".into(), VectorOptions::default()).unwrap();
         let files = loop {
             if let Some(r) = job.poll() {
                 break r.unwrap();

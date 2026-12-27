@@ -41,7 +41,7 @@ Where they stand (2026-12-26):
 4. **A finished map: done.** Names moved, sized, bent, hidden; free text; title, frame, compass, scale, legend; PNG, PDF, SVG; maps stay with the world.
 5. **Projections: done.** Ten, on screen and in exports (`projections.md`). **Open:** the d20 is slow at middle zoom.
 6. **Layers and climate: done.** Months, winds, currents, up to three layers over the first, climate by hand (`layers-and-climate-by-hand.md`).
-7. **For games: built.** Landscapes for Godot, Unity, Unreal and Blender, masks, hexes and squares (`games-and-3d.md`). **Open:** Unity, Unreal and Blender never tried; the planet as six cube faces; clouds and night lights.
+7. **For games: built.** Landscapes for Godot, Unity, Unreal and Blender, masks, hexes and squares (`games-and-3d.md`). **Open:** Unity, Unreal and Blender never tried; the planet as six cube faces.
 
 **Then, the feature to perfect (Matt, 2026-12-26): detailed terrain on zooming in.** Close-ups have it (150-600 m cells), but one must ask for each, and there are at most 8. Steps: (1) measure frames per second and the time for one on the M1; (compared with real elevation data and rock structure built in on 2026-12-26: `docs/design/regional-bakes.md`, "Sameness"; the planet itself, 31 km cells, still has none); (2) **done:** when the user zooms in and rests, the view is worked out by itself, only to look at until kept (`docs/design/close-ups.md`); (3) finer than 150 m by going one level deeper inside a close-up; (4) plains and young plateaus less even, the soft frame at the edges gone.
 
@@ -64,7 +64,7 @@ None of these blocks anything. Each makes the land more correct.
 
 - GeoJSON import.
 - Rocks, ores and what the land could feed (begun 2026-12-26, `rocks-and-ores.md`), from the plates, ages and climate we have (World Orogen shows how useful that is; its code is GPL, so ideas only).
-- Clouds and a sky for pictures of the planet.
+- **Clouds: built** (`docs/design/clouds.md`). Open: moving ones, clouds on flat maps.
 - Harbours that prefer fjords; two oceans with nearly the same name; notes on armies.
 - Sea floor speed at Ultra.
 - Web and phone: kept compiling, not designed for (s03). The phone was slow in s01; not measured since.

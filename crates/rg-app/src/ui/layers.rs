@@ -85,7 +85,8 @@ pub fn choices(app: &mut RealmApp, ui: &mut egui::Ui) -> bool {
 /// Under the bar: the year or a month, if anything shown has months.
 pub fn months(app: &mut RealmApp, ui: &mut egui::Ui) {
     let over = app.layers.over.iter().any(|o| o.layer.when().is_some());
-    if app.layer.when().is_none() && !over && !app.layers.winds {
+    let clouds = app.clouds.on && app.layer == Layer::Satellite && app.view == rg_render::ViewMode::Globe;
+    if app.layer.when().is_none() && !over && !app.layers.winds && !clouds {
         return;
     }
     ui.add_space(4.0);

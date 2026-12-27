@@ -78,7 +78,7 @@ Godot has no terrain of its own. [Terrain3D](https://terrain3d.readthedocs.io/en
 
 `Engine::Mesh` writes one `.glb` with our own small writer (`export_game/glb.rs`, glTF 2.0): Y up, south is +Z, meters. At most 513 × 513 points, with pictures of up to 4097; separate meshes for sea and lakes. Checked with Khronos' [glTF validator](https://github.com/KhronosGroup/glTF-Validator) (no errors, no warnings) and by looking at it in Godot; not in Blender. The mesh's normals point straight up and the picture of the normals carries the whole slope, so that the light shows every point of the pictures.
 
-## The planet as a picture (planned)
+## The planet as a picture (built: see `clouds.md`; this was the plan)
 
 - Clouds are worked out once on the processor from rain, wind and storms into one grey picture of the whole globe (about 4096 × 2048), city lights into another from the towns.
 - One see-through pass after the rivers: the ray meets the shell of air and the shell of clouds. It gives the edge of the sky, the clouds, the night and its lights. The clouds' shadow and the sun's glint on the sea belong in `shade_ground` (`planet.wgsl`).
@@ -92,4 +92,4 @@ Tests of `rg-pipeline` passed before the last rebase, except those under `alive:
 
 1. The app's panel: `export_game::export` on a worker thread. Offer a close-up first: a square of the planet without one is smooth, with points 30 km apart (at 320 cells).
 2. Follow the READMEs once in Unity 6 and Unreal 5, and open the `.glb` in Blender.
-3. Clouds, sky, glint and night lights, as planned above.
+3. Clouds, sky and glint: built (`clouds.md`). Night lights: dropped, no town before electricity can be seen from space.

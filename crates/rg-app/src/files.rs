@@ -35,7 +35,7 @@ fn run(app: &mut RealmApp, c: &Command, rs: &egui_wgpu::RenderState) -> Result<S
             let seed = w.params.tectonics.seed;
             let folder = dir.join(format!("export-{seed}"));
             let msg = format!("Exporting maps to {}", folder.display());
-            app.export_job = Some(crate::exporting::ExportJob::spawn(w.clone(), crate::exporting::WIDTH, folder, format!("world-{seed}"), rg_pipeline::vector::VectorOptions { north_deg: app.people.north_deg, ..Default::default() })?);
+            app.export_job = Some(crate::exporting::ExportJob::spawn(w.clone(), crate::exporting::WIDTH, app.clouds.weather(app.layers.when), folder, format!("world-{seed}"), rg_pipeline::vector::VectorOptions { north_deg: app.people.north_deg, ..Default::default() })?);
             Ok(msg)
         }
         Command::ExportView => {

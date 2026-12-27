@@ -106,6 +106,14 @@ pub struct CoastImage {
     pub field: Vec<u8>,
 }
 
+/// Clouds on the cube's faces, `(res + 1)²` samples each as in [`GradientImage`], two bytes per
+/// sample: how much they hide, and how high they stand (`rg_pipeline::clouds`).
+#[derive(Clone, Debug)]
+pub struct CloudImage {
+    pub res: u32,
+    pub data: Vec<u8>,
+}
+
 /// An equirectangular height image in metres above sea level.
 #[derive(Clone, Debug)]
 /// The displayed surface's gradient on the cube faces (`rg_terrain::gradient`): six faces
@@ -177,6 +185,8 @@ pub struct RenderStyle {
     pub river_lines: bool,
     /// How strong each overlay is (see [`PlanetRenderer::set_overlays`]), 0 to 1.
     pub overlays: [f32; OVERLAYS],
+    /// Clouds over the globe ([`PlanetRenderer::set_clouds`]), 0 to 1. They fade away on the way down.
+    pub clouds: f32,
 }
 
 impl Default for RenderStyle {
@@ -194,6 +204,7 @@ impl Default for RenderStyle {
             background: [4, 5, 9],
             river_lines: true,
             overlays: [1.0; OVERLAYS],
+            clouds: 0.0,
         }
     }
 }
@@ -222,6 +233,8 @@ struct Globals {
     /// Overlays: strength (0 = none) and kind.
     over_strength: [f32; 4],
     over_kind: [f32; 4],
+    /// Clouds: how much of them (x), how high above the ground they are drawn, m (y).
+    clouds: [f32; 4],
 }
 
 #[repr(C)]
@@ -259,9 +272,21 @@ struct FlatDraw {
     halves: Vec<bool>,
 }
 
+/// How high clouds are drawn, by the planet's radius: 16 km on the Earth. Higher than real ones, or
+/// their shadows couldn't be seen from orbit.
+const CLOUD_HEIGHT: f64 = 0.0025;
+
+/// How much of the clouds is there for an eye so high up, both by the planet's radius: all of it from
+/// afar, none where they would only be in the way.
+fn clouds_from(altitude: f64) -> f64 {
+    let t = ((altitude - 0.12) / (0.38 - 0.12)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 pub struct PlanetRenderer {
     tile_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
+    cloud_pipeline: wgpu::RenderPipeline,
     map_pipeline: wgpu::RenderPipeline,
     flat_pipeline: wgpu::RenderPipeline,
     flat: FlatDraw,
@@ -273,6 +298,7 @@ pub struct PlanetRenderer {
     coast: wgpu::Texture,
     climate: wgpu::Texture,
     zones: wgpu::Buffer,
+    clouds: wgpu::Texture,
     look: LayerLook,
     overlays: [(wgpu::Texture, OverlayKind); OVERLAYS],
     /// How many of them are in use.
@@ -349,6 +375,7 @@ impl PlanetRenderer {
                 tex_entry(15, wgpu::TextureSampleType::Float { filterable: true }),
                 tex_entry(16, wgpu::TextureSampleType::Float { filterable: true }),
                 faces_entry(11),
+                faces_entry(17),
                 entry(12, wgpu::TextureSampleType::Float { filterable: false }, wgpu::TextureViewDimension::D2Array),
                 wgpu::BindGroupLayoutEntry {
                     binding: 13,
@@ -398,7 +425,7 @@ impl PlanetRenderer {
                 attributes: &iattrs,
             }),
         ];
-        let make_pipeline = |label, vs, fs, buffers: &[Option<wgpu::VertexBufferLayout>], depth: bool, cull| {
+        let make_pipeline = |label, vs, fs, buffers: &[Option<wgpu::VertexBufferLayout>], depth: bool, cull, blend| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
@@ -424,7 +451,7 @@ impl PlanetRenderer {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: COLOR_FORMAT,
-                        blend: None,
+                        blend,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -432,12 +459,13 @@ impl PlanetRenderer {
                 cache: None,
             })
         };
-        let tile_pipeline = make_pipeline("tiles", "vs_tile", "fs_tile", &tile_buffers, true, Some(wgpu::Face::Back));
-        let sky_pipeline = make_pipeline("sky", "vs_sky", "fs_sky", &[], false, None);
-        let map_pipeline = make_pipeline("map", "vs_map", "fs_map", &[], false, None);
+        let tile_pipeline = make_pipeline("tiles", "vs_tile", "fs_tile", &tile_buffers, true, Some(wgpu::Face::Back), None);
+        let sky_pipeline = make_pipeline("sky", "vs_sky", "fs_sky", &[], false, None, None);
+        let cloud_pipeline = make_pipeline("clouds", "vs_sky", "fs_clouds", &[], false, None, Some(wgpu::BlendState::ALPHA_BLENDING));
+        let map_pipeline = make_pipeline("map", "vs_map", "fs_map", &[], false, None, None);
         let flat_attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x3];
         let flat_buffer = Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<FlatVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &flat_attrs });
-        let flat_pipeline = make_pipeline("flat map", "vs_flat", "fs_flat", &[flat_buffer], false, None);
+        let flat_pipeline = make_pipeline("flat map", "vs_flat", "fs_flat", &[flat_buffer], false, None, None);
         let flat = FlatDraw {
             vertices: vertex_buffer(device, "flat map", 1),
             indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -459,9 +487,10 @@ impl PlanetRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let clouds = Self::make_face_texture(device, "clouds", wgpu::TextureFormat::Rg8Unorm, 1);
         let close_ups = CloseUps::new(device);
         let overlays = std::array::from_fn(|_| (Self::make_textures(device, 1, 1, 1, 1).0, OverlayKind::Land));
-        let bind_group = Self::make_bind_group(device, &bgl, &globals, &albedo, &sampler, &heights, &gradient, &clamp_sampler, &rivers, &coast, (&climate, &zones), &overlays, &close_ups);
+        let bind_group = Self::make_bind_group(device, &bgl, &globals, &albedo, &sampler, &heights, &gradient, &clamp_sampler, &rivers, &coast, (&climate, &zones), &clouds, &overlays, &close_ups);
         let tiles = TileCache::new(device, tile_indices, tile_cells, tile_capacity);
         let river_lines = RiverLines::new(device, &bgl, SAMPLES);
         let fjords = RiverLines::new(device, &bgl, SAMPLES);
@@ -469,6 +498,7 @@ impl PlanetRenderer {
         let mut r = Self {
             tile_pipeline,
             sky_pipeline,
+            cloud_pipeline,
             map_pipeline,
             flat_pipeline,
             flat,
@@ -480,6 +510,7 @@ impl PlanetRenderer {
             coast,
             climate,
             zones,
+            clouds,
             look: LayerLook::Picture,
             overlays,
             overlaid: 0,
@@ -574,6 +605,7 @@ impl PlanetRenderer {
         rivers: &wgpu::Texture,
         coast: &wgpu::Texture,
         (climate, zones): (&wgpu::Texture, &wgpu::Buffer),
+        clouds: &wgpu::Texture,
         overlays: &[(wgpu::Texture, OverlayKind); OVERLAYS],
         close_ups: &CloseUps,
     ) -> wgpu::BindGroup {
@@ -610,6 +642,7 @@ impl PlanetRenderer {
                 wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&over[0]) },
                 wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&over[1]) },
                 wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::TextureView(&over[2]) },
+                wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(&faces(clouds)) },
             ][..], &close_ups.entries(&close_views)[..]].concat(),
         })
     }
@@ -627,6 +660,7 @@ impl PlanetRenderer {
             &self.rivers,
             &self.coast,
             (&self.climate, &self.zones),
+            &self.clouds,
             &self.overlays,
             &self.close_ups,
         );
@@ -641,6 +675,17 @@ impl PlanetRenderer {
             self.rebind(device);
         }
         write_faces(queue, &self.coast, n, 2, &img.field);
+    }
+
+    /// Replace the clouds. How much of them is shown is up to [`RenderStyle::clouds`].
+    pub fn set_clouds(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, img: &CloudImage) {
+        let n = img.res + 1;
+        assert_eq!(img.data.len(), (2 * 6 * n * n) as usize);
+        if self.clouds.width() != n {
+            self.clouds = Self::make_face_texture(device, "clouds", wgpu::TextureFormat::Rg8Unorm, img.res);
+            self.rebind(device);
+        }
+        write_faces(queue, &self.clouds, n, 2, &img.data);
     }
 
     /// Replace the river distance field (a 1×1 image of 255 switches rivers off).
@@ -926,7 +971,12 @@ impl PlanetRenderer {
                 OverlayKind::LandAndWater => 2.0,
             };
         }
+        let cloudy = match mode {
+            ViewMode::Globe => style.clouds.clamp(0.0, 1.0) * clouds_from(eye.length() / style.radius_m - 1.0) as f32,
+            ViewMode::Map => 0.0,
+        };
         let g = Globals {
+            clouds: [cloudy, (CLOUD_HEIGHT * style.radius_m) as f32, 0.0, 0.0],
             look: [look, beside[0], beside[1], beside[2]],
             area_sea,
             area_lake,
@@ -1007,6 +1057,10 @@ impl PlanetRenderer {
             }
             // Over the rivers that run where the water is now.
             self.fjords.draw(&mut pass);
+            if cloudy > 0.0 {
+                pass.set_pipeline(&self.cloud_pipeline);
+                pass.draw(0..3, 0..1);
+            }
         }
         queue.submit([enc.finish()]);
     }

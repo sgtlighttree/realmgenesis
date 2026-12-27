@@ -22,6 +22,6 @@ pub use earth_camera::EarthCamera;
 pub use flat_map::{FlatMap, FlatView};
 pub use mesh::{PlanetMesh, Vertex};
 pub use terrain::{SelectView, Selection, TileCache, TileInstance, TileUpload, TileVertex};
-pub use planet::{ClimateImage, CoastImage, GradientImage, HeightImage, LayerImage, LayerLook, MapView, Overlay, OverlayKind, PlanetRenderer, RenderStyle, RiverImage, ViewMode, OVERLAYS};
+pub use planet::{ClimateImage, CloudImage, CoastImage, GradientImage, HeightImage, LayerImage, LayerLook, MapView, Overlay, OverlayKind, PlanetRenderer, RenderStyle, RiverImage, ViewMode, OVERLAYS};
 pub use close_ups::{CloseUpImage, MOST_CLOSE_UPS};
 pub use rivers::{CloseRiver, RiverPoint, WideWater};
