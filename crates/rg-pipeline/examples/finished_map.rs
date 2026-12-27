@@ -1,25 +1,37 @@
 //! Draw a finished map (`docs/design/map-looks.md`):
 //! `cargo run -p rg-pipeline --release --example finished_map -- <world.rgworld> <folder> <lat,lon,width_km | world | world:projection> [look | all] [pixels] [title]`
 //! A projection by its key (`rg_geo::ProjectionKind::key`), such as `world:winkel-tripel`; `world:goode:0,30` with 30° E in the middle.
+//! `RG_CLOSE_UP=<lat,lon,km>` makes a close-up there first.
 #[path = "common/mod.rs"]
 mod common;
 
-use rg_geo::{MapProjection, ProjectionKind};
+use rg_geo::{MapProjection, ProjectionKind, Window};
+use rg_pipeline::close_up;
 use rg_pipeline::grid::{Cells, Grid};
 use rg_pipeline::looks::{Extent, Look, MapPlan, export};
+use std::sync::Arc;
 
 fn main() -> Result<(), String> {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let [source, folder, extent, rest @ ..] = a.as_slice() else {
         return Err("usage: finished_map <seed | world.rgworld> <folder> <lat,lon,width_km | world | world:projection> [look | all] [pixels] [title]".into());
     };
-    let world = match source.parse::<u64>() {
+    let mut world = match source.parse::<u64>() {
         Ok(seed) => common::world(seed),
         Err(_) => {
             let bytes = std::fs::read(source).map_err(|e| format!("{source}: {e}"))?;
             rg_pipeline::file::from_file(&rg_world::WorldFile::read_from(&bytes[..]).map_err(|e| e.to_string())?)?
         }
     };
+    if let Ok(at) = std::env::var("RG_CLOSE_UP") {
+        let v: Vec<f64> = at.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        let [lat, lon, km] = v[..] else { return Err("RG_CLOSE_UP must be lat,lon,km".into()) };
+        let window = Window::new(lat, lon, km * 1000.0, close_up::SAMPLES, world.params.tectonics.radius_m);
+        world.close_ups.clear();
+        let ready = close_up::prepare(&world, &|_| true).ok_or("no close-ups here")?;
+        let made = close_up::make(&world, &ready, window, &|_| true).ok_or("no close-up made")?;
+        world.close_ups.push(Arc::new(made));
+    }
     let mut projection = MapProjection::default();
     let extent = if extent.starts_with("world") {
         let mut parts = extent.split(':').skip(1);
