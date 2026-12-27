@@ -223,6 +223,9 @@ const WANDER_SAMPLES: f64 = 7.0;
 /// The same in a shallow valley, where it only winds a little.
 const VALLEY_BEND_SAMPLES: f64 = 7.0;
 const VALLEY_WANDER_SAMPLES: f64 = 2.2;
+/// How often its line is smoothed, and how high above the water the ground below it may be, m.
+const SMOOTHINGS: u32 = 24;
+const FLOOR_M: f32 = 12.0;
 
 /// One point of a close-up's river, for drawing.
 #[derive(Clone, Copy, Debug)]
@@ -410,13 +413,16 @@ impl CloseUp {
                 at[i] = (at[i].0 + shift(0xBE4D), at[i].1 + shift(0xBE4E));
             }
         }
-        for _ in 0..5 {
+        let ground = |p: (f64, f64)| self.top_m((p.1.round() as usize).min(n - 1) * n + (p.0.round() as usize).min(n - 1));
+        for _ in 0..SMOOTHINGS {
             let of = |i: usize| {
                 if donor[i] == u32::MAX || !river(i) {
                     return at[i];
                 }
                 let (a, b, c) = (at[donor[i] as usize], at[i], at[self.receiver[i] as usize]);
-                (0.25 * a.0 + 0.5 * b.0 + 0.25 * c.0, 0.25 * a.1 + 0.5 * b.1 + 0.25 * c.1)
+                let new = (0.25 * a.0 + 0.5 * b.0 + 0.25 * c.0, 0.25 * a.1 + 0.5 * b.1 + 0.25 * c.1);
+                // It stays on the floor of its valley.
+                if ground(new) <= self.top_m(i) + FLOOR_M || ground(new) <= ground(b) { new } else { b }
             };
             at = (0..n * n).map(of).collect();
         }

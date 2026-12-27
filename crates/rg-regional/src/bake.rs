@@ -212,7 +212,10 @@ pub fn bake(planet: &Planet, w: &Window, p: &BakeParams, on_round: &dyn Fn(u32, 
             done += 1;
             on_round(done, all)
         })?;
-        let up = finer(c, b, &now, w.n);
+        let mut up = finer(c, b, &now, w.n);
+        if b > 1 {
+            up = bent(&up, w, &grid, b as f64 * cell, salt(seed, 89));
+        }
         for i in (0..n).filter(|&i| !given[i]) {
             // Something for the smaller streams to start in.
             h[i] = up[i].max(0.5) + if b > 1 { 0.3 * uneven[i] as f64 } else { 0.0 };
@@ -532,6 +535,26 @@ fn drop_specks(planet: &Planet, w: &Window, grid: &Grid, near: &[usize], band_m:
 const FJORD_CORE: f64 = 0.55;
 const FJORD_BAYS: f64 = 1.9;
 const DROWNED_M: f64 = 110.0;
+
+/// The ground `h`, worked out with cells of `coarse_m`, with everything moved aside a little, here one
+/// way and there another. Water on a grid runs in eight directions, so valleys that were coarser
+/// cells once have straight pieces with sharp turns. Now they bend, and finer steps go on from there.
+fn bent(h: &[f64], w: &Window, grid: &Grid, coarse_m: f64, salt: u32) -> Vec<f64> {
+    /// How far apart the bends are and how far they reach, in coarse cells.
+    const APART: f64 = 7.0;
+    const ASIDE: f64 = 2.2;
+    let last = (w.n - 1) as f64;
+    par_map(h.len(), |i| {
+        // The rivers that cross the edge stay where they are.
+        let reach = ASIDE * coarse_m / w.cell_m() * smoothstep(0.0, 6.0 * coarse_m, w.from_edge(i) as f64 * w.cell_m());
+        let aside = |k: u32| reach * roughness(grid.dir[i], w.radius_m, APART * coarse_m, 0.4 * APART * coarse_m, salt + k);
+        let (x, y) = (((i % w.n) as f64 + aside(0)).clamp(0.0, last), ((i / w.n) as f64 + aside(1)).clamp(0.0, last));
+        let (x0, y0) = ((x as usize).min(w.n - 2), (y as usize).min(w.n - 2));
+        let (fx, fy) = (x - x0 as f64, y - y0 as f64);
+        let row = |y: usize| h[y * w.n + x0] * (1.0 - fx) + h[y * w.n + x0 + 1] * fx;
+        row(y0) * (1.0 - fy) + row(y0 + 1) * fy
+    })
+}
 
 /// The planet's fjords: their beds in `surface`, where their middle part is, and how far each place
 /// is from the middle line, in half widths. The rivers find them as sea.
