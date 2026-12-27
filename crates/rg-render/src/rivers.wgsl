@@ -51,8 +51,9 @@ struct RiverOut {
 
 // On a photo a river is as clear as it is wide: `half_px` is its real half-width. The line itself is
 // never thinner than a pixel, so creeks are fainter instead. Trees along them show a little, too.
+// Below 0: it has faded out in the sea.
 fn as_seen(half_px: f32, seen_m: f32) -> f32 {
-    return select(1.0, clamp(0.08 + pow(2.0 * half_px, 0.75), 0.0, 1.0), as_photo() && seen_m > 0.0);
+    return select(1.0, select(clamp(0.08 + pow(max(2.0 * half_px, 0.0), 0.75), 0.0, 1.0), 0.0, half_px < 0.0), as_photo() && seen_m > 0.0);
 }
 
 fn viewport_px() -> vec2<f32> {
@@ -204,7 +205,7 @@ fn vs_river(v: RiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
     o.clip.y += off.y / half_view.y * clip[k].w;
     o.across_px = reach * which.y;
     o.half_px = half_px;
-    o.fade = select(clamp(1.5 * slant / tpp, 0.35, 1.0) * river_strength(v.seen_m, dist / g.lod.x) * as_seen(half_m / (dist / g.lod.x), v.seen_m), water_fade(signed_half_m, dist / g.lod.x), is_wide);
+    o.fade = select(clamp(1.5 * slant / tpp, 0.35, 1.0) * river_strength(v.seen_m, dist / g.lod.x) * as_seen(signed_half_m / (dist / g.lod.x), v.seen_m), water_fade(signed_half_m, dist / g.lod.x), is_wide);
     o.seen_m = v.seen_m;
     o.colour = water_colour(v.colour);
     o.at = p[k];
@@ -310,7 +311,7 @@ fn vs_river_map(v: RiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
     o.clip = vec4<f32>((px[k] + off) / half_view, 0.0, 1.0);
     o.across_px = reach * which.y;
     o.half_px = half_px;
-    o.fade = select(clamp(1.5 / tpp, 0.35, 1.0) * river_strength(v.seen_m, m_per_px) * as_seen(half_m / m_per_px, v.seen_m), water_fade(signed_half_m, m_per_px), is_wide);
+    o.fade = select(clamp(1.5 / tpp, 0.35, 1.0) * river_strength(v.seen_m, m_per_px) * as_seen(signed_half_m / m_per_px, v.seen_m), water_fade(signed_half_m, m_per_px), is_wide);
     o.seen_m = v.seen_m;
     o.colour = water_colour(v.colour);
     o.at = vec3<f32>(ll[k], 0.0);
@@ -377,7 +378,7 @@ fn vs_river_flat(v: FlatRiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
     o.clip = vec4<f32>((px[k] + off) / (0.5 * viewport_px()), 0.0, 1.0);
     o.across_px = reach * which.y;
     o.half_px = half_px;
-    o.fade = select(clamp(1.5 / tpp, 0.35, 1.0) * river_strength(v.seen_m, tpp * g.river_lod.z) * as_seen(abs(own), v.seen_m), water_fade(own, 1.0), is_wide);
+    o.fade = select(clamp(1.5 / tpp, 0.35, 1.0) * river_strength(v.seen_m, tpp * g.river_lod.z) * as_seen(own, v.seen_m), water_fade(own, 1.0), is_wide);
     o.seen_m = v.seen_m;
     o.colour = water_colour(v.colour);
     // Unwrapped next to the start point, for a piece across 180 degrees.

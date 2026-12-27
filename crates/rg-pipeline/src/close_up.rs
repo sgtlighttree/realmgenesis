@@ -636,6 +636,8 @@ pub struct RiverPoint {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     River,
+    /// The last point of a river, in the open sea: there the water of both is mixed.
+    Mouth,
     /// A loop that the river has left behind.
     Oxbow,
     /// Sand on the inside of a bend (from [`rivers`] only).
@@ -643,7 +645,7 @@ pub enum Kind {
 }
 
 impl RiverPoint {
-    fn new(dir: DVec3, height_m: f32, area_km2: f32) -> Self {
+    pub(crate) fn new(dir: DVec3, height_m: f32, area_km2: f32) -> Self {
         // Widths of real rivers: about 50 m with 1,000 km² of land, 1.5 km with a million. Rivers with
         // an area A lie about its root apart; 25 pixels between them look right.
         let root_km = area_km2.sqrt();
@@ -669,6 +671,8 @@ struct Spot {
     area_km2: f32,
     /// So many times as wide as usual.
     wider: f32,
+    /// Of an arm in a delta.
+    arm: bool,
 }
 
 /// Points much closer together than the river is wide make its banks ragged: it gets a smooth line
@@ -991,7 +995,7 @@ impl CloseUp {
         let river = |i: usize| self.is_river(i);
         let donor = self.donors(&river);
         let drawn = self.curves(&donor, &river);
-        let spot = |i: usize, size_of: usize| Spot { at: drawn.at[i], height_m: self.top_m(i).max(0.0), area_km2: self.drainage_km2[size_of], wider: 1.0 };
+        let spot = |i: usize, size_of: usize| Spot { at: drawn.at[i], height_m: self.top_m(i).max(0.0), area_km2: self.drainage_km2[size_of], wider: 1.0, arm: false };
         // Water that leaves the window runs along its edge. A river that has both ends there is only that.
         let edge = |i: usize| (i % n).min(i / n).min(n - 1 - i % n).min(n - 1 - i / n);
         let near = |a: usize, b: usize| (a % n).abs_diff(b % n).max((a / n).abs_diff(b / n)) < 12;
@@ -1029,8 +1033,17 @@ impl CloseUp {
         };
         let ends = |line: Vec<RiverPoint>| [&line[..1], &line, &line[line.len() - 1..]].concat();
         let lines = self.split(lines);
-        let (lines, there) = end_at_bigger(lines, self.window.cell_m());
-        let rivers = lines.iter().map(|l| ends(l.iter().map(point).collect())).collect();
+        let (mut lines, there) = end_at_bigger(lines, self.window.cell_m());
+        self.drop_loose_arms(&mut lines);
+        let river = |l: &Vec<Spot>| {
+            let mut line: Vec<RiverPoint> = l.iter().map(point).collect();
+            let last = line.len() - 1;
+            if self.in_open_sea(l[last].at) {
+                line[last].kind = Kind::Mouth;
+            }
+            ends(line)
+        };
+        let rivers = lines.iter().map(river).collect();
         let oxbow = |(i, o): &(u32, Oxbow)| {
             let river = spot(*i as usize, *i as usize);
             let line = o.line.iter().map(|&at| point(&Spot { at, ..river }));
@@ -1041,33 +1054,56 @@ impl CloseUp {
         (rivers, drawn.oxbows.iter().filter(dry).map(oxbow).collect())
     }
 
+    fn in_open_sea(&self, at: Place) -> bool {
+        let n = self.window.n;
+        self.water[(at.1.round() as usize).min(n - 1) * n + (at.0.round() as usize).min(n - 1)] == Water::Sea
+    }
+
+    /// An arm of a delta may have ended in another one that was cut short: it goes, and so on.
+    fn drop_loose_arms(&self, lines: &mut Vec<Vec<Spot>>) {
+        let cell_m = self.window.cell_m();
+        loop {
+            let loose = (0..lines.len()).find(|&l| {
+                let end = lines[l][lines[l].len() - 1];
+                // (To the nearest point of another line, which can be a while from the next one.)
+                let meets = |o: &Vec<Spot>| o.windows(2).any(|p| {
+                    let ((ax, ay), (bx, by)) = (p[0].at, p[1].at);
+                    let long = ((bx - ax) * (bx - ax) + (by - ay) * (by - ay)).max(1e-12);
+                    let t = (((end.at.0 - ax) * (bx - ax) + (end.at.1 - ay) * (by - ay)) / long).clamp(0.0, 1.0);
+                    let far = (ax + t * (bx - ax) - end.at.0).hypot_det(ay + t * (by - ay) - end.at.1);
+                    far < 0.5 + 0.6 * RiverPoint::new(DVec3::X, 0.0, p[0].area_km2).width_m as f64 / cell_m
+                });
+                end.arm && !self.in_open_sea(end.at) && !(0..lines.len()).any(|o| o != l && meets(&lines[o]))
+            });
+            let Some(l) = loose else { return };
+            lines.remove(l);
+        }
+    }
+
     /// Large rivers in arms before the sea, and all of them wider where they meet it.
     fn split(&self, mut lines: Vec<Vec<Spot>>) -> Vec<Vec<Spot>> {
         /// Most of them open like a funnel, over so many of their widths and to so many times that.
         const FUNNEL: (f64, f32) = (7.0, 0.8);
-        let (n, cell_m) = (self.window.n, self.window.cell_m());
+        const FADE: f64 = 1.2;
+        let cell_m = self.window.cell_m();
         let wide = |s: &Spot| RiverPoint::new(DVec3::X, 0.0, s.area_km2).width_m as f64 / cell_m;
         let mut arms: Vec<Vec<Spot>> = Vec::new();
         for l in 0..lines.len() {
             let line = &lines[l];
             let end = line[line.len() - 1];
-            let into = (end.at.1.round() as usize).min(n - 1) * n + (end.at.0.round() as usize).min(n - 1);
-            if self.water[into] != Water::Sea {
+            if !self.in_open_sea(end.at) {
                 continue;
             }
             // An arm ends where it meets another large river, or its own again. Creeks end at the arm.
             let taken = |p: Place| lines.iter().any(|o| o.iter().any(|s| s.area_km2 > 0.1 * end.area_km2 && (s.at.0 - p.0).hypot_det(s.at.1 - p.1) < 0.5 + 0.5 * wide(s)));
-            let mut new = self.arms(&line.iter().map(|s| s.at).collect::<Vec<_>>(), end.area_km2, &taken);
-            // One that never gets away from its river is only a ragged bank.
-            let away = |p: &Place| line.iter().map(|s| (s.at.0 - p.0).hypot_det(s.at.1 - p.1)).fold(f64::MAX, f64::min);
-            new.retain(|(_, arm, _)| arm.iter().map(away).fold(0.0, f64::max) > 2.0 + 1.5 * wide(&end));
+            let mut new = self.arms(&line.iter().map(|s| s.at).collect::<Vec<_>>(), end.area_km2, 2.0 + 1.5 * wide(&end), &taken);
             new.sort_by_key(|a| a.0);
             let mut own = line.clone();
             // What the river keeps is 1, and no arm has more.
             let mut left = 1.0 + new.iter().map(|a| a.2).sum::<f32>();
             let whole = end.area_km2 / left;
             for (from, arm, share) in new {
-                let there = Spot { area_km2: whole * share, ..line[from] };
+                let there = Spot { area_km2: whole * share, arm: true, ..line[from] };
                 arms.push(arm.iter().map(|&at| Spot { at, ..there }).collect());
                 left -= share;
                 own[from + 1..].iter_mut().for_each(|s| s.area_km2 = whole * left);
@@ -1079,13 +1115,15 @@ impl CloseUp {
         lines.iter_mut().for_each(|l| round_corners(l, &wide));
         for line in &mut lines {
             let end = line[line.len() - 1].at;
-            let into = (end.1.round() as usize).min(n - 1) * n + (end.0.round() as usize).min(n - 1);
-            if self.water[into] == Water::Sea {
+            if self.in_open_sea(end) {
                 let over = (FUNNEL.0 * wide(&line[line.len() - 1])).max(3.0);
                 for s in line.iter_mut() {
                     let far = (s.at.0 - end.0).hypot_det(s.at.1 - end.1);
                     s.wider = 1.0 + FUNNEL.1 * rg_tectonics::util::smoothstep(over, 0.0, far) as f32;
                 }
+                // The last piece fades out: about as long as the river is wide.
+                let fade = FADE * wide(&line[line.len() - 1]);
+                line.retain(|s| s.at == end || (s.at.0 - end.0).hypot_det(s.at.1 - end.1) > fade);
             }
         }
         lines
@@ -1279,9 +1317,11 @@ impl CloseUp {
                         let (a, b) = (j.saturating_sub(OVER), (j + OVER).min(last));
                         let slope = (level(a) - level(b)) / ((b - a) as f64 * 1.15 * cell_m);
                         let d = self.window.dir(line[j].0, line[j].1) * (self.window.radius_m / DIFFER_M);
-                        let differ = (0.5 + 1.1 * gradient3(d, 0x3EA2)).clamp(0.12, MOST_FREE);
+                        let differ = (0.5 + 1.1 * gradient3(d, 0x3EA2) + 0.8 * gradient3(d * 4.3, 0x3EA5)).clamp(0.12, MOST_FREE);
+                        // Loops of the smallest are only a few samples wide: many of them look like scribbles.
+                        let small = 0.3 + 0.7 * rg_tectonics::util::smoothstep(LEAST_WIDE, 5.0 * LEAST_WIDE, wide(way[j.min(last - 1)]));
                         let sedate = 1.0 / (1.0 + (wide(way[j.min(last - 1)]) * cell_m / SEDATE_M).powi_det(2));
-                        (1.0 - rg_tectonics::util::smoothstep(SLOPES.0, SLOPES.1, slope)) * differ * sedate
+                        (1.0 - rg_tectonics::util::smoothstep(SLOPES.0, SLOPES.1, slope)) * differ * small * sedate
                     })
                     .collect();
                 if free.iter().all(|f| *f == 0.0) {

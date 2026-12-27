@@ -292,7 +292,7 @@ pub fn river_lines(world: &World, tiles: &TileGenerator, field_width: u32) -> Ve
         height_m: p.height_m.max(mesh_height(&tiles.sampler, level, p.dir) as f32),
         bonus: rg_pipeline::river_lines::bonus_of(p.area_km2 as f64, field_width) as f32,
         water: None,
-        close: Some(CloseRiver { half_m: 0.5 * p.width_m, seen_m: p.seen_m, rgb: p.rgb, sand: p.kind == close_up::Kind::Sand }),
+        close: Some(CloseRiver { half_m: 0.5 * p.width_m, seen_m: p.seen_m, rgb: p.rgb, sand: p.kind == close_up::Kind::Sand, fades: p.kind == close_up::Kind::Mouth }),
     };
     let levels: Vec<u8> = world.close_ups.iter().map(|c| tiles.patch_level(&c.window)).collect();
     // The larger rivers run on through the finest close-ups.

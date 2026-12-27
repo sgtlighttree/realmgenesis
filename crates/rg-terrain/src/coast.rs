@@ -14,8 +14,8 @@ use glam::DVec3;
 use rg_geo::{CubeFace, CubeField};
 
 /// Bends of the line, in shares of land: along flat land and along mountains.
-const EVEN: f64 = 0.2;
-const RAGGED: f64 = 0.4;
+const EVEN: f64 = 0.34;
+const RAGGED: f64 = 0.45;
 /// The most of a cell's room (see `room`) that the bends take. The rest is left to the test that
 /// neighbouring cells stay connected.
 const TAKEN: f64 = 0.8;
@@ -26,8 +26,8 @@ const HIGH_M: f64 = 200.0;
 const CROSSING: f64 = 0.45;
 /// The longest bends, in cells, and how many lengths there are, each half the one before. The
 /// shortest are 1/85 of a cell, about what a close-up can show.
-const LONGEST: f64 = 1.5;
-const OCTAVES: u32 = 8;
+const LONGEST: f64 = 3.0;
+const OCTAVES: u32 = 9;
 /// How high each is against the one before.
 const GAIN: f64 = 0.65;
 const STRETCH: f64 = 2.5;

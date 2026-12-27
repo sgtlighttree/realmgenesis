@@ -37,6 +37,12 @@ pub struct WideWater {
     pub fades: bool,
 }
 
+/// Half the real width, m, 0 without one; negative where the water fades out.
+fn signed_half_m(p: &RiverPoint) -> f32 {
+    let (half_m, fades) = p.water.map(|w| (w.half_m.max(1.0), w.fades)).or(p.close.map(|c| (c.half_m, c.fades))).unwrap_or((0.0, false));
+    if fades { -half_m } else { half_m }
+}
+
 /// A river of a close-up: drawn inside the close-ups only, where the planet's aren't.
 #[derive(Clone, Copy, Debug)]
 pub struct CloseRiver {
@@ -48,6 +54,8 @@ pub struct CloseRiver {
     pub rgb: [u8; 3],
     /// A sand bar beside the water. Only photos show those.
     pub sand: bool,
+    /// In a photo it fades out towards this point (in the open sea).
+    pub fades: bool,
 }
 
 /// The colour's alpha says what a line is: the shader has the same steps.
@@ -302,7 +310,7 @@ impl RiverLines {
                         pos: rel.as_vec3().to_array(),
                         height_m: p.height_m,
                         bonus: if guide { -1.0 } else { p.bonus },
-                        half_m: p.water.map_or(p.close.map_or(0.0, |c| c.half_m), |w| w.half_m.max(1.0) * if w.fades { -1.0 } else { 1.0 }),
+                        half_m: signed_half_m(p),
                         seen_m: p.close.map_or(0.0, |c| c.seen_m),
                         colour: colour(p),
                         group: slot as u32,
@@ -405,7 +413,7 @@ impl RiverLines {
                 let mut north = on.north(line[0].dir).as_vec2().to_array();
                 let point = |p: &RiverPoint, at: [f64; 2], guide: bool, north: [f32; 2]| {
                     let (lat, lon) = lat_lon(p.dir);
-                    let half_m = p.water.map_or(p.close.map_or(0.0, |c| c.half_m), |w| w.half_m.max(1.0) * if w.fades { -1.0 } else { 1.0 });
+                    let half_m = signed_half_m(p);
                     FlatPoint {
                         px: px(at),
                         bonus: if guide { -1.0 } else { p.bonus },

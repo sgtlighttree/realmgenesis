@@ -5,6 +5,7 @@
 use crate::close_up::{CloseUp, Water};
 use crate::meanders::Place;
 use rg_geo::DetMath;
+use glam::DVec3;
 use rg_noise::{gradient3, salt};
 use rg_tectonics::util::smoothstep;
 use std::cmp::Reverse;
@@ -108,6 +109,7 @@ impl CloseUp {
                 }
             }
             // The river goes on through it, straight out with a few turns.
+            let mut course = vec![first];
             let mut i = first;
             let mut turn = 0.0;
             while !self.is_sea(i) {
@@ -120,18 +122,54 @@ impl CloseUp {
                 let on = self.around(i).filter(|&j| out(j) > out(i) + 0.1 && self.height_m[j] < 2.0 && !self.is_lake(j)).max_by(|&a, &b| ahead(a).total_cmp(&ahead(b)));
                 (self.height_m[i], self.receiver[i], self.drainage_km2[i]) = (0.5, on.unwrap_or(i) as u32, area);
                 match on {
-                    Some(j) => i = j,
+                    Some(j) => {
+                        course.push(j);
+                        i = j;
+                    }
                     None => break,
                 }
             }
-            // The rest of the new land drains to its lowest neighbour.
-            for &(i, h) in &new {
-                if h <= 0.0 || self.drainage_km2[i] >= area {
-                    continue; // still sea, or the river
+            // It builds banks beside itself, up to a little before its mouth.
+            let wide = crate::close_up::RiverPoint::new(DVec3::X, 0.0, area).width_m as f64 / 1000.0 / cell_km;
+            let end = at(course[course.len() - 1]);
+            for (k, &at_river) in course.iter().enumerate() {
+                // Thinner towards the end, which stays open.
+                let left = (course.len() - k) as f64;
+                let d = self.window.dir(at(at_river).0, at(at_river).1) * (self.window.radius_m / 1000.0 / cell_km);
+                let uneven = 1.0 + 1.2 * gradient3(d / (2.0 * wide + 3.0), salt(seed, 0xDE1C));
+                let wide = 0.5 * wide + 1.0 + (0.7 * wide + 1.5) * uneven * (left / (3.0 * wide + 4.0)).min(1.0);
+                let r = wide as i64 + 1;
+                for (dx, dy) in (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy))).filter(|(dx, dy)| ((dx * dx + dy * dy) as f64) < wide * wide) {
+                    let i = (at_river as i64 + dy * n as i64 + dx) as usize;
+                    let open = (at(i).0 - end.0).hypot_det(at(i).1 - end.1) < 2.5 + 0.7 * wide || (at(i).0 - end.0) * ox + (at(i).1 - end.1) * oy > 0.0;
+                    if !open && self.open_sea(i) && self.height_m[i] > -DEEPEST_M {
+                        (self.height_m[i], self.water[i]) = (0.75, Water::None);
+                        land.insert(i);
+                    }
                 }
-                // (Not to the old land: that may drain here.)
-                let low = self.around(i).filter(|j| land.contains(j) || self.is_sea(*j)).min_by(|&a, &b| self.height_m[a].total_cmp(&self.height_m[b])).unwrap_or(i);
-                (self.receiver[i], self.drainage_km2[i]) = (if self.height_m[low] < self.height_m[i] { low } else { i } as u32, (cell_km * cell_km) as f32);
+            }
+            // Water that all this has cut off becomes land, too, unless it is a real lagoon.
+            for i in self.cut_off(&near, (0.05 * reach * reach) as usize + 12) {
+                (self.height_m[i], self.water[i]) = (0.6, Water::None);
+                land.insert(i);
+            }
+            // The rest of the new land drains to the nearest sea and rises a little from there.
+            let mut wet: Vec<usize> = near.iter().copied().filter(|&i| self.is_sea(i)).collect();
+            let mut dry: std::collections::BTreeSet<usize> = land.iter().copied().filter(|i| !course.contains(i)).collect();
+            for &i in &dry {
+                (self.receiver[i], self.drainage_km2[i]) = (i as u32, (cell_km * cell_km) as f32);
+            }
+            let mut height = 0.4;
+            while !wet.is_empty() {
+                let mut next = Vec::new();
+                for &i in &wet {
+                    for j in self.around(i).filter(|j| dry.remove(j)) {
+                        (self.receiver[j], self.height_m[j]) = (i as u32, height);
+                        next.push(j);
+                    }
+                }
+                height = (height + 0.08f32).min(1.6);
+                wet = next;
             }
             // Smaller rivers that ended there run on through it.
             let ended: Vec<usize> = near.iter().flat_map(|&i| self.around(i)).filter(|&j| !land.contains(&j) && !self.is_sea(j) && land.contains(&(self.receiver[j] as usize)) && j != mouth).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
@@ -150,6 +188,31 @@ impl CloseUp {
                 }
             }
         }
+    }
+
+    /// The samples among `near` in pieces of sea with fewer than `least` of them that go on nowhere else.
+    fn cut_off(&self, near: &[usize], least: usize) -> Vec<usize> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        for &start in near {
+            if !self.open_sea(start) || !seen.insert(start) {
+                continue;
+            }
+            let (mut piece, mut k) = (vec![start], 0);
+            // (Side by side only: water doesn't pass where two corners meet.)
+            while k < piece.len() {
+                let i = piece[k];
+                let beside = |j: &usize| j % self.window.n == i % self.window.n || j / self.window.n == i / self.window.n;
+                let next: Vec<usize> = self.around(i).filter(beside).filter(|&j| self.open_sea(j) && !seen.contains(&j)).collect();
+                seen.extend(&next);
+                piece.extend(next);
+                k += 1;
+            }
+            if piece.len() < least {
+                out.extend(piece);
+            }
+        }
+        out
     }
 
     /// Low ground within `reach` of a mouth becomes flat.
@@ -193,7 +256,8 @@ impl CloseUp {
 
     /// The arms of a river that ends in the open sea: where it splits (point of `line`) and how much
     /// water each arm takes, as a share of what the river itself keeps (at most 1). `in_water`: whether a place is in a river already.
-    pub(crate) fn arms(&self, line: &[Place], area_km2: f32, in_water: &dyn Fn(Place) -> bool) -> Vec<(usize, Vec<Place>, f32)> {
+    /// An arm that never gets `least_away` samples from its river is only a ragged bank: it is left out.
+    pub(crate) fn arms(&self, line: &[Place], area_km2: f32, least_away: f64, in_water: &dyn Fn(Place) -> bool) -> Vec<(usize, Vec<Place>, f32)> {
         let (n, cell_km) = (self.window.n, self.window.cell_m() / 1000.0);
         let sample = |p: Place| (p.1.round().max(0.0) as usize).min(n - 1) * n + (p.0.round().max(0.0) as usize).min(n - 1);
         let last = line.len() - 1;
@@ -214,6 +278,7 @@ impl CloseUp {
             return Vec::new();
         }
         let chance = |p: Place, k: u32| (0.5 + 1.2 * gradient3(self.window.dir(p.0, p.1) * (self.window.radius_m / 7_300.0), 0xDE20 + k)).clamp(0.0, 1.0);
+        let away = |p: &Place| line.iter().map(|q| (q.0 - p.0).hypot_det(q.1 - p.1)).fold(f64::MAX, f64::min);
         let mut arms: Vec<(usize, Vec<Place>, f32)> = Vec::new();
         // Along the way down it splits a few times, to one side and to the other.
         let splits = 2 + (2.0 * chance(line[apex], 0) + 5.0 * smoothstep(8.0, 40.0, long * cell_km)) as usize;
@@ -226,7 +291,7 @@ impl CloseUp {
             let angle = heading + side * (0.45 + 0.6 * chance(line[from], 2));
             side = -side;
             let share = (0.15 + 0.75 * chance(line[from], 3)) as f32;
-            if let Some(arm) = self.arm(line[from], angle, 2.2 * goal.max(6.0), &low, &|p| in_water(p) || arms.iter().any(|o| o.1.iter().any(|q| (q.0 - p.0).hypot_det(q.1 - p.1) < 0.8))) {
+            if let Some(arm) = self.arm(line[from], angle, 2.2 * goal.max(6.0), &low, &|p| in_water(p) || arms.iter().any(|o| o.1.iter().any(|q| (q.0 - p.0).hypot_det(q.1 - p.1) < 0.8))).filter(|arm| arm.iter().map(away).fold(0.0, f64::max) > least_away) {
                 // Large arms split once more.
                 if arm.len() > 16 && chance(line[from], 4) > 0.35 {
                     let at = arm.len() / 3 + (arm.len() as f64 / 4.0 * chance(arm[arm.len() / 3], 5)) as usize;
