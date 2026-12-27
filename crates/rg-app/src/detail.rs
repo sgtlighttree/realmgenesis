@@ -15,10 +15,17 @@ const REST_S: f64 = 0.8;
 const NEAR_KM: f64 = 700.0;
 /// From here on the preparation starts: the user may be on the way down.
 const PREPARE_KM: f64 = 1600.0;
-/// A view may show so many times as much as the square it gets.
-const FILLS: f64 = 1.4;
+/// A view may show so many times as much as the square it gets, from north to south. Its samples are
+/// then about as far apart as a pixel, and few squares fill the view.
+const FILLS: f64 = 0.75;
 /// A coarser close-up will do unless its samples are more than so many times as far apart.
-const COARSER: f64 = 3.0;
+const COARSER: f64 = 1.5;
+/// Squares beside each other are so far apart, as a share of their size: they overlap where they
+/// fade out (`close_up::crowd`).
+const APART: f64 = 0.75;
+/// The middle part of a square that shows all its detail, and a little more so that none is missing
+/// between two.
+const CLEAR: f64 = 0.8;
 /// How long a new one takes to come in, s.
 const FADE_S: f64 = 0.7;
 
@@ -49,6 +56,8 @@ impl Default for Detail {
 struct View {
     middle: DVec3,
     km: f64,
+    /// From west to east, as a share of that.
+    aspect: f64,
 }
 
 impl View {
@@ -87,17 +96,23 @@ impl Detail {
 fn view(app: &RealmApp) -> Option<View> {
     let r = app.shown_region()?;
     let [lat, lon] = r.centre_deg.map(f64::to_radians);
-    Some(View { middle: DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()), km: r.size_km[1] })
+    Some(View { middle: DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()), km: r.size_km[1], aspect: r.size_km[0] / r.size_km[1] })
 }
 
 fn inside(w: &Window, d: DVec3) -> bool {
     w.place(d).is_some_and(|p| w.contains(p))
 }
 
+/// Where it shows all its detail.
+fn clear(w: &Window, d: DVec3) -> bool {
+    inside(&Window { size_m: CLEAR * w.size_m, ..*w }, d)
+}
+
 /// The one in the middle of the view that isn't kept.
 pub fn shown(app: &RealmApp) -> Option<&CloseUp> {
     let v = view(app)?;
-    let c = app.world.as_ref()?.close_ups.iter().find(|c| inside(&c.window, v.middle))?;
+    let all = &app.world.as_ref()?.close_ups;
+    let c = &all[rg_geo::layered(all.iter().map(|c| &c.window), v.middle)?.main()];
     (!c.kept && v.km < 2.0 * c.window.size_m / 1000.0).then_some(c)
 }
 
@@ -110,14 +125,14 @@ struct Place {
 /// What to work out for this view: first the land in its middle, then what is still bare around it.
 /// `land`: whether a place is on land.
 fn wanted(there: &[Place], v: &View, radius_m: f64, land: &dyn Fn(DVec3) -> bool) -> Option<Window> {
-    /// Places looked at from side to side, and how many of them a square must add to be worth it.
+    /// Places looked at from north to south, and how many of all a square must add to be worth it.
     const SIDE: i32 = 7;
     const WORTH: usize = 8;
     if v.km > NEAR_KM || there.iter().filter(|p| p.kept).count() >= close_up::MOST {
         return None;
     }
     let km = SIZES_KM.into_iter().find(|&s| FILLS * s >= v.km).unwrap_or(SIZES_KM[2]);
-    let covers = |p: &Place, d: DVec3| inside(&p.window, d) && (p.kept || p.window.size_m <= COARSER * km * 1000.0);
+    let covers = |p: &Place, d: DVec3| clear(&p.window, d) && (p.kept || p.window.size_m <= COARSER * km * 1000.0);
     let bare = |d: DVec3| !there.iter().any(|p| covers(p, d));
     if bare(v.middle)
         && let Some(w) = square_at(there, v.middle, km, radius_m, true).filter(|w| has_land(w, land))
@@ -131,18 +146,35 @@ fn wanted(there: &[Place], v: &View, radius_m: f64, land: &dyn Fn(DVec3) -> bool
     }
     let (east, north) = Window { centre: v.middle, ..close_ups::window(0.0, 0.0, km, radius_m) }.axes();
     let step = 0.9 * v.km * 1000.0 / radius_m / (SIDE - 1) as f64;
-    let at = |k: i32| (v.middle + ((k % SIDE - SIDE / 2) as f64 * east + (k / SIDE - SIDE / 2) as f64 * north) * step).normalize();
-    let mut empty: Vec<DVec3> = (0..SIDE * SIDE).map(at).filter(|&d| bare(d) && land(d)).collect();
+    // From west to east there are more or fewer of them.
+    let across = (0.5 * (SIDE - 1) as f64 * v.aspect.clamp(0.5, 2.0)).round() as i32;
+    let at = |x: i32, y: i32| (v.middle + (x as f64 * east + y as f64 * north) * step).normalize();
+    let all = (-SIDE / 2..=SIDE / 2).flat_map(|y| (-across..=across).map(move |x| at(x, y)));
+    let mut empty: Vec<DVec3> = all.filter(|&d| bare(d) && land(d)).collect();
     empty.sort_by(|a, b| b.dot(v.middle).total_cmp(&a.dot(v.middle)));
-    let adds = |w: &Window| empty.iter().filter(|&&d| inside(w, d)).count();
+    let adds = |w: &Window| empty.iter().filter(|&&d| clear(w, d)).count();
     empty.iter().filter_map(|&d| square_at(there, d, km, radius_m, false)).find(|w| adds(w) >= WORTH && has_land(w, land))
 }
 
-/// A square with this place in it that touches no other, as near to its middle as it goes.
+/// A square with this place in it that takes no other's room: right beside one of them, else as near
+/// to its middle as it goes.
 /// `instead`: else one in place of others that aren't kept.
 fn square_at(there: &[Place], middle: DVec3, km: f64, radius_m: f64, instead: bool) -> Option<Window> {
-    // On fixed places a third of its size apart, so that coming back shows the same mountains. Beside
-    // another one there may be room only on places in between.
+    let free = |w: &Window, over_passing: bool| {
+        !there.iter().any(|p| if p.kept { close_up::crowd(&p.window, w) } else { !over_passing && close_ups::takes_room(w, &p.window) })
+    };
+    let near = |w: &Window| w.centre.dot(middle);
+    let around = |p: &Place| {
+        let w = p.window;
+        let (half, step) = (0.5 * (w.n - 1) as f64, APART * (w.n - 1) as f64);
+        (0..9).map(move |k| Window { centre: w.dir(half + (k % 3 - 1) as f64 * step, half + (k / 3 - 1) as f64 * step), ..w })
+    };
+    let beside = there.iter().filter(|p| p.window.size_m == km * 1000.0).flat_map(around);
+    if let Some(w) = beside.filter(|w| clear(w, middle) && free(w, false)).max_by(|a, b| near(a).total_cmp(&near(b))) {
+        return Some(w);
+    }
+    // On fixed places a third of its size apart, so that coming back finds them again. Beside
+    // others there may be room only on places in between.
     [(3.0, false), (12.0, false), (3.0, true), (12.0, true)].iter().filter(|t| instead || !t.1).find_map(|&(parts, over_passing)| {
         let step = km * 1000.0 / parts / radius_m;
         let around_it = (parts / 2.0) as i32;
@@ -155,9 +187,7 @@ fn square_at(there: &[Place], middle: DVec3, km: f64, radius_m: f64, instead: bo
             let k = (lon / TAU * around).round();
             (-around_it..=around_it).map(move |j| close_ups::window(lat.to_degrees(), (k + j as f64) / around * 360.0, km, radius_m))
         });
-        let near = |w: &Window| w.centre.dot(middle);
-        let free = |w: &Window| !there.iter().any(|p| (p.kept || !over_passing) && close_up::touch(&p.window, w));
-        places.filter(|w| inside(w, middle) && free(w)).max_by(|a, b| near(a).total_cmp(&near(b)))
+        places.filter(|w| clear(w, middle) && free(w, over_passing)).max_by(|a, b| near(a).total_cmp(&near(b)))
     })
 }
 
@@ -227,7 +257,7 @@ mod tests {
 
     fn view_of(lat: f64, lon: f64, km: f64) -> View {
         let (lat, lon) = (lat.to_radians(), lon.to_radians());
-        View { middle: DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()), km }
+        View { middle: DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()), km, aspect: 1.4 }
     }
 
     fn choose(there: &[Place], v: &View) -> Option<Window> {
@@ -238,7 +268,7 @@ mod tests {
     fn the_square_fits_the_view_and_has_its_middle() {
         for lat in [-90.0, -67.0, -30.0, 0.0, 53.2, 89.9] {
             for lon in [-180.0, -147.3, 0.1, 179.9] {
-                for (km, size_km) in [(20.0, 150.0), (200.0, 150.0), (350.0, 300.0), (600.0, 600.0)] {
+                for (km, size_km) in [(20.0, 150.0), (110.0, 150.0), (200.0, 300.0), (600.0, 600.0)] {
                     let v = view_of(lat, lon, km);
                     let w = choose(&[], &v).expect("nothing is in the way");
                     assert_eq!(w.size_m, size_km * 1000.0);
@@ -264,7 +294,7 @@ mod tests {
                 while let Some(window) = choose(&there, &v) {
                     assert!(v.shows(&window), "given up as soon as it starts");
                     // As `close_ups::put_in` does it.
-                    there.retain(|p| p.kept || !close_up::touch(&p.window, &window));
+                    there.retain(|p| p.kept || !close_ups::takes_room(&window, &p.window));
                     if there.len() >= close_up::MOST || there.len() - kept >= close_ups::PASSING {
                         there.remove(kept);
                     }
@@ -281,26 +311,26 @@ mod tests {
     #[test]
     fn coming_back_shows_the_same_land() {
         // A few km aside, and a little farther away.
-        assert_eq!(choose(&[], &view_of(53.2, 7.6, 250.0)), choose(&[], &view_of(53.3, 7.7, 280.0)));
+        assert_eq!(choose(&[], &view_of(53.2, 7.6, 150.0)), choose(&[], &view_of(53.3, 7.7, 170.0)));
     }
 
     #[test]
     fn what_is_there_already_counts() {
-        let v = view_of(53.2, 7.6, 250.0);
+        let v = view_of(53.2, 7.6, 150.0);
         let place = |km: f64, lon: f64, kept| Place { window: close_ups::window(53.2, lon, km, R), kept };
         assert!(choose(&[place(300.0, 7.6, false)], &v).is_none());
         // Much too coarse for a view this near: only a kept one stays.
         let near = view_of(53.2, 7.6, 80.0);
         assert!(choose(&[place(600.0, 7.6, false)], &near).is_some());
         assert!(choose(&[place(600.0, 7.6, true)], &near).is_none());
-        // Beside others, without touching them.
+        // Beside others, without taking their room.
         let kept = place(300.0, 4.6, true);
         let beside = choose(std::slice::from_ref(&kept), &v).expect("there is room");
-        assert!(!close_up::touch(&beside, &kept.window) && inside(&beside, v.middle));
+        assert!(!close_up::crowd(&beside, &kept.window) && inside(&beside, v.middle));
         let passing = Place { kept: false, ..kept };
         assert_eq!(choose(&[passing], &v), Some(beside));
         // No room beside them: those that aren't kept make way.
-        let ring = |kept| [3.2, 12.0].map(|lon| place(300.0, lon, kept));
+        let ring = |kept| [5.35, 9.85].map(|lon| place(300.0, lon, kept));
         assert!(choose(&ring(false), &v).is_some_and(|w| inside(&w, v.middle)));
         assert!(choose(&ring(true), &v).is_none_or(|w| !inside(&w, v.middle)));
         let full: Vec<Place> = (0..close_up::MOST).map(|k| place(150.0, 60.0 + 10.0 * k as f64, true)).collect();

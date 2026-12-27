@@ -28,7 +28,7 @@ use std::sync::Arc;
 pub struct TerrainSampler {
     pub macro_h: Arc<CubeField<f32>>,
     pub radius_m: f64,
-    /// Windows with finer heights. They don't overlap.
+    /// Windows with finer heights. Where they overlap, see [`rg_geo::layered`].
     pub patches: Arc<Vec<Patch>>,
 }
 
@@ -51,7 +51,12 @@ impl TerrainSampler {
     /// The same for a picture whose samples lie `cell_m` apart.
     pub fn height_at(&self, dir: DVec3, cell_m: f64) -> f64 {
         let planet = || self.planet_height(dir);
-        self.patches.iter().find_map(|p| p.height(dir, cell_m, planet)).unwrap_or_else(planet)
+        let Some(at) = rg_geo::layered(self.patches.iter().map(|p| &p.window), dir) else { return planet() };
+        let own = |k: usize| self.patches[k].height(dir, cell_m, planet).unwrap_or_else(planet);
+        match at.under {
+            Some((k, share)) => own(at.top) * share + own(k) * (1.0 - share),
+            None => own(at.top),
+        }
     }
 
     /// The planet's own surface: bicubic, brought to 0 at the coast (`coast.rs`).

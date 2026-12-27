@@ -95,6 +95,40 @@ pub fn overlaps(world: &World, w: &Window) -> bool {
     kept(world).any(|c| touch(&c.window, w))
 }
 
+/// Whether two take each other's room. They may overlap where they fade into the planet: there one
+/// passes into the other ([`rg_geo::layered`]).
+pub fn crowd(a: &Window, b: &Window) -> bool {
+    let inner = |w: &Window| Window { size_m: 0.73 * w.size_m, ..*w };
+    touch(&inner(a), &inner(b))
+}
+
+/// The rivers of all close-ups with the number of theirs, each where that close-up is what shows.
+pub fn rivers(world: &World) -> Vec<(usize, Vec<RiverPoint>)> {
+    let all = &world.close_ups;
+    let mut out = Vec::new();
+    for (k, c) in all.iter().enumerate() {
+        let alone = !all.iter().enumerate().any(|(j, o)| j != k && touch(&o.window, &c.window));
+        let shows = |p: &RiverPoint| rg_geo::layered(all.iter().map(|c| &c.window), p.dir).is_none_or(|l| l.main() == k);
+        for line in c.rivers() {
+            if alone {
+                out.push((k, line));
+                continue;
+            }
+            // The first and the last point only give the direction there.
+            let shown: Vec<bool> = line.iter().map(shows).collect();
+            let mut i = 1;
+            while i + 1 < line.len() {
+                let run = shown[i..line.len() - 1].iter().take_while(|s| **s).count();
+                if run >= 2 {
+                    out.push((k, line[i - 1..=i + run].to_vec()));
+                }
+                i += run + 1;
+            }
+        }
+    }
+    out
+}
+
 /// Straight lines on one window are straight on the other, so two squares are apart exactly when
 /// one side of either of them has the other square wholly beyond it.
 pub fn touch(a: &Window, b: &Window) -> bool {
@@ -887,6 +921,33 @@ pub(crate) mod tests {
             assert_eq!(touch(&one, &other), touches, "{other:?}");
             assert_eq!(touch(&other, &one), touches, "{other:?}, the other way round");
         }
+    }
+
+    #[test]
+    fn where_two_overlap_each_river_is_drawn_once() {
+        let mut w = small_world();
+        let one = CloseUp { kept: false, ..with_rivers() };
+        // The same land again, three quarters of a square to the north.
+        let half = (SAMPLES / 2) as f64;
+        let centre = one.window.dir(half, half - 0.75 * (SAMPLES - 1) as f64);
+        let other = CloseUp { id: 1, window: Window { centre, ..one.window }, ..one.clone() };
+        assert!(touch(&one.window, &other.window) && !crowd(&one.window, &other.window));
+        assert!(crowd(&one.window, &Window { centre: one.window.dir(half, half + 0.6 * SAMPLES as f64), ..one.window }));
+        let whole = one.rivers();
+        w.close_ups = vec![Arc::new(one.clone())];
+        assert_eq!(rivers(&w).len(), whole.len());
+        w.close_ups.push(Arc::new(other));
+        let lines = rivers(&w);
+        // Where one passes into the other: an eighth of its size from the edge.
+        let seam = 0.125 * SAMPLES as f64;
+        for (k, line) in &lines {
+            let window = &w.close_ups[*k].window;
+            for p in &line[1..line.len() - 1] {
+                let (_, y) = window.place(p.dir).unwrap();
+                assert!(if *k == 0 { y > seam - 3.0 } else { y < SAMPLES as f64 - seam + 3.0 }, "{k}: {y}");
+            }
+        }
+        assert!((0..2).all(|k| lines.iter().any(|l| l.0 == k)));
     }
 
     /// The whole way, on a small world: prepared, baked and painted. The planet and its people stay.

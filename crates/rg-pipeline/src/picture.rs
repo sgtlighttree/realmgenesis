@@ -83,7 +83,8 @@ pub fn ground_at(world: &World, dir: DVec3) -> GroundAt {
 }
 
 pub(crate) fn seen_at(world: &World, planet: &Ground, dir: DVec3) -> GroundAt {
-    if let Some((c, at)) = world.close_ups.iter().find_map(|c| Some((c, c.window.place(dir).filter(|&p| c.window.contains(p))?))) {
+    let shown = rg_geo::layered(world.close_ups.iter().map(|c| &c.window), dir).map(|l| &world.close_ups[l.main()]);
+    if let Some((c, at)) = shown.and_then(|c| Some((c, c.window.place(dir)?))) {
         // What it is comes from the nearest sample, how high it is from the four around: in steps,
         // a picture finer than the samples was covered by the shadows of their edges.
         let (n, (x, y)) = (c.window.n, at);

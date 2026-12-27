@@ -73,3 +73,91 @@ impl Window {
         x.min(y).min(self.n - 1 - x).min(self.n - 1 - y)
     }
 }
+
+/// Towards its edge a window fades into the planet, over at most this share of its size.
+pub const FADES: f64 = 0.125;
+
+/// Which of several windows shows at a place, and which one shows through it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Layered {
+    pub top: usize,
+    /// The one below it, and how much of the picture is the top one's, 0..1.
+    pub under: Option<(usize, f64)>,
+}
+
+impl Layered {
+    /// The one that more of the picture is from.
+    pub fn main(&self) -> usize {
+        self.under.filter(|u| u.1 < 0.5).map_or(self.top, |u| u.0)
+    }
+}
+
+/// Finer windows lie over coarser ones. Where the top one fades into the planet, the other takes over.
+/// `planet.wgsl` has the same in `layered`.
+pub fn layered<'a>(windows: impl Iterator<Item = &'a Window>, dir: DVec3) -> Option<Layered> {
+    const FULL: f64 = FADES + 0.015;
+    // Its place among the others, and the distance to its edge as a share of its size.
+    let mut two: [Option<(f64, usize, f64)>; 2] = [None; 2];
+    for (k, w) in windows.enumerate() {
+        let Some((x, y)) = w.place(dir).filter(|&at| w.contains(at)) else { continue };
+        let last = (w.n - 1) as f64;
+        let edge = x.min(y).min(last - x).min(last - y) / last;
+        let rank = if edge >= FULL { 2.0 - w.cell_m() * 1.0e-4 - k as f64 * 1.0e-4 } else { edge };
+        if two[0].is_none_or(|t| rank > t.0) {
+            two = [Some((rank, k, edge)), two[0]];
+        } else if two[1].is_none_or(|t| rank > t.0) {
+            two[1] = Some((rank, k, edge));
+        }
+    }
+    let (_, top, edge) = two[0]?;
+    let under = two[1].map(|(_, k, other)| {
+        let step = |from: f64, to: f64, x: f64| {
+            let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        // The first one is the finer one, or the one with more room to its edge.
+        let share = step(FADES - 0.015, FULL, edge).max(1.0 - step(-0.015, 0.015, other - edge));
+        (k, share)
+    });
+    Some(Layered { top, under: under.filter(|u| u.1 < 1.0) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_window_passes_into_the_next() {
+        let at = |lon: f64, km: f64| Window::new(0.0, lon, km * 1000.0, 1024, 6_371_000.0);
+        let km = 360.0 / (std::f64::consts::TAU * 6371.0);
+        // Three quarters of its size apart, and a coarser one below them.
+        let all = [at(0.0, 150.0), at(112.5 * km, 150.0), at(0.0, 600.0)];
+        let dir = |east_km: f64| {
+            let a = east_km / 6371.0;
+            DVec3::new(a.cos_det(), a.sin_det(), 0.0)
+        };
+        // How much of each one shows.
+        let shares = |windows: &[Window], east_km: f64| {
+            let mut out = vec![0.0; windows.len()];
+            if let Some(l) = layered(windows.iter(), dir(east_km)) {
+                let (under, share) = l.under.unwrap_or((l.top, 1.0));
+                out[under] += 1.0 - share;
+                out[l.top] += share;
+            }
+            out
+        };
+        assert_eq!(shares(&all[..2], 0.0), [1.0, 0.0]);
+        assert_eq!(shares(&all[..2], 112.0), [0.0, 1.0]);
+        assert_eq!(shares(&all[..2], 230.0), [0.0, 0.0]);
+        assert!((shares(&all[..2], 56.25)[0] - 0.5).abs() < 0.05);
+        assert_eq!(shares(&all, 0.0), [1.0, 0.0, 0.0]);
+        assert_eq!(shares(&all, -74.0), [0.0, 0.0, 1.0]);
+        for windows in [&all[..2], &all[..]] {
+            for k in -2900..2900 {
+                let (a, b) = (shares(windows, 0.1 * k as f64), shares(windows, 0.1 * (k + 1) as f64));
+                let step = a.iter().zip(&b).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+                assert!(step < 0.1 || a.iter().sum::<f64>() == 0.0 || b.iter().sum::<f64>() == 0.0, "{a:?} {b:?} at {k}");
+            }
+        }
+    }
+}

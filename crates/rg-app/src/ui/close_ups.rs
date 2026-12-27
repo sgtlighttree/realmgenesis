@@ -206,13 +206,15 @@ pub fn overlay(app: &RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, hover: Op
 fn offer(app: &mut RealmApp, ui: &egui::Ui, view: Rect) {
     let Some(c) = crate::detail::shown(app) else { return };
     let (id, km) = (c.id, c.window.size_m / 1000.0);
+    let beside_kept = app.world.as_ref().is_some_and(|w| overlaps(w, &c.window));
     let at = view.center_bottom() - egui::vec2(0.0, 10.0);
     egui::Area::new(egui::Id::unique("keep-detail")).pivot(egui::Align2::CENTER_BOTTOM).fixed_pos(at).constrain_to(view).show(ui.ctx(), |ui| {
         super::widgets::glass().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(note("This detail is only to look at"));
                 let hint = format!("Makes this square of {km:.0} km a part of the world: saved with it, and there on maps and in exports.");
-                if ui.button("Keep it").on_hover_text(hint).clicked() {
+                let button = ui.add_enabled(!beside_kept, egui::Button::new("Keep it"));
+                if button.on_hover_text(hint).on_disabled_hover_text("It overlaps a close-up that you kept.").clicked() {
                     app.push(Command::KeepCloseUp(id));
                 }
             });

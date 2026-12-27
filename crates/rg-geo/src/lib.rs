@@ -19,4 +19,4 @@ pub use det::DetMath;
 pub use field::CubeField;
 pub use ellipsoid::Ellipsoid;
 pub use projection::{MapProjection, Patch, ProjectionKind, Projector};
-pub use window::Window;
+pub use window::{layered, Layered, Window};

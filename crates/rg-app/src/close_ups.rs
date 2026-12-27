@@ -159,10 +159,16 @@ pub fn launch(app: &mut RealmApp, window: Option<Window>, passing: bool) {
 /// So many that are only to look at stay for when the view comes back.
 pub const PASSING: usize = 6;
 
+/// Whether a new one goes in the place of another that isn't kept: not if either is much finer.
+pub fn takes_room(new: &Window, old: &Window) -> bool {
+    (0.67..1.5).contains(&(new.size_m / old.size_m)) && close_up::crowd(new, old)
+}
+
 /// Put one into the world. Those that are only to look at make room: where it lies, and the oldest
 /// when there are too many.
 fn put_in(close_ups: &mut Vec<Arc<CloseUp>>, new: CloseUp) {
-    close_ups.retain(|c| c.kept || !close_up::touch(&c.window, &new.window));
+    // A coarser one stays below a finer one.
+    close_ups.retain(|c| c.kept || !takes_room(&new.window, &c.window));
     let most = if new.kept { usize::MAX } else { PASSING - 1 };
     while close_ups.len() >= close_up::MOST || close_ups.iter().filter(|c| !c.kept).count() > most {
         let Some(oldest) = close_ups.iter().position(|c| !c.kept) else { break };
@@ -174,6 +180,9 @@ fn put_in(close_ups: &mut Vec<Arc<CloseUp>>, new: CloseUp) {
 /// One that was only to look at now belongs to the world.
 pub fn keep(app: &mut RealmApp, id: u32) {
     let Some(world) = &mut app.world else { return };
+    if world.close_ups.iter().any(|c| c.id == id && close_up::overlaps(world, &c.window)) {
+        return app.log("Close-ups that belong to the world can't overlap.");
+    }
     if let Some(c) = Arc::make_mut(world).close_ups.iter_mut().find(|c| c.id == id) {
         Arc::make_mut(c).kept = true;
         app.finished_maps.forget_ground();
@@ -263,11 +272,8 @@ pub fn river_lines(world: &World, tiles: &TileGenerator, field_width: u32) -> Ve
         water: None,
         close: Some(CloseRiver { half_m: 0.5 * p.width_m, seen_m: p.seen_m }),
     };
-    let of = |c: &CloseUp| {
-        let level = tiles.patch_level(&c.window);
-        c.rivers().iter().map(|line| line.iter().map(|p| point(p, level)).collect()).collect::<Vec<_>>()
-    };
-    world.close_ups.iter().flat_map(|c| of(c)).collect()
+    let levels: Vec<u8> = world.close_ups.iter().map(|c| tiles.patch_level(&c.window)).collect();
+    close_up::rivers(world).iter().map(|(k, line)| line.iter().map(|p| point(p, levels[*k])).collect()).collect()
 }
 
 /// Metres between the finest samples at a place, for how near the camera may get. It rises evenly

@@ -83,37 +83,89 @@ struct Inside {
     weight: f32,
     k: i32,
     uv: vec2<f32>,
+    // The one that shows through, where two overlap, and how much of the picture is the first one's.
+    k2: i32,
+    uv2: vec2<f32>,
+    lod2: f32,
+    own: f32,
     lod: f32, // level whose texels are about as big as a pixel
     px: f32,  // how many of that level's texels a pixel covers, up to 1
 };
 
+// The two that come first at a place: their numbers (-1: none), rank, distance to the edge as a share
+// of the size, and texture coordinates.
+struct Found {
+    k: vec2<i32>,
+    rank: vec2<f32>,
+    edge: vec2<f32>,
+    uv: vec2<f32>,
+    uv2: vec2<f32>,
+};
+
+// Finer ones lie over coarser ones, and where one fades into the planet the next takes over
+// (`rg_geo::layered` has the same rule and numbers).
+const FADES: f32 = 0.125;
+const FULL: f32 = 0.14;
+
+fn nothing_found() -> Found {
+    return Found(vec2<i32>(-1), vec2<f32>(-1.0), vec2<f32>(0.0), vec2<f32>(0.0), vec2<f32>(0.0));
+}
+
 // `flat_at`: the place on the window's plane, in radians east and north of its centre.
-fn inside_of(k: i32, flat_at: vec2<f32>, m_per_px: f32) -> Inside {
+fn found(before: Found, k: i32, flat_at: vec2<f32>) -> Found {
     let n = close_ups.info.y;
     let at = vec2<f32>(flat_at.x, -flat_at.y) * close_ups.items[k].centre.w + 0.5 * (n - 1.0);
-    let edge = min(min(at.x, at.y), n - 1.0 - max(at.x, at.y));
+    let edge = min(min(at.x, at.y), n - 1.0 - max(at.x, at.y)) / (n - 1.0);
+    if (edge <= 0.0) {
+        return before;
+    }
+    let rank = select(edge, 2.0 - close_ups.items[k].place.z * 1e-4 - f32(k) * 1e-4, edge >= FULL);
+    let uv = (at + 0.5) / n;
+    if (rank > before.rank.x) {
+        return Found(vec2<i32>(k, before.k.x), vec2<f32>(rank, before.rank.x), vec2<f32>(edge, before.edge.x), uv, before.uv);
+    }
+    if (rank > before.rank.y) {
+        return Found(vec2<i32>(before.k.x, k), vec2<f32>(before.rank.x, rank), vec2<f32>(before.edge.x, edge), before.uv, uv);
+    }
+    return before;
+}
+
+fn inside_of(f: Found, m_per_px: f32) -> Inside {
     var o: Inside;
-    o.k = k;
-    o.uv = (at + 0.5) / n;
-    o.weight = smoothstep(0.0, 0.02 * n, edge) * close_ups.items[k].place.w;
-    o.lod = max(log2(m_per_px / close_ups.items[k].place.z), 0.0);
-    o.px = min(m_per_px / close_ups.items[k].place.z, 1.0);
+    if (f.k.x < 0) {
+        return o;
+    }
+    let cell = close_ups.items[f.k.x].place.z;
+    // New ones come in slowly.
+    let there = close_ups.items[f.k.x].place.w;
+    o.k = f.k.x;
+    o.uv = f.uv;
+    o.weight = smoothstep(0.0, 0.02, f.edge.x) * there;
+    o.lod = max(log2(m_per_px / cell), 0.0);
+    o.px = min(m_per_px / cell, 1.0);
+    o.own = 1.0;
+    if (f.k.y >= 0) {
+        let there2 = close_ups.items[f.k.y].place.w;
+        let share = max(smoothstep(FADES - 0.015, FULL, f.edge.x), 1.0 - smoothstep(-0.015, 0.015, f.edge.y - f.edge.x));
+        o.own = mix(share * there, 1.0, 1.0 - there2);
+        o.k2 = f.k.y;
+        o.uv2 = f.uv2;
+        o.lod2 = max(log2(m_per_px / close_ups.items[f.k.y].place.z), 0.0);
+        o.weight = 1.0 - (1.0 - o.weight) * (1.0 - smoothstep(0.0, 0.02, f.edge.y) * there2);
+    }
     return o;
 }
 
 fn close_up_globe(up: vec3<f32>, m_per_px: f32) -> Inside {
-    var none: Inside;
+    var f = nothing_found();
     for (var k = 0; k < i32(close_ups.info.x); k++) {
         let c = close_ups.items[k];
         let ahead = dot(up, c.centre.xyz);
         if (ahead > 0.5) {
-            let o = inside_of(k, vec2<f32>(dot(up, c.east.xyz), dot(up, c.north.xyz)) / ahead, m_per_px);
-            if (o.weight > 0.0) {
-                return o;
-            }
+            f = found(f, k, vec2<f32>(dot(up, c.east.xyz), dot(up, c.north.xyz)) / ahead);
         }
     }
-    return none;
+    return inside_of(f, m_per_px);
 }
 
 // Sine and 1 - cosine, to the last digits also for small angles. WGSL promises only 1/2048 for
@@ -128,7 +180,7 @@ fn fine_sine(x: f32) -> vec2<f32> {
 
 // The same from longitude and latitude, by the small differences to the window's centre.
 fn close_up_map(lon: f32, lat: f32, m_per_px: f32) -> Inside {
-    var none: Inside;
+    var f = nothing_found();
     for (var k = 0; k < i32(close_ups.info.x); k++) {
         let c = close_ups.items[k];
         let d_lon = lon - c.place.y;
@@ -137,17 +189,35 @@ fn close_up_map(lon: f32, lat: f32, m_per_px: f32) -> Inside {
         let cos_lat = c.north.w * (1.0 - p.y) - c.east.w * p.x;
         let ahead = 1.0 - p.y - c.north.w * cos_lat * l.y;
         if (ahead > 0.5) {
-            let o = inside_of(k, vec2<f32>(cos_lat * l.x, p.x + c.east.w * cos_lat * l.y) / ahead, m_per_px);
-            if (o.weight > 0.0) {
-                return o;
-            }
+            f = found(f, k, vec2<f32>(cos_lat * l.x, p.x + c.east.w * cos_lat * l.y) / ahead);
         }
     }
-    return none;
+    return inside_of(f, m_per_px);
 }
 
-fn close_ground_at(p: Inside, more_lod: f32) -> vec4<f32> {
-    return textureSampleLevel(close_ground, close_smp, p.uv, p.k, p.lod + more_lod);
+// The ground `off` beside a place (texture coordinates), `more` levels coarser than a pixel.
+fn close_ground_at(p: Inside, off: vec2<f32>, more: f32) -> vec4<f32> {
+    let one = textureSampleLevel(close_ground, close_smp, p.uv + off, p.k, p.lod + more);
+    if (p.own >= 1.0) {
+        return one;
+    }
+    let a = close_ups.items[p.k];
+    let b = close_ups.items[p.k2];
+    let finer = a.place.z / b.place.z;
+    var two = textureSampleLevel(close_ground, close_smp, p.uv2 + off * finer, p.k2, max(p.lod2, p.lod + more + log2(finer)));
+    // Its east and north aren't quite the same.
+    let rise = b.east.xyz * two.x + b.north.xyz * two.y;
+    two = vec4<f32>(dot(rise, a.east.xyz), dot(rise, a.north.xyz), two.zw);
+    return mix(two, one, p.own);
+}
+
+fn close_colour_at(p: Inside, off: vec2<f32>) -> vec3<f32> {
+    let one = textureSampleLevel(close_colour, close_smp, p.uv + off, p.k, p.lod).rgb;
+    if (p.own >= 1.0) {
+        return one;
+    }
+    let finer = close_ups.items[p.k].place.z / close_ups.items[p.k2].place.z;
+    return mix(textureSampleLevel(close_colour, close_smp, p.uv2 + off * finer, p.k2, p.lod2).rgb, one, p.own);
 }
 
 // How much of a pixel in a close-up is water (z), and which way the water lies (x, y: a step of one
@@ -159,7 +229,7 @@ fn close_water(p: Inside) -> vec3<f32> {
     var way = vec2<f32>(0.0);
     for (var k = 0; k < 4; k++) {
         let side = vec2<f32>(f32(k & 1), f32(k >> 1u)) * 2.0 - 1.0;
-        let w = textureSampleLevel(close_ground, close_smp, p.uv + 0.5 * texel * side, p.k, p.lod).w;
+        let w = close_ground_at(p, 0.5 * texel * side, 0.0).w;
         sum += 0.25 * w;
         way += w * side;
     }
@@ -177,7 +247,7 @@ fn close_slope(p: Inside, more: f32) -> vec2<f32> {
     var sum = vec2<f32>(0.0);
     for (var k = 0; k < 4; k++) {
         let off = vec2<f32>(f32(k & 1) - 0.5, f32(k >> 1u) - 0.5) * 2.0 * h;
-        sum += textureSampleLevel(close_ground, close_smp, p.uv + off, p.k, p.lod + more).xy;
+        sum += close_ground_at(p, off, more).xy;
     }
     return 0.25 * sum;
 }
@@ -194,7 +264,7 @@ fn close_floor_shade(p: Inside, strength: f32) -> f32 {
 fn close_map_shade(p: Inside) -> f32 {
     let texel_m = close_ups.items[p.k].place.z * exp2(p.lod);
     let ex = g.params.w * clamp(pow(texel_m / close_ups.info.z, 0.6), 0.15, 1.0);
-    return mix(1.0, slope_shade(close_ground_at(p, 0.0).xy, ex), g.params.x);
+    return mix(1.0, slope_shade(close_ground_at(p, vec2<f32>(0.0), 0.0).xy, ex), g.params.x);
 }
 
 // Which way north is on the screen (x right, y up), of length 1: not up everywhere on every map.
@@ -636,9 +706,9 @@ fn albedo(lon: f32, lat: f32, p: Inside) -> Sides {
         // Near a shore each side takes its colour from a little further in.
         let way = close_water(p).xy;
         // Not as far as the other bank of a narrow one.
-        let beyond = textureSampleLevel(close_ground, close_smp, p.uv + 1.5 * way, p.k, p.lod).w;
-        let dry = textureSampleLevel(close_colour, close_smp, p.uv - 1.5 * way, p.k, p.lod).rgb;
-        let wet = textureSampleLevel(close_colour, close_smp, p.uv + (0.5 + beyond) * way, p.k, p.lod).rgb;
+        let beyond = close_ground_at(p, 1.5 * way, 0.0).w;
+        let dry = close_colour_at(p, -1.5 * way);
+        let wet = close_colour_at(p, (0.5 + beyond) * way);
         o.land = mix(o.land, dry, p.weight);
         o.sea = mix(o.sea, wet, p.weight);
         o.lake = mix(o.lake, wet, p.weight);
