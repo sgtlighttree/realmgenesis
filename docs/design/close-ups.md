@@ -56,7 +56,7 @@ Not yet: a coarse version first; the finest ones in finished maps and exports, w
 **Tiles.** Today every tile splits down to one level for the whole planet (5 km cells at Ultra). A tile now says whether it is the `finest`: past the planet's level only tiles touching a patch split further, down to about the patch's cell. The morph target takes the parent level's heights and the split error the child level's; both differ from the tile's own now. Neighbours can now be four levels apart, so past the planet's level a skirt is at least a quarter of the planet's finest cell deep.
 
 **Shader.** A uniform with up to 8 windows and two texture arrays with mips, 1024² per layer:
-- *ground*, RGBA16F: slope along the window's own axes (local east and north turn within a window and end at the poles), height, water (1 = sea, fjord or lake);
+- *ground*, RGBA16F: slope along the window's own axes (local east and north turn within a window and end at the poles), how steeply the land rises around it (`sides` in `close_ups.rs`, for the shade in valleys; worked out once, 0.15 s), water (1 = sea, fjord or lake);
 - *colour*, RGBA8: the layer's colour.
 
 Globe and map share the lookup: colour, slope, water and hillshade come from the arrays, blended to the planet's over the outer 2%. The level comes from metres per pixel. On the map the place in the window is worked out from the small differences to its centre: WGSL's `sin` may be 3 km off. Memory 17 MB per close-up.

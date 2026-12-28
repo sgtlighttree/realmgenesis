@@ -129,7 +129,7 @@ The planet knows land and sea per cell (31 km at Normal, 10 km at Ultra). A line
 
 ## The globe in two passes (s12, 2026-12-28)
 
-The shape's triangles are at most 6 px wide. Coloured while they are drawn, a pixel is worked out again for every triangle that touches it. So:
+The shape's triangles were at most 6 px wide (now 12: the light doesn't come from them any more). Coloured while they are drawn, a pixel is worked out again for every triangle that touches it. So:
 
 1. **Shape:** `vs_tile` draws the tiles into a 4x multisampled depth buffer, no colours.
 2. **Colours:** `fs_globe`, one triangle over the whole view, reads the pixel's four depths. Distance = near plane / depth, so place = ray x distance, then everything as on the map. Empty samples give the sky its share at the rim. At a ridge the side with more samples counts, the nearer one if equal; `ground_pixel_m` guesses the size of a pixel on the ground there, for its neighbour lies somewhere else.
