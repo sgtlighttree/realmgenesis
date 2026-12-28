@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 
 /// Samples along a face of the cube: 10 km apart on the Earth.
-const RES: u32 = 1024;
+const RES: u32 = 1536;
 
 /// What a sky was worked out from.
 #[derive(Clone, Copy, Debug, PartialEq)]

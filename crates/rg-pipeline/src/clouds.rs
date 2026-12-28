@@ -1,21 +1,25 @@
-//! Clouds on one day of a month, worked out from the planet's own wind, warmth and rain
-//! (`docs/design/clouds.md`). Only a picture: they are never stored and change nothing.
+//! Clouds on one day of a month (`docs/design/clouds.md`). Only a picture: they are never stored and
+//! change nothing.
 //!
-//! The same three steps as in real weather:
-//! 1. **Storms** stand where warm and cold air meet, and small strong ones over warm seas.
-//! 2. **The air is followed back** for two days through wind, storms and turbulence. Where it came
-//!    from decides what it carries, and the way there rolls clouds up into spirals and draws them
-//!    out into streaks.
-//! 3. **Clouds** are where that air is moist, and where it is warmer than the place it came to, for
-//!    then it rises. Air from colder places sinks and clears.
+//! Real clouds have far too much shape for formulas, so the sky is sewn together from pieces of real
+//! sky, seen by weather satellites over the Pacific (`sky_pieces`):
+//! 1. **Typhoons** are laid first, over warm seas.
+//! 2. **The rest of the sky** is laid piece by piece. Of many tries the one is taken that fits best: seas
+//!    as warm there as here, as much cloud as the climate gives, and clouds that go on in what already
+//!    lies beside it. It is cut to shape where both skies look the same.
+//! 3. **The climate** has the last word on how much cloud there is: thinned out over deserts, denser
+//!    where it rains.
 
 use crate::layers::When;
+use crate::sky_pieces::PIECES;
 use crate::World;
 use glam::DVec3;
 use rg_geo::{CubeFace, DetMath};
-use rg_noise::{gradient3, pcg3d, salt};
-use rg_tectonics::util::{bell, fbm, lerp, par_map, smoothstep, warp3};
+use rg_noise::{pcg3d, salt};
+use rg_tectonics::util::{lerp, par_map, par_map_heavy, smoothstep, warp3};
+use std::collections::BinaryHeap;
 use std::f64::consts::{PI, TAU};
+use std::sync::OnceLock;
 
 /// The clouds on the cube's faces, `(res + 1)²` samples each, two bytes per sample: how much they
 /// hide of the ground, and how high they stand (0 low sheets of cloud, 255 towers and storms).
@@ -39,108 +43,486 @@ impl Default for Weather {
     }
 }
 
-/// Samples along a face for the way of the air, which is smooth.
-const WAY_RES: usize = 384;
-const HOUR_S: f64 = 3600.0;
-/// How long the air is followed back: for clouds of a few 10 km, of a few 100, and of 1000 km and
-/// more. Small ones don't live as long, and would be drawn out into threads.
-const BACK_H: [f64; 3] = [7.0, 20.0, 46.0];
-const STEP_H: f64 = 1.0;
-
 const STREAM: u32 = 0xC10D;
 
-/// 6 s for 1024 samples along a face on four cloud cores.
 pub fn clouds(world: &World, weather: Weather, res: u32) -> Clouds {
     let seed = salt(world.params.tectonics.seed, STREAM).wrapping_add(weather.day.wrapping_mul(0x9E37_79B9));
-    let sky = Sky::new(world, weather.when, seed);
-    let ways = Ways::new(&sky);
+    let air = Climate::new(world, weather.when, weather.amount);
+    let quilt = Quilt::new(&air, seed);
+    let more = quilt.more(&air);
     let n = res as usize + 1;
-    // `off`: from the sample's place, in cells.
-    let look = |i: usize, off: [f64; 2]| {
-        let (face, y, x) = (i / (n * n), i / n % n, i % n);
-        let (u, v) = ((x as f64 + off[0]) / res as f64, (y as f64 + off[1]) / res as f64);
-        let d = CubeFace::ALL[face].uv_to_dir(u * 2.0 - 1.0, v * 2.0 - 1.0);
-        let (thick, high) = sky.cloud(d, ways.at(face, u, v), weather.amount);
-        [thick, high]
-    };
-    let bytes = |s: [f64; 2]| s.map(|x| (x * 255.0).round() as u8);
-    let first = par_map(6 * n * n, |i| bytes(look(i, [0.0; 2])));
-    // Edges sharper than a cell would be drawn as stairs: there the mean of the cell counts.
+    let cell = PI / 2.0 / res as f64;
     let samples = par_map(6 * n * n, |i| {
-        let (y, x) = (i / n % n, i % n);
-        // The faces' outer samples stay as they are, or their neighbours on the next face wouldn't match.
-        if x == 0 || y == 0 || x == n - 1 || y == n - 1 {
-            return first[i];
-        }
-        let around = [first[i][0], first[i - 1][0], first[i + 1][0], first[i - n][0], first[i + n][0]];
-        if around.iter().max().unwrap_or(&0) - around.iter().min().unwrap_or(&0) < SHARP {
-            return first[i];
-        }
-        let mut sum = [0.0; 2];
-        for off in [[-0.375, -0.125], [0.125, -0.375], [0.375, 0.125], [-0.125, 0.375]] {
-            let one = look(i, off);
-            sum = [sum[0] + 0.25 * one[0], sum[1] + 0.25 * one[1]];
-        }
-        bytes(sum)
+        let uv = |k: usize| k as f64 / res as f64 * 2.0 - 1.0;
+        let d = CubeFace::ALL[i / (n * n)].uv_to_dir(uv(i % n), uv(i / n % n));
+        let thick = with_more(quilt.at(d, cell), between(&more, MORE_RES, d));
+        // Towers and storms are thick over a wide area. In the cold the air is not as deep.
+        let wide = quilt.at(d, WIDE_M / air.radius_m);
+        let high = 0.12 + 0.88 * smoothstep(0.3, 0.95, wide) * lerp(0.55, 1.0, smoothstep(8.0, 24.0, air.at(d).warmth));
+        [thick, high].map(|x| (x.clamp(0.0, 1.0) * 255.0).round() as u8)
     });
     Clouds { res, data: samples.into_iter().flatten().collect() }
 }
 
-/// Of 255: neighbours that differ by so much are an edge.
-const SHARP: u8 = 90;
+const WIDE_M: f64 = 60e3;
 
 impl Clouds {
     /// (how much of the ground is hidden, how high), 0 to 1.
     pub fn at(&self, d: DVec3) -> (f64, f64) {
-        let (face, u, v) = CubeFace::from_dir(d);
-        let n = self.res as usize + 1;
-        let (x, y) = ((u + 1.0) * 0.5 * self.res as f64, (v + 1.0) * 0.5 * self.res as f64);
-        let (x0, y0) = ((x as usize).min(n - 2), (y as usize).min(n - 2));
-        let (tx, ty) = (x - x0 as f64, y - y0 as f64);
+        let ([a, b, c, e], shares) = corners(self.res as usize, d);
         let get = |k: usize| {
-            let one = |a: usize, b: usize| self.data[2 * ((face as usize * n + y0 + b) * n + x0 + a) + k] as f64 / 255.0;
-            lerp(lerp(one(0, 0), one(1, 0), tx), lerp(one(0, 1), one(1, 1), tx), ty)
+            let one = |cell: usize| self.data[2 * cell + k] as f64 / 255.0;
+            one(a) * shares[0] + one(b) * shares[1] + one(c) * shares[2] + one(e) * shares[3]
         };
         (get(0), get(1))
     }
 }
 
-/// A place where the air turns.
+/// The four samples around a place on a cube with `(res + 1)²` samples per face, and their shares.
+fn corners(res: usize, d: DVec3) -> ([usize; 4], [f64; 4]) {
+    let (face, u, v) = CubeFace::from_dir(d);
+    let n = res + 1;
+    let (x, y) = ((u + 1.0) * 0.5 * res as f64, (v + 1.0) * 0.5 * res as f64);
+    let (x0, y0) = ((x.max(0.0) as usize).min(res - 1), (y.max(0.0) as usize).min(res - 1));
+    let (tx, ty) = (x - x0 as f64, y - y0 as f64);
+    let k = (face as usize * n + y0) * n + x0;
+    ([k, k + 1, k + n, k + n + 1], [(1.0 - tx) * (1.0 - ty), tx * (1.0 - ty), (1.0 - tx) * ty, tx * ty])
+}
+
+fn between(field: &[f64], res: usize, d: DVec3) -> f64 {
+    let (cells, shares) = corners(res, d);
+    cells.iter().zip(shares).map(|(&c, share)| field[c] * share).sum()
+}
+
+/// One value for every sample of a cube with `res` cells along a face.
+fn on_cube<T: Copy + Default + Send>(res: usize, f: impl Fn(DVec3) -> T + Sync + Send) -> Vec<T> {
+    let n = res + 1;
+    let uv = |k: usize| k as f64 / res as f64 * 2.0 - 1.0;
+    par_map(6 * n * n, |i| f(CubeFace::ALL[i / (n * n)].uv_to_dir(uv(i % n), uv(i / n % n))))
+}
+
+/// A piece of real sky, square, seen from straight above, turned as in the north: the pole is up.
+pub(crate) struct Piece {
+    /// How much the clouds hide, grey, 0 to 255.
+    pub jpeg: &'static [u8],
+    /// How far from the equator its middle was, degrees.
+    pub lat: f64,
+    /// How wide it is.
+    pub km: f64,
+    pub typhoon: bool,
+}
+
+/// A piece unpacked: the picture, then each time half as many pixels a side.
+#[derive(Clone, Default)]
+struct Picture {
+    px: usize,
+    levels: Vec<Vec<u8>>,
+}
+
+impl Picture {
+    fn new(piece: &Piece) -> Self {
+        let options = zune_jpeg::zune_core::options::DecoderOptions::default().jpeg_set_out_colorspace(zune_jpeg::zune_core::colorspace::ColorSpace::Luma);
+        let mut decoder = zune_jpeg::JpegDecoder::new_with_options(zune_jpeg::zune_core::bytestream::ZCursor::new(piece.jpeg), options);
+        let mut first = decoder.decode().expect("the pieces are part of the program");
+        // The faintest is noise of the JPEG, which would show as squares over clear sea.
+        const NOISE: u32 = 11;
+        for v in &mut first {
+            *v = ((*v as u32).saturating_sub(NOISE) * 255 / (255 - NOISE)) as u8;
+        }
+        let px = decoder.dimensions().map_or(0, |(w, _)| w);
+        let mut levels = vec![first];
+        let mut wide = px;
+        while wide % 2 == 0 && wide > 8 {
+            let last = &levels[levels.len() - 1];
+            let half = wide / 2;
+            let mean = |i: usize| {
+                let k = i / half * 2 * wide + i % half * 2;
+                ((last[k] as u32 + last[k + 1] as u32 + last[k + wide] as u32 + last[k + wide + 1] as u32 + 2) / 4) as u8
+            };
+            levels.push((0..half * half).map(mean).collect());
+            wide = half;
+        }
+        Self { px, levels }
+    }
+
+    /// `x` and `y` from -1 to 1, right and up. `level` 1 has half the pixels a side, and so on.
+    fn at(&self, x: f64, y: f64, level: f64) -> f64 {
+        let level = level.clamp(0.0, self.levels.len() as f64 - 1.0);
+        let (l, t) = (level as usize, level.fract());
+        let one = |l: usize| {
+            let px = self.px >> l;
+            let at = |v: f64| {
+                let v = ((v + 1.0) * 0.5 * px as f64 - 0.5).clamp(0.0, px as f64 - 1.001);
+                (v as usize, v.fract())
+            };
+            let ((x0, tx), (y0, ty)) = (at(x), at(-y));
+            let get = |a: usize, b: usize| self.levels[l][(y0 + b) * px + x0 + a] as f64;
+            lerp(lerp(get(0, 0), get(1, 0), tx), lerp(get(0, 1), get(1, 1), tx), ty) / 255.0
+        };
+        if t < 0.02 {
+            one(l)
+        } else {
+            lerp(one(l), one(l + 1), t)
+        }
+    }
+}
+
+fn pictures() -> &'static [Picture] {
+    static ONCE: OnceLock<Vec<Picture>> = OnceLock::new();
+    ONCE.get_or_init(|| par_map_heavy(PIECES.len(), |i| Picture::new(&PIECES[i])))
+}
+
+/// °C at the sea on the Earth, where the pieces come from.
+fn earth_warmth(lat_deg: f64) -> f64 {
+    27.5 - 36.0 * lat_deg.to_radians().sin_det().powi_det(2)
+}
+
+/// A piece in its place on the planet.
 #[derive(Clone, Copy, Debug)]
-struct Storm {
+struct Laid {
+    piece: usize,
     at: DVec3,
-    /// Where the wind is strongest, by the planet's radius.
-    size: f64,
-    /// Radians per second there; above 0 counterclockwise as seen from above.
-    turn: f64,
-    /// A hurricane: a disc with an eye.
-    tropical: bool,
+    /// To the right and to the top of the picture.
+    right: DVec3,
+    up: DVec3,
+    /// Half its width, by the planet's radius.
+    half: f64,
 }
 
-/// One cell of the climate.
-#[derive(Clone, Copy, Debug, Default)]
-struct Air {
-    wind: DVec3,
-    /// °C as if at sea level.
-    warmth: f64,
-    /// Share of the sky covered on a usual day.
-    cover: f64,
-    /// 0 to 1: how much of it are low sheets over cold water, and how much towers in moist heat.
-    sheet: f64,
-    tower: f64,
+/// A piece ends in a square with its corners cut off: there satellites look too much from the side.
+const REACH: f64 = 1.14;
+
+impl Laid {
+    /// Turned by `turn` from north. In the south everything is mirrored, for storms turn the other way there.
+    fn new(piece: usize, at: DVec3, turn: f64, half: f64) -> Self {
+        let (east, north) = east_north(at);
+        let pole = if at.z < 0.0 { -north } else { north };
+        let (s, c) = turn.sin_cos_det();
+        Self { piece, at, right: east * c + pole * s, up: pole * c - east * s, half }
+    }
+
+    fn place(&self, x: f64, y: f64) -> DVec3 {
+        let (x, y) = (x * self.half, y * self.half);
+        self.right * x + self.up * y + self.at * (1.0 - x * x - y * y).max(0.0).sqrt()
+    }
+
+    /// Where a place is in the picture, -1 to 1.
+    fn local(&self, d: DVec3) -> Option<(f64, f64)> {
+        let (x, y) = (d.dot(self.right) / self.half, d.dot(self.up) / self.half);
+        (d.dot(self.at) > 0.0 && inside(x, y)).then_some((x, y))
+    }
+
+    /// `cell`: how large the asked place is, by the planet's radius.
+    fn look(&self, d: DVec3, cell: f64) -> f64 {
+        let picture = &pictures()[self.piece];
+        let level = (cell * picture.px as f64 / (2.0 * self.half)).max(1.0).ln_det() / std::f64::consts::LN_2;
+        picture.at(d.dot(self.right) / self.half, d.dot(self.up) / self.half, level)
+    }
 }
 
-struct Sky {
-    w: usize,
-    h: usize,
-    air: Vec<Air>,
-    storms: Vec<Storm>,
+fn inside(x: f64, y: f64) -> bool {
+    x.abs().max(y.abs()) < 0.985 && x * x + y * y < REACH * REACH
+}
+
+/// How far beside a cut both skies show, by the planet's radius: 60 km on the Earth.
+const SOFT: f64 = 0.0095;
+/// For how much cloud a piece has around a place, by its half width.
+const WIDE_LOOK: f64 = 0.27;
+const NONE: u16 = u16::MAX;
+/// Samples along a face that say which piece lies where: 39 km on the Earth.
+const LABEL_RES: usize = 256;
+/// Cells along a piece's side when it is cut to shape, and when tries are compared.
+const CUT: usize = 128;
+const TRY: usize = 28;
+/// So many of the tries are compared in full, the best after a rough look.
+const BEST: usize = 40;
+/// Tries per piece and place.
+const TRIES: u32 = 9;
+
+struct Quilt {
+    laid: Vec<Laid>,
+    /// On the cube, `LABEL_RES`: which of `laid`.
+    labels: Vec<u16>,
+    /// On the cube, `LABEL_RES`: another piece lies near.
+    cut: Vec<bool>,
     radius_m: f64,
     seed: u32,
 }
 
-impl Sky {
-    fn new(world: &World, when: When, seed: u32) -> Self {
+impl Quilt {
+    fn new(air: &Climate, seed: u32) -> Self {
+        let n = LABEL_RES + 1;
+        let mut q = Self { laid: Vec::new(), labels: vec![NONE; 6 * n * n], cut: Vec::new(), radius_m: air.radius_m, seed };
+        for storm in find_typhoons(air, seed) {
+            q.lay(storm);
+        }
+        // The climate below, once for all tries.
+        let ground = on_cube(LABEL_RES, |d| air.at(d));
+        // Then all over the globe, along a spiral from pole to pole, so each lies next to the one before.
+        let typical = half_width(4400.0, air.radius_m);
+        let count = (4.0 * PI / (typical * typical) * 1.1) as u32;
+        for i in 0..count {
+            let z = 1.0 - (2.0 * i as f64 + 1.0) / count as f64;
+            let (s, c) = (i as f64 * 2.399_963_229_728_653).sin_cos_det();
+            let r = (1.0 - z * z).sqrt();
+            let at = DVec3::new(r * c, r * s, z);
+            let tries: Vec<Laid> = (0..PIECES.len()).filter(|&p| !PIECES[p].typhoon).flat_map(|p| (0..TRIES).map(move |t| (p, t))).map(|(p, t)| q.attempt(p, at, i, t)).collect();
+            let rough = par_map_heavy(tries.len(), |k| q.cost(&tries[k], &ground, TRY / 2));
+            let mut best: Vec<usize> = (0..tries.len()).collect();
+            best.sort_by(|&a, &b| rough[a].total_cmp(&rough[b]));
+            best.truncate(BEST);
+            let costs = par_map_heavy(best.len(), |k| q.cost(&tries[best[k]], &ground, TRY));
+            if let Some((k, _)) = costs.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1)) {
+                q.lay(tries[best[k]]);
+            }
+        }
+        q.cut = on_cube(LABEL_RES, |d| {
+            let (east, north) = east_north(d);
+            let own = q.labels[nearest(d)];
+            (0..16).any(|i| {
+                let (s, c) = (i as f64 * TAU / 8.0).sin_cos_det();
+                let far = if i < 8 { 1.3 } else { 2.6 };
+                q.labels[nearest((d + (east * c + north * s) * (far * SOFT)).normalize())] != own
+            })
+        });
+        q
+    }
+
+    /// A piece near a place, moved, turned and stretched a little.
+    fn attempt(&self, piece: usize, at: DVec3, place: u32, t: u32) -> Laid {
+        let (a, b, c) = pcg3d(place * 64 + t, piece as u32, self.seed ^ 0x51);
+        let (e, _, _) = pcg3d(place * 64 + t, piece as u32, self.seed ^ 0x52);
+        let dice = [a, b, c, e].map(|v| v as f64 / u32::MAX as f64 * 2.0 - 1.0);
+        let half = half_width(PIECES[piece].km, self.radius_m) * (1.0 + 0.12 * dice[0]);
+        let (east, north) = east_north(at);
+        let at = (at + (east * dice[1] + north * dice[2]) * 0.3 * half).normalize();
+        Laid::new(piece, at, 0.35 * dice[3], half)
+    }
+
+    /// How badly a piece fits: 0 is perfect.
+    fn cost(&self, new: &Laid, ground: &[Air], n: usize) -> f64 {
+        let cell = 2.0 * new.half / n as f64;
+        let earth_deg = PIECES[new.piece].km / 111.2;
+        let (mut count, mut warmth, mut cover, mut both, mut differ) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        for i in 0..n * n {
+            let (x, y) = in_grid(i, n);
+            if !inside(x, y) {
+                continue;
+            }
+            let d = new.place(x, y);
+            let here = new.look(d, cell);
+            let k = nearest(d);
+            let a = ground[k];
+            let lat = PIECES[new.piece].lat + 0.5 * earth_deg * y;
+            count += 1.0;
+            warmth += ((a.warmth.max(4.0) - earth_warmth(lat)) / 7.0).powi_det(2).min(4.0);
+            cover += (new.look(d, WIDE_LOOK * new.half) - a.hides).abs();
+            let old = self.labels[k];
+            if old != NONE {
+                both += 1.0;
+                differ += (self.laid[old as usize].look(d, cell) - here).abs();
+            }
+        }
+        // The same storm must not stand twice in one view.
+        let again: f64 = self.laid.iter().filter(|o| o.piece == new.piece).map(|o| 0.12 + 0.5 * smoothstep(1.3, 0.5, o.at.distance(new.at))).sum();
+        0.5 * warmth / count + 2.0 * cover / count + 1.6 * differ / f64::max(both, 1.0) + again
+    }
+
+    /// Puts a piece over what is there. Where both have sky, the cut runs through places where they look
+    /// the same: from inside and from outside, the places that differ most are taken first, so what is
+    /// left for the cut are those that differ least.
+    fn lay(&mut self, new: Laid) {
+        const OLD: u8 = 1;
+        const NEW: u8 = 2;
+        // Beyond where only one of them has sky the cut must not simply follow the border: those go first.
+        const FIRST: u32 = 2000;
+        let cell = 2.0 * new.half / CUT as f64;
+        // The middle of a typhoon stays whole, whatever comes later.
+        let core = if PIECES[new.piece].typhoon { 0.5 } else { 0.3 };
+        let cells = par_map(CUT * CUT, |i| {
+            let (x, y) = in_grid(i, CUT);
+            let d = new.place(x, y);
+            let old = self.labels[nearest(d)];
+            if !inside(x, y) {
+                return (OLD, FIRST);
+            }
+            if old == NONE {
+                return (NEW, FIRST);
+            }
+            let other = &self.laid[old as usize];
+            if PIECES[other.piece].typhoon && other.at.distance(d) < 0.55 * other.half {
+                return (OLD, FIRST);
+            }
+            let differ = ((other.look(d, cell) - new.look(d, cell)).abs() * 1000.0) as u32;
+            (if x * x + y * y < core * core { NEW } else { 0 }, differ)
+        });
+        let mut side: Vec<u8> = cells.iter().map(|c| c.0).collect();
+        let mut next: BinaryHeap<(u32, usize)> = (0..CUT * CUT).filter(|&i| side[i] != 0).map(|i| (cells[i].1, i)).collect();
+        while let Some((_, i)) = next.pop() {
+            let (x, y) = (i % CUT, i / CUT);
+            let around = [(x > 0).then(|| i - 1), (x + 1 < CUT).then(|| i + 1), (y > 0).then(|| i - CUT), (y + 1 < CUT).then(|| i + CUT)];
+            for k in around.into_iter().flatten() {
+                if side[k] == 0 {
+                    side[k] = side[i];
+                    next.push((cells[k].1, k));
+                }
+            }
+        }
+        let name = self.laid.len() as u16;
+        let labels = &self.labels;
+        let changed = on_cube(LABEL_RES, |d| {
+            new.local(d).is_some_and(|(x, y)| {
+                let at = |v: f64| (((v + 1.0) * 0.5 * CUT as f64) as usize).min(CUT - 1);
+                side[at(-y) * CUT + at(x)] == NEW || labels[nearest(d)] == NONE
+            })
+        });
+        for (label, changed) in self.labels.iter_mut().zip(changed) {
+            if changed {
+                *label = name;
+            }
+        }
+        self.laid.push(new);
+    }
+
+    /// The sky at a place, `cell` large (by the planet's radius).
+    fn at(&self, d: DVec3, cell: f64) -> f64 {
+        let near = nearest(d);
+        if !self.cut[near] {
+            return self.laid[self.labels[near] as usize].look(d, cell);
+        }
+        // Near a cut both skies show, over `SOFT` and ragged, not along the samples' squares.
+        let ragged = d + warp3(d, self.seed ^ 0x77, 90.0, 3) * 0.006;
+        let (east, north) = east_north(d);
+        let mut shares: [(u16, f64); 20] = [(NONE, 0.0); 20];
+        for (k, off) in [DVec3::ZERO, east, -east, north, -north].into_iter().enumerate() {
+            let (cells, share) = corners(LABEL_RES, (ragged + off * SOFT).normalize());
+            for j in 0..4 {
+                shares[4 * k + j] = (self.labels[cells[j]], 0.2 * share[j]);
+            }
+        }
+        let mut sum = 0.0;
+        for i in 0..shares.len() {
+            let (label, mut share) = shares[i];
+            if label == NONE {
+                continue;
+            }
+            for other in &mut shares[i + 1..] {
+                if other.0 == label {
+                    share += other.1;
+                    other.0 = NONE;
+                }
+            }
+            sum += share * self.laid[label as usize].look(d, cell);
+        }
+        sum
+    }
+
+    /// How much more or less cloud the climate wants than the pieces have (`with_more`), on the cube,
+    /// `MORE_RES`.
+    fn more(&self, air: &Climate) -> Vec<f64> {
+        let reach = MORE_M / self.radius_m;
+        on_cube(MORE_RES, |d| {
+            let (east, north) = east_north(d);
+            let around: Vec<f64> = (0..AROUND)
+                .map(|i| {
+                    let (x, y) = in_grid(i, 9);
+                    self.at((d + (east * x + north * y) * reach).normalize(), reach / 12.0)
+                })
+                .collect();
+            let mean = |more: f64| around.iter().map(|&v| with_more(v, more)).sum::<f64>() / AROUND as f64;
+            let typhoon = self.laid.iter().filter(|l| PIECES[l.piece].typhoon).map(|l| smoothstep(0.9, 0.5, l.at.distance(d) / l.half)).fold(0.0, f64::max);
+            let (have, climate) = (mean(0.0), air.at(d).hides);
+            // Thickened clouds lose their shape: rather too few of them than flat white ones.
+            let wanted = lerp(have, climate, if climate < have { 1.0 } else { 0.85 } * (1.0 - typhoon));
+            let (mut low, mut high) = (-0.95, 0.6);
+            for _ in 0..12 {
+                let middle = 0.5 * (low + high);
+                if mean(middle) < wanted {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            0.5 * (low + high)
+        })
+    }
+}
+
+/// Samples along a face for how much more cloud the climate wants, and how far around is looked.
+const MORE_RES: usize = 64;
+const MORE_M: f64 = 420e3;
+const AROUND: usize = 81;
+
+/// Below 0 the thin clouds go first and the thickest stay; above 0 thin ones thicken.
+fn with_more(thick: f64, more: f64) -> f64 {
+    if more < 0.0 {
+        ((thick + more) / (1.0 + more)).max(0.0)
+    } else {
+        1.0 - (1.0 - thick).max(0.0).powf_det(1.0 + 2.5 * more)
+    }
+}
+
+/// The middle of a cell in a square grid from the top left, -1 to 1, right and up.
+fn in_grid(i: usize, n: usize) -> (f64, f64) {
+    (((i % n) as f64 + 0.5) / n as f64 * 2.0 - 1.0, 1.0 - ((i / n) as f64 + 0.5) / n as f64 * 2.0)
+}
+
+fn nearest(d: DVec3) -> usize {
+    let (cells, shares) = corners(LABEL_RES, d);
+    cells[(0..4).max_by(|&a, &b| shares[a].total_cmp(&shares[b])).unwrap_or(0)]
+}
+
+/// Half a piece's width by the planet's radius: on small planets the weather is smaller too.
+fn half_width(km: f64, radius_m: f64) -> f64 {
+    (0.5e3 * km / radius_m).clamp(0.12, 0.5)
+}
+
+/// Over warm seas, not at the equator, far from each other.
+fn find_typhoons(air: &Climate, seed: u32) -> Vec<Laid> {
+    const PLACES: u32 = 900;
+    let kinds: Vec<usize> = (0..PIECES.len()).filter(|&p| PIECES[p].typhoon).collect();
+    let mut found: Vec<Laid> = Vec::new();
+    for i in 0..PLACES {
+        let dice = |k: u32| pcg3d(i, k, seed).0 as f64 / u32::MAX as f64;
+        let z = 2.0 * dice(1) - 1.0;
+        let (s, c) = (TAU * dice(2)).sin_cos_det();
+        let at = DVec3::new((1.0 - z * z).sqrt() * c, (1.0 - z * z).sqrt() * s, z);
+        let here = air.at(at);
+        let chance = 0.035 * smoothstep(25.5, 28.0, here.warmth) * smoothstep(0.12, 0.2, z.abs()) * smoothstep(0.5, 0.42, z.abs());
+        if !here.sea || dice(4) >= chance || found.iter().any(|o| o.at.distance(at) < 3.0e6 / air.radius_m) {
+            continue;
+        }
+        // Each a different one, as long as there are enough.
+        let first = pcg3d(seed, 7, 7).0 as usize;
+        let piece = kinds[(first + found.len() * 5) % kinds.len()];
+        let half = half_width(PIECES[piece].km, air.radius_m) * lerp(0.8, 1.15, dice(5));
+        found.push(Laid::new(piece, at, lerp(-0.5, 0.5, dice(6)), half));
+    }
+    found
+}
+
+/// A covered sky hides so much of the ground on average: thin veils count as cover too.
+const HIDES: f64 = 0.7;
+
+/// One cell of the climate.
+#[derive(Clone, Copy, Debug, Default)]
+struct Air {
+    /// °C as if at sea level.
+    warmth: f64,
+    /// How much of the ground clouds hide on a usual day.
+    hides: f64,
+    sea: bool,
+}
+
+struct Climate {
+    w: usize,
+    h: usize,
+    air: Vec<Air>,
+    radius_m: f64,
+}
+
+impl Climate {
+    fn new(world: &World, when: When, amount: f64) -> Self {
         let c = &world.climate;
         let (w, h) = (c.width as usize, c.height as usize);
         let sea = |k: usize| world.climate_heights.data[k] < 0.0;
@@ -153,33 +535,21 @@ impl Sky {
             .collect();
         let air = (0..w * h)
             .map(|k| {
-                let (sa, ca) = (PI / 2.0 - ((k / w) as f64 + 0.5) / h as f64 * PI).sin_cos_det();
-                let (so, co) = (((k % w) as f64 + 0.5) / w as f64 * TAU - PI).sin_cos_det();
-                let wind = DVec3::new(-so, co, 0.0) * when.mean(&c.wind_u[k]) as f64 + DVec3::new(-sa * co, -sa * so, ca) * when.mean(&c.wind_v[k]) as f64;
                 let t = when.mean(&c.temp_c[k]) as f64;
                 let warmth = t + 0.0065 * world.climate_heights.data[k].max(0.0) as f64;
                 // The same rain needs far more cloud in cold air, which holds little water.
                 let rain = when.mean(&c.precip_mm[k]) as f64;
                 let moist = rain / (16.0 * (0.055 * t.clamp(-30.0, 35.0)).exp_det());
                 let mut cover = 0.82 * moist / (moist + 0.55);
-                let mut sheet = 0.0;
                 if sea(k) {
                     let cold = usual[k / w] - t;
-                    sheet = smoothstep(0.3, 2.5, cold) * smoothstep(4.0, 12.0, t) * (1.0 - smoothstep(0.5, 1.6, moist));
+                    let sheet = smoothstep(0.3, 2.5, cold) * smoothstep(4.0, 12.0, t) * (1.0 - smoothstep(0.5, 1.6, moist));
                     cover = lerp(cover.max(0.3), 0.72, sheet);
                 }
-                Air { wind, warmth, cover, sheet, tower: smoothstep(17.0, 25.0, t) * smoothstep(0.5, 1.3, moist) }
+                Air { warmth, hides: (HIDES * cover * amount).min(1.0), sea: sea(k) }
             })
             .collect();
-        let mut sky = Self { w, h, air, storms: Vec::new(), radius_m: world.params.tectonics.radius_m, seed };
-        sky.storms = sky.find_storms(&|d| sea(sky.cell(d)));
-        sky
-    }
-
-    /// The climate's cell at a place.
-    fn cell(&self, d: DVec3) -> usize {
-        let around = self.around(d);
-        around.iter().max_by(|a, b| a.1.total_cmp(&b.1)).map_or(0, |a| a.0)
+        Self { w, h, air, radius_m: world.params.tectonics.radius_m }
     }
 
     fn around(&self, d: DVec3) -> [(usize, f64); 4] {
@@ -192,236 +562,21 @@ impl Sky {
         [(cell(0, 0), (1.0 - tx) * (1.0 - ty)), (cell(1, 0), tx * (1.0 - ty)), (cell(0, 1), (1.0 - tx) * ty), (cell(1, 1), tx * ty)]
     }
 
-    fn air(&self, d: DVec3) -> Air {
+    fn at(&self, d: DVec3) -> Air {
         let mut sum = Air::default();
         for (k, share) in self.around(d) {
             let a = &self.air[k];
-            sum.wind += a.wind * share;
             sum.warmth += a.warmth * share;
-            sum.cover += a.cover * share;
-            sum.sheet += a.sheet * share;
-            sum.tower += a.tower * share;
+            sum.sea |= a.sea && share >= 0.25;
+            sum.hides += a.hides * share;
         }
         sum
     }
-
-    /// Places all over the globe, tried in a random order: a storm where the warmth changes fast, one
-    /// at most every so many km.
-    fn find_storms(&self, sea: &dyn Fn(DVec3) -> bool) -> Vec<Storm> {
-        const TRIES: usize = 900;
-        let far = 1e6 / self.radius_m;
-        let mut found: Vec<Storm> = Vec::new();
-        for i in 0..TRIES {
-            let dice = |k: u32| pcg3d(i as u32, k, self.seed).0 as f64 / u32::MAX as f64;
-            let z = 2.0 * dice(1) - 1.0;
-            let (s, c) = (TAU * dice(2)).sin_cos_det();
-            let at = DVec3::new((1.0 - z * z).sqrt() * c, (1.0 - z * z).sqrt() * s, z);
-            // The planet's turning makes them spin: not near the equator.
-            let spin = smoothstep(0.1, 0.4, z.abs()) * z.signum();
-            let here = self.air(at);
-            let (tropical, chance) = if z.abs() < 0.5 {
-                (true, 0.12 * smoothstep(25.5, 28.0, here.warmth) * smoothstep(0.12, 0.2, z.abs()) * if sea(at) { 1.0 } else { 0.0 })
-            } else {
-                let (east, north) = east_north(at);
-                let warmth = |way: DVec3| self.air((at + way * far).normalize()).warmth;
-                let change = DVec3::new(warmth(east) - warmth(-east), warmth(north) - warmth(-north), 0.0).length() * 0.5;
-                (false, smoothstep(3.0, 8.0, change) * lerp(0.25, 1.0, smoothstep(0.2, 0.6, here.cover)))
-            };
-            // Tropical ones are few: the size of the gap keeps them apart.
-            let gap = if tropical { 2.6e6 } else { lerp(1.5e6, 2.4e6, dice(3)) } / self.radius_m;
-            if spin == 0.0 || dice(4) >= chance || found.iter().any(|o| o.at.distance(at) < gap) {
-                continue;
-            }
-            let (size_m, speed) = if tropical { (130e3, lerp(14.0, 20.0, dice(5))) } else { (lerp(380e3, 720e3, dice(6)), lerp(9.0, 27.0, dice(5))) };
-            found.push(Storm { at, size: size_m / self.radius_m, turn: speed / size_m * spin, tropical });
-        }
-        found
-    }
-
-    /// How the air moves, radians per second, a little faster than at the ground.
-    fn flow(&self, d: DVec3) -> DVec3 {
-        let mut v = self.air(d).wind * 1.4 / self.radius_m;
-        // Turbulence without sources: across the slope of a noise.
-        // Near the equator nothing keeps the air turning.
-        let turning = lerp(0.3, 1.0, smoothstep(0.2, 0.6, d.z.abs()));
-        for (freq, speed, k) in [(3.6, 7.0 * turning, 1u32), (11.0, 2.6 * turning, 2)] {
-            let s = self.seed.wrapping_add(k * 77);
-            let e = 0.05;
-            let at = |o: DVec3| gradient3(d * freq + o, s);
-            let slope = DVec3::new(at(DVec3::X * e) - at(DVec3::NEG_X * e), at(DVec3::Y * e) - at(DVec3::NEG_Y * e), at(DVec3::Z * e) - at(DVec3::NEG_Z * e)) / (2.0 * e);
-            v += d.cross(slope) * speed / self.radius_m;
-        }
-        for storm in &self.storms {
-            let r = storm.at.distance(d) / storm.size;
-            if r < 4.0 {
-                v += storm.at.cross(d) * storm.turn * (0.5 * (1.0 - r * r)).exp_det().min(1.0);
-            }
-        }
-        v
-    }
-
-    /// How much cloud hides the ground, and how high it stands.
-    fn cloud(&self, d: DVec3, from: [DVec3; 3], amount: f64) -> (f64, f64) {
-        let [near, mid, long] = from;
-        let here = self.air(d);
-        let s = |k: u32| self.seed.wrapping_add(1000 * k);
-        // Ragged: the edge between warm and cold air is never as smooth as the flow alone draws it.
-        let there = self.air((long + warp3(mid, s(12), 7.0, 4) * 0.11).normalize());
-        // Warm air that came to a cold place rises.
-        let rises = (there.warmth - here.warmth).clamp(-14.0, 14.0);
-        let cover = lerp(here.cover, there.cover, 0.45) + 0.24 * (rises / 5.0).tanh_det();
-        // Shapes, from large to small. Each follows the air as long as such clouds live.
-        let large = fbm(long, s(2), 4.0, 3, 0.55);
-        let middle = fbm(mid + warp3(mid, s(3), 12.0, 2) * 0.04, s(4), 16.0, 4, 0.6);
-        let small = fbm(near, s(5), 70.0, 5, 0.7);
-        // Towers in moist heat stand in clusters, round lumps with thin veils around them; the small
-        // clouds of fair weather are lumps too.
-        let clusters = fbm(near, s(1), 9.0, 3, 0.6);
-        let lump = |salt: u32, freq: f64| 1.0 - 3.4 * gradient3(near * freq + warp3(near, s(9), 40.0, 2) * 0.6, s(salt)).abs();
-        let lumps = 0.55 * lump(6, 30.0) + 0.45 * lump(7, 68.0);
-        let lumpy = lerp(0.3, 1.0, here.tower) * (1.0 - smoothstep(1.0, 6.0, rises.abs()));
-        let threads = 1.3 * large + 1.1 * middle + 0.75 * small;
-        let heaps = 2.0 * clusters + 0.6 * middle + 0.55 * small + 0.36 * lumps - 0.24;
-        let depth = 1.7 * (cover * amount - 0.52) + lerp(threads, heaps, lumpy);
-        // Thin at the edges, never quite even inside.
-        let uneven = (1.0 + 1.3 * middle + 0.9 * small + 0.35 * lumpy * lumps).clamp(0.25, 1.8);
-        let depth = depth.max(0.0);
-        let mut thick = 1.0 - (-3.1 * depth * uneven - 0.5 * smoothstep(0.0, 0.25, depth)).exp_det();
-        // Between them, in fair weather: specks in rows and patches.
-        let patches = smoothstep(-0.1, 0.35, middle + 0.6 * large + 0.5 * (cover - 0.3));
-        let specks = smoothstep(0.2, 0.8, 1.1 * gradient3(near * 120.0, s(10)) + 0.7 * gradient3(near * 260.0, s(11)) + 1.3 * small + 0.8 * middle);
-        thick = thick.max(0.6 * specks * patches * smoothstep(0.1, 0.35, cover));
-        // Low sheets over cold water: closed cells with thin seams, open ones at the edges.
-        if here.sheet > 0.02 {
-            let cells = cells(near, 150.0, s(8));
-            let sheet = smoothstep(-0.3, 0.4, 1.2 * (cover * amount - 0.55) + 1.2 * large + 0.8 * middle) * (0.4 + 0.45 * smoothstep(0.0, 0.5, cells));
-            thick = lerp(thick, sheet, here.sheet);
-        }
-        let mut high = (0.35 + 0.05 * rises.max(0.0) + 0.5 * here.tower).min(1.0) * (1.0 - 0.8 * here.sheet);
-        for storm in self.storms.iter().filter(|s| s.tropical) {
-            let r = storm.at.distance(d) / storm.size;
-            if r < 5.0 {
-                // Arms that wind out from a closed disc; dry air between them.
-                let (east, north) = east_north(storm.at);
-                let angle = (d - storm.at).dot(north).atan2_det((d - storm.at).dot(east)) * storm.turn.signum();
-                let arms = 0.5 + 0.5 * (2.0 * angle + 3.2 * (r + 0.15).ln_det() + 3.0 * middle).sin_det();
-                let disc = 1.0 - smoothstep(0.9, 2.4, r + 1.6 * middle + 0.6 * small);
-                let own = 1.0 - (-3.0 * (disc * 1.2 + bell(r, 2.4) * (arms - 0.35) + 0.9 * small - 0.05).max(0.0)).exp_det();
-                let eye = smoothstep(0.08, 0.26, r + 0.15 * small);
-                let share = 1.0 - smoothstep(1.6, 4.4, r);
-                thick = lerp(thick, own * eye, share);
-                high = lerp(high, 1.0, share);
-            }
-        }
-        (thick.clamp(0.0, 1.0), high.clamp(0.0, 1.0))
-    }
-}
-
-/// How far a place is from the edge between two cells of about 1/`freq`, 0 on the edge.
-fn cells(d: DVec3, freq: f64, seed: u32) -> f64 {
-    let p = d * freq;
-    let base = p.floor();
-    let (mut first, mut second) = (9.0f64, 9.0f64);
-    for i in 0..27 {
-        let c = base + DVec3::new((i % 3) as f64, (i / 3 % 3) as f64, (i / 9) as f64) - DVec3::ONE;
-        let (a, b, e) = pcg3d(c.x as i32 as u32 ^ seed, c.y as i32 as u32, c.z as i32 as u32);
-        let at = c + DVec3::new(a as f64, b as f64, e as f64) / u32::MAX as f64;
-        let far = at.distance(p);
-        if far < first {
-            (first, second) = (far, first);
-        } else {
-            second = second.min(far);
-        }
-    }
-    second - first
 }
 
 fn east_north(d: DVec3) -> (DVec3, DVec3) {
     let east = DVec3::new(-d.y, d.x, 0.0).try_normalize().unwrap_or(DVec3::Y);
     (east, d.cross(east))
-}
-
-/// Where the air of each place was some hours ago (`BACK_H`).
-struct Ways {
-    from: Vec<[DVec3; 3]>,
-}
-
-impl Ways {
-    fn new(sky: &Sky) -> Self {
-        let n = WAY_RES + 1;
-        let place = |i: usize, n: usize| {
-            let uv = |k: usize| k as f64 / (n - 1) as f64 * 2.0 - 1.0;
-            CubeFace::ALL[i / (n * n)].uv_to_dir(uv(i % n), uv(i / n % n))
-        };
-        // The flow itself is worked out once on a grid; following it reads that.
-        let flow = par_map(6 * n * n, |i| sky.flow(place(i, n)));
-        let flow_at = |d: DVec3| {
-            let (face, u, v) = CubeFace::from_dir(d);
-            between(&flow, face as usize, (u + 1.0) * 0.5, (v + 1.0) * 0.5)
-        };
-        let from = par_map(6 * n * n, |i| {
-            let mut d = place(i, n);
-            let mut out = [d; 3];
-            let dt = STEP_H * HOUR_S;
-            let mut hours = 0.0;
-            for (k, end) in BACK_H.into_iter().enumerate() {
-                while hours < end {
-                    let half = (d - flow_at(d) * (0.5 * dt)).normalize();
-                    d = (d - flow_at(half) * dt).normalize();
-                    hours += STEP_H;
-                }
-                out[k] = d;
-            }
-            out
-        });
-        Self { from }
-    }
-
-    /// `u` and `v` from 0 to 1 across a face. Along curves, not straight from sample to sample: where
-    /// warm and cold air meet, the corners would show as steps.
-    fn at(&self, face: usize, u: f64, v: f64) -> [DVec3; 3] {
-        let n = WAY_RES + 1;
-        let cell = |t: f64| {
-            let t = t.clamp(0.0, 1.0) * WAY_RES as f64;
-            let first = (t as usize).min(WAY_RES - 1);
-            (first as i64, t - first as f64)
-        };
-        let ((x0, tx), (y0, ty)) = (cell(u), cell(v));
-        let (across, down) = (catmull_rom(tx), catmull_rom(ty));
-        let mut sum = [DVec3::ZERO; 3];
-        for (j, share_y) in down.into_iter().enumerate() {
-            let y = (y0 + j as i64 - 1).clamp(0, WAY_RES as i64) as usize;
-            for (i, share_x) in across.into_iter().enumerate() {
-                let x = (x0 + i as i64 - 1).clamp(0, WAY_RES as i64) as usize;
-                let from = &self.from[(face * n + y) * n + x];
-                for (sum, from) in sum.iter_mut().zip(from) {
-                    *sum += *from * (share_x * share_y);
-                }
-            }
-        }
-        sum.map(|d| d.normalize())
-    }
-}
-
-/// The shares of four samples in a row for a place between the middle two.
-fn catmull_rom(t: f64) -> [f64; 4] {
-    let (t2, t3) = (t * t, t * t * t);
-    [0.5 * (-t3 + 2.0 * t2 - t), 0.5 * (3.0 * t3 - 5.0 * t2 + 2.0), 0.5 * (-3.0 * t3 + 4.0 * t2 + t), 0.5 * (t3 - t2)]
-}
-
-fn between(field: &[DVec3], face: usize, u: f64, v: f64) -> DVec3 {
-    let (cells, shares) = corners(face, u, v);
-    cells.iter().zip(shares).map(|(&c, share)| field[c] * share).sum()
-}
-
-/// The four samples around a place on a face of `WAY_RES` cells, and their shares.
-fn corners(face: usize, u: f64, v: f64) -> ([usize; 4], [f64; 4]) {
-    let n = WAY_RES + 1;
-    let (x, y) = (u.clamp(0.0, 1.0) * WAY_RES as f64, v.clamp(0.0, 1.0) * WAY_RES as f64);
-    let (x0, y0) = ((x as usize).min(WAY_RES - 1), (y as usize).min(WAY_RES - 1));
-    let (tx, ty) = (x - x0 as f64, y - y0 as f64);
-    let k = (face * n + y0) * n + x0;
-    ([k, k + 1, k + n, k + n + 1], [(1.0 - tx) * (1.0 - ty), tx * (1.0 - ty), (1.0 - tx) * ty, tx * ty])
 }
 
 #[cfg(test)]
@@ -503,11 +658,26 @@ mod tests {
 
     #[test]
     fn storms_turn_as_on_a_spinning_planet() {
-        let world = world();
-        let sky = Sky::new(&world, When::Month(6), 5);
-        assert!(sky.storms.len() > 8, "{} storms", sky.storms.len());
-        for s in &sky.storms {
-            assert_eq!(s.turn > 0.0, s.at.z > 0.0, "counterclockwise in the north, clockwise in the south");
+        let air = Climate::new(&world(), When::Month(6), 1.0);
+        let storms: Vec<Laid> = (0..12).flat_map(|seed| find_typhoons(&air, seed)).collect();
+        assert!(storms.len() > 4, "{} typhoons in twelve skies", storms.len());
+        for s in &storms {
+            // As in the picture in the north, mirrored in the south.
+            assert_eq!(s.right.cross(s.up).dot(s.at) > 0.0, s.at.z > 0.0);
+            assert!(air.at(s.at).sea);
         }
+    }
+
+    /// Every place has a piece, and no piece is most of the sky.
+    #[test]
+    fn many_pieces_make_a_sky() {
+        let q = Quilt::new(&Climate::new(&world(), When::Month(6), 1.0), 5);
+        let mut share = vec![0usize; q.laid.len()];
+        for &label in &q.labels {
+            assert_ne!(label, NONE);
+            share[label as usize] += 1;
+        }
+        assert!(share.iter().filter(|&&s| s > 0).count() > 40);
+        assert!(share.iter().all(|&s| s < q.labels.len() / 10));
     }
 }

@@ -3,7 +3,7 @@
 The current state, for the next session. History lives in `docs/session-logs/`. The newest log is the detail behind this file. **What to do next: `ROADMAP.md`.**
 
 
-**Newest (2026-12-28):** **clouds over the globe**, from the planet's own wind, warmth and rain (`docs/design/clouds.md`, `docs/design/img/clouds-app.jpg`): Show > Clouds, "Another day", months; also in the map export. Night lights are dropped (Matt). **Next:** Matt's look at them in the app.
+**Newest (2026-12-28):** **clouds over the globe**, sewn together from pieces of real satellite pictures, real typhoons among them, led by the planet's own warmth and rain (`docs/design/clouds.md`, `docs/design/img/clouds-real.jpg`; the first version from noise looked "perlin-y" to Matt): Show > Clouds, "Another day", months; also in the map export. Night lights are dropped (Matt). **Next:** Matt's look at them in the app.
 
 **Before that (2026-12-27, late night):** wide collision belts bend, rise in ranges and leave low blocks between them, instead of one even block of ridges with a straight edge (`ranges_and_blocks` in `rg-erosion/src/transient.rs`, `docs/design/img/belts.jpg`); bare rock on high ground begins gradually (`satellite` in `layers.rs`); edges of plateaus have bays and spurs instead of ruled lines (`holds_out` in `refine_aged.rs`, `docs/design/img/scarps.jpg`); rims reached late no longer stand as walls (`rims_like_plateaus` in `transient.rs`, `rims.jpg`). Matt on the land: "feels like actually looking at Google Earth now".
 

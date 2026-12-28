@@ -192,3 +192,14 @@ Goal set by Matt: natural, Earth-like terrain without an artificial look.
 - **Found on the way:** steps along the edges of large storms came from the 40 km grid of the air's ways, joined by straight lines; curves through 27 km samples fixed it. (Finer sampling of the edges alone did not.) Mountains at 35 times their height stood out through the clouds: at most 12 while clouds are shown.
 - **Tests:** four in `clouds.rs`, one of the export, one in the app, one on the GPU (`clouds_gpu.rs`). Clippy clean. Not measured on the M1.
 - **Next:** Matt's look at the clouds in the app. Open: moving clouds, clouds on flat maps.
+
+## Clouds from real sky (2026-12-28)
+
+- **Matt on the first clouds:** "a bit perlin-y to me and the spirals (are they cyclones?) look a bit too uniform. As someone from the Philippines I can assure you storms don't look like that."
+- **Decision:** no more formulas for cloud shapes. The sky is sewn together from 58 pieces of real satellite pictures (`crates/rg-pipeline/assets/sky`, 5.4 MB, cut by `tools/sky_pieces.py`): 46 stretches of the Pacific and 12 typhoons, among them Rolly, Ompong, Karding, Bising, Lawin and Ferdie. GOES and VIIRS through NASA GIBS, free to use; credit in `docs/design/clouds.md`.
+- **The planet still decides:** which piece goes where follows its warmth and rain; typhoons only over warm seas, so by themselves in the half of the planet where it is summer; how much cloud follows the climate. Every seed, month and day has its own sky.
+- **Faster:** 4 to 5 s instead of 10 at 1024 samples on four cloud cores. The app now uses 1536 along a face (6.5 km). Not measured on the M1.
+- **Mistakes found on the way** (all in "What was tried"): the climate counts covered sky, the pieces how much is hidden (x0.7); a piece's square border joined the cutting last, which left straight edges; `par_map` runs short lists on one core (`par_map_heavy` for those); noise in the shader made holes in the real texture.
+- Tests: five in `clouds.rs` (new: `many_pieces_make_a_sky`), limits of the old ones unchanged. rg-pipeline's clouds and exports, rg-render, rg-app pass, clippy is clean. The full suite was not run here; CI does.
+- Picture: `docs/design/img/clouds-real.jpg` (seeds 50, 50, 3, 27).
+- **Next:** Matt's look at it. Open: moving clouds, clouds on flat maps, afternoon showers over rainforest (all pieces are from over the sea).
