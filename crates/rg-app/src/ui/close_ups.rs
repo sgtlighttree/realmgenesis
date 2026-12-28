@@ -202,12 +202,24 @@ pub fn overlay(app: &RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, hover: Op
     }
 }
 
-/// The offer to keep detail that came by itself, at the bottom of the view.
+/// Detail that comes by itself, at the bottom of the view: that it is on its way, or the offer to
+/// keep it.
 fn offer(app: &mut RealmApp, ui: &egui::Ui, view: Rect) {
+    let at = view.center_bottom() - egui::vec2(0.0, 10.0);
+    if crate::detail::on_its_way(app) {
+        egui::Area::new(egui::Id::unique("detail-comes")).pivot(egui::Align2::CENTER_BOTTOM).fixed_pos(at).constrain_to(view).interactable(false).show(ui.ctx(), |ui| {
+            super::widgets::glass().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(13.0).color(theme::ACCENT));
+                    ui.label(note("Adding detail here"));
+                });
+            });
+        });
+        return;
+    }
     let Some(c) = crate::detail::shown(app) else { return };
     let (id, km) = (c.id, c.window.size_m / 1000.0);
     let beside_kept = app.world.as_ref().is_some_and(|w| overlaps(w, &c.window));
-    let at = view.center_bottom() - egui::vec2(0.0, 10.0);
     egui::Area::new(egui::Id::unique("keep-detail")).pivot(egui::Align2::CENTER_BOTTOM).fixed_pos(at).constrain_to(view).show(ui.ctx(), |ui| {
         super::widgets::glass().show(ui, |ui| {
             ui.horizontal(|ui| {

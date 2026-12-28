@@ -40,7 +40,7 @@ pub struct DisplayParams {
     pub exaggeration: f64,
     /// Keep the orbit exaggeration all the way down instead of fading it (Matt, s02).
     pub keep_relief: bool,
-    /// Zoom floor: how many screen pixels one texel of the stored surface may span before
+    /// Zoom floor: how many screen points one texel of the stored surface may span before
     /// the camera stops descending (s03; the data is finite, so infinite zoom only shows
     /// blur). Higher = closer.
     pub max_px_per_texel: f64,
@@ -333,6 +333,15 @@ pub struct RealmApp {
     texture_id: Option<egui::TextureId>,
     pending: Vec<Command>,
     deferred: Vec<Command>,
+}
+
+/// How much the view shows from north to south at the least, m: it stops where a texel of the stored
+/// surface is `most` screen points wide. Not pixels: a Retina screen has twice as many, and there the
+/// view stopped before it was near enough for detail to come. Where that comes, it may always get
+/// near enough.
+fn zoom_floor_m(texel_m: f64, view_points: f64, most: f64, detail_comes: bool) -> f64 {
+    let sharp = texel_m * view_points.max(1.0) / most.max(1.0);
+    if detail_comes { sharp.min(crate::detail::BARE_KM * 1000.0) } else { sharp }
 }
 
 impl RealmApp {
@@ -1383,13 +1392,13 @@ impl RealmApp {
             self.camera.distance_m += min_clear - clearance;
         }
         let clearance = (self.camera.eye().length() - radius - ground).max(1.0);
-        // Zoom floor: stop where one texel of the stored surface spans `max_px_per_texel`
-        // screen pixels (eye-to-target distance, so tilt doesn't change it).
+        // How near the eye may come to its target (tilt doesn't change it).
         if self.surface_texel_m > 0.0 {
-            let focal_px = size_px[1].max(1) as f64 / (2.0 * (0.5 * self.camera.fov_y).tan());
+            let points = self.view_rect.height() as f64;
             let target = rg_render::earth_camera::dir(self.camera.lat, self.camera.lon);
             let texel_m = self.world.as_ref().map_or(self.surface_texel_m, |w| crate::close_ups::texel_m(w, target, self.surface_texel_m));
-            let floor_m = texel_m * focal_px / self.display.max_px_per_texel.max(1.0);
+            let detail_comes = self.world.as_ref().is_some_and(|w| self.close_ups.detail.comes_to(w));
+            let floor_m = zoom_floor_m(texel_m, points, self.display.max_px_per_texel, detail_comes) / (2.0 * (0.5 * self.camera.fov_y).tan());
             // It can jump up when a close-up is removed: then the view backs off over a few frames.
             let rising = self.zoom_floor_m > 0.0 && floor_m > 1.2 * self.zoom_floor_m;
             self.zoom_floor_m = if rising { 1.2 * self.zoom_floor_m } else { floor_m };
@@ -1682,4 +1691,20 @@ fn random_seed() -> u64 {
     // Time-based on purpose: this only picks a new seed. Generation itself is deterministic.
     let t = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).unwrap_or_default();
     (t.as_nanos() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) % 1_000_000
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On a Retina screen the view once stopped at 800 km, and detail comes from 700 km on.
+    #[test]
+    fn the_view_gets_near_enough_for_detail() {
+        for texel_m in [7_800.0, 15_600.0, 31_000.0] {
+            for points in [500.0, 834.0, 1_400.0, 2_100.0] {
+                assert!(zoom_floor_m(texel_m, points, 32.0, true) <= 250_000.0, "{texel_m} m on {points} points");
+            }
+        }
+        assert_eq!(zoom_floor_m(290.0, 1_000.0, 32.0, true), zoom_floor_m(290.0, 1_000.0, 32.0, false), "detail that is there may be seen as near as before");
+    }
 }

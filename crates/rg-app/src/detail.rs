@@ -15,6 +15,8 @@ use rg_pipeline::close_up::{self, CloseUp, FINEST_KM, SIZES_KM};
 const REST_S: f64 = 0.8;
 /// From views that show more, north to south, the planet looks sharp enough, km.
 const NEAR_KM: f64 = 700.0;
+/// So near the view may always get, although the detail for it isn't there yet, km.
+pub const BARE_KM: f64 = 200.0;
 /// From here on the preparation starts: the user may be on the way down.
 const PREPARE_KM: f64 = 1600.0;
 /// A view may show so many times as much as the square it gets, from north to south. Its samples are
@@ -89,6 +91,11 @@ impl View {
 }
 
 impl Detail {
+    /// Whether this world gets detail when the user zooms in.
+    pub fn comes_to(&self, world: &rg_pipeline::World) -> bool {
+        self.on && !cfg!(target_arch = "wasm32") && close_up::can_have(world)
+    }
+
     /// Another world is shown.
     pub fn forget(&mut self) {
         (self.view, self.declined, self.enough, self.new) = (None, None, None, None);
@@ -130,6 +137,11 @@ fn inside(w: &Window, d: DVec3) -> bool {
 /// Where it shows all its detail.
 fn clear(w: &Window, d: DVec3) -> bool {
     inside(&Window { size_m: CLEAR * w.size_m, ..*w }, d)
+}
+
+/// Whether the user can see that something is missing here, and it is being worked out.
+pub fn on_its_way(app: &RealmApp) -> bool {
+    app.close_ups.busy() && app.close_ups.passing && view(app).is_some_and(|v| v.km <= NEAR_KM)
 }
 
 /// The one in the middle of the view that isn't kept.

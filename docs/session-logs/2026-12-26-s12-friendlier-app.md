@@ -243,3 +243,10 @@ Goal set by Matt: natural, Earth-like terrain without an artificial look.
 - Switching layers prepared the climate each time (half of the wait): now once per world.
 - **Final numbers on the Mac (run 52236471041, world 3 at 512, 2200 x 1500, all green):** whole window turning 59-60 fps in all six views, also while a close-up is in the making (59; one frame in 20 takes 19.7 ms or more, the worst 26.8 ms of the app's own work). Drawing alone, ms: globe with clouds 10.7, at 3000 km 10.2, at 700 km 7.1, map 7.5, close-up 7.5, Köppen 9-12. Not measured there: Matt's M1, a world at 1024, eight close-ups at once.
 - **One Mac per push instead of two:** `same-worlds.yml` is gone; `native` in `build.yml` makes the fingerprints and `compare` there looks at them. Four times in a row no Mac was free for it within 15 minutes (macOS 26 is no better than 15), and `compare` went red for that alone.
+
+## Matt used the app on the M1 (2026-12-28)
+
+"Performance is great." Two things missed: the looks Parchment, Atlas and Ink in the bar over the view, and detail on zooming in.
+
+- **Detail never came on a Retina screen, at the default size of a world.** The view stopped where a texel of the planet was 32 *pixels* wide: about 800 km from north to south there, and detail starts below 700 km. All tests here had a plain screen. Now the limit counts screen points (`app.rs`, `zoom_floor_m`, with a test), and where detail comes the view may always get down to 200 km (`detail::BARE_KM`). While it is on its way the view says "Adding detail here". Checked with `WINIT_X11_SCALE_FACTOR=2` on a 2880 x 1800 screen, wheel only: 40 s of preparation for an opened world and 39 s for the first square, on 4 cloud cores that also draw.
+- **From now on check the app at twice the scale too.**
