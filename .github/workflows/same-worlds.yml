@@ -25,7 +25,7 @@ jobs:
         include:
           - { os: ubuntu-latest, name: linux-x64 }
           - { os: windows-latest, name: windows-x64 }
-          - { os: macos-15, name: macos-arm64 } # Apple Silicon
+          - { os: macos-26, name: macos-arm64 } # Apple Silicon
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
