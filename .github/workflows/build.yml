@@ -35,12 +35,15 @@ jobs:
         include:
           - os: macos-26          # Apple Silicon
             name: realmgenesis-macos-arm64
+            same: macos-arm64
             bin: realmgenesis
           - os: windows-latest
             name: realmgenesis-windows-x64
+            same: windows-x64
             bin: realmgenesis.exe
           - os: ubuntu-latest
             name: realmgenesis-linux-x64
+            same: linux-x64
             bin: realmgenesis
     runs-on: ${{ matrix.os }}
     steps:
@@ -55,7 +58,18 @@ jobs:
         with:
           name: ${{ matrix.name }}
           path: target/release/${{ matrix.bin }}
-      # Here and not in a workflow of its own: free Macs are rare.
+      # The same seed must give the same world on every system (crates/rg-geo/src/det.rs). `compare`
+      # looks at the results.
+      - run: cargo test --release -p rg-geo
+      - name: Fingerprints of three small worlds
+        shell: bash
+        run: cargo run --release -p rg-pipeline --example world_hash -- --same > ${{ matrix.same }}.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: same-${{ matrix.same }}
+          path: ${{ matrix.same }}.txt
+      # All of it on one Mac and not in workflows of their own: free ones are rare, and GitHub gives up
+      # after 15 minutes.
       - name: How fast it draws
         if: runner.os == 'macOS'
         timeout-minutes: 14
@@ -75,6 +89,26 @@ jobs:
         with:
           name: looks-on-the-mac
           path: looks
+
+  compare:
+    needs: native
+    # Also when a system is missing, but not when a newer push has stopped it all.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: same-*
+          merge-multiple: true
+      - name: Compare with Linux
+        # A system that is missing makes this red, but the others are compared all the same.
+        run: |
+          for name in windows-x64 macos-arm64; do
+            if [ ! -f $name.txt ]; then echo "$name: NOT COMPARED, it didn't run"; bad=1
+            elif diff --strip-trailing-cr linux-x64.txt $name.txt; then echo "$name: the same worlds"
+            else echo "$name: DIFFERENT worlds"; bad=1; fi
+          done
+          test -z "$bad"
 
   web:
     runs-on: ubuntu-latest
