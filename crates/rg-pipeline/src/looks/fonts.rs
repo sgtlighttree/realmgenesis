@@ -114,8 +114,8 @@ pub fn database() -> Arc<fontdb::Database> {
     ALL.clone()
 }
 
-/// The nearest of our files.
-fn file_of(font: &Font) -> usize {
+/// The nearest of our files: its place in [`all`].
+pub fn index_of(font: &Font) -> usize {
     let known = FILES.iter().any(|f| f.family == font.family);
     let family = if known { &font.family } else { ALEGREYA_SANS };
     let unlike = |f: &File| ((f.italic != font.italic) as u32 * 1000 + (f.weight as i32 - font.weight as i32).unsigned_abs(), f.weight);
@@ -124,7 +124,7 @@ fn file_of(font: &Font) -> usize {
 
 /// Width of a text of size 1. Letters the font doesn't have are drawn with Alegreya Sans.
 pub fn width(text: &str, font: &Font) -> f64 {
-    let index = file_of(font);
+    let index = index_of(font);
     let of = |k: usize, c: char| -> Option<f64> {
         let f = FontRef::new(FILES[k].data).ok()?;
         let glyph = f.charmap().map(c)?;

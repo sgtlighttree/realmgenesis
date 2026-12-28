@@ -11,8 +11,6 @@ use rg_pipeline::alive::rg_names::Kind;
 use rg_pipeline::alive::{Alive, Place, What};
 use rg_terrain::TerrainSampler;
 
-const WATER_INK: Color32 = Color32::from_rgb(190, 222, 246);
-const ROCK_INK: Color32 = Color32::from_rgb(236, 216, 190);
 
 pub struct NatureMark {
     pub thing: Thing,
@@ -53,14 +51,15 @@ pub fn draw_seas(names: &mut Names, screen: &Screen, marks: &[NatureMark]) {
         let Some(size) = labels::sea_size(room as f64, labels::ON_SCREEN).map(|s| s as f32) else { continue };
         let up = Vec2::new(0.0, size * 1.4);
         let places: Vec<_> = [0.0, -1.0, 1.0, -2.0, 2.0].map(|k| (p + up * k, Align2::CENTER_CENTER)).into();
-        let label = Label { thing: m.thing, text: &m.name, size, spacing: size * 0.18, ink: WATER_INK, strength };
+        let label = Label { thing: m.thing, text: &m.name, size, letters: &screen.pens.sea, strength };
         names.put(&label, room * 3.2, &places);
     }
 }
 
 pub fn draw_rest(names: &mut Names, screen: &Screen, marks: &[NatureMark], km_per_pt: f64) {
     for m in marks {
-        let label = |size: f32, spacing, ink| Label { thing: m.thing, text: &m.name, size, spacing, ink, strength: screen.strength(m.at) };
+        let water = &screen.pens.water;
+        let label = |size: f32, letters| Label { thing: m.thing, text: &m.name, size, letters, strength: screen.strength(m.at) };
         let room = (m.room_km / km_per_pt) as f32;
         match m.what {
             What::Ocean | What::Sea | What::Bay => {}
@@ -68,7 +67,7 @@ pub fn draw_rest(names: &mut Names, screen: &Screen, marks: &[NatureMark], km_pe
                 let (Some(p), Some(size)) = (screen.at(m.at), labels::lake_size(room as f64)) else { continue };
                 let below = Vec2::new(0.0, room + 3.0);
                 let places = [(p, Align2::CENTER_CENTER), (p + below, Align2::CENTER_TOP), (p - below, Align2::CENTER_BOTTOM)];
-                names.put(&label(size as f32, 0.0, WATER_INK), f32::INFINITY, &places);
+                names.put(&label(size as f32, water), f32::INFINITY, &places);
             }
             What::Mountains => {
                 let ends = (screen.at(m.line[0]), screen.at(m.line[1]), screen.at(m.at));
@@ -84,12 +83,12 @@ pub fn draw_rest(names: &mut Names, screen: &Screen, marks: &[NatureMark], km_pe
                     b.x = labels::short_way(a.x as f64, b.x as f64, around) as f32;
                 }
                 let size = labels::range_size(room as f64) as f32;
-                let label = label(size, size * 0.12, ROCK_INK);
+                let label = label(size, &screen.pens.mountains);
                 let side = (b - a).normalized().rot90() * size * 1.4;
                 names.put_turned(&label, a.distance(b), b - a, &[p, p + side, p - side, p + side * 2.0, p - side * 2.0]);
             }
-            What::River if labels::river_shows(m.basin_km2, km_per_pt) => along_river(names, screen, m, &label(labels::RIVER_SIZE as f32, 0.4, WATER_INK)),
-            What::Fjord if labels::fjord_shows(m.room_km, km_per_pt) => along_river(names, screen, m, &label(labels::RIVER_SIZE as f32, 0.4, WATER_INK)),
+            What::River if labels::river_shows(m.basin_km2, km_per_pt) => along_river(names, screen, m, &label(labels::RIVER_SIZE as f32, water)),
+            What::Fjord if labels::fjord_shows(m.room_km, km_per_pt) => along_river(names, screen, m, &label(labels::RIVER_SIZE as f32, water)),
             What::River | What::Fjord => {}
         }
     }

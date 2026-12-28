@@ -18,6 +18,7 @@ pub mod ores;
 pub mod icons;
 pub mod measure;
 pub mod nature;
+pub mod pens;
 pub mod people;
 pub mod people_card;
 pub mod people_tools;
@@ -35,6 +36,7 @@ mod world_tab;
 use crate::app::RealmApp;
 use crate::commands::{Command, Open};
 use rg_pipeline::Layer;
+use rg_pipeline::legend::Legend;
 use rg_render::ViewMode;
 
 /// Where the bar of a tool goes: below the one at the top left of the view.
@@ -322,9 +324,13 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
     ores::draw(app, ui, rect, aspect, &covered);
     people::draw(app, ui, rect, aspect, covered);
     let painter = ui.painter().with_clip_rect(rect);
+    let (ink, halo) = match &app.map_look {
+        Some(l) => (rgb(l.letters.small.color), rgb(l.halo.0)),
+        None => (egui::Color32::WHITE, egui::Color32::from_black_alpha(190)),
+    };
     for (at, text) in degrees {
-        painter.galley_with_override_text_color(at + egui::vec2(1.0, 1.0), text.clone(), egui::Color32::from_black_alpha(190));
-        painter.galley(at, text, egui::Color32::WHITE);
+        painter.galley_with_override_text_color(at + egui::vec2(1.0, 1.0), text.clone(), halo);
+        painter.galley_with_override_text_color(at, text, ink);
     }
     // s06: the imported mask (tint + patch outline) before Generate.
     coasts::ensure_preview(app, ui.ctx());
@@ -444,10 +450,11 @@ fn degree_labels(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, size_px: [u32;
 
 /// The legend, or only its button. A click folds it and opens it. Returns the place it takes.
 fn legend(app: &mut RealmApp, ui: &egui::Ui, rect: egui::Rect) -> egui::Rect {
+    let Some(meaning) = meaning(app) else { return egui::Rect::NOTHING };
     let which = usize::from(app.layer != Layer::Satellite);
     let open = app.shell.legend_open[which];
     if open {
-        let r = legend_panel(app.layer, ui, rect);
+        let r = legend_panel(&meaning, ui, rect);
         if ui.interact(r, egui::Id::unique("legend"), egui::Sense::click()).on_hover_text("Click to fold it").clicked() {
             app.shell.legend_open[which] = false;
         }
@@ -464,16 +471,26 @@ fn legend(app: &mut RealmApp, ui: &egui::Ui, rect: egui::Rect) -> egui::Rect {
     r.response.rect
 }
 
+fn rgb(c: [u8; 3]) -> egui::Color32 {
+    egui::Color32::from_rgb(c[0], c[1], c[2])
+}
+
+/// What the colors mean. `None`: nothing that isn't clear from the map itself.
+fn meaning(app: &RealmApp) -> Option<Legend> {
+    let Some(look) = &app.map_look else { return Some(rg_pipeline::legend::legend(app.layer)) };
+    let from = |(h, c): &(f64, [u8; 3])| (*c, if *h == 0.0 { "sea level".to_string() } else { format!("from {h:.0} m") });
+    let items: Vec<_> = look.heights.iter().rev().map(from).collect();
+    (!items.is_empty()).then_some(Legend::Swatches { title: "Height of the land", items })
+}
+
 /// Colour key for the active layer: a compact translucent panel, bottom-left of the view.
 /// Returns the place it takes.
-fn legend_panel(layer: Layer, ui: &egui::Ui, rect: egui::Rect) -> egui::Rect {
-    use rg_pipeline::legend::{Legend, legend};
+fn legend_panel(of: &Legend, ui: &egui::Ui, rect: egui::Rect) -> egui::Rect {
     let painter = ui.painter().with_clip_rect(rect);
     let font = egui::FontId::proportional(11.0);
     let title_font = theme::strong(12.0);
     let pad = 10.0;
     let line = 15.0;
-    let rgb = |c: [u8; 3]| egui::Color32::from_rgb(c[0], c[1], c[2]);
     let measure = |text: &str, f: &egui::FontId| {
         painter.layout_no_wrap(text.to_string(), f.clone(), theme::TEXT).size()
     };
@@ -482,7 +499,7 @@ fn legend_panel(layer: Layer, ui: &egui::Ui, rect: egui::Rect) -> egui::Rect {
         painter.rect(r, 9.0, theme::PANEL.gamma_multiply(0.88), egui::Stroke::new(1.0, theme::LINE), egui::StrokeKind::Inside);
         r
     };
-    match legend(layer) {
+    match of {
         Legend::Ramp { title, unit, min, max, ticks, colour_at } => {
             let (bar_w, bar_h) = (14.0, 190.0);
             let labels: Vec<String> = ticks.iter().map(|t| format!("{t:.0}")).collect();
@@ -493,6 +510,7 @@ fn legend_panel(layer: Layer, ui: &egui::Ui, rect: egui::Rect) -> egui::Rect {
             painter.text(r.min + egui::vec2(pad, pad), egui::Align2::LEFT_TOP, &title_text, title_font.clone(), theme::TEXT);
             let bar_top = r.top() + pad + line + 4.0;
             let steps = bar_h as usize;
+            let (min, max) = (*min, *max);
             let y_of = |v: f32| bar_top + (1.0 - (v - min) / (max - min)) * bar_h;
             for i in 0..steps {
                 let v = max - (i as f32 + 0.5) / steps as f32 * (max - min);

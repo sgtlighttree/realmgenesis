@@ -48,11 +48,6 @@ pub fn strong(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("strong".into()))
 }
 
-/// Names on the planet. Not the window's font: this one has every letter the languages use.
-pub fn on_map(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("map".into()))
-}
-
 /// Numbers that change while one looks at them, so that they don't jitter.
 pub fn number(text: impl Into<String>) -> egui::RichText {
     egui::RichText::new(text).font(FontId::new(11.5, FontFamily::Monospace))
@@ -66,6 +61,10 @@ fn fonts() -> FontDefinitions {
     add("jetbrains-mono", include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf"));
     add("inter", include_bytes!("../../assets/fonts/Inter-Regular.ttf"));
     add("icons", include_bytes!("../../assets/fonts/Phosphor.ttf"));
+    let looks: Vec<(String, &'static [u8])> = rg_pipeline::looks::fonts::all().enumerate().map(|(k, bytes)| (super::pens::family(k), bytes)).collect();
+    for (name, bytes) in &looks {
+        add(name, bytes);
+    }
     // Icons sit a little high beside the letters.
     if let Some(icons) = f.font_data.get_mut("icons") {
         Arc::make_mut(icons).tweak.y_offset_factor = 0.05;
@@ -80,7 +79,9 @@ fn fonts() -> FontDefinitions {
     };
     set(FontFamily::Proportional, "atkinson", &FontFamily::Proportional);
     set(FontFamily::Name("strong".into()), "atkinson-strong", &FontFamily::Proportional);
+    // Names on the planet. Not the window's font: this one has every letter the languages use.
     set(FontFamily::Name("map".into()), "inter", &FontFamily::Proportional);
+    looks.iter().for_each(|(name, _)| set(FontFamily::Name(name.as_str().into()), name, &FontFamily::Proportional));
     set(FontFamily::Monospace, "jetbrains-mono", &FontFamily::Monospace);
     f
 }

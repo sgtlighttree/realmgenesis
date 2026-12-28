@@ -20,7 +20,7 @@ mod trace;
 
 pub use by_hand::{ByHand, Sheet};
 pub use draw::{Ground, Layout};
-pub use look::Look;
+pub use look::{Lettering, Line, Look};
 pub use own::OwnLook;
 pub use page::{Extent, Paper};
 

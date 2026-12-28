@@ -165,22 +165,18 @@ impl Ways {
 
 impl Way {
     fn draw(&self, painter: &Painter, screen: &Screen, thick: f32, ink: Option<Color32>) {
-        let (own, width, dash) = match self.what {
-            What::Road(RoadClass::Main) => (Color32::from_rgb(226, 122, 74), 1.9, None),
-            What::Road(RoadClass::Side) => (Color32::from_rgb(222, 178, 124), 1.1, None),
-            What::Road(RoadClass::Trail) => (Color32::from_rgb(222, 178, 124), 1.0, Some((3.0, 3.0))),
-            What::Ship => (Color32::from_rgb(150, 192, 224), 1.0, Some((5.0, 4.0))),
-            What::Boat => (Color32::from_rgb(150, 192, 224), 1.4, Some((1.5, 3.5))),
-            What::Ferry => (Color32::from_rgb(230, 238, 244), 1.2, Some((2.5, 2.5))),
+        let pens = &screen.pens;
+        let pen = match self.what {
+            What::Road(RoadClass::Main) => &pens.main_road,
+            What::Road(RoadClass::Side) => &pens.side_road,
+            What::Road(RoadClass::Trail) => &pens.trail,
+            What::Ship => &pens.ship,
+            What::Boat => &pens.boat,
+            What::Ferry => &pens.ferry,
         };
-        let stroke = Stroke::new(width * thick, ink.unwrap_or(own));
+        let pen = pen.wider(thick).with(ink.unwrap_or(pen.ink));
         for run in self.course.runs(screen) {
-            if let Some((on, off)) = dash {
-                painter.extend(Shape::dashed_line(&run, stroke, on, off));
-            } else {
-                painter.add(Shape::line(run.clone(), Stroke::new(stroke.width + 1.4, HALO)));
-                painter.add(Shape::line(run, stroke));
-            }
+            pen.draw(painter, &run);
         }
     }
 }

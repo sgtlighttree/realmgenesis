@@ -7,6 +7,7 @@ use super::armies::{self, ArmyMark};
 use super::nature::{self, NatureMark};
 use super::people_card::Card;
 use super::people_tools::{Hand, Tool};
+use super::pens::{self, Letters, Pens};
 use super::ways::{self, Course, Ways};
 use crate::app::RealmApp;
 use crate::people_edits::Thing;
@@ -23,16 +24,9 @@ use rg_pipeline::alive::rg_settle::Settlement;
 use rg_render::ViewMode;
 use rg_render::graticule::GlobeProjector;
 use rg_terrain::TerrainSampler;
+use std::collections::HashMap;
 use std::f64::consts::TAU;
 
-const INK: Color32 = Color32::from_rgb(246, 242, 230);
-/// The selected thing.
-const GOLD: Color32 = super::theme::ACCENT;
-const PROVINCE_INK: Color32 = Color32::from_rgb(206, 200, 188);
-const LANDMARK_INK: Color32 = Color32::from_rgb(244, 214, 236);
-/// Dark, so that nobody takes it for a road.
-const PROVINCE_LINE: Color32 = Color32::from_black_alpha(150);
-const HALO: Color32 = Color32::from_black_alpha(170);
 /// More names than this at once is noise.
 const MAX_NAMES: usize = 150;
 
@@ -111,6 +105,8 @@ pub struct Marks {
 #[derive(Default)]
 struct Areas {
     borders: Vec<BorderMark>,
+    /// The colors of states, for drawn maps.
+    tints: HashMap<u32, Color32>,
     /// Most people first: the order in which names get their place.
     names: Vec<AreaMark>,
 }
@@ -201,7 +197,9 @@ fn marks(world: &World, a: &Alive, terrain: &TerrainSampler) -> Marks {
         let mark = |b: &Border| BorderMark { course: Course::new(&b.line, terrain), frontier: b.kind == BorderKind::Frontier, sides: [id(b.left), id(b.right)], stance: None };
         let borders = borders.lines.iter().filter(|b| b.kind != BorderKind::Water).map(mark).collect();
         let area = |s: labels::Area| AreaMark { id: s.id, name: area_name(a, kind, s.id), at: spot(s.at), room_km: s.room_km };
-        Areas { borders, names: labels::areas(a, kind, terrain.radius_m / 1000.0, |_| true).into_iter().map(area).collect() }
+        let tint = |id: &u32| rg_pipeline::alive::colour_of(a, kind, *id).map(|[r, g, b]| (*id, Color32::from_rgb(r, g, b)));
+        let tints = if kind == Kind::State { ids.iter().filter_map(tint).collect() } else { HashMap::new() };
+        Areas { borders, tints, names: labels::areas(a, kind, terrain.radius_m / 1000.0, |_| true).into_iter().map(area).collect() }
     };
     let r = &a.realms;
     let mut states = areas(Kind::State, &r.state_borders, r.states.iter().map(|s| s.id.0).collect());
@@ -213,6 +211,7 @@ fn marks(world: &World, a: &Alive, terrain: &TerrainSampler) -> Marks {
     let line = |b: &Border| BorderMark { course: Course::new(&b.line, terrain), frontier: state_of(b.left) != state_of(b.right), sides: [b.left, b.right].map(|o| ids.get(o as usize).copied()), stance: None };
     let area = |p: labels::Area| AreaMark { id: p.id, name: area_name(a, Kind::Region, p.id), at: spot(p.at), room_km: p.room_km };
     let provinces = Areas {
+        tints: HashMap::new(),
         borders: r.province_borders.lines.iter().filter(|b| b.kind != BorderKind::Water).map(line).collect(),
         names: labels::areas(a, Kind::Region, terrain.radius_m / 1000.0, |_| true).into_iter().filter(|p| a.shares_state(p.id)).map(area).collect(),
     };
@@ -419,6 +418,7 @@ pub struct Screen<'a> {
     app: &'a RealmApp,
     globe: GlobeProjector,
     pub rect: Rect,
+    pub pens: Pens,
     aspect: f64,
     exaggeration: f64,
     sight: Option<Sight>,
@@ -609,11 +609,12 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     }
     let painter = ui.painter().with_clip_rect(rect);
     let globe = GlobeProjector::new(&app.camera, aspect);
-    let mut screen = Screen { app, globe, rect, aspect, exaggeration: app.stats.exaggeration, sight: None };
+    let mut screen = Screen { app, globe, rect, pens: Pens::now(app.map_look.as_ref()), aspect, exaggeration: app.stats.exaggeration, sight: None };
     if v.names || v.nature {
         screen.sight = Sight::new(&screen, &covered);
     }
     let screen = screen;
+    let pens = &screen.pens;
     // The maps of cultures and religions have their borders and names instead of the states'.
     let kind = kind_on(app.layer);
     let areas = match kind {
@@ -636,32 +637,43 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     if provinces {
         for b in v.marks.provinces.borders.iter().filter(|b| !b.frontier && b.course.is_within(horizon, centre)) {
             for run in b.course.runs(&screen) {
-                painter.extend(Shape::dashed_line(&run, Stroke::new(1.3, PROVINCE_LINE), 7.0, 3.0));
+                pens.province_border.draw(&painter, &run);
             }
         }
     }
     if v.borders {
-        for b in areas.borders.iter().filter(|b| b.course.is_within(horizon, centre)) {
-            let ink = b.stance.filter(|s| *s == Stance::War).map_or(INK, stance_ink);
-            draw_border(&painter, &screen, b, ink);
+        let near = || areas.borders.iter().filter(|b| b.course.is_within(horizon, centre));
+        if let Some((wide, strong)) = pens.edge {
+            for b in near() {
+                for run in b.course.runs(&screen) {
+                    // Softer towards the middle of the state.
+                    for (side, wide) in b.sides.iter().zip([wide, -wide]) {
+                        let Some(tint) = side.and_then(|id| areas.tints.get(&id)) else { continue };
+                        painter.extend([(1.0, 0.5), (0.45, 0.45)].map(|(w, s)| pens::band(&run, wide * w, tint.gamma_multiply(strong * s))));
+                    }
+                }
+            }
+        }
+        for b in near() {
+            draw_border(&painter, &screen, b, b.stance.filter(|s| *s == Stance::War).map(stance_ink));
         }
         // The selected one's on top, in another colour.
         let selected = v.selected.filter(|t| t.kind == kind).map(|t| t.id);
         for b in areas.borders.iter().filter(|b| selected.is_some() && b.sides.contains(&selected)) {
-            draw_border(&painter, &screen, b, b.stance.map_or(GOLD, stance_ink));
+            draw_border(&painter, &screen, b, Some(b.stance.map_or(pens.chosen, stance_ink)));
         }
     }
     if let Some(Thing { kind: Kind::Region, id }) = v.selected {
         for b in v.marks.provinces.borders.iter().filter(|b| b.sides.contains(&Some(id))) {
             for run in b.course.runs(&screen) {
-                painter.add(Shape::line(run, Stroke::new(1.8, GOLD)));
+                painter.add(Shape::line(run, Stroke::new(1.8, pens.chosen)));
             }
         }
     }
     if let Some(m) = v.marks.nature.iter().find(|m| v.selected == Some(m.thing)) {
-        nature::draw_course(&painter, &screen, m, GOLD);
+        nature::draw_course(&painter, &screen, m, pens.chosen);
     }
-    v.marks.ways.draw_journey(&painter, &screen, &v.journey, GOLD);
+    v.marks.ways.draw_journey(&painter, &screen, &v.journey, pens.chosen);
     let mut taken = covered;
     let mut towns: Vec<(&TownMark, Pos2)> = Vec::new();
     if v.towns {
@@ -671,9 +683,9 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
             if strength <= 0.0 {
                 continue;
             }
-            draw_town(&painter, t.look, strength, p);
+            draw_town(&painter, pens, t.look, strength, p);
             if v.selected == Some(Thing { kind: Kind::Settlement, id: t.id }) {
-                painter.circle_stroke(p, t.look.size as f32 + 3.0, Stroke::new(1.6, GOLD));
+                painter.circle_stroke(p, t.look.size as f32 + 3.0, Stroke::new(1.6, pens.chosen));
             }
             taken.push(Rect::from_center_size(p, Vec2::splat(t.look.size as f32 + 3.0)));
             towns.push((t, p));
@@ -689,7 +701,7 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         if strength <= 0.0 || !chosen && taken.iter().any(|t| t.intersects(own)) {
             continue;
         }
-        draw_symbol(&painter, l.kind, p, l.look.size as f32 * 0.5, if chosen { GOLD } else { LANDMARK_INK }.gamma_multiply(strength), HALO.gamma_multiply(strength));
+        draw_symbol(&painter, l.kind, p, l.look.size as f32 * 0.5, if chosen { pens.chosen } else { pens.landmark.ink }.gamma_multiply(strength), pens.halo.gamma_multiply(strength));
         taken.push(own);
         standing.push((l, p));
     }
@@ -713,7 +725,7 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         let places = armies::places(p);
         let is_free = |c: &&Pos2| screen.on_paper(**c, armies::FLAG, Default::default()) && !taken.iter().any(|t| t.intersects(Rect::from_center_size(**c, armies::FLAG)));
         let Some(&centre) = places.iter().find(is_free).or(chosen.then_some(&places[0])) else { continue };
-        armies::draw_flag(&painter, m, p, centre, strength, if chosen { GOLD } else { Color32::WHITE });
+        armies::draw_flag(&painter, m, p, centre, strength, if chosen { pens.chosen } else { Color32::WHITE });
         let flag = Rect::from_center_size(centre, armies::FLAG);
         taken.push(flag);
         flags.push((m.state, flag));
@@ -731,7 +743,7 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         let up = Vec2::new(0.0, size as f32 * 1.3);
         let places: Vec<_> = labels::lines(room as f64, size).map(|k| (p + up * k as f32, Align2::CENTER_CENTER)).collect();
         let size = size as f32;
-        let label = Label { thing, text: &s.name, size, spacing: 0.0, ink: INK, strength };
+        let label = Label { thing, text: &s.name, size, letters: &pens.state, strength };
         if !names.put(&label, room * 3.6, &places) {
             continue;
         }
@@ -739,7 +751,8 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         // Under the name: how it stands with the selected state.
         let stands = chosen.filter(|_| kind == Kind::State).and_then(|c| app.world.as_ref()?.alive.as_ref()?.relation(c, StateId(s.id)));
         if let (Some(r), Some((_, above))) = (stands, at) {
-            let label = Label { thing, text: r.stance.word(), size: (size * 0.62).max(11.0), spacing: 0.0, ink: stance_ink(r.stance), strength };
+            let letters = pens.town.with(pens.readable(stance_ink(r.stance)));
+            let label = Label { thing, text: r.stance.word(), size: (size * 0.62).max(11.0), letters: &letters, strength };
             // The name keeps 3 points around it free, of this too.
             let gap = Vec2::new(0.0, 3.5);
             let (low, high) = (above.translate(gap), above.translate(-gap));
@@ -756,14 +769,14 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     }
     for (t, p) in towns.iter().filter(|(t, _)| v.names && v.km_per_pt <= t.look.name_km) {
         let thing = Thing { kind: Kind::Settlement, id: t.id };
-        let label = Label { thing, text: &t.name, size: t.look.font as f32, spacing: 0.0, ink: INK, strength: screen.strength(t.at) };
+        let label = Label { thing, text: &t.name, size: t.look.font as f32, letters: if t.look.square { &pens.seat } else { &pens.town }, strength: screen.strength(t.at) };
         names.put(&label, f32::INFINITY, &beside(*p, t.look.size));
     }
     for (l, p) in &standing {
         let thing = Thing { kind: Kind::Landmark, id: l.key };
         names.written.push((thing, Rect::from_center_size(*p, Vec2::splat(l.look.size as f32 + 4.0)))); // to click on
         if v.names && v.km_per_pt <= l.look.name_km {
-            let label = Label { thing, text: &l.title, size: l.look.font as f32, spacing: 0.0, ink: LANDMARK_INK, strength: screen.strength(l.at) };
+            let label = Label { thing, text: &l.title, size: l.look.font as f32, letters: &pens.landmark, strength: screen.strength(l.at) };
             names.put(&label, f32::INFINITY, &beside(*p, l.look.size));
         }
     }
@@ -774,7 +787,7 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         let up = Vec2::new(0.0, size as f32 * 1.3);
         let places: Vec<_> = labels::lines(room as f64, size).map(|k| (at + up * k as f32, Align2::CENTER_CENTER)).collect();
         let size = size as f32;
-        names.put(&Label { thing, text: &p.name, size, spacing: size * 0.08, ink: PROVINCE_INK, strength: screen.strength(p.at) }, room * 3.4, &places);
+        names.put(&Label { thing, text: &p.name, size, letters: &pens.province, strength: screen.strength(p.at) }, room * 3.4, &places);
     }
     if v.nature {
         nature::draw_rest(&mut names, &screen, &v.marks.nature, v.km_per_pt);
@@ -784,15 +797,13 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     app.people.journey.clear(); // the card asks for it again as long as the pointer is there
 }
 
-fn draw_border(painter: &Painter, screen: &Screen, b: &BorderMark, ink: Color32) {
+/// `ink`: not the usual one.
+fn draw_border(painter: &Painter, screen: &Screen, b: &BorderMark, ink: Option<Color32>) {
+    let pens = &screen.pens;
+    let pen = if b.frontier { &pens.frontier } else { &pens.border };
+    let pen = pen.with(ink.map_or(pen.ink, |c| if c == pens.chosen { c } else { pens.readable(c) }));
     for run in b.course.runs(screen) {
-        if b.frontier {
-            painter.extend(Shape::dashed_line(&run, Stroke::new(2.6, HALO), 5.0, 4.0));
-            painter.extend(Shape::dashed_line(&run, Stroke::new(1.2, ink), 5.0, 4.0));
-        } else {
-            painter.add(Shape::line(run.clone(), Stroke::new(3.4, HALO)));
-            painter.add(Shape::line(run, Stroke::new(1.6, ink)));
-        }
+        pen.draw(painter, &run);
     }
 }
 
@@ -820,8 +831,8 @@ fn draw_symbol(painter: &Painter, kind: LandmarkKind, at: Pos2, half: f32, ink: 
     }
 }
 
-fn draw_town(painter: &Painter, look: Look, strength: f32, p: Pos2) {
-    let (ink, halo, size) = (INK.gamma_multiply(strength), HALO.gamma_multiply(strength), look.size as f32);
+fn draw_town(painter: &Painter, pens: &Pens, look: Look, strength: f32, p: Pos2) {
+    let (ink, halo, size) = (pens.ink.gamma_multiply(strength), pens.halo.gamma_multiply(strength), look.size as f32);
     if look.square {
         let r = Rect::from_center_size(p, Vec2::splat(size));
         painter.rect_filled(r.expand(1.5), 0.0, halo);
@@ -849,9 +860,7 @@ pub struct Label<'a> {
     pub thing: Thing,
     pub text: &'a str,
     pub size: f32,
-    /// Extra space between letters.
-    pub spacing: f32,
-    pub ink: Color32,
+    pub letters: &'a Letters,
     pub strength: f32,
 }
 
@@ -869,8 +878,9 @@ pub struct Names<'a> {
 
 impl Names<'_> {
     fn galley(&self, l: &Label) -> std::sync::Arc<egui::Galley> {
-        let format = egui::TextFormat { extra_letter_spacing: l.spacing, ..egui::TextFormat::simple(super::theme::on_map(l.size), INK) };
-        self.painter.layout_job(egui::text::LayoutJob::single_section(l.text.to_string(), format))
+        let font = l.letters.font(l.size);
+        let format = egui::TextFormat { extra_letter_spacing: l.letters.spacing * font.size, ..egui::TextFormat::simple(font, l.letters.ink) };
+        self.painter.layout_job(egui::text::LayoutJob::single_section(l.letters.text(l.text), format))
     }
 
     pub fn width(&self, l: &Label) -> f32 {
@@ -941,9 +951,9 @@ impl Names<'_> {
             self.painter.add(shape);
         };
         for d in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
-            text(Vec2::from(d), HALO.gamma_multiply(l.strength));
+            text(Vec2::from(d), self.screen.pens.halo.gamma_multiply(l.strength));
         }
-        let ink = if self.selected == Some(l.thing) { GOLD } else { l.ink };
+        let ink = if self.selected == Some(l.thing) { self.screen.pens.chosen } else { l.letters.ink };
         text(Vec2::ZERO, ink.gamma_multiply(l.strength));
         self.written.extend(boxes.iter().map(|b| (l.thing, Rect::from_min_max(pos_of(b[0]), pos_of(b[1])))));
         self.count += 1;
