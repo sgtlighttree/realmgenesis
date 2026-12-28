@@ -93,7 +93,7 @@ impl<T: Send + 'static> Job<T> {
         std::thread::Builder::new()
             .name(name.into())
             .spawn(move || {
-                crate::qos::lower_priority();
+                rg_geo::lower_priority();
                 let report = |p| {
                     let _ = tx.send(Msg::Progress(p));
                     !stop_flag.load(Ordering::Relaxed)

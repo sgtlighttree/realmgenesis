@@ -90,6 +90,11 @@ impl RealmApp {
         self.show_layer_now(rs, layer);
         self.style = style;
         self.measured = Some(Measured { size, cases, moving: String::new() });
+        if std::env::var_os("RG_BUSY").is_some() {
+            // As after a stop: finer ground is being made when the view moves on.
+            let [lat, lon] = [self.camera.lat, self.camera.lon].map(f64::to_degrees);
+            self.close_ups.at_start = Some(crate::close_ups::window(lat, lon, 200.0, self.camera.radius_m));
+        }
         self.turning = Some(Turning {
             since: now_s(),
             frames: Vec::new(),

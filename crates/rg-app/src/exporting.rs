@@ -104,7 +104,7 @@ impl ExportJob {
         std::thread::Builder::new()
             .name("map-export".into())
             .spawn(move || {
-                crate::qos::lower_priority();
+                rg_geo::lower_priority();
                 let report = |share: f64| {
                     shown.store((share * 100.0) as u32, Ordering::Relaxed);
                     !stop_flag.load(Ordering::Relaxed)

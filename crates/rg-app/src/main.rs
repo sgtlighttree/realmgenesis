@@ -29,7 +29,6 @@ mod measure_drawing;
 mod normals;
 mod worldgen;
 mod people_edits;
-mod qos;
 mod tiles;
 mod ui;
 

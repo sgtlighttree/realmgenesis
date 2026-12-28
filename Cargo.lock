@@ -3170,7 +3170,6 @@ dependencies = [
  "egui-wgpu",
  "env_logger",
  "glam",
- "libc",
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -3228,6 +3227,7 @@ name = "rg-geo"
 version = "0.1.0"
 dependencies = [
  "glam",
+ "libc",
  "libm",
  "serde",
 ]

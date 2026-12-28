@@ -215,7 +215,7 @@ mod native {
                 std::thread::Builder::new()
                     .name(format!("tile-worker-{i}"))
                     .spawn(move || {
-                        crate::qos::lower_priority();
+                        rg_geo::lower_priority();
                         loop {
                             // Hold the lock only while taking a job, not while working.
                             let job = rx.lock().ok().and_then(|r| r.recv().ok());

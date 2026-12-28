@@ -129,9 +129,11 @@ fn par_fill<T: Send, F: Fn(usize) -> T + Sync>(out: &mut [T], f: &F, block: usiz
         return;
     }
     let blocks = std::sync::Mutex::new(out.chunks_mut(block).enumerate());
+    let priority = rg_geo::Priority::here();
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
+                priority.take_on();
                 loop {
                     let next = blocks.lock().unwrap().next();
                     let Some((b, chunk)) = next else { break };
@@ -157,8 +159,12 @@ where
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
+        let priority = rg_geo::Priority::here();
         std::thread::scope(|s| {
-            let hb = s.spawn(fb);
+            let hb = s.spawn(move || {
+                priority.take_on();
+                fb()
+            });
             let a = fa();
             (a, hb.join().expect("worker thread panicked"))
         })

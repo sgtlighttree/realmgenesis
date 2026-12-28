@@ -9,3 +9,7 @@ publish.workspace = true
 glam.workspace = true
 libm.workspace = true
 serde = { version = "1", features = ["derive"] }
+
+# Threads say themselves that they work in the background (priority.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"

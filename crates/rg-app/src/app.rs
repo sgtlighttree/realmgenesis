@@ -458,6 +458,7 @@ impl RealmApp {
     /// `RG_QUIT=1` quits once the world is there, as ⌘Q does; `RG_SHOT` then shows the question. With
     /// `RG_QUIT=wait` somebody else quits it;
     /// `RG_CLOUDS=<month, 1-12>` shows clouds;
+    /// `RG_BUSY=1` measures (`RG_MEASURE`) while a close-up is in the making;
     /// `RG_CLOSE_UP=<lat>,<lon>,<km>` makes a close-up there first;
     /// `RG_SELECT=<lat>,<lon>` opens the card of the state there.
     fn apply_env_overrides(&mut self) {

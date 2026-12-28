@@ -61,10 +61,14 @@ fn sides(levels: &[(usize, Vec<[f32; 4]>)], level: usize, cell_m: f32) -> Vec<f3
     if workers == 1 {
         part(0, &mut out);
     } else {
+        let priority = rg_geo::Priority::here();
         std::thread::scope(|s| {
             for (k, rows) in out.chunks_mut(share * n).enumerate() {
                 let part = &part;
-                s.spawn(move || part(k, rows));
+                s.spawn(move || {
+                    priority.take_on();
+                    part(k, rows)
+                });
             }
         });
     }

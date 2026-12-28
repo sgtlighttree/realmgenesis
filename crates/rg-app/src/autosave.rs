@@ -64,7 +64,7 @@ pub fn poll(app: &mut RealmApp, ctx: &egui::Context) {
     let name = app.document.path.as_deref().and_then(|p| p.file_stem()).map_or(format!("world-{}", world.params.tectonics.seed), |n| n.to_string_lossy().into_owned());
     let (tx, rx) = channel();
     let write = move || {
-        crate::qos::lower_priority();
+        rg_geo::lower_priority();
         let _ = tx.send(folder().and_then(|dir| copy(&world, &dir.join(FOLDER), &name)));
     };
     if std::thread::Builder::new().name("autosave".into()).spawn(write).is_ok() {

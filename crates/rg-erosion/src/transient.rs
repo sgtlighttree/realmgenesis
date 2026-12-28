@@ -1651,9 +1651,11 @@ fn run_blocks<T: Send>(n: usize, f: &(dyn Fn(usize) -> Vec<T> + Sync)) -> Vec<Ve
     let threads = std::thread::available_parallelism().map_or(1, |t| t.get()).min(16);
     let mut out: Vec<Vec<T>> = (0..n).map(|_| Vec::new()).collect();
     let jobs = std::sync::Mutex::new(out.iter_mut().enumerate());
+    let priority = rg_geo::Priority::here();
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(|| {
+                priority.take_on();
                 loop {
                     let next = jobs.lock().unwrap().next();
                     let Some((b, slot)) = next else { break };

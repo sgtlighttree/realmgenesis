@@ -97,10 +97,12 @@ fn par_rows<T: Send>(data: &mut [T], width: usize, f: impl Fn(usize, &mut [T]) +
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
         let rows = data.len() / width;
         let per = rows.div_ceil(threads).max(1);
+        let priority = rg_geo::Priority::here();
         std::thread::scope(|s| {
             for (c, chunk) in data.chunks_mut(per * width).enumerate() {
                 let f = &f;
                 s.spawn(move || {
+                    priority.take_on();
                     for (r, row) in chunk.chunks_mut(width).enumerate() {
                         f(c * per + r, row);
                     }

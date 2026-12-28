@@ -362,8 +362,10 @@ fn by_month<T: Send>(f: impl Fn(usize) -> T + Sync) -> Vec<T> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut out: Vec<Option<T>> = (0..12).map(|_| None).collect();
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(12);
+    let priority = rg_geo::Priority::here();
     std::thread::scope(|scope| {
         let work = || {
+            priority.take_on();
             let mut mine = Vec::new();
             loop {
                 let m = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

@@ -638,9 +638,13 @@ pub(crate) fn par_rows<T: Send>(data: &mut [T], row_len: usize, f: impl Fn(usize
                 }
             }
         };
+        let priority = rg_geo::Priority::here();
         std::thread::scope(|s| {
             for _ in 1..threads {
-                s.spawn(work);
+                s.spawn(move || {
+                    priority.take_on();
+                    work()
+                });
             }
             work();
         });

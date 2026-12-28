@@ -47,10 +47,14 @@ pub fn years(img: &ClimateImage) -> Years {
     if workers == 1 {
         parts.enumerate().for_each(|(k, (((a, b), c), d))| work(k, [a, b, c, d]));
     } else {
+        let priority = rg_geo::Priority::here();
         std::thread::scope(|s| {
             for (k, (((a, b), c), d)) in parts.enumerate() {
                 let work = &work;
-                s.spawn(move || work(k, [a, b, c, d]));
+                s.spawn(move || {
+                    priority.take_on();
+                    work(k, [a, b, c, d])
+                });
             }
         });
     }

@@ -70,7 +70,7 @@ impl Clouds {
             let (tx, rx) = std::sync::mpsc::channel();
             let world = Arc::clone(world);
             let work = move || {
-                crate::qos::lower_priority();
+                rg_geo::lower_priority();
                 let c = clouds(&world, of.weather, RES);
                 let _ = tx.send(CloudImage { res: c.res, data: c.data });
             };

@@ -11,6 +11,7 @@ pub mod field;
 pub mod lattice;
 pub mod ellipsoid;
 pub mod flatten;
+pub mod priority;
 pub mod projection;
 pub mod window;
 
@@ -18,5 +19,6 @@ pub use cube::{CubeFace, TileId};
 pub use det::DetMath;
 pub use field::CubeField;
 pub use ellipsoid::Ellipsoid;
+pub use priority::{lower_priority, Priority};
 pub use projection::{MapProjection, Patch, ProjectionKind, Projector};
 pub use window::{layered, Layered, Window};

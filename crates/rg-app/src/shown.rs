@@ -19,8 +19,12 @@ fn join<A: Send, B: Send>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B + 
     if cfg!(target_arch = "wasm32") {
         return (a(), b());
     }
+    let priority = rg_geo::Priority::here();
     std::thread::scope(|threads| {
-        let a = threads.spawn(a);
+        let a = threads.spawn(move || {
+            priority.take_on();
+            a()
+        });
         let b = b();
         (a.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)), b)
     })

@@ -391,7 +391,11 @@ pub(crate) fn start(app: &mut RealmApp, world: Arc<World>, plan: MapPlan, known:
         Ok(Done { plan, parts: (address, ground, layout), draft, quiet, sheet, picture, names })
     };
     let thread = std::thread::Builder::new().name("finished-map".into());
-    thread.spawn(move || drop(tx.send(work()))).map_err(|e| e.to_string())?;
+    let work = move || {
+        rg_geo::lower_priority();
+        drop(tx.send(work()));
+    };
+    thread.spawn(work).map_err(|e| e.to_string())?;
     (app.finished_maps.job, app.finished_maps.stale) = (Some(rx), false);
     Ok("Drawing the map, about 10 seconds".into())
 }
