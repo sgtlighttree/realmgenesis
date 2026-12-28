@@ -281,6 +281,8 @@ pub struct RealmApp {
     pub sharpness: crate::sharpness::Sharpness,
     pub turning: Option<crate::measure_drawing::Turning>,
     pub measured: Option<crate::measure_drawing::Measured>,
+    /// The renderer has this world's climate.
+    has_climate: bool,
     /// `RG_MEASURE=1`: measure once everything is there, and quit.
     pub measure_first: bool,
     /// A screenshot to save after the next render: (path, wait until the world, normals and
@@ -381,6 +383,7 @@ impl RealmApp {
             sharpness: Default::default(),
             turning: None,
             measured: None,
+            has_climate: false,
             measure_first: false,
             pending_shot: None,
             exit_after_shot: false,
@@ -1113,6 +1116,7 @@ impl RealmApp {
             crate::ui::people::rebuild(self);
         }
         self.close_ups.repaint();
+        self.has_climate = false;
         self.bake_layer(rs);
         let w = self.world.as_ref().unwrap();
         self.status = format!(
@@ -1269,16 +1273,20 @@ impl RealmApp {
         let look = match self.layer {
             l if l.is_people() => LayerLook::Areas { sea: rg_pipeline::layers::PEOPLE_SEA, lake: rg_pipeline::layers::lake_color(l) },
             Layer::Koppen | Layer::Satellite => {
-                let c = &world.climate;
-                let image = ClimateImage {
-                    width: c.width,
-                    height: c.height,
-                    data: rg_pipeline::layers::climate_images(world),
-                    rule: rg_pipeline::layers::CLIMATE_RULE,
-                    colours: rg_pipeline::layers::koppen_colours(),
-                    ground: rg_pipeline::layers::ground_colours(),
-                };
-                r.set_climate(&rs.device, &rs.queue, &image);
+                // It takes as long as all the rest, and is the same on both layers.
+                if !self.has_climate {
+                    let c = &world.climate;
+                    let image = ClimateImage {
+                        width: c.width,
+                        height: c.height,
+                        data: rg_pipeline::layers::climate_images(world),
+                        rule: rg_pipeline::layers::CLIMATE_RULE,
+                        colours: rg_pipeline::layers::koppen_colours(),
+                        ground: rg_pipeline::layers::ground_colours(),
+                    };
+                    r.set_climate(&rs.device, &rs.queue, &image);
+                    self.has_climate = true;
+                }
                 if self.layer == Layer::Koppen { LayerLook::ClimateZones } else { LayerLook::Satellite { lake: rg_pipeline::layers::lake_color(Layer::Satellite) } }
             }
             _ => LayerLook::Picture,
