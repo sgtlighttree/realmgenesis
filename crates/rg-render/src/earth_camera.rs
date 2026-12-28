@@ -113,6 +113,19 @@ impl EarthCamera {
         self.tilt = self.tilt.min(self.max_tilt());
     }
 
+    /// The same, and what is under this point of the view (fractions 0..1, y down) stays there.
+    pub fn zoom_at(&mut self, factor: f64, [fx, fy]: [f64; 2], aspect: f64) {
+        let there = self.pick(fx, fy, aspect);
+        self.zoom(factor);
+        // From far away the globe would turn to its poles.
+        let Some((lat, lon)) = there.filter(|_| self.distance_m < 2.5 * self.radius_m) else { return };
+        for _ in 0..4 {
+            let Some(now) = self.pick(fx, fy, aspect) else { return };
+            self.lat = (self.lat + lat - now.0).clamp(-1.55, 1.55);
+            self.lon = wrap(self.lon + wrap(lon - now.1));
+        }
+    }
+
     /// Rotate heading and tilt (radians).
     pub fn orbit(&mut self, d_heading: f64, d_tilt: f64) {
         self.heading = (self.heading + d_heading).rem_euclid(TAU);
@@ -172,6 +185,20 @@ mod tests {
         let (lat, lon) = c.pick(0.5, 0.5, 1.5).unwrap();
         assert!((lat - c.lat).abs() < 1e-9 && (lon - c.lon).abs() < 1e-9);
         assert!((c.altitude_m() - 1000.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn zooming_keeps_what_is_under_the_pointer() {
+        for (tilt, at) in [(0.0, [0.7, 0.3]), (0.6, [0.3, 0.6])] {
+            let mut c = EarthCamera { distance_m: 2.0e6, ..EarthCamera::new(6_371_000.0) };
+            c.orbit(0.4, tilt);
+            let there = c.pick(at[0], at[1], 1.5).unwrap();
+            for factor in [0.8, 0.8, 1.1, 0.7] {
+                c.zoom_at(factor, at, 1.5);
+            }
+            let now = c.pick(at[0], at[1], 1.5).unwrap();
+            assert!((now.0 - there.0).abs() < 1e-4 && (now.1 - there.1).abs() < 1e-4, "{there:?} is now {now:?}");
+        }
     }
 
     #[test]

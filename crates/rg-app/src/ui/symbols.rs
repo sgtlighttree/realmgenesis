@@ -95,8 +95,9 @@ pub fn prepare(app: &mut RealmApp, ctx: &egui::Context, centre: DVec3, reach: f6
     }
 }
 
-/// Mountains, trees and all that stands on the ground, from north to south.
-pub fn draw(app: &RealmApp, painter: &Painter, screen: &Screen) {
+/// Mountains, trees and all that stands on the ground, from north to south. `names`: where names are,
+/// to be read easily.
+pub fn draw(app: &RealmApp, painter: &Painter, screen: &Screen, names: &[Rect]) {
     let s = &app.symbols;
     let Some(d) = &s.drawings else { return };
     let age = ((painter.ctx().input(|i| i.time) - s.since) / FADE_S).clamp(0.0, 1.0) as f32;
@@ -109,7 +110,9 @@ pub fn draw(app: &RealmApp, painter: &Painter, screen: &Screen) {
         for p in &set.all {
             let spot = Spot { dir: p.dir, height_m: p.height_m as f64 };
             let Some(at) = screen.at(spot).filter(|at| near.contains(*at)) else { continue };
-            let clear = screen.strength(spot) * strength;
+            let is_growth = !matches!(p.kind, Kind::Mountain | Kind::Volcano | Kind::Hill);
+            let behind = is_growth && names.iter().any(|r| r.expand2(vec2(2.0, 4.0)).contains(at - vec2(0.0, 3.0)));
+            let clear = screen.strength(spot) * strength * if behind { 0.2 } else { 1.0 };
             if clear > 0.0 {
                 put(&mut mesh, &d.atlas, p, at, scale, clear);
             }
@@ -118,13 +121,13 @@ pub fn draw(app: &RealmApp, painter: &Painter, screen: &Screen) {
     }
 }
 
-fn put(mesh: &mut Mesh, atlas: &Atlas, p: &Placed, at: Pos2, scale: f32, strength: f32) -> Option<Rect> {
+fn put(mesh: &mut Mesh, atlas: &Atlas, p: &Placed, at: Pos2, scale: f32, strength: f32) -> Option<()> {
     let c = atlas.cell(p)?;
     let by = scale * p.size / c.size;
     let rect = Rect::from_min_max(at + Vec2::from(c.from) * by, at + Vec2::from(c.to) * by);
     let [a, b] = c.uv.map(|v| pos2(v[0], v[1]));
     mesh.add_rect_with_uv(rect, Rect::from_min_max(a, b), Color32::WHITE.gamma_multiply(strength));
-    Some(rect)
+    Some(())
 }
 
 /// A town as houses, if the look draws them. Returns the space they take.
@@ -141,7 +144,9 @@ pub fn town(app: &RealmApp, painter: &Painter, id: u32, look: labels::Look, stre
     let p = Placed { kind, dir: DVec3::Z, height_m: 0.0, size, tall: 0.0, pick: id };
     let mut mesh = Mesh::with_texture(d.texture.id());
     let foot = at + vec2(0.0, size * 0.25 * LARGER as f32);
-    let rect = put(&mut mesh, &d.atlas, &p, foot, LARGER as f32, strength)?;
+    put(&mut mesh, &d.atlas, &p, foot, LARGER as f32, strength)?;
     painter.add(Shape::mesh(mesh));
-    Some(rect.shrink2(rect.size() * 0.12))
+    // About as high as three quarters of its width, without the room around it.
+    let body = vec2(size, size * 0.75) * LARGER as f32;
+    Some(Rect::from_min_size(foot - vec2(body.x * 0.5, body.y), body))
 }

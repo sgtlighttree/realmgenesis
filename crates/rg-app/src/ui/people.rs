@@ -598,7 +598,8 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         ViewMode::Map if app.map.plain().is_some() => app.map.width_rad() * radius_km / rect.width() as f64,
         ViewMode::Map => app.map.width_rad() / app.map.scale_at(app.map.on(aspect).middle()) * radius_km / rect.width() as f64,
     };
-    app.people.written.clear();
+    // Where names stood just now; slanted ones have boxes much larger than they are.
+    let names: Vec<Rect> = app.people.written.drain(..).map(|w| w.1).filter(|r| r.height() < 40.0).collect();
     let (centre, horizon) = match app.view {
         // A little further than the horizon at sea level, for what is on mountains behind it.
         ViewMode::Globe => (rg_pipeline::layers::dir(app.camera.lat, app.camera.lon), (app.camera.radius_m / app.camera.eye().length()).min(1.0).acos() + 0.05),
@@ -622,7 +623,7 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     if v.shown && v.borders && kind == Kind::State {
         state_edges(&painter, &screen, &v.marks.states, centre, horizon);
     }
-    super::symbols::draw(app, &painter, &screen);
+    super::symbols::draw(app, &painter, &screen, &names);
     if !v.shown {
         return;
     }
@@ -671,7 +672,7 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     }
     v.marks.ways.draw_journey(&painter, &screen, &v.journey, pens.chosen);
     let mut taken = covered;
-    let mut towns: Vec<(&TownMark, Pos2)> = Vec::new();
+    let mut towns: Vec<(&TownMark, Pos2, Rect)> = Vec::new();
     if v.towns {
         for t in v.marks.towns.iter().filter(|t| v.km_per_pt <= t.look.symbol_km) {
             let Some(p) = screen.at(t.at).filter(|p| rect.contains(*p)) else { continue };
@@ -686,8 +687,9 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
             if v.selected == Some(Thing { kind: Kind::Settlement, id: t.id }) {
                 painter.circle_stroke(p, drawn.map_or(t.look.size as f32, |r| r.width() * 0.5) + 3.0, Stroke::new(1.6, pens.chosen));
             }
-            taken.push(drawn.unwrap_or(Rect::from_center_size(p, Vec2::splat(t.look.size as f32 + 3.0))));
-            towns.push((t, p));
+            let own = drawn.unwrap_or(Rect::from_center_size(p, Vec2::splat(t.look.size as f32 + 3.0)));
+            taken.push(own);
+            towns.push((t, p, own));
         }
     }
     let mut standing: Vec<(&LandmarkMark, Pos2)> = Vec::new();
@@ -707,7 +709,7 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     // Armies: those of the selected state always, the others when they are switched on.
     let mut flags: Vec<(u32, Rect)> = Vec::new();
     for m in v.marks.armies.iter().filter(|_| v.armies && kind == Kind::State) {
-        if let Some((t, p)) = m.garrison.and_then(|id| towns.iter().find(|t| t.0.id == id)) {
+        if let Some((t, p, _)) = m.garrison.and_then(|id| towns.iter().find(|t| t.0.id == id)) {
             armies::draw_garrison(&painter, m, *p, screen.strength(t.at));
         }
     }
@@ -766,17 +768,17 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
             names.put_picture(thing, picture, size, strength, &places);
         }
     }
-    for (t, p) in towns.iter().filter(|(t, _)| v.names && v.km_per_pt <= t.look.name_km) {
+    for (t, _, own) in towns.iter().filter(|(t, ..)| v.names && v.km_per_pt <= t.look.name_km) {
         let thing = Thing { kind: Kind::Settlement, id: t.id };
         let label = Label { thing, text: &t.name, size: t.look.font as f32, letters: if t.look.square { &pens.seat } else { &pens.town }, strength: screen.strength(t.at) };
-        names.put(&label, f32::INFINITY, &beside(*p, t.look.size));
+        names.put(&label, f32::INFINITY, &beside(*own));
     }
     for (l, p) in &standing {
         let thing = Thing { kind: Kind::Landmark, id: l.key };
         names.written.push((thing, Rect::from_center_size(*p, Vec2::splat(l.look.size as f32 + 4.0)))); // to click on
         if v.names && v.km_per_pt <= l.look.name_km {
             let label = Label { thing, text: &l.title, size: l.look.font as f32, letters: &pens.landmark, strength: screen.strength(l.at) };
-            names.put(&label, f32::INFINITY, &beside(*p, l.look.size));
+            names.put(&label, f32::INFINITY, &beside(Rect::from_center_size(*p, Vec2::splat(l.look.size as f32 + 3.0))));
         }
     }
     for p in v.marks.provinces.names.iter().filter(|_| provinces && v.names) {
@@ -821,14 +823,9 @@ fn draw_border(painter: &Painter, screen: &Screen, b: &BorderMark, ink: Option<C
 }
 
 /// Where the name of a symbol can go.
-fn beside(p: Pos2, size: f64) -> [(Pos2, Align2); 4] {
-    let gap = size as f32 * 0.5 + 4.0;
-    [
-        (p + Vec2::new(gap, 0.0), Align2::LEFT_CENTER),
-        (p - Vec2::new(gap, 0.0), Align2::RIGHT_CENTER),
-        (p - Vec2::new(0.0, gap), Align2::CENTER_BOTTOM),
-        (p + Vec2::new(0.0, gap), Align2::CENTER_TOP),
-    ]
+fn beside(own: Rect) -> [(Pos2, Align2); 4] {
+    let r = own.expand(2.5);
+    [(r.right_center(), Align2::LEFT_CENTER), (r.left_center(), Align2::RIGHT_CENTER), (r.center_top(), Align2::CENTER_BOTTOM), (r.center_bottom(), Align2::CENTER_TOP)]
 }
 
 /// `half`: half its size.

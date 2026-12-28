@@ -271,7 +271,11 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
         if factor != 1.0 {
             app.flight = None;
             match app.view {
-                ViewMode::Globe => app.camera.zoom(factor),
+                ViewMode::Globe => {
+                    // No nearer than it may come: the ground would go on moving to the pointer.
+                    let factor = factor.max((app.zoom_floor_m / app.camera.distance_m).min(1.0));
+                    app.camera.zoom_at(factor, share(response.hover_pos().unwrap_or(rect.center())), aspect);
+                }
                 ViewMode::Map => app.map.zoom(factor, share(response.hover_pos().unwrap_or(rect.center())), aspect),
             }
         }
