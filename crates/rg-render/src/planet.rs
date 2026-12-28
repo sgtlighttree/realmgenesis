@@ -565,7 +565,8 @@ impl PlanetRenderer {
             fjords,
             close_ups,
             close_rivers,
-            max_cell_px: 6.0,
+            // The light is worked out per pixel, so the shape alone counts. (6 until 2026-12-28.)
+            max_cell_px: 12.0,
             targets: None,
             drawn: None,
             timer: GpuTimer::new(device, queue),

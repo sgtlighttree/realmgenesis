@@ -3,7 +3,7 @@
 The current state, for the next session. History lives in `docs/session-logs/`. The newest log is the detail behind this file. **What to do next: `ROADMAP.md`.**
 
 
-**Newest (2026-12-28, later): drawing speed.** Matt on the M1: 3-6 fps on the globe, 15 on the map. Now the globe is drawn in two passes (shape, then each pixel coloured once) and the climate's year is worked out beforehand; new window **Show > Performance** (card's clock, sharpness, softer while moving, switches, "Measure this view", X-ray views). Numbers, causes and what is left: "Drawing speed" at the end of the s12 log. `.github/workflows/drawing-speed.yml` measures on a real Mac at every push that touches the drawing.
+**Newest (2026-12-28, later): drawing speed.** Matt on the M1: 3-6 fps on the globe, 15 on the map. Now the globe is drawn in two passes (shape, then each pixel coloured once) and the climate's year is worked out beforehand; new window **Show > Performance** (card's clock, sharpness, softer while moving, switches, "Measure this view", X-ray views). Numbers, causes and what is left: "Drawing speed" at the end of the s12 log. `.github/measure-on-mac.sh` measures on a real Mac at every push (job `native`, macOS; artifact `drawing-speed`).
 
 **Before that (2026-12-28):** **clouds over the globe**, half worked out, half real: the planet's own wind, warmth and rain shape fronts and storms, pieces of real satellite pictures give the texture, real typhoons among them (`docs/design/clouds.md`, `docs/design/img/clouds-blend.jpg`; noise alone looked "perlin-y" to Matt, who asked for the blend): Show > Clouds, "Another day", months; also in the map export. Night lights are dropped (Matt). **Next:** Matt's look at them in the app.
 

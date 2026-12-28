@@ -82,7 +82,7 @@ pub struct SelectView {
     pub fov_y: f64,
     /// Allowed screen-space error, physical pixels.
     pub tau_px: f64,
-    /// Largest allowed projected cell size on land, physical pixels (lighting detail).
+    /// Largest allowed projected cell size on land, physical pixels.
     pub max_cell_px: f64,
     pub max_level: u8,
     /// Ground cell of the finest tiles outside close-ups, m.
@@ -277,8 +277,7 @@ impl TileCache {
             wanted.push((id.level as f64 * 1.0e9 + (c - v.eye).length(), id));
         }
         // Split when the geometry is off by more than τ px, or (on land) when a cell
-        // spans more than `max_cell_px`: geometry can be accurate while lighting still
-        // needs denser normals. All-ocean tiles render flat, so only geometry matters.
+        // spans more than `max_cell_px`, for the outlines of hills. All-ocean tiles are flat.
         let land = t.max_height_m > 0.0;
         let split = id.level < v.max_level
             && !t.finest

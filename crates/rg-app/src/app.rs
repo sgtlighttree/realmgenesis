@@ -623,8 +623,8 @@ impl RealmApp {
             if let Some(x) = var("RG_XRAY").and_then(|v| v.parse::<usize>().ok()).and_then(|k| [Xray::Off, Xray::Light, Xray::Slopes, Xray::Triangles, Xray::Detail].get(k).copied()) {
                 self.style.xray = x;
             }
-            if var("RG_PEOPLE").as_deref() == Some("0") {
-                self.people.shown = false;
+            if let Some(v) = var("RG_PEOPLE") {
+                self.people.shown = v != "0";
             }
             if var("RG_RIVER_LINES").as_deref() == Some("0") {
                 self.style.river_lines = false;
@@ -1383,7 +1383,7 @@ impl RealmApp {
                 exaggeration: exag,
                 viewport_h_px: size_px[1] as f64,
                 fov_y: self.camera.fov_y,
-                tau_px: 2.0,
+                tau_px: 3.0,
                 max_cell_px: r.max_cell_px,
                 max_level: self.feeder.max_level(),
                 planet_cell_m: rg_terrain::tile::cell_size_m(self.max_tile_level, radius),

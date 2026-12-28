@@ -55,6 +55,16 @@ jobs:
         with:
           name: ${{ matrix.name }}
           path: target/release/${{ matrix.bin }}
+      # Here and not in a workflow of its own: free Macs are rare.
+      - name: How fast it draws
+        if: runner.os == 'macOS'
+        timeout-minutes: 14
+        run: bash .github/measure-on-mac.sh target/release/realmgenesis speed.txt
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'macOS'
+        with:
+          name: drawing-speed
+          path: speed.txt
       # Nobody has a Mac at hand when this is written in the cloud: use the app there, and keep pictures.
       - name: Try it on the Mac
         if: runner.os == 'macOS'
