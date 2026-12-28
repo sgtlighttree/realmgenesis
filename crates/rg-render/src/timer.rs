@@ -91,8 +91,9 @@ impl GpuTimer {
         Some(slot)
     }
 
-    pub fn of_pass(&self, pass: u32) -> wgpu::RenderPassTimestampWrites<'_> {
-        wgpu::RenderPassTimestampWrites { query_set: &self.times, beginning_of_pass_write_index: Some(2 * pass), end_of_pass_write_index: Some(2 * pass + 1) }
+    /// The render pass that is `pass`; one of several has only its beginning or its end.
+    pub fn of_pass(&self, pass: u32, begins: bool, ends: bool) -> wgpu::RenderPassTimestampWrites<'_> {
+        wgpu::RenderPassTimestampWrites { query_set: &self.times, beginning_of_pass_write_index: begins.then_some(2 * pass), end_of_pass_write_index: ends.then_some(2 * pass + 1) }
     }
 
     /// After the passes, before the commands go off.

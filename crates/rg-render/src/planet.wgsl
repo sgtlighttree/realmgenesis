@@ -6,8 +6,9 @@
 
 // What this version of the shader is for (`Version` in planet.rs). The rest of the code drops out, so
 // that a pixel doesn't pay for layers and close-ups that aren't there.
-// `LayerLook`: 0 a picture, 1 areas of one colour each, 2 climate zones, 3 satellite. rivers.wgsl is
-// always drawn with these values: there `as_photo` goes by `eye.w` alone.
+// `LayerLook`: 0 a picture, 1 areas of one colour each, 2 climate zones, 3 satellite, 4 drawn by hand.
+// rivers.wgsl is always drawn with these values: there `as_photo` goes by `eye.w` alone, and
+// `clouds.z` says that the map is drawn by hand.
 override LOOK: u32 = 3u;
 override HAS_CLOSE_UPS: bool = true;
 override HAS_OVERLAYS: bool = true;
@@ -29,7 +30,7 @@ struct Globals {
     // land, 1 areas of one colour each, 2 a picture over land and water.
     over_strength: vec4<f32>,
     over_kind: vec4<f32>,
-    clouds: vec4<f32>,   // x: how much of the clouds is there, 0..1; y: how high above the ground they are drawn, m
+    clouds: vec4<f32>,   // x: how much of the clouds is there, 0..1; y: how high above the ground they are drawn, m; z: 1 for a map drawn by hand
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -77,6 +78,25 @@ struct Zones {
 @group(0) @binding(16) var over_c: texture_2d<f32>;
 // Clouds on the cube's faces: how much they hide, and how high they stand (rg_pipeline::clouds).
 @group(0) @binding(17) var cloud_tex: texture_2d_array<f32>;
+
+// `DrawnStyle` in paper.rs, where paper.wgsl has the same: a map drawn by hand.
+struct DrawnStyle {
+    paper: vec4<f32>,
+    land: vec4<f32>,
+    sea: vec4<f32>,
+    lake: vec4<f32>,
+    coast: vec4<f32>,
+    ripple: vec4<f32>,
+    shore: vec4<f32>,
+    grid: vec4<f32>,
+    size: vec4<f32>,
+    relief: vec4<f32>,             // y: how much the ground is exaggerated for the light
+    heights: array<vec4<f32>, 12>, // w: from this height upward, m
+    depths: array<vec4<f32>, 12>,  // w: from this height downward, m
+};
+@group(0) @binding(19) var<uniform> by_hand: DrawnStyle;
+// What the alpha of such a map says is there: 0 nothing, this much water, 1 land.
+const WATER: f32 = 0.3;
 
 const PI: f32 = 3.14159265358979;
 
@@ -327,10 +347,15 @@ fn m_per_px_in(p: Inside) -> f32 {
 // the planet's gentle slopes. Real ones are steep enough by themselves; the more ground a pixel
 // covers, the gentler they get and the more they need of it.
 fn close_lift(p: Inside) -> f32 {
-    let exag = g.params.w;
+    let exag = light_lift();
     let real = 100.0; // metres per pixel up to which slopes are shown as they are
     let part = log2(m_per_px_in(p) / real) / max(log2(close_ups.info.z / real), 1.0);
     return min(exag, 1.25 * pow(max(exag, 1.0), clamp(part, 0.0, 1.0)));
+}
+
+// How much slopes are exaggerated for the light.
+fn light_lift() -> f32 {
+    return select(g.params.w, by_hand.relief.y, LOOK == 4u);
 }
 
 // Gentle land gets more of it than steep land, up to `1 + GENTLE` times: real hills and plains are so
@@ -362,6 +387,15 @@ fn close_map_shade(p: Inside) -> f32 {
 
 // Which way north is on the screen (x right, y up), of length 1: not up everywhere on every map.
 var<private> north: vec2<f32> = vec2<f32>(0.0, 1.0);
+
+// Sets it. How far east and north each step on the screen leads: on a map that shears the ground those
+// two aren't at right angles, so the turn that suits both best (`FlatView::north` does the same).
+fn face_north(lon: f32, lat: f32) {
+    let east = vec2<f32>(turn(dpdx(lon)), -turn(dpdy(lon))) * cos(lat);
+    let climb = vec2<f32>(dpdx(lat), -dpdy(lat));
+    let upward = vec2<f32>(climb.x - east.y, climb.y + east.x);
+    north = select(vec2<f32>(0.0, 1.0), upward / max(length(upward), 1e-12), length(upward) > 1e-12);
+}
 
 // Light from the upper left (the north-west where north is up) on a slope (rise to the east and to
 // the north), 1.0 on flat ground.
@@ -752,7 +786,7 @@ fn albedo(lon: f32, lat: f32, shore: vec2<f32>, p: Inside) -> Sides {
     let needed = vec3<bool>(shore.x < 1.0 || p.weight > 0.0, shore.y > 0.0, shore.x > 0.0 || p.weight > 0.0);
     let hidden = p.weight >= 1.0; // under a close-up, which has its own colours
     // What the layer's picture is asked for: some looks have their own land, or everything.
-    var o = layer_sides(albedo_tex, uv, needed & vec3<bool>(LOOK != 1u, LOOK != 1u, LOOK == 0u) & vec3<bool>(!hidden));
+    var o = layer_sides(albedo_tex, uv, needed & vec3<bool>(LOOK != 1u && LOOK != 4u, LOOK != 1u && LOOK != 4u, LOOK == 0u) & vec3<bool>(!hidden));
     let across = vec4<f32>(turn(dpdx(lon)), dpdx(lat), turn(dpdy(lon)), dpdy(lat));
     if (hidden) {
         o.has_lake = true;
@@ -772,6 +806,11 @@ fn albedo(lon: f32, lat: f32, shore: vec2<f32>, p: Inside) -> Sides {
             o.lake = g.area_lake.rgb;
             o.has_lake = true;
         }
+    } else if (LOOK == 4u) {
+        o.land = height_tint(land_at(uv).x);
+        o.sea = depth_tint(floor_at(uv));
+        o.lake = by_hand.lake.rgb;
+        o.has_lake = true;
     }
     let r = textureSampleLevel(river_tex, albedo_smp, uv, 0.0).r;
     // River texels per screen pixel, from how fast lat and lon change across the screen
@@ -810,6 +849,38 @@ fn albedo(lon: f32, lat: f32, shore: vec2<f32>, p: Inside) -> Sides {
         o = overlaid(o, over_c, uv, across, needed, g.over_strength.z, g.over_kind.z);
     }
     return o;
+}
+
+// The colours for heights on a map drawn by hand, with sharp borders.
+fn height_tint(h: f32) -> vec3<f32> {
+    let per_px = max(fwidth(h), 0.01);
+    var c = by_hand.land.rgb;
+    for (var k = 0; k < 12; k++) {
+        let t = by_hand.heights[k];
+        c = mix(c, t.rgb, clamp((h - t.w) / per_px + 0.5, 0.0, 1.0));
+    }
+    return c;
+}
+
+fn depth_tint(h: f32) -> vec3<f32> {
+    let per_px = max(fwidth(h), 0.01);
+    var c = by_hand.sea.rgb;
+    for (var k = 0; k < 12; k++) {
+        let t = by_hand.depths[k];
+        c = mix(c, t.rgb, clamp((t.w - h) / per_px + 0.5, 0.0, 1.0));
+    }
+    return c;
+}
+
+// Height of the ground, on land and in the sea, m.
+fn floor_at(uv: vec2<f32>) -> f32 {
+    let size = vec2<i32>(textureDimensions(height_tex));
+    let at = uv * vec2<f32>(size) - 0.5;
+    let first = vec2<i32>(floor(at));
+    let f = at - floor(at);
+    let above = mix(load(height_tex, first, size).x, load(height_tex, first + vec2<i32>(1, 0), size).x, f.x);
+    let below = mix(load(height_tex, first + vec2<i32>(0, 1), size).x, load(height_tex, first + vec2<i32>(1, 1), size).x, f.x);
+    return mix(above, below, f.y);
 }
 
 fn texels_per_pixel(tex: texture_2d<f32>, across: vec4<f32>) -> f32 {
@@ -1042,12 +1113,23 @@ fn fs_globe(i: SkyOut) -> @location(0) vec4<f32> {
     var sky = vec3<f32>(0.0);
     if (ground_share < 1.0) {
         sky = sky_colour(look);
+        if (LOOK == 4u && XRAY == 0u) {
+            sky = by_hand.paper.rgb;
+        }
         if (ground_share == 0.0) {
+            if (LOOK == 4u && XRAY == 0u) {
+                return vec4<f32>(sky, 0.0);
+            }
             return vec4<f32>(sky, 1.0);
         }
     }
     var ground = ground_at(up, on.xy, u32(on.z + 0.5), cover.x, p);
     let part = parts(cover, colour.has_lake, ground.wet, p);
+    if (LOOK == 4u && XRAY == 0u) {
+        face_north(lon, lat);
+        let c = drawn(colour, part, map_hillshade(lonlat_to_uv(lon, lat), lat, p), grid);
+        return vec4<f32>(mix(by_hand.paper.rgb, c.rgb, ground_share), c.a * ground_share);
+    }
     if (XRAY == 2u || XRAY == 3u) {
         let n = select(facet * sign(dot(facet, -look)), ground.normal, XRAY == 2u);
         let east = east_of(up);
@@ -1089,6 +1171,12 @@ fn parts(cover: vec2<f32>, has_lake: bool, wet: f32, p: Inside) -> vec3<f32> {
     }
     let lake = select(0.0, cover.y, has_lake);
     return vec3<f32>(cover.x * (1.0 - lake), 1.0 - cover.x, cover.x * lake);
+}
+
+// A pixel of a map drawn by hand. The alpha says what is there; paper.wgsl draws the coast from it.
+fn drawn(colour: Sides, part: vec3<f32>, relief: f32, grid: f32) -> vec4<f32> {
+    let c = part.x * colour.land * relief + part.y * colour.sea + part.z * colour.lake;
+    return vec4<f32>(mix(c, by_hand.grid.rgb, min(1.6 * grid, 1.0)), mix(WATER, 1.0, part.x));
 }
 
 // Seen from above water is darker than the land beside it.
@@ -1380,7 +1468,7 @@ fn vs_map(@builtin(vertex_index) vi: u32) -> MapOut {
 fn map_hillshade(uv: vec2<f32>, lat: f32, p: Inside) -> f32 {
     var shade = 1.0;
     if (p.weight < 1.0 && g.params.x > 0.0) {
-        shade = mix(1.0, hillshade(uv, lat, g.params.w), g.params.x);
+        shade = mix(1.0, hillshade(uv, lat, light_lift()), g.params.x);
     }
     if (p.weight > 0.0) {
         shade = mix(shade, close_map_shade(p), p.weight);
@@ -1427,7 +1515,8 @@ fn fs_map(i: MapOut) -> @location(0) vec4<f32> {
     // Beside the map the colour is worked out too and not used: with an early return here, Mesa's
     // software driver (llvmpipe, in our cloud containers) crashed now and then.
     let colour = map_colour(lon, lat, cover, close_up_map(lon, lat, map_pixel_m()), grid);
-    return select(colour, vec4<f32>(g.look.yzw, 1.0), abs(lat) > PI * 0.5);
+    let beside = vec4<f32>(g.look.yzw, select(1.0, 0.0, LOOK == 4u && XRAY == 0u));
+    return select(colour, beside, abs(lat) > PI * 0.5);
 }
 
 fn map_colour(lon: f32, lat: f32, cover: vec2<f32>, p: Inside, grid: f32) -> vec4<f32> {
@@ -1438,6 +1527,9 @@ fn map_colour(lon: f32, lat: f32, cover: vec2<f32>, p: Inside, grid: f32) -> vec
         wet = p.water.z;
     }
     let part = parts(cover, colour.has_lake, wet, p);
+    if (LOOK == 4u && XRAY == 0u) {
+        return drawn(colour, part, map_hillshade(uv, lat, p), grid);
+    }
     let photo = as_photo();
     var land = colour.land;
     var water = colour.lake * part.z;
@@ -1490,12 +1582,7 @@ fn fs_flat(i: FlatOut) -> @location(0) vec4<f32> {
     let lon = atan2(up.y, up.x);
     let lat = latitude(up);
     let grid = graticule(lon, lat);
-    // How far east and north each step on the screen leads. On a map that shears the ground those two
-    // aren't at right angles: the turn that suits both best (`FlatView::north` does the same).
-    let east = vec2<f32>(turn(dpdx(lon)), -turn(dpdy(lon))) * cos(lat);
-    let climb = vec2<f32>(dpdx(lat), -dpdy(lat));
-    let upward = vec2<f32>(climb.x - east.y, climb.y + east.x);
-    north = select(vec2<f32>(0.0, 1.0), upward / max(length(upward), 1e-12), length(upward) > 1e-12);
+    face_north(lon, lat);
     let at = on_cube(up);
     let cover = land_cover(at.xy, u32(at.z + 0.5));
     return map_colour(lon, lat, cover, close_up_globe(up, pixel_m(up)), grid);

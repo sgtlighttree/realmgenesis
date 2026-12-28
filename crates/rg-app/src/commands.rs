@@ -25,6 +25,8 @@ pub enum Command {
     RandomizeSeed,
     /// Re-run only the climate with the current planet parameters.
     SetLayer(Layer),
+    /// The planet in the look of a drawn map (`drawn_view.rs`), until a layer is set.
+    SetMapLook(Box<rg_pipeline::looks::Look>),
     SetView(ViewMode),
     ResetCamera,
     /// Show or hide the controls sidebar.

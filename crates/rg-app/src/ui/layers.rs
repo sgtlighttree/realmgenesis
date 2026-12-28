@@ -67,19 +67,42 @@ fn same(a: Layer, b: Layer) -> bool {
 /// What the menu holds, in the bar over the view and at the top of the window. True if a layer was chosen.
 pub fn choices(app: &mut RealmApp, ui: &mut egui::Ui) -> bool {
     let mut chosen = None;
-    for (title, layers) in GROUPS {
+    let mut look = None;
+    for (n, (title, layers)) in GROUPS.into_iter().enumerate() {
+        if n == 1 {
+            theme::section(ui, "Drawn maps");
+            crate::my_looks::load(app);
+            for l in rg_pipeline::looks::Look::built_in().iter().chain(app.my_looks.all()) {
+                let on = app.map_look.as_ref().is_some_and(|now| now.name == l.name);
+                if ui.add(Button::selectable(on, &l.name).wrap_mode(egui::TextWrapMode::Extend)).clicked() {
+                    look = Some(l.clone());
+                }
+            }
+        }
         theme::section(ui, title);
         for &l in layers {
             let key = KEYS.iter().position(|k| *k == l).map_or(String::new(), |k| (k + 1).to_string());
-            if ui.add(Button::selectable(same(app.layer, l), name(l)).shortcut_text(key).wrap_mode(egui::TextWrapMode::Extend)).clicked() {
+            if ui.add(Button::selectable(app.map_look.is_none() && same(app.layer, l), name(l)).shortcut_text(key).wrap_mode(egui::TextWrapMode::Extend)).clicked() {
                 chosen = Some(l);
             }
         }
     }
+    let any = chosen.is_some() || look.is_some();
+    if let Some(l) = look {
+        app.push(Command::SetMapLook(Box::new(l)));
+    }
     if let Some(l) = chosen {
         app.push(Command::SetLayer(l.at(app.layers.when)));
     }
-    chosen.is_some()
+    any
+}
+
+/// The same colors as now, for another month or with other layers over them.
+fn again(app: &RealmApp) -> Command {
+    match &app.map_look {
+        Some(l) => Command::SetMapLook(Box::new(l.clone())),
+        None => Command::SetLayer(app.layer.at(app.layers.when)),
+    }
 }
 
 /// Under the bar: the year or a month, if anything shown has months.
@@ -107,7 +130,7 @@ pub fn months(app: &mut RealmApp, ui: &mut egui::Ui) {
             if when != app.layers.when {
                 app.layers.when = when;
                 app.layers.over.iter_mut().for_each(|o| o.layer = o.layer.at(when));
-                app.push(Command::SetLayer(app.layer.at(when)));
+                app.push(again(app));
             }
         });
     });
@@ -156,7 +179,7 @@ pub fn over(app: &mut RealmApp, ui: &mut egui::Ui) {
         ui.label(note("Three layers over the first one are the most."));
     }
     if changed {
-        app.push(Command::SetLayer(app.layer));
+        app.push(again(app));
     }
 }
 
@@ -222,7 +245,8 @@ pub fn title(app: &RealmApp) -> RichText {
         0 => String::new(),
         n => format!(" + {n}"),
     };
-    RichText::new(format!("{}  {}{more}  {}", icons::LAYERS, name(app.layer), icons::DOWN))
+    let first = app.map_look.as_ref().map_or(name(app.layer), |l| &l.name);
+    RichText::new(format!("{}  {first}{more}  {}", icons::LAYERS, icons::DOWN))
 }
 
 #[cfg(test)]

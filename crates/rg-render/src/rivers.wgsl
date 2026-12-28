@@ -100,6 +100,15 @@ fn water_colour(colour: vec4<f32>) -> vec3<f32> {
     return select(vec3<f32>(-1.0), from_srgb(colour.rgb), colour.a > 0.5 || (colour.a > 0.2 && as_photo()));
 }
 
+// Is it for `LayerLook::Drawn`? Then water has the colours of that map, and no light on it.
+fn is_by_hand() -> bool {
+    return g.clouds.z > 0.5;
+}
+
+fn ink_of(is_wide: bool, grid: f32) -> vec3<f32> {
+    return mix(select(g.river.xyz, by_hand.sea.rgb, is_wide), by_hand.grid.rgb, min(1.6 * grid, 1.0));
+}
+
 // Sand bars are only in photos.
 fn no_sand_here(colour: vec4<f32>) -> bool {
     return colour.a > 0.2 && colour.a < 0.3 && !as_photo();
@@ -247,6 +256,9 @@ fn fs_river(i: RiverOut) -> @location(0) vec4<f32> {
     // Wide water is lit as the sea is: flat.
     let is_wide = i.colour.x >= 0.0 && i.seen_m == 0.0;
     let p = place_on_globe(up, pixel_m(up));
+    if (is_by_hand()) {
+        return vec4<f32>(ink_of(is_wide, grid), river_cover(i) * river_place(p, i.seen_m, is_wide));
+    }
     var ground = ground_at(up, on_face.xy, u32(on_face.z + 0.5), 1.0, p);
     ground.water = is_wide;
     // Among the real slopes of a close-up a river is flat, or it would flicker from bank to bank.
@@ -326,6 +338,9 @@ fn fs_river_map(i: RiverOut) -> @location(0) vec4<f32> {
     let is_wide = i.colour.x >= 0.0 && i.seen_m == 0.0;
     north = normalize(i.up.xy); // a river is lit as the ground beside it
     let p = place_on_map(i.at.x, i.at.y, map_pixel_m());
+    if (is_by_hand()) {
+        return vec4<f32>(ink_of(is_wide, grid), river_cover(i) * river_place(p, i.seen_m, is_wide));
+    }
     let shade = select(map_hillshade(lonlat_to_uv(i.at.x, i.at.y), i.at.y, p), 1.0, i.seen_m > 0.0);
     var water = select(river_colour() * shade, i.colour, i.colour.x >= 0.0);
     if (as_photo()) {

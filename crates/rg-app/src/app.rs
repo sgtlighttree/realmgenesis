@@ -323,6 +323,8 @@ pub struct RealmApp {
     /// Maps being written on a background thread (native only; see `exporting.rs`).
     pub(crate) export_job: Option<ExportJob>,
     pub finished_maps: crate::finished_maps::FinishedMaps,
+    /// The look of a drawn map that the planet wears; the layer is [`Layer::Plain`] then.
+    pub map_look: Option<rg_pipeline::looks::Look>,
     pub my_looks: crate::my_looks::MyLooks,
     pub game: crate::ui::game::Game,
     renderer: Option<PlanetRenderer>,
@@ -413,6 +415,7 @@ impl RealmApp {
             people_history: Default::default(),
             export_job: None,
             finished_maps: Default::default(),
+            map_look: None,
             my_looks: Default::default(),
             game: Default::default(),
             renderer: None,
@@ -646,6 +649,9 @@ impl RealmApp {
                 && let Some(l) = Layer::ALL.get(n.saturating_sub(1)) {
                     self.layer = *l;
                 }
+            if let Some(look) = var("RG_LOOK").and_then(|v| rg_pipeline::looks::Look::built_in().into_iter().find(|l| l.name.eq_ignore_ascii_case(&v))) {
+                (self.layer, self.map_look) = (Layer::Plain, Some(look));
+            }
         }
     }
 
@@ -823,6 +829,12 @@ impl RealmApp {
             Command::Regenerate | Command::RandomizeSeed => self.start_generation(c),
             Command::SetLayer(l) => {
                 self.layer = l;
+                self.map_look = None;
+                self.bake_layer(rs);
+            }
+            Command::SetMapLook(look) => {
+                self.layer = Layer::Plain;
+                self.map_look = Some(*look);
                 self.bake_layer(rs);
             }
             Command::SetView(v) => self.view = v,
@@ -1298,7 +1310,7 @@ impl RealmApp {
                 }
                 if self.layer == Layer::Koppen { LayerLook::ClimateZones } else { LayerLook::Satellite { lake: rg_pipeline::layers::lake_color(Layer::Satellite) } }
             }
-            _ => LayerLook::Picture,
+            _ => self.map_look.as_ref().map_or(LayerLook::Picture, |l| LayerLook::Drawn(Box::new(crate::drawn_view::for_renderer(l)))),
         };
         r.set_look(look);
         self.paint_close_ups(rs);
@@ -1311,13 +1323,21 @@ impl RealmApp {
         };
         self.style.ocean_specular = self.layer == Layer::Satellite;
         self.style.river_rgb = rg_pipeline::layers::river_color(self.layer);
+        if let Some(l) = &self.map_look {
+            self.style.relief_shading = l.shading as f32;
+            self.style.river_rgb = l.river.color;
+        }
     }
 
     /// The colours of the layer for the close-ups.
     fn paint_close_ups(&mut self, rs: &egui_wgpu::RenderState) {
         let (Some(world), Some(r)) = (self.world.as_ref(), self.renderer.as_mut()) else { return };
         for (k, c) in world.close_ups.iter().enumerate() {
-            r.set_close_up_colours(&rs.queue, k, &self.close_ups.colours(world, c, self.layer, self.people.drawn.as_ref()));
+            let colours = match &self.map_look {
+                Some(l) => Arc::new(rg_render::CloseUpColours::new(&crate::drawn_view::colours_of(c, l))),
+                None => self.close_ups.colours(world, c, self.layer, self.people.drawn.as_ref()),
+            };
+            r.set_close_up_colours(&rs.queue, k, &colours);
         }
     }
 
@@ -1353,6 +1373,7 @@ impl RealmApp {
         let guess = || self.stats.gap_ms().filter(|gap| *gap > 25.0 && self.stats.cpu_avg_ms() < 0.5 * gap).map(|gap| (gap, self.stats.drawn_share));
         let took = self.stats.frame_time.map(|t| (t.total(), t.size[0] as f32 / size_px[0].max(1) as f32)).or_else(guess);
         let share = self.sharpness.now(now, took);
+        self.style.px_per_point = size_px[1] as f32 * share / self.view_rect.height().max(1.0);
         let size_px = size_px.map(|n| ((n as f32 * share).round() as u32).max(1));
         (self.stats.drawn_px, self.stats.drawn_share) = (size_px, share);
         self.view_aspect = size_px[0].max(1) as f64 / size_px[1].max(1) as f64;
@@ -1369,6 +1390,9 @@ impl RealmApp {
         if self.style.clouds > 0.0 {
             // Higher mountains would stand out through the clouds.
             exag = exag.min(CLOUDY_EXAGGERATION);
+        }
+        if self.map_look.is_some() {
+            exag = 1.0; // Paper is flat.
         }
         self.stats.exaggeration = exag;
         let ground_at = |t: &TerrainSampler, dir: glam::DVec3| t.macro_height(dir).max(0.0) * exag;
@@ -1531,6 +1555,7 @@ impl RealmApp {
 
     pub(crate) fn show_layer_now(&mut self, rs: &egui_wgpu::RenderState, layer: Layer) {
         self.layer = layer;
+        self.map_look = None;
         self.bake_layer(rs);
     }
 

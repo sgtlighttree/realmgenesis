@@ -7,6 +7,7 @@
 
 use crate::close_ups::{CloseUpColours, CloseUpImage, CloseUps};
 use crate::flat_map::{block_indices, FlatMap, FlatVertex, BLOCK};
+use crate::paper::{DrawnLook, DrawnStyle, Paper};
 use crate::rivers::{handover, vertex_buffer, LineMode, LineView, RiverLines, RiverPoint};
 use crate::terrain::{TileCache, TileInstance, TileVertex};
 use crate::timer::{FrameTime, GpuTimer};
@@ -43,7 +44,7 @@ pub struct RiverImage {
 }
 
 /// What a layer's colours are, and so how they look close up.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum LayerLook {
     /// Colours that change gradually.
     #[default]
@@ -58,6 +59,8 @@ pub enum LayerLook {
     /// from the layer.
     /// `lake` is the colour of one that is smaller than the texels of the layer (sRGB).
     Satellite { lake: [u8; 3] },
+    /// A map drawn by hand. The layer's own colours don't count, those of close-ups do.
+    Drawn(Box<DrawnLook>),
 }
 
 /// How many layers can lie over the first one.
@@ -188,6 +191,7 @@ enum Surface {
 #[derive(PartialEq)]
 struct Drawn {
     globals: Globals,
+    by_hand: Option<DrawnStyle>,
     version: Version,
     map: FlatMap,
     tiles: Vec<TileInstance>,
@@ -236,6 +240,9 @@ pub struct RenderStyle {
     pub overlays: [f32; OVERLAYS],
     /// Clouds over the globe ([`PlanetRenderer::set_clouds`]), 0 to 1. They fade away on the way down.
     pub clouds: f32,
+    /// Pixels of the picture for a point of the screen: pens on [`LayerLook::Drawn`] are as wide on every
+    /// screen.
+    pub px_per_point: f32,
 }
 
 impl Default for RenderStyle {
@@ -255,6 +262,7 @@ impl Default for RenderStyle {
             river_lines: true,
             overlays: [1.0; OVERLAYS],
             clouds: 0.0,
+            px_per_point: 1.0,
         }
     }
 }
@@ -283,7 +291,7 @@ struct Globals {
     /// Overlays: strength (0 = none) and kind.
     over_strength: [f32; 4],
     over_kind: [f32; 4],
-    /// Clouds: how much of them (x), how high above the ground they are drawn, m (y).
+    /// Clouds: how much of them (x), how high above the ground they are drawn, m (y); 1 for [`LayerLook::Drawn`] (z).
     clouds: [f32; 4],
 }
 
@@ -296,7 +304,7 @@ struct Zones {
 }
 
 /// sRGB as the GPU reads it from a texture.
-fn linear(rgb: [u8; 3]) -> [f32; 4] {
+pub(crate) fn linear(rgb: [u8; 3]) -> [f32; 4] {
     let [r, g, b] = rgb.map(|c| {
         let c = c as f32 / 255.0;
         if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
@@ -349,6 +357,9 @@ pub struct PlanetRenderer {
     flat: FlatDraw,
     bgl: wgpu::BindGroupLayout,
     globals: wgpu::Buffer,
+    /// [`DrawnStyle`].
+    by_hand: wgpu::Buffer,
+    paper: Paper,
     sampler: wgpu::Sampler,
     albedo: wgpu::Texture,
     rivers: wgpu::Texture,
@@ -446,11 +457,23 @@ impl PlanetRenderer {
                     ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 19,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
             ][..], &CloseUps::layout()[..]].concat(),
         });
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("planet globals"),
             size: std::mem::size_of::<Globals>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let by_hand = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("map drawn by hand"),
+            size: std::mem::size_of::<DrawnStyle>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -529,11 +552,11 @@ impl PlanetRenderer {
         let clouds = Self::make_face_texture(device, "clouds", wgpu::TextureFormat::Rg8Unorm, 1);
         let close_ups = CloseUps::new(device);
         let overlays = std::array::from_fn(|_| (Self::make_textures(device, 1, 1, 1, 1).0, OverlayKind::Land));
-        let bind_group = Self::make_bind_group(device, &bgl, &globals, &albedo, &sampler, (&heights, &rises), &gradient, &clamp_sampler, &rivers, &coast, (&climate, &zones), &clouds, &overlays, &close_ups);
+        let bind_group = Self::make_bind_group(device, &bgl, (&globals, &by_hand), &albedo, &sampler, (&heights, &rises), &gradient, &clamp_sampler, &rivers, &coast, (&climate, &zones), &clouds, &overlays, &close_ups);
         let tiles = TileCache::new(device, tile_indices, tile_cells, tile_capacity);
-        let river_lines = RiverLines::new(device, &bgl, SAMPLES);
-        let fjords = RiverLines::new(device, &bgl, SAMPLES);
-        let close_rivers = RiverLines::new(device, &bgl, SAMPLES);
+        let river_lines = RiverLines::new(device, &bgl, SAMPLES, false);
+        let fjords = RiverLines::new(device, &bgl, SAMPLES, true);
+        let close_rivers = RiverLines::new(device, &bgl, SAMPLES, false);
         let mut r = Self {
             tile_pipeline,
             surfaces: HashMap::new(),
@@ -545,6 +568,8 @@ impl PlanetRenderer {
             flat,
             bgl,
             globals,
+            by_hand,
+            paper: Paper::new(device, COLOR_FORMAT),
             sampler,
             albedo,
             rivers,
@@ -667,7 +692,7 @@ impl PlanetRenderer {
     fn make_bind_group(
         device: &wgpu::Device,
         bgl: &wgpu::BindGroupLayout,
-        globals: &wgpu::Buffer,
+        (globals, by_hand): (&wgpu::Buffer, &wgpu::Buffer),
         albedo: &wgpu::Texture,
         sampler: &wgpu::Sampler,
         (heights, rises): (&wgpu::Texture, &wgpu::Texture),
@@ -711,6 +736,7 @@ impl PlanetRenderer {
                 },
                 wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&faces(climate)) },
                 wgpu::BindGroupEntry { binding: 13, resource: zones.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 19, resource: by_hand.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&over[0]) },
                 wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&over[1]) },
                 wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::TextureView(&over[2]) },
@@ -723,7 +749,7 @@ impl PlanetRenderer {
         self.bind_group = Self::make_bind_group(
             device,
             &self.bgl,
-            &self.globals,
+            (&self.globals, &self.by_hand),
             &self.albedo,
             &self.sampler,
             (&self.heights, &self.rises),
@@ -1051,11 +1077,12 @@ impl PlanetRenderer {
         let view = LineView { mode: lines_as, eye, view_proj: cam.view_proj_f64(aspect, clearance_m), exaggeration, aspect, px_per_rad: t.size[1] as f64 / (2.0 * (0.5 * cam.fov_y).tan()), m_per_px };
         let none = [0.0; 4];
         let beside = linear(style.background);
-        let (look, area_sea, area_lake) = match self.look {
+        let (look, area_sea, area_lake) = match &self.look {
             LayerLook::Picture => (0, none, none),
-            LayerLook::Areas { sea, lake } => (1, linear(sea), linear(lake)),
+            LayerLook::Areas { sea, lake } => (1, linear(*sea), linear(*lake)),
             LayerLook::ClimateZones => (2, none, none),
-            LayerLook::Satellite { lake } => (3, none, linear(lake)),
+            LayerLook::Satellite { lake } => (3, none, linear(*lake)),
+            LayerLook::Drawn(_) => (4, none, none),
         };
         let mut over_strength = [0.0; 4];
         let mut over_kind = [0.0; 4];
@@ -1071,8 +1098,13 @@ impl PlanetRenderer {
             ViewMode::Globe if style.xray == Xray::Off => style.clouds.clamp(0.0, 1.0) * clouds_from(eye.length() / style.radius_m - 1.0) as f32,
             _ => 0.0,
         };
+        // With an x-ray the globe is a globe again.
+        let by_hand = match &self.look {
+            LayerLook::Drawn(l) if style.xray == Xray::Off => Some(DrawnStyle::new(l, style.px_per_point)),
+            _ => None,
+        };
         let g = Globals {
-            clouds: [cloudy, (CLOUD_HEIGHT * style.radius_m) as f32, 0.0, 0.0],
+            clouds: [cloudy, (CLOUD_HEIGHT * style.radius_m) as f32, if by_hand.is_some() { 1.0 } else { 0.0 }, 0.0],
             look: [0.0, beside[0], beside[1], beside[2]],
             area_sea,
             area_lake,
@@ -1107,12 +1139,18 @@ impl PlanetRenderer {
             xray: style.xray,
         };
         let tiles = if mode == ViewMode::Globe { self.tiles.chosen() } else { Vec::new() };
-        let drawn = Drawn { globals: g, version, map: map.clone(), tiles };
+        let drawn = Drawn { globals: g, by_hand, version, map: map.clone(), tiles };
         if self.drawn.as_ref() == Some(&drawn) && (mode == ViewMode::Map || !self.tiles.changed()) {
             return;
         }
         self.drawn = Some(drawn);
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
+        if let Some(style_of) = &by_hand {
+            queue.write_buffer(&self.by_hand, 0, bytemuck::bytes_of(style_of));
+            self.paper.prepare(device, t.size, COLOR_FORMAT, &self.by_hand, style.px_per_point);
+        } else {
+            self.paper.forget();
+        }
         if lines_on > 0.0 {
             self.river_lines.prepare(device, queue, &view);
         }
@@ -1135,7 +1173,7 @@ impl PlanetRenderer {
         }
 
         // Beside the map; behind the globe the sky is drawn over it.
-        let clear = wgpu::Color { r: beside[0] as f64, g: beside[1] as f64, b: beside[2] as f64, a: 1.0 };
+        let clear = wgpu::Color { r: beside[0] as f64, g: beside[1] as f64, b: beside[2] as f64, a: if by_hand.is_some() { 0.0 } else { 1.0 } };
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("planet") });
         let t = self.targets.as_ref().unwrap();
         let size = t.size;
@@ -1143,7 +1181,7 @@ impl PlanetRenderer {
             t.last(); // frees slots
             t.begin([mode == ViewMode::Globe, true], size)
         });
-        let timed = |pass| slot.and_then(|_| self.timer.as_ref().map(|t| t.of_pass(pass)));
+        let timed = |pass, begins, ends| slot.and_then(|_| self.timer.as_ref().map(|t| t.of_pass(pass, begins, ends)));
         // The map lies flat: nothing hides anything.
         if mode == ViewMode::Globe {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1154,7 +1192,7 @@ impl PlanetRenderer {
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: timed(0),
+                timestamp_writes: timed(0, true, true),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1168,7 +1206,7 @@ impl PlanetRenderer {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &t.msaa,
                     depth_slice: None,
-                    resolve_target: Some(&t.resolve_view),
+                    resolve_target: Some(self.paper.flat().unwrap_or(&t.resolve_view)),
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(clear),
                         store: wgpu::StoreOp::Discard,
@@ -1183,10 +1221,11 @@ impl PlanetRenderer {
                     },
                     stencil_ops: None,
                 }),
-                timestamp_writes: timed(1),
+                timestamp_writes: timed(1, true, by_hand.is_none()),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            pass.set_blend_constant(wgpu::Color { a: if by_hand.is_some() { crate::paper::WATER } else { 1.0 }, ..wgpu::Color::BLACK });
             pass.set_bind_group(0, &self.bind_group, &[]);
             pass.set_pipeline(&self.surfaces[&version]);
             match version.of {
@@ -1218,6 +1257,7 @@ impl PlanetRenderer {
                 pass.draw(0..3, 0..1);
             }
         }
+        self.paper.draw(&mut enc, &t.resolve_view, timed(1, false, true));
         if let (Some(slot), Some(timer)) = (slot, &self.timer) {
             timer.collect(&mut enc, slot);
         }

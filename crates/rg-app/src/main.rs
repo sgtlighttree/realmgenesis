@@ -18,6 +18,7 @@ mod documents;
 mod exporting;
 mod files;
 mod finished_maps;
+mod drawn_view;
 mod my_looks;
 mod my_maps;
 mod sharpness;

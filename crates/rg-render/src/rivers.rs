@@ -199,7 +199,10 @@ pub fn handover(tpp: f64) -> (f64, f64) {
 
 impl RiverLines {
     /// `planet_layout` is the bind group layout of `planet.wgsl` (group 0).
-    pub fn new(device: &wgpu::Device, planet_layout: &wgpu::BindGroupLayout, samples: u32) -> Self {
+    /// `is_sea`: they are arms of the sea, so the alpha beneath them becomes that of water where a map
+    /// is drawn by hand ([`Self::draw`]).
+    pub fn new(device: &wgpu::Device, planet_layout: &wgpu::BindGroupLayout, samples: u32, is_sea: bool) -> Self {
+        let (src_factor, dst_factor) = if is_sea { (wgpu::BlendFactor::Constant, wgpu::BlendFactor::OneMinusSrcAlpha) } else { (wgpu::BlendFactor::Zero, wgpu::BlendFactor::One) };
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("river lines"),
             source: wgpu::ShaderSource::Wgsl(concat!(include_str!("planet.wgsl"), include_str!("rivers.wgsl")).into()),
@@ -278,12 +281,7 @@ impl RiverLines {
                                 dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
                                 operation: wgpu::BlendOperation::Add,
                             },
-                            // The picture stays opaque.
-                            alpha: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::Zero,
-                                dst_factor: wgpu::BlendFactor::One,
-                                operation: wgpu::BlendOperation::Add,
-                            },
+                            alpha: wgpu::BlendComponent { src_factor, dst_factor, operation: wgpu::BlendOperation::Add },
                         }),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
