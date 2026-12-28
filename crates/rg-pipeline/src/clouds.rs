@@ -1,15 +1,19 @@
 //! Clouds on one day of a month (`docs/design/clouds.md`). Only a picture: they are never stored and
 //! change nothing.
 //!
-//! Real clouds have far too much shape for formulas, so the sky is sewn together from pieces of real
-//! sky, seen by weather satellites over the Pacific (`sky_pieces`):
-//! 1. **Typhoons** are laid first, over warm seas.
-//! 2. **The rest of the sky** is laid piece by piece. Of many tries the one is taken that fits best: seas
-//!    as warm there as here, as much cloud as the climate gives, and clouds that go on in what already
-//!    lies beside it. It is cut to shape where both skies look the same.
-//! 3. **The climate** has the last word on how much cloud there is: thinned out over deserts, denser
-//!    where it rains.
+//! Half worked out, half real. The planet's own wind, warmth and rain decide where there is cloud and
+//! what shape the great masses of it take; pieces of real sky, seen by weather satellites over the
+//! Pacific (`sky_pieces`), give the small shapes, which are far too rich for formulas:
+//! 1. **Typhoons** are laid first, over warm seas: whole photos.
+//! 2. **A quilt of real sky** covers the rest. Of many tries for a place the piece is taken that fits
+//!    best: seas as warm there as here, as much cloud as the climate gives, and clouds that go on in what
+//!    already lies beside it. It is cut to shape where both skies look the same.
+//! 3. **The wind carries it** (`cloud_ways`): the small clouds for a few hours, the great masses for a
+//!    day, which winds them up around lows and draws them out into fronts.
+//! 4. **How much cloud** follows from the climate, from those masses, and from whether the air rises:
+//!    warm air that came to a cold place does. Thin clouds go first where there should be fewer.
 
+use crate::cloud_ways::{find_lows, Ways};
 use crate::layers::When;
 use crate::sky_pieces::PIECES;
 use crate::World;
@@ -49,15 +53,18 @@ pub fn clouds(world: &World, weather: Weather, res: u32) -> Clouds {
     let seed = salt(world.params.tectonics.seed, STREAM).wrapping_add(weather.day.wrapping_mul(0x9E37_79B9));
     let air = Climate::new(world, weather.when, weather.amount);
     let quilt = Quilt::new(&air, seed);
-    let more = quilt.more(&air);
+    let still: Vec<(DVec3, f64)> = quilt.laid.iter().filter(|l| PIECES[l.piece].typhoon).map(|l| (l.at, l.half)).collect();
+    let ways = Ways::new(&air, &find_lows(&air, seed), &still, seed);
+    let more = quilt.more(&air, &ways);
     let n = res as usize + 1;
     let cell = PI / 2.0 / res as f64;
     let samples = par_map(6 * n * n, |i| {
         let uv = |k: usize| k as f64 / res as f64 * 2.0 - 1.0;
         let d = CubeFace::ALL[i / (n * n)].uv_to_dir(uv(i % n), uv(i / n % n));
-        let thick = with_more(quilt.at(d, cell), between(&more, MORE_RES, d));
+        let [from, _] = ways.at(d);
+        let thick = with_more(quilt.at(from, cell), between(&more, MORE_RES, d));
         // Towers and storms are thick over a wide area. In the cold the air is not as deep.
-        let wide = quilt.at(d, WIDE_M / air.radius_m);
+        let wide = quilt.at(from, WIDE_M / air.radius_m);
         let high = 0.12 + 0.88 * smoothstep(0.3, 0.95, wide) * lerp(0.55, 1.0, smoothstep(8.0, 24.0, air.at(d).warmth));
         [thick, high].map(|x| (x.clamp(0.0, 1.0) * 255.0).round() as u8)
     });
@@ -87,6 +94,11 @@ fn corners(res: usize, d: DVec3) -> ([usize; 4], [f64; 4]) {
     let (tx, ty) = (x - x0 as f64, y - y0 as f64);
     let k = (face as usize * n + y0) * n + x0;
     ([k, k + 1, k + n, k + n + 1], [(1.0 - tx) * (1.0 - ty), tx * (1.0 - ty), (1.0 - tx) * ty, tx * ty])
+}
+
+pub(crate) fn between3(field: &[DVec3], res: usize, d: DVec3) -> DVec3 {
+    let (cells, shares) = corners(res, d);
+    cells.iter().zip(shares).map(|(&c, share)| field[c] * share).sum()
 }
 
 fn between(field: &[f64], res: usize, d: DVec3) -> f64 {
@@ -417,23 +429,34 @@ impl Quilt {
         sum
     }
 
-    /// How much more or less cloud the climate wants than the pieces have (`with_more`), on the cube,
-    /// `MORE_RES`.
-    fn more(&self, air: &Climate) -> Vec<f64> {
+    /// How much more or less cloud there should be than the pieces have (`with_more`), on the cube,
+    /// `MORE_RES`: what the climate wants, and more where warm air came to a cold place, for it rises
+    /// there. Cold air that came to a warm place sinks and clears.
+    fn more(&self, air: &Climate, ways: &Ways) -> Vec<f64> {
         let reach = MORE_M / self.radius_m;
+        let sky = on_cube(LABEL_RES, |d| self.at(ways.at(d)[0], reach / 4.0));
+        // The great masses, as they lay a day ago, and what they usually are around there.
+        let masses = |d: DVec3| self.at(d, MASS_M / self.radius_m);
         on_cube(MORE_RES, |d| {
             let (east, north) = east_north(d);
             let around: Vec<f64> = (0..AROUND)
                 .map(|i| {
-                    let (x, y) = in_grid(i, 9);
-                    self.at((d + (east * x + north * y) * reach).normalize(), reach / 12.0)
+                    let (x, y) = in_grid(i, 5);
+                    between(&sky, LABEL_RES, (d + (east * x + north * y) * reach).normalize())
                 })
                 .collect();
             let mean = |more: f64| around.iter().map(|&v| with_more(v, more)).sum::<f64>() / AROUND as f64;
             let typhoon = self.laid.iter().filter(|l| PIECES[l.piece].typhoon).map(|l| smoothstep(0.9, 0.5, l.at.distance(d) / l.half)).fold(0.0, f64::max);
-            let (have, climate) = (mean(0.0), air.at(d).hides);
+            let [_, long] = ways.at(d);
+            let (here, there) = (air.at(d), air.at(long));
+            let rises = ((there.warmth - here.warmth) / 3.0).tanh_det();
+            let usual = lerp(here.hides, there.hides, 0.35);
+            // Even deserts have some days with cloud, but few.
+            let mass = masses(long) - 0.24;
+            let climate = (usual + (0.24 * rises + 0.9 * mass) * smoothstep(0.0, 0.4, usual)).clamp(0.0, 0.93);
+            let have = mean(0.0);
             // Thickened clouds lose their shape: rather too few of them than flat white ones.
-            let wanted = lerp(have, climate, if climate < have { 1.0 } else { 0.85 } * (1.0 - typhoon));
+            let wanted = lerp(have, climate, if climate < have { 1.0 } else { 0.95 } * (1.0 - typhoon));
             let (mut low, mut high) = (-0.95, 0.6);
             for _ in 0..12 {
                 let middle = 0.5 * (low + high);
@@ -449,9 +472,10 @@ impl Quilt {
 }
 
 /// Samples along a face for how much more cloud the climate wants, and how far around is looked.
-const MORE_RES: usize = 64;
-const MORE_M: f64 = 420e3;
-const AROUND: usize = 81;
+const MORE_RES: usize = 192;
+const MORE_M: f64 = 130e3;
+const AROUND: usize = 25;
+const MASS_M: f64 = 90e3;
 
 /// Below 0 the thin clouds go first and the thickest stay; above 0 thin ones thicken.
 fn with_more(thick: f64, more: f64) -> f64 {
@@ -506,23 +530,25 @@ const HIDES: f64 = 0.7;
 
 /// One cell of the climate.
 #[derive(Clone, Copy, Debug, Default)]
-struct Air {
+pub(crate) struct Air {
+    /// m/s, a direction in space.
+    pub wind: DVec3,
     /// °C as if at sea level.
-    warmth: f64,
+    pub warmth: f64,
     /// How much of the ground clouds hide on a usual day.
     hides: f64,
     sea: bool,
 }
 
-struct Climate {
+pub(crate) struct Climate {
     w: usize,
     h: usize,
     air: Vec<Air>,
-    radius_m: f64,
+    pub radius_m: f64,
 }
 
 impl Climate {
-    fn new(world: &World, when: When, amount: f64) -> Self {
+    pub fn new(world: &World, when: When, amount: f64) -> Self {
         let c = &world.climate;
         let (w, h) = (c.width as usize, c.height as usize);
         let sea = |k: usize| world.climate_heights.data[k] < 0.0;
@@ -535,6 +561,9 @@ impl Climate {
             .collect();
         let air = (0..w * h)
             .map(|k| {
+                let (sa, ca) = (PI / 2.0 - ((k / w) as f64 + 0.5) / h as f64 * PI).sin_cos_det();
+                let (so, co) = (((k % w) as f64 + 0.5) / w as f64 * TAU - PI).sin_cos_det();
+                let wind = DVec3::new(-so, co, 0.0) * when.mean(&c.wind_u[k]) as f64 + DVec3::new(-sa * co, -sa * so, ca) * when.mean(&c.wind_v[k]) as f64;
                 let t = when.mean(&c.temp_c[k]) as f64;
                 let warmth = t + 0.0065 * world.climate_heights.data[k].max(0.0) as f64;
                 // The same rain needs far more cloud in cold air, which holds little water.
@@ -546,7 +575,7 @@ impl Climate {
                     let sheet = smoothstep(0.3, 2.5, cold) * smoothstep(4.0, 12.0, t) * (1.0 - smoothstep(0.5, 1.6, moist));
                     cover = lerp(cover.max(0.3), 0.72, sheet);
                 }
-                Air { warmth, hides: (HIDES * cover * amount).min(1.0), sea: sea(k) }
+                Air { wind, warmth, hides: (HIDES * cover * amount).min(1.0), sea: sea(k) }
             })
             .collect();
         Self { w, h, air, radius_m: world.params.tectonics.radius_m }
@@ -562,10 +591,11 @@ impl Climate {
         [(cell(0, 0), (1.0 - tx) * (1.0 - ty)), (cell(1, 0), tx * (1.0 - ty)), (cell(0, 1), (1.0 - tx) * ty), (cell(1, 1), tx * ty)]
     }
 
-    fn at(&self, d: DVec3) -> Air {
+    pub fn at(&self, d: DVec3) -> Air {
         let mut sum = Air::default();
         for (k, share) in self.around(d) {
             let a = &self.air[k];
+            sum.wind += a.wind * share;
             sum.warmth += a.warmth * share;
             sum.sea |= a.sea && share >= 0.25;
             sum.hides += a.hides * share;
@@ -574,7 +604,7 @@ impl Climate {
     }
 }
 
-fn east_north(d: DVec3) -> (DVec3, DVec3) {
+pub(crate) fn east_north(d: DVec3) -> (DVec3, DVec3) {
     let east = DVec3::new(-d.y, d.x, 0.0).try_normalize().unwrap_or(DVec3::Y);
     (east, d.cross(east))
 }

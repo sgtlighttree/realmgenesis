@@ -203,3 +203,11 @@ Goal set by Matt: natural, Earth-like terrain without an artificial look.
 - Tests: five in `clouds.rs` (new: `many_pieces_make_a_sky`), limits of the old ones unchanged. rg-pipeline's clouds and exports, rg-render, rg-app pass, clippy is clean. The full suite was not run here; CI does.
 - Picture: `docs/design/img/clouds-real.jpg` (seeds 50, 50, 3, 27).
 - **Next:** Matt's look at it. Open: moving clouds, clouds on flat maps, afternoon showers over rainforest (all pieces are from over the sea).
+
+## Clouds: the blend (2026-12-28)
+
+- **Matt:** "so climate and clouds and storms aren't actually mathematically simulated?" Told: the climate is (heat, wind, currents, water), the clouds were photos laid by rules. Then: "Can we somehow blend the images with the initial 'perlin-y' formula you made ... just needed a bit more chaos and naturalistic twists".
+- **Built:** the first version's moving air is back (`cloud_ways.rs`), carrying real sky instead of noise. Small clouds go with it for 3 hours, great masses for 24. Lows stand where the planet's warm and cold air meet, each of its own size, strength, stretch and tilt.
+- **Tried, worse:** everything carried for 18 hours: marbled paper.
+- 7 s at 1024 samples on four cloud cores. Limits of the old tests unchanged; new: `lows_turn_as_on_a_spinning_planet_and_differ`.
+- **Offered, no answer yet:** typhoon tracks (born over warm sea, drifting with the planet's wind, dying over land): seasons, stormy coasts, lore.

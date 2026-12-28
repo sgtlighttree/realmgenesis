@@ -9,6 +9,7 @@ pub mod beaches;
 pub mod by_hand;
 pub mod climate_by_hand;
 pub mod close_up;
+mod cloud_ways;
 pub mod clouds;
 mod sky_pieces;
 pub mod export_close_up;
