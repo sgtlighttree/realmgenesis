@@ -94,7 +94,7 @@ impl RealmApp {
             since: now_s(),
             frames: Vec::new(),
             processor_ms: Vec::new(),
-            camera: self.camera.clone(),
+            camera: self.camera,
             map: self.map.clone(),
             // As sharp as at rest, or it would hide how slow it is.
             softer: std::mem::replace(&mut self.sharpness.softer_moving, false),
