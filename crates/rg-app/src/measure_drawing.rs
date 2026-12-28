@@ -2,7 +2,8 @@
 //! developer window, or `RG_MEASURE=1` for scripts (prints it and quits).
 //!
 //! Each case is drawn a few times into the picture the view uses, waiting for the card every time.
-//! That is the card's own time, whatever else holds the window up.
+//! That is the card's own time, whatever else holds the window up. Then the view turns for some
+//! seconds, as if dragged: what comes out of everything together.
 
 use crate::app::{now_s, RealmApp};
 use rg_pipeline::layers::Layer;
@@ -27,7 +28,23 @@ pub struct Case {
 pub struct Measured {
     pub size: [u32; 2],
     pub cases: Vec<Case>,
+    /// The whole window while the view moves.
+    pub moving: String,
 }
+
+/// The view turns by itself, to see how smoothly it moves.
+pub struct Turning {
+    since: f64,
+    frames: Vec<f64>,
+    processor_ms: Vec<f32>,
+    camera: rg_render::EarthCamera,
+    map: rg_render::FlatMap,
+    softer: bool,
+}
+
+const TURNS_S: f64 = 4.0;
+/// Doesn't count: the app has just stood still.
+const FIRST_S: f64 = 0.5;
 
 impl Measured {
     pub fn text(&self, card: &str) -> String {
@@ -36,7 +53,7 @@ impl Measured {
             let own = own.map_or(String::new(), |[shape, colours]| format!("  (shape {shape:.1}, colors {colours:.1})"));
             out += &format!("{ms:8.1} ms  {:5.0} fps  {what}{own}\n", 1000.0 / ms.max(0.01));
         }
-        out
+        out + &self.moving
     }
 }
 
@@ -72,11 +89,55 @@ impl RealmApp {
         }
         self.show_layer_now(rs, layer);
         self.style = style;
-        let done = Measured { size, cases };
-        for line in done.text(&self.adapter_info).lines() {
-            self.log(line);
+        self.measured = Some(Measured { size, cases, moving: String::new() });
+        self.turning = Some(Turning {
+            since: now_s(),
+            frames: Vec::new(),
+            processor_ms: Vec::new(),
+            camera: self.camera.clone(),
+            map: self.map.clone(),
+            // As sharp as at rest, or it would hide how slow it is.
+            softer: std::mem::replace(&mut self.sharpness.softer_moving, false),
+        });
+    }
+
+    /// Once per frame, before it is drawn.
+    pub fn turn_view(&mut self, ctx: &egui::Context) {
+        let Some(mut t) = self.turning.take() else { return };
+        let now = now_s();
+        let at = now - t.since;
+        if at > FIRST_S {
+            t.frames.push(now);
+            t.processor_ms.extend(self.stats.cpu_last_ms());
         }
-        self.measured = Some(done);
+        ctx.request_repaint();
+        if at < TURNS_S {
+            // A tenth of the view per second.
+            let step = 0.1 * at;
+            self.camera.lon = t.camera.lon + step * t.camera.distance_m / t.camera.radius_m;
+            self.map = t.map.clone();
+            self.map.drag([0.5, 0.5], [0.5 - step, 0.5], self.view_aspect);
+            self.turning = Some(t);
+            return;
+        }
+        (self.camera, self.map, self.sharpness.softer_moving) = (t.camera, t.map, t.softer);
+        let mut gaps: Vec<f64> = t.frames.windows(2).map(|w| (w[1] - w[0]) * 1000.0).collect();
+        gaps.sort_by(f64::total_cmp);
+        if let (Some(done), false) = (&mut self.measured, gaps.is_empty()) {
+            let mean = gaps.iter().sum::<f64>() / gaps.len() as f64;
+            let slow = gaps[gaps.len() * 95 / 100];
+            let processor = t.processor_ms.iter().sum::<f32>() / t.processor_ms.len().max(1) as f32;
+            let worst = t.processor_ms.iter().copied().fold(0.0, f32::max);
+            done.moving = format!("{mean:8.1} ms  {:5.0} fps  The whole window, turning (one frame in 20 takes {slow:.1} ms or more; processor {processor:.1} ms, at worst {worst:.1})\n", 1000.0 / mean);
+            let text = done.text(&self.adapter_info);
+            for line in text.lines() {
+                self.log(line);
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.measure_first {
+            self.close_requested = true;
+        }
     }
 
     fn time_frames(&mut self, rs: &egui_wgpu::RenderState, view: ViewMode, style: &RenderStyle, what: String) -> Case {

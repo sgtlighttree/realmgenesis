@@ -121,6 +121,12 @@ impl FrameStats {
         }
     }
 
+    /// Between the last two frames.
+    fn gap_ms(&self) -> Option<f32> {
+        let mut last = self.frame_starts.iter().rev();
+        Some(((last.next()? - last.next()?) * 1000.0) as f32)
+    }
+
     /// Presented frames per second over the last second, or None when idle (no frame in
     /// the last 0.5 s, i.e. egui isn't repainting).
     pub fn fps(&self, now: f64) -> Option<f32> {
@@ -146,6 +152,10 @@ impl FrameStats {
             return 0.0;
         }
         self.cpu.iter().map(|c| c.1).sum::<f32>() / self.cpu.len() as f32
+    }
+
+    pub fn cpu_last_ms(&self) -> Option<f32> {
+        self.cpu.back().map(|c| c.1)
     }
 
     pub fn cpu_worst_ms(&self) -> f32 {
@@ -269,9 +279,10 @@ pub struct RealmApp {
     /// How far the eye is above the ground and how exaggerated heights are, in the frame drawn last.
     drawn_with: (f64, f64),
     pub sharpness: crate::sharpness::Sharpness,
+    pub turning: Option<crate::measure_drawing::Turning>,
     pub measured: Option<crate::measure_drawing::Measured>,
     /// `RG_MEASURE=1`: measure once everything is there, and quit.
-    measure_first: bool,
+    pub measure_first: bool,
     /// A screenshot to save after the next render: (path, wait until the world, normals and
     /// tiles have all settled). F12, or `RG_SHOT=<path>` at startup for scripted looks.
     pending_shot: Option<(std::path::PathBuf, bool)>,
@@ -297,7 +308,7 @@ pub struct RealmApp {
     ui_shot_done: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// It has been asked for and isn't there yet.
     ui_shot_waits: bool,
-    close_requested: bool,
+    pub close_requested: bool,
     /// World generation running on a background thread (native only; see `worldgen.rs`).
     gen_job: Option<GenJob>,
     pub close_ups: crate::close_ups::CloseUps,
@@ -368,6 +379,7 @@ impl RealmApp {
             zoom_floor_m: 0.0,
             drawn_with: (1.0, 1.0),
             sharpness: Default::default(),
+            turning: None,
             measured: None,
             measure_first: false,
             pending_shot: None,
@@ -1300,7 +1312,10 @@ impl RealmApp {
         #[cfg(not(target_arch = "wasm32"))]
         let size_px = std::env::var("RG_PX").ok().and_then(|v| v.split_once('x').and_then(|(a, b)| Some([a.parse().ok()?, b.parse().ok()?]))).unwrap_or(size_px);
         self.stats.frame_time = self.gpu_time();
-        let share = self.sharpness.now(now, self.stats.frame_time.map(|t| (t.total(), t.size[0] as f32 / size_px[0].max(1) as f32)));
+        // A card that doesn't tell: long gaps between frames that the processor didn't fill were its own.
+        let guess = || self.stats.gap_ms().filter(|gap| *gap > 25.0 && self.stats.cpu_avg_ms() < 0.5 * gap).map(|gap| (gap, self.stats.drawn_share));
+        let took = self.stats.frame_time.map(|t| (t.total(), t.size[0] as f32 / size_px[0].max(1) as f32)).or_else(guess);
+        let share = self.sharpness.now(now, took);
         let size_px = size_px.map(|n| ((n as f32 * share).round() as u32).max(1));
         (self.stats.drawn_px, self.stats.drawn_share) = (size_px, share);
         self.view_aspect = size_px[0].max(1) as f64 / size_px[1].max(1) as f64;
@@ -1416,9 +1431,7 @@ impl RealmApp {
         }
         r.render(&rs.device, &rs.queue, self.view, &self.camera, clearance, exag, &self.map, &style);
         #[cfg(not(target_arch = "wasm32"))]
-        if self.measure_first && self.world.is_some() && self.gen_job.is_none() && !self.close_ups.busy() && self.normals_job.is_none() && !self.clouds.busy() && !self.streaming {
-            self.measure_first = false;
-            self.close_requested = true;
+        if self.measure_first && self.measured.is_none() && self.world.is_some() && self.gen_job.is_none() && !self.close_ups.busy() && self.normals_job.is_none() && !self.clouds.busy() && !self.streaming {
             self.pending.push(Command::MeasureDrawing);
         }
         let r = self.renderer.as_mut()?;
@@ -1549,6 +1562,7 @@ impl eframe::App for RealmApp {
         if !self.deferred.is_empty() {
             ui.ctx().request_repaint();
         }
+        self.turn_view(ui.ctx());
         // Presentation light: the cartographic convention, from the north-west of the point
         // the camera orbits, 40° above the horizon. Tied to the ground, not the camera, so
         // turning the view doesn't relight the relief (Matt, s03: the old camera-relative,
