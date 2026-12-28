@@ -50,6 +50,7 @@ pub(crate) struct CloseUps {
     ground: wgpu::Texture,
     colour: wgpu::Texture,
     sampler: wgpu::Sampler,
+    count: usize,
 }
 
 impl CloseUps {
@@ -86,7 +87,7 @@ impl CloseUps {
             ..Default::default()
         });
         let [ground, colour] = textures(device, 1, 1);
-        Self { table, ground, colour, sampler }
+        Self { table, ground, colour, sampler, count: 0 }
     }
 
     pub fn views(&self) -> [wgpu::TextureView; 2] {
@@ -102,9 +103,14 @@ impl CloseUps {
         ]
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
     /// Replace them all; `set_colours` must follow. The textures are new, so the bind group must be made again.
     pub fn set(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, images: &[CloseUpImage], planet_cell_m: f64) {
         assert!(images.len() <= MOST_CLOSE_UPS);
+        self.count = images.len();
         let n = images.first().map_or(1, |i| i.window.n);
         [self.ground, self.colour] = textures(device, n as u32, images.len().max(1) as u32);
         let mut table = Table { info: [images.len() as f32, n as f32, planet_cell_m as f32, 0.0], items: [Item::zeroed(); MOST_CLOSE_UPS] };

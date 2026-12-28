@@ -2,16 +2,18 @@
 //!
 //! Both views sample the same **layer texture** (an equirectangular sRGB albedo image the
 //! app bakes for the active layer: satellite, Köppen, plates…) and **height texture**
-//! (metres, used for 2D hillshade). The globe additionally uses a displaced mesh.
+//! (metres, used for 2D hillshade). The globe additionally uses a displaced mesh: drawn first, only
+//! its depth, then coloured pixel by pixel (docs/design/raster-renderer.md).
 
-use crate::terrain::{TileCache, TileInstance, TileVertex};
 use crate::close_ups::{CloseUpImage, CloseUps};
 use crate::flat_map::{block_indices, FlatMap, FlatVertex, BLOCK};
 use crate::rivers::{handover, vertex_buffer, LineMode, LineView, RiverLines, RiverPoint};
+use crate::terrain::{TileCache, TileInstance, TileVertex};
 use crate::timer::{FrameTime, GpuTimer};
 use crate::EarthCamera;
 use bytemuck::{Pod, Zeroable};
 use glam::DVec3;
+use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
 pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -162,8 +164,28 @@ impl MapView {
     }
 }
 
+/// What is drawn decides which version of the shader draws it: one for everything would make every
+/// pixel pay for everything. Each is made when it is first needed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Version {
+    of: Surface,
+    look: u8,
+    close_ups: bool,
+    overlays: bool,
+    xray: Xray,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Surface {
+    Globe,
+    /// The plain map, longitude by latitude.
+    Map,
+    /// A mesh in another projection.
+    FlatMesh,
+}
+
 /// Something else than the picture, for finding out what is wrong with it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Xray {
     #[default]
     Off,
@@ -252,7 +274,7 @@ struct Globals {
     /// Overlays: strength (0 = none) and kind.
     over_strength: [f32; 4],
     over_kind: [f32; 4],
-    /// Clouds: how much of them (x), how high above the ground they are drawn, m (y). [`Xray`] (z).
+    /// Clouds: how much of them (x), how high above the ground they are drawn, m (y).
     clouds: [f32; 4],
 }
 
@@ -307,12 +329,14 @@ fn clouds_from(altitude: f64) -> f64 {
 pub struct PlanetRenderer {
     /// The globe's shape, depth only.
     tile_pipeline: wgpu::RenderPipeline,
-    /// Its colours and the sky, for every pixel.
-    globe_pipeline: wgpu::RenderPipeline,
+    /// The colours of the globe and the maps.
+    surfaces: HashMap<Version, wgpu::RenderPipeline>,
+    shader: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
+    /// With the globe's depth.
+    globe_layout: wgpu::PipelineLayout,
     depth_layout: wgpu::BindGroupLayout,
     cloud_pipeline: wgpu::RenderPipeline,
-    map_pipeline: wgpu::RenderPipeline,
-    flat_pipeline: wgpu::RenderPipeline,
     flat: FlatDraw,
     bgl: wgpu::BindGroupLayout,
     globals: wgpu::Buffer,
@@ -464,44 +488,8 @@ impl PlanetRenderer {
             bind_group_layouts: &[Some(&bgl), Some(&depth_layout)],
             immediate_size: 0,
         });
-        let make_pipeline = |label, layout, vs, fs: Option<&str>, buffers: &[Option<wgpu::VertexBufferLayout>], depth: bool, cull, blend| {
-            let targets = [Some(wgpu::ColorTargetState { format: COLOR_FORMAT, blend, write_mask: wgpu::ColorWrites::ALL })];
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some(vs),
-                    compilation_options: Default::default(),
-                    buffers,
-                },
-                primitive: wgpu::PrimitiveState { cull_mode: cull, ..Default::default() },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(depth),
-                    // Reversed Z: nearer = larger depth.
-                    depth_compare: Some(if depth { wgpu::CompareFunction::Greater } else { wgpu::CompareFunction::Always }),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
-                fragment: fs.map(|fs| wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(fs),
-                    compilation_options: Default::default(),
-                    targets: &targets,
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let tile_pipeline = make_pipeline("tiles", &layout, "vs_tile", None, &tile_buffers, true, Some(wgpu::Face::Back), None);
-        let globe_pipeline = make_pipeline("globe", &globe_layout, "vs_sky", Some("fs_globe"), &[], false, None, None);
-        let cloud_pipeline = make_pipeline("clouds", &layout, "vs_sky", Some("fs_clouds"), &[], false, None, Some(wgpu::BlendState::ALPHA_BLENDING));
-        let map_pipeline = make_pipeline("map", &layout, "vs_map", Some("fs_map"), &[], false, None, None);
-        let flat_attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x3];
-        let flat_buffer = Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<FlatVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &flat_attrs });
-        let flat_pipeline = make_pipeline("flat map", &layout, "vs_flat", Some("fs_flat"), &[flat_buffer], false, None, None);
+        let tile_pipeline = make_pipeline(device, &shader, &layout, ["vs_tile", ""], &[], &tile_buffers, None);
+        let cloud_pipeline = make_pipeline(device, &shader, &layout, ["vs_sky", "fs_clouds"], &[], &[], Some(wgpu::BlendState::ALPHA_BLENDING));
         let flat = FlatDraw {
             vertices: vertex_buffer(device, "flat map", 1),
             indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -533,11 +521,12 @@ impl PlanetRenderer {
         let close_rivers = RiverLines::new(device, &bgl, SAMPLES);
         let mut r = Self {
             tile_pipeline,
-            globe_pipeline,
+            surfaces: HashMap::new(),
+            shader,
+            layout,
+            globe_layout,
             depth_layout,
             cloud_pipeline,
-            map_pipeline,
-            flat_pipeline,
             flat,
             bgl,
             globals,
@@ -569,6 +558,19 @@ impl PlanetRenderer {
         r.set_heights(device, queue, &HeightImage { width: 1, height: 1, metres: vec![0.0], snow_noise: vec![] });
         r.set_gradient(device, queue, &GradientImage { res: 1, data: vec![[0.0; 2]; 6 * 4] });
         r
+    }
+
+    fn make_surface(&self, device: &wgpu::Device, v: Version) -> wgpu::RenderPipeline {
+        let on = |b: bool| if b { 1.0 } else { 0.0 };
+        let constants = [("LOOK", v.look as f64), ("HAS_CLOSE_UPS", on(v.close_ups)), ("HAS_OVERLAYS", on(v.overlays)), ("XRAY", v.xray as u32 as f64)];
+        let attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x3];
+        let mesh = [Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<FlatVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attributes })];
+        let (layout, entries, buffers) = match v.of {
+            Surface::Globe => (&self.globe_layout, ["vs_sky", "fs_globe"], &[][..]),
+            Surface::Map => (&self.layout, ["vs_map", "fs_map"], &[][..]),
+            Surface::FlatMesh => (&self.layout, ["vs_flat", "fs_flat"], &mesh[..]),
+        };
+        make_pipeline(device, &self.shader, layout, entries, &constants, buffers, None)
     }
 
     /// One layer of `(res + 1)²` texels for each of the cube's faces.
@@ -1012,10 +1014,10 @@ impl PlanetRenderer {
         }
         let beside = linear(style.background);
         let (look, area_sea, area_lake) = match self.look {
-            LayerLook::Picture => (0.0, none, none),
-            LayerLook::Areas { sea, lake } => (1.0, linear(sea), linear(lake)),
-            LayerLook::ClimateZones => (2.0, none, none),
-            LayerLook::Satellite { lake } => (3.0, none, linear(lake)),
+            LayerLook::Picture => (0, none, none),
+            LayerLook::Areas { sea, lake } => (1, linear(sea), linear(lake)),
+            LayerLook::ClimateZones => (2, none, none),
+            LayerLook::Satellite { lake } => (3, none, linear(lake)),
         };
         let mut over_strength = [0.0; 4];
         let mut over_kind = [0.0; 4];
@@ -1032,15 +1034,15 @@ impl PlanetRenderer {
             _ => 0.0,
         };
         let g = Globals {
-            clouds: [cloudy, (CLOUD_HEIGHT * style.radius_m) as f32, style.xray as u32 as f32, 0.0],
-            look: [look, beside[0], beside[1], beside[2]],
+            clouds: [cloudy, (CLOUD_HEIGHT * style.radius_m) as f32, 0.0, 0.0],
+            look: [0.0, beside[0], beside[1], beside[2]],
             area_sea,
             area_lake,
             over_strength,
             over_kind,
             view_proj: cam.view_proj(aspect, clearance_m).to_cols_array_2d(),
             sun_dir: [s.x as f32, s.y as f32, s.z as f32, style.sea_floor],
-            eye: [eye.x as f32, eye.y as f32, eye.z as f32, if style.photo { 1.0 } else { 0.0 }],
+            eye: [eye.x as f32, eye.y as f32, eye.z as f32, if style.photo && look == 3 && style.xray == Xray::Off { 1.0 } else { 0.0 }],
             params: [style.relief_shading, if style.ocean_specular { 1.0 } else { 0.0 }, style.radius_m as f32, w],
             map: grid.map_or([0.0, 0.0, map_across as f32, aspect as f32], |g| [g.center_lon as f32, g.center_lat as f32, g.width_rad as f32, aspect as f32]),
             lod: [
@@ -1056,6 +1058,22 @@ impl PlanetRenderer {
             river_lod: [field_on as f32, lines_on as f32, texel_m as f32, texels_per_px as f32],
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
+
+        let version = Version {
+            of: match mode {
+                ViewMode::Globe => Surface::Globe,
+                ViewMode::Map if grid.is_some() => Surface::Map,
+                ViewMode::Map => Surface::FlatMesh,
+            },
+            look,
+            close_ups: !self.close_ups.is_empty(),
+            overlays: over_strength.iter().any(|s| *s > 0.0),
+            xray: style.xray,
+        };
+        if !self.surfaces.contains_key(&version) {
+            let pipeline = self.make_surface(device, version);
+            self.surfaces.insert(version, pipeline);
+        }
 
         // Beside the map; behind the globe the sky is drawn over it.
         let clear = wgpu::Color { r: beside[0] as f64, g: beside[1] as f64, b: beside[2] as f64, a: 1.0 };
@@ -1111,18 +1129,14 @@ impl PlanetRenderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.bind_group, &[]);
-            match mode {
-                ViewMode::Globe => {
-                    pass.set_pipeline(&self.globe_pipeline);
+            pass.set_pipeline(&self.surfaces[&version]);
+            match version.of {
+                Surface::Globe => {
                     pass.set_bind_group(1, &t.depth_bind, &[]);
                     pass.draw(0..3, 0..1);
                 }
-                ViewMode::Map if grid.is_some() => {
-                    pass.set_pipeline(&self.map_pipeline);
-                    pass.draw(0..3, 0..1);
-                }
-                ViewMode::Map => {
-                    pass.set_pipeline(&self.flat_pipeline);
+                Surface::Map => pass.draw(0..3, 0..1),
+                Surface::FlatMesh => {
                     pass.set_vertex_buffer(0, self.flat.vertices.slice(..));
                     pass.set_index_buffer(self.flat.indices.slice(..), wgpu::IndexFormat::Uint16);
                     let (whole, corners) = (6 * BLOCK * BLOCK, (BLOCK + 1) * (BLOCK + 1));
@@ -1153,6 +1167,40 @@ impl PlanetRenderer {
             timer.ask(slot);
         }
     }
+}
+
+/// `entries`: the vertex shader, and the fragment shader. Without one only the shape is drawn, into the depth
+/// buffer; with one, over everything that is there.
+fn make_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    [vertex, fragment]: [&str; 2],
+    constants: &[(&str, f64)],
+    buffers: &[Option<wgpu::VertexBufferLayout>],
+    blend: Option<wgpu::BlendState>,
+) -> wgpu::RenderPipeline {
+    let shape = fragment.is_empty();
+    let targets = [Some(wgpu::ColorTargetState { format: COLOR_FORMAT, blend, write_mask: wgpu::ColorWrites::ALL })];
+    let compilation_options = wgpu::PipelineCompilationOptions { constants, ..Default::default() };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(if shape { vertex } else { fragment }),
+        layout: Some(layout),
+        vertex: wgpu::VertexState { module: shader, entry_point: Some(vertex), compilation_options: compilation_options.clone(), buffers },
+        primitive: wgpu::PrimitiveState { cull_mode: shape.then_some(wgpu::Face::Back), ..Default::default() },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(shape),
+            // Reversed Z: nearer = larger depth.
+            depth_compare: Some(if shape { wgpu::CompareFunction::Greater } else { wgpu::CompareFunction::Always }),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
+        fragment: (!shape).then_some(wgpu::FragmentState { module: shader, entry_point: Some(fragment), compilation_options, targets: &targets }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 fn write_texture(queue: &wgpu::Queue, tex: &wgpu::Texture, w: u32, h: u32, bpp: u32, data: &[u8]) {

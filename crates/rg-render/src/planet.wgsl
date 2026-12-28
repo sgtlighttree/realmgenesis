@@ -4,6 +4,15 @@
 // Height texture: equirectangular Rg32Float, metres above sea level and the noise of snow edges, read
 // with textureLoad (manual bilinear) since 32-bit float textures aren't filterable everywhere.
 
+// What this version of the shader is for (`Version` in planet.rs). The rest of the code drops out, so
+// that a pixel doesn't pay for layers and close-ups that aren't there.
+// `LayerLook`: 0 a picture, 1 areas of one colour each, 2 climate zones, 3 satellite. rivers.wgsl is
+// always drawn with these values: there `as_photo` goes by `eye.w` alone.
+override LOOK: u32 = 3u;
+override HAS_CLOSE_UPS: bool = true;
+override HAS_OVERLAYS: bool = true;
+override XRAY: u32 = 0u;         // `Xray`
+
 struct Globals {
     view_proj: mat4x4<f32>,
     sun_dir: vec4<f32>,  // xyz towards the sun (planet frame), w: how strongly the sea floor's relief shows
@@ -13,14 +22,14 @@ struct Globals {
     lod: vec4<f32>,      // x: px per radian, y: cell px where tiles show their parent surface, z: morph range px, w: lat/lon grid spacing in degrees (0 = off)
     river: vec4<f32>,    // xyz: river tint (linear), w: viewport width px
     river_lod: vec4<f32>, // strength of x: the river field, y: river lines (rivers.wgsl); z: metres per field texel, w: field texels per px at the view centre
-    look: vec4<f32>,     // x: 0 the layer is a picture, 1 areas of one colour each, 2 climate zones, 3 satellite; yzw: beside the map (linear)
+    look: vec4<f32>,     // yzw: beside the map (linear)
     area_sea: vec4<f32>, // the colours of the sea and of lakes on a layer of areas (linear)
     area_lake: vec4<f32>,
     // Overlays: how strong each is (0: not there), and which kind: 0 a picture over
     // land, 1 areas of one colour each, 2 a picture over land and water.
     over_strength: vec4<f32>,
     over_kind: vec4<f32>,
-    clouds: vec4<f32>,   // x: how much of the clouds is there, 0..1; y: how high above the ground they are drawn, m; z: `Xray`
+    clouds: vec4<f32>,   // x: how much of the clouds is there, 0..1; y: how high above the ground they are drawn, m
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -139,7 +148,7 @@ fn layer_of(k: i32) -> f32 {
 
 fn inside_of(two: Found, m_per_px: f32) -> Inside {
     var o: Inside;
-    if (two.k.x < 0) {
+    if (!HAS_CLOSE_UPS || two.k.x < 0) {
         return o;
     }
     var f = two;
@@ -169,7 +178,7 @@ fn inside_of(two: Found, m_per_px: f32) -> Inside {
 
 fn close_up_globe(up: vec3<f32>, m_per_px: f32) -> Inside {
     var f = nothing_found();
-    for (var k = 0; k < i32(close_ups.info.x); k++) {
+    for (var k = 0; HAS_CLOSE_UPS && k < i32(close_ups.info.x); k++) {
         let c = close_ups.items[k];
         let ahead = dot(up, c.centre.xyz);
         if (ahead > 0.5) {
@@ -192,7 +201,7 @@ fn fine_sine(x: f32) -> vec2<f32> {
 // The same from longitude and latitude, by the small differences to the window's centre.
 fn close_up_map(lon: f32, lat: f32, m_per_px: f32) -> Inside {
     var f = nothing_found();
-    for (var k = 0; k < i32(close_ups.info.x); k++) {
+    for (var k = 0; HAS_CLOSE_UPS && k < i32(close_ups.info.x); k++) {
         let c = close_ups.items[k];
         let d_lon = lon - c.place.y;
         let l = fine_sine(d_lon - 2.0 * PI * round(d_lon / (2.0 * PI)));
@@ -725,14 +734,14 @@ fn albedo(lon: f32, lat: f32, shore: vec2<f32>, p: Inside) -> Sides {
     let needed = vec3<bool>(shore.x < 1.0 || p.weight > 0.0, shore.y > 0.0, shore.x > 0.0 || p.weight > 0.0);
     var o = layer_sides(albedo_tex, uv, needed);
     let across = vec4<f32>(turn(dpdx(lon)), dpdx(lat), turn(dpdy(lon)), dpdy(lat));
-    if (g.look.x == 1.0) {
+    if (LOOK == 1u) {
         o.land = area(albedo_tex, uv, texels_per_pixel(albedo_tex, across), true).rgb;
         o.sea = g.area_sea.rgb;
         o.lake = g.area_lake.rgb;
         o.has_lake = true;
-    } else if (g.look.x == 2.0) {
+    } else if (LOOK == 2u) {
         o.land = zone_colour(uv, lat);
-    } else if (g.look.x == 3.0) {
+    } else if (LOOK == 3u) {
         o.land = satellite_ground(uv, lat);
         if (!o.has_lake) {
             // Smaller than the texels of the layer.
@@ -767,9 +776,11 @@ fn albedo(lon: f32, lat: f32, shore: vec2<f32>, p: Inside) -> Sides {
         o.sea = mix(o.sea, wet, p.weight);
         o.lake = mix(o.lake, wet, p.weight);
     }
-    o = overlaid(o, over_a, uv, across, needed, g.over_strength.x, g.over_kind.x);
-    o = overlaid(o, over_b, uv, across, needed, g.over_strength.y, g.over_kind.y);
-    o = overlaid(o, over_c, uv, across, needed, g.over_strength.z, g.over_kind.z);
+    if (HAS_OVERLAYS) {
+        o = overlaid(o, over_a, uv, across, needed, g.over_strength.x, g.over_kind.x);
+        o = overlaid(o, over_b, uv, across, needed, g.over_strength.y, g.over_kind.y);
+        o = overlaid(o, over_c, uv, across, needed, g.over_strength.z, g.over_kind.z);
+    }
     return o;
 }
 
@@ -948,11 +959,11 @@ fn vs_tile(v: TileIn) -> @builtin(position) vec4<f32> {
 // Without the layer's own colours for `Xray::Light`, and with others for `Xray::Detail`.
 fn uncoloured(own: Sides, p: Inside) -> Sides {
     var o = own;
-    if (g.clouds.z == 1.0) {
+    if (XRAY == 1u) {
         o.land = vec3<f32>(0.6);
         o.sea = o.land;
         o.lake = o.land;
-    } else if (g.clouds.z == 4.0) {
+    } else if (XRAY == 4u) {
         var c = vec3<f32>(0.25);
         if (p.weight > 0.0) {
             // Blue at 1 km, red at 30 m.
@@ -1027,11 +1038,11 @@ fn fs_globe(i: SkyOut) -> @location(0) vec4<f32> {
     }
     var ground = ground_at(up, on.xy, u32(on.z + 0.5), cover.x, p);
     let part = parts(cover, colour.has_lake, ground.wet, p);
-    if (g.clouds.z == 2.0 || g.clouds.z == 3.0) {
-        let n = select(facet * sign(dot(facet, -look)), ground.normal, g.clouds.z == 2.0);
+    if (XRAY == 2u || XRAY == 3u) {
+        let n = select(facet * sign(dot(facet, -look)), ground.normal, XRAY == 2u);
         let east = east_of(up);
         let seen = 0.5 + 0.5 * vec3<f32>(dot(n, east), dot(n, cross(up, east)), dot(n, up));
-        let shown = select(vec3<f32>(clamp(dot(n, normalize(g.sun_dir.xyz)), 0.05, 1.0)), seen * seen, g.clouds.z == 2.0);
+        let shown = select(vec3<f32>(clamp(dot(n, normalize(g.sun_dir.xyz)), 0.05, 1.0)), seen * seen, XRAY == 2u);
         return vec4<f32>(mix(sky, shown, ground_share), 1.0);
     }
     // A pixel on a shore is some of both.
@@ -1074,7 +1085,7 @@ fn parts(cover: vec2<f32>, has_lake: bool, wet: f32, p: Inside) -> vec3<f32> {
 const DARK_WATER: f32 = 0.66;
 
 fn as_photo() -> bool {
-    return g.look.x == 3.0 && g.eye.w > 0.5 && g.clouds.z == 0.0;
+    return LOOK == 3u && g.eye.w > 0.5;
 }
 
 // The satellite layer as a photograph is developed: more contrast between dark and middle tones, while
