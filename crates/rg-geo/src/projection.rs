@@ -209,6 +209,13 @@ pub struct Projector {
     pub(crate) edge: OnceLock<Arc<crate::flatten::MapEdge>>,
 }
 
+/// Everything else follows from the projection.
+impl PartialEq for Projector {
+    fn eq(&self, other: &Self) -> bool {
+        self.what == other.what
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct Cone {
     n: f64,

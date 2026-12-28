@@ -36,6 +36,8 @@ struct Globals {
 @group(0) @binding(1) var albedo_tex: texture_2d<f32>;
 @group(0) @binding(2) var albedo_smp: sampler;
 @group(0) @binding(3) var height_tex: texture_2d<f32>;
+// How much the ground rises from one texel of `height_tex` to the next: eastwards, northwards. m
+@group(0) @binding(18) var rise_tex: texture_2d<f32>;
 // Displayed surface gradient per cube face, [dh/d east, dh/d north] (rg_terrain::gradient).
 @group(0) @binding(4) var grad_tex: texture_2d_array<f32>;
 @group(0) @binding(5) var grad_smp: sampler;
@@ -461,46 +463,55 @@ struct Sides {
 // The layer's texels are far bigger than a pixel when zoomed in. Each side only takes the texels
 // of its own kind (their alpha), so all keep their colours right up to the shore.
 // `needed`: which of sea, lake and land the pixel shows; only those are looked for further away.
+// (No arrays: with an index that isn't known beforehand they are slow memory on graphics cards.)
 fn layer_sides(tex: texture_2d<f32>, uv: vec2<f32>, needed: vec3<bool>) -> Sides {
+    var o: Sides;
+    if (!any(needed)) {
+        return o;
+    }
     let size = vec2<i32>(textureDimensions(tex));
     let at = uv * vec2<f32>(size) - 0.5;
     let first = vec2<i32>(floor(at));
     let f = at - floor(at);
-    // Sea, lake, land; w: how much of it there is.
-    var near = array<vec4<f32>, 3>();
+    // w: how much of it there is.
+    var sea = vec4<f32>(0.0);
+    var lake = vec4<f32>(0.0);
+    var land = vec4<f32>(0.0);
     for (var k = 0; k < 4; k++) {
         let off = vec2<i32>(k & 1, k >> 1u);
         let w = mix(1.0 - f, f, vec2<f32>(off));
         let t = texel(tex, first + off, size);
-        near[t.kind] += vec4<f32>(t.rgb, 1.0) * w.x * w.y;
+        let c = vec4<f32>(t.rgb, 1.0) * w.x * w.y;
+        sea += select(vec4<f32>(0.0), c, t.kind == 0);
+        lake += select(vec4<f32>(0.0), c, t.kind == 1);
+        land += select(vec4<f32>(0.0), c, t.kind == 2);
     }
-    if (any((vec3<f32>(near[0].w, near[1].w, near[2].w) < vec3<f32>(1e-4)) & needed)) {
+    if (any((vec3<f32>(sea.w, lake.w, land.w) < vec3<f32>(1e-4)) & needed)) {
         // The others from a little further away, if there are any.
-        var far = array<vec4<f32>, 3>();
+        var far_sea = vec4<f32>(0.0);
+        var far_lake = vec4<f32>(0.0);
+        var far_land = vec4<f32>(0.0);
         for (var k = 0; k < 16; k++) {
             let off = vec2<i32>(k & 3, k >> 2u) - 1;
             let d = vec2<f32>(off) - f;
             let t = texel(tex, first + off, size);
-            far[t.kind] += vec4<f32>(t.rgb, 1.0) / (0.01 + dot(d, d) * dot(d, d));
+            let c = vec4<f32>(t.rgb, 1.0) / (0.01 + dot(d, d) * dot(d, d));
+            far_sea += select(vec4<f32>(0.0), c, t.kind == 0);
+            far_lake += select(vec4<f32>(0.0), c, t.kind == 1);
+            far_land += select(vec4<f32>(0.0), c, t.kind == 2);
         }
-        for (var k = 0; k < 3; k++) {
-            if (near[k].w < 1e-4) {
-                near[k] = far[k];
-            }
-        }
+        sea = select(sea, far_sea, sea.w < 1e-4);
+        lake = select(lake, far_lake, lake.w < 1e-4);
+        land = select(land, far_land, land.w < 1e-4);
     }
-    let all = near[0] + near[1] + near[2];
-    var o: Sides;
-    o.has_lake = near[1].w > 0.0;
-    for (var k = 0; k < 3; k++) {
-        if (near[k].w == 0.0) {
-            near[k] = all;
-        }
-        near[k] /= near[k].w;
-    }
-    o.sea = near[0].rgb;
-    o.lake = near[1].rgb;
-    o.land = near[2].rgb;
+    let all_of_them = sea + lake + land;
+    o.has_lake = lake.w > 0.0;
+    sea = select(sea, all_of_them, sea.w == 0.0);
+    lake = select(lake, all_of_them, lake.w == 0.0);
+    land = select(land, all_of_them, land.w == 0.0);
+    o.sea = sea.rgb / sea.w;
+    o.lake = lake.rgb / lake.w;
+    o.land = land.rgb / land.w;
     return o;
 }
 
@@ -516,6 +527,15 @@ fn area(tex: texture_2d<f32>, uv: vec2<f32>, per_px: f32, all_of_it: bool) -> ve
     let size = vec2<i32>(textureDimensions(tex));
     let at = uv * vec2<f32>(size);
     let f = at - floor(at) - 0.5;
+    // Most places are far from any border.
+    let middle = load(tex, vec2<i32>(floor(at)), size);
+    var same = true;
+    for (var k = 0; k < 9; k++) {
+        same = same && all(load(tex, vec2<i32>(floor(at)) + vec2<i32>(k % 3, k / 3) - 1, size) == middle);
+    }
+    if (same) {
+        return vec4<f32>(middle.rgb, 1.0) * select(0.0, 1.0, all_of_it || middle.a > 0.75);
+    }
     var rgb: array<vec4<f32>, 9>;
     var part: array<f32, 9>;
     var mean = vec4<f32>(0.0);
@@ -528,14 +548,6 @@ fn area(tex: texture_2d<f32>, uv: vec2<f32>, per_px: f32, all_of_it: bool) -> ve
         rgb[k] = vec4<f32>(t.rgb, 1.0) * select(0.0, 1.0, all_of_it || t.a > 0.75);
         part[k] = w.x * w.y;
         mean += rgb[k] * part[k];
-    }
-    // Far from any border.
-    var same = true;
-    for (var k = 0; k < 9; k++) {
-        same = same && all(rgb[k] == rgb[4]);
-    }
-    if (same) {
-        return rgb[4];
     }
     var most = 0.0;
     var best = rgb[4];
@@ -732,7 +744,8 @@ fn albedo(lon: f32, lat: f32, shore: vec2<f32>, p: Inside) -> Sides {
     let uv = lonlat_to_uv(lon, lat);
     // In a close-up its own water counts.
     let needed = vec3<bool>(shore.x < 1.0 || p.weight > 0.0, shore.y > 0.0, shore.x > 0.0 || p.weight > 0.0);
-    var o = layer_sides(albedo_tex, uv, needed);
+    // What the layer's picture is asked for: some looks have their own land, or everything.
+    var o = layer_sides(albedo_tex, uv, needed & vec3<bool>(LOOK != 1u, LOOK != 1u, LOOK == 0u));
     let across = vec4<f32>(turn(dpdx(lon)), dpdx(lat), turn(dpdy(lon)), dpdy(lat));
     if (LOOK == 1u) {
         o.land = area(albedo_tex, uv, texels_per_pixel(albedo_tex, across), true).rgb;
@@ -742,7 +755,9 @@ fn albedo(lon: f32, lat: f32, shore: vec2<f32>, p: Inside) -> Sides {
     } else if (LOOK == 2u) {
         o.land = zone_colour(uv, lat);
     } else if (LOOK == 3u) {
-        o.land = satellite_ground(uv, lat);
+        if (needed.z) {
+            o.land = satellite_ground(uv, lat);
+        }
         if (!o.has_lake) {
             // Smaller than the texels of the layer.
             o.lake = g.area_lake.rgb;
@@ -856,24 +871,6 @@ fn land_at(uv: vec2<f32>) -> vec2<f32> {
 fn land_texel(at: vec2<i32>, size: vec2<i32>) -> vec3<f32> {
     let t = textureLoad(height_tex, vec2<i32>((at.x + size.x) % size.x, clamp(at.y, 0, size.y - 1)), 0).rg;
     return select(vec3<f32>(0.0), vec3<f32>(t, 1.0), t.x > 0.0);
-}
-
-fn height_at(uv: vec2<f32>) -> f32 {
-    let dims = vec2<f32>(textureDimensions(height_tex));
-    let p = uv * dims - 0.5;
-    let i = floor(p);
-    let f = p - i;
-    let w = i32(dims.x);
-    let h = i32(dims.y);
-    let x0 = (i32(i.x) % w + w) % w;
-    let x1 = (x0 + 1) % w;
-    let y0 = clamp(i32(i.y), 0, h - 1);
-    let y1 = clamp(i32(i.y) + 1, 0, h - 1);
-    let a = textureLoad(height_tex, vec2<i32>(x0, y0), 0).r;
-    let b = textureLoad(height_tex, vec2<i32>(x1, y0), 0).r;
-    let c = textureLoad(height_tex, vec2<i32>(x0, y1), 0).r;
-    let d = textureLoad(height_tex, vec2<i32>(x1, y1), 0).r;
-    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
 // ---------------------------------------------------------------- lat/lon grid
@@ -1392,14 +1389,9 @@ fn sea_floor_shade(colour: vec3<f32>, lon: f32, lat: f32, p: Inside) -> f32 {
 }
 
 fn hillshade(uv: vec2<f32>, lat: f32, ex: f32) -> f32 {
-    let dims = vec2<f32>(textureDimensions(height_tex));
-    let du = 1.0 / dims.x;
-    let dv = 1.0 / dims.y;
-    let px_m = g.params.z * 2.0 * PI / dims.x; // metres per texel along the equator
-    let coslat = max(cos(lat), 0.05);
-    let dx = (height_at(uv + vec2<f32>(du, 0.0)) - height_at(uv - vec2<f32>(du, 0.0))) / (2.0 * px_m * coslat);
-    let dy = (height_at(uv - vec2<f32>(0.0, dv)) - height_at(uv + vec2<f32>(0.0, dv))) / (2.0 * px_m);
-    return slope_shade(vec2<f32>(dx, dy), ex);
+    let px_m = g.params.z * 2.0 * PI / f32(textureDimensions(rise_tex).x); // metres per texel along the equator
+    let rise = textureSampleLevel(rise_tex, albedo_smp, uv, 0.0).rg / px_m;
+    return slope_shade(vec2<f32>(rise.x / max(cos(lat), 0.05), rise.y), ex);
 }
 
 // Metres north to south that a pixel of the map covers.

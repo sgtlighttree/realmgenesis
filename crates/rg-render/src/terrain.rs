@@ -34,7 +34,7 @@ pub struct TileVertex {
 /// Per-draw instance data (32 bytes): where the tile sits relative to the eye, its
 /// morph-in progress and its skirt depth.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct TileInstance {
     pub offset: [f32; 3],
     pub morph: f32,
@@ -108,6 +108,8 @@ pub struct TileCache {
     instance_capacity: usize,
     /// (tile, instance) pairs selected for this frame.
     draw: Vec<(TileId, TileInstance)>,
+    /// Tiles have come or gone since the last picture.
+    changed: bool,
     frame: u64,
     pub capacity: usize,
     /// Cell size of a level-0 tile at radius 1, for the curvature term.
@@ -137,6 +139,7 @@ impl TileCache {
             instance_buf,
             instance_capacity,
             draw: Vec::new(),
+            changed: true,
             frame: 0,
             capacity,
             cells_per_tile: cells_per_tile as f64,
@@ -144,8 +147,18 @@ impl TileCache {
     }
 
     pub fn clear(&mut self) {
+        self.changed = true;
         self.tiles.clear();
         self.draw.clear();
+    }
+
+    pub(crate) fn changed(&self) -> bool {
+        self.changed
+    }
+
+    /// How the tiles chosen by the last `select` lie.
+    pub(crate) fn chosen(&self) -> Vec<TileInstance> {
+        self.draw.iter().map(|d| d.1).collect()
     }
 
     pub fn len(&self) -> usize {
@@ -177,6 +190,7 @@ impl TileCache {
         // Roots and tiles that replace themselves appear instantly; everything else morphs in from its parent's surface.
         let instant = t.id.level == 0 || self.tiles.contains_key(&t.id);
         let born_s = if instant { now_s - MORPH_S } else { now_s };
+        self.changed = true;
         self.tiles.insert(
             t.id,
             GpuTile {
@@ -329,7 +343,8 @@ impl TileCache {
                 mapped_at_creation: false,
             });
         }
-        let inst: Vec<TileInstance> = self.draw.iter().map(|d| d.1).collect();
+        self.changed = false;
+        let inst = self.chosen();
         if inst.is_empty() {
             return;
         }

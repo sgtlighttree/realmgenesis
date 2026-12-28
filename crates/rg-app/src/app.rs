@@ -1474,6 +1474,7 @@ impl RealmApp {
     pub(crate) fn draw_planet(&mut self, rs: &egui_wgpu::RenderState, view: ViewMode, style: &RenderStyle) {
         let (clearance, exag) = self.drawn_with;
         if let Some(r) = self.renderer.as_mut() {
+            r.redraw();
             r.render(&rs.device, &rs.queue, view, &self.camera, clearance, exag, &self.map, style);
         }
     }

@@ -37,7 +37,7 @@ enum Moves {
 }
 
 /// Which map, and what the view shows of it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FlatMap {
     map: Projector,
     /// Place on paper in the middle of the view, planet radii. On the plain grid longitude and

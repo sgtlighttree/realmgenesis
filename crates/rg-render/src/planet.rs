@@ -184,6 +184,15 @@ enum Surface {
     FlatMesh,
 }
 
+/// Everything a picture depends on, besides the textures and tiles: who changes one of those clears it.
+#[derive(PartialEq)]
+struct Drawn {
+    globals: Globals,
+    version: Version,
+    map: FlatMap,
+    tiles: Vec<TileInstance>,
+}
+
 /// Something else than the picture, for finding out what is wrong with it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Xray {
@@ -251,7 +260,7 @@ impl Default for RenderStyle {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Clone, Copy, Pod, Zeroable, PartialEq)]
 struct Globals {
     view_proj: [[f32; 4]; 4],
     sun_dir: [f32; 4],
@@ -352,6 +361,8 @@ pub struct PlanetRenderer {
     /// How many of them are in use.
     overlaid: usize,
     heights: wgpu::Texture,
+    /// How much the ground rises from texel to texel of `heights`, for the light on maps.
+    rises: wgpu::Texture,
     /// Surface gradient per cube face (`Rg16Float`, 6 layers) for per-pixel lighting.
     gradient: wgpu::Texture,
     clamp_sampler: wgpu::Sampler,
@@ -368,6 +379,8 @@ pub struct PlanetRenderer {
     /// the same scale so a tile equals its parent exactly where the parent would be drawn.
     pub max_cell_px: f64,
     targets: Option<Targets>,
+    /// What the picture shows, to draw only when something changes. `None`: draw in any case.
+    drawn: Option<Drawn>,
     timer: Option<GpuTimer>,
 }
 
@@ -419,6 +432,7 @@ impl PlanetRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                tex_entry(18, wgpu::TextureSampleType::Float { filterable: true }),
                 tex_entry(6, wgpu::TextureSampleType::Float { filterable: true }),
                 tex_entry(14, wgpu::TextureSampleType::Float { filterable: true }),
                 tex_entry(15, wgpu::TextureSampleType::Float { filterable: true }),
@@ -501,6 +515,7 @@ impl PlanetRenderer {
         };
 
         let (albedo, heights) = Self::make_textures(device, 1, 1, 1, 1);
+        let rises = Self::make_rise_texture(device, 1, 1);
         let gradient = Self::make_face_texture(device, "surface gradient", wgpu::TextureFormat::Rg16Float, 1);
         let rivers = Self::make_river_texture(device, 1, 1);
         let coast = Self::make_face_texture(device, "coast field", wgpu::TextureFormat::Rg8Unorm, 1);
@@ -514,7 +529,7 @@ impl PlanetRenderer {
         let clouds = Self::make_face_texture(device, "clouds", wgpu::TextureFormat::Rg8Unorm, 1);
         let close_ups = CloseUps::new(device);
         let overlays = std::array::from_fn(|_| (Self::make_textures(device, 1, 1, 1, 1).0, OverlayKind::Land));
-        let bind_group = Self::make_bind_group(device, &bgl, &globals, &albedo, &sampler, &heights, &gradient, &clamp_sampler, &rivers, &coast, (&climate, &zones), &clouds, &overlays, &close_ups);
+        let bind_group = Self::make_bind_group(device, &bgl, &globals, &albedo, &sampler, (&heights, &rises), &gradient, &clamp_sampler, &rivers, &coast, (&climate, &zones), &clouds, &overlays, &close_ups);
         let tiles = TileCache::new(device, tile_indices, tile_cells, tile_capacity);
         let river_lines = RiverLines::new(device, &bgl, SAMPLES);
         let fjords = RiverLines::new(device, &bgl, SAMPLES);
@@ -541,6 +556,7 @@ impl PlanetRenderer {
             overlays,
             overlaid: 0,
             heights,
+            rises,
             gradient,
             clamp_sampler,
             bind_group,
@@ -551,6 +567,7 @@ impl PlanetRenderer {
             close_rivers,
             max_cell_px: 6.0,
             targets: None,
+            drawn: None,
             timer: GpuTimer::new(device, queue),
         };
         r.set_layer(device, queue, &LayerImage { width: 1, height: 1, rgba: vec![40, 80, 120, 255] });
@@ -600,6 +617,19 @@ impl PlanetRenderer {
         })
     }
 
+    fn make_rise_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rises"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rg16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        })
+    }
+
     fn make_river_texture(device: &wgpu::Device, w: u32, h: u32) -> wgpu::Texture {
         device.create_texture(&wgpu::TextureDescriptor {
             label: Some("river field"),
@@ -639,7 +669,7 @@ impl PlanetRenderer {
         globals: &wgpu::Buffer,
         albedo: &wgpu::Texture,
         sampler: &wgpu::Sampler,
-        heights: &wgpu::Texture,
+        (heights, rises): (&wgpu::Texture, &wgpu::Texture),
         gradient: &wgpu::Texture,
         clamp_sampler: &wgpu::Sampler,
         rivers: &wgpu::Texture,
@@ -667,6 +697,7 @@ impl PlanetRenderer {
                     binding: 3,
                     resource: wgpu::BindingResource::TextureView(&heights.create_view(&Default::default())),
                 },
+                wgpu::BindGroupEntry { binding: 18, resource: wgpu::BindingResource::TextureView(&rises.create_view(&Default::default())) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&faces(gradient)) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(clamp_sampler) },
                 wgpu::BindGroupEntry {
@@ -694,7 +725,7 @@ impl PlanetRenderer {
             &self.globals,
             &self.albedo,
             &self.sampler,
-            &self.heights,
+            (&self.heights, &self.rises),
             &self.gradient,
             &self.clamp_sampler,
             &self.rivers,
@@ -708,6 +739,7 @@ impl PlanetRenderer {
 
     /// Replace the coast field. `[255, 0]` everywhere makes everything land.
     pub fn set_coast(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, img: &CoastImage) {
+        self.redraw();
         let n = img.res + 1;
         assert_eq!(img.field.len(), (2 * 6 * n * n) as usize);
         if self.coast.width() != n {
@@ -719,6 +751,7 @@ impl PlanetRenderer {
 
     /// Replace the clouds. How much of them is shown is up to [`RenderStyle::clouds`].
     pub fn set_clouds(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, img: &CloudImage) {
+        self.redraw();
         let n = img.res + 1;
         assert_eq!(img.data.len(), (2 * 6 * n * n) as usize);
         if self.clouds.width() != n {
@@ -730,6 +763,7 @@ impl PlanetRenderer {
 
     /// Replace the river distance field (a 1×1 image of 255 switches rivers off).
     pub fn set_rivers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, img: &RiverImage) {
+        self.redraw();
         assert_eq!(img.field.len(), (img.width * img.height) as usize);
         if self.rivers.width() != img.width || self.rivers.height() != img.height {
             self.rivers = Self::make_river_texture(device, img.width, img.height);
@@ -740,6 +774,7 @@ impl PlanetRenderer {
 
     /// Replace the fjords: lines as in [`Self::set_river_lines`], whose points have `water`.
     pub fn set_fjords(&mut self, device: &wgpu::Device, lines: &[Vec<RiverPoint>], radius_m: f64) {
+        self.redraw();
         self.fjords.set(device, lines, radius_m);
     }
 
@@ -747,29 +782,34 @@ impl PlanetRenderer {
     /// last points only give the direction there. They show only over a river field
     /// (`set_rivers`), which they take over from when zooming in. Empty = field only.
     pub fn set_river_lines(&mut self, device: &wgpu::Device, lines: &[Vec<RiverPoint>], radius_m: f64) {
+        self.redraw();
         self.river_lines.set(device, lines, radius_m);
     }
 
     /// Replace the close-ups and their rivers (lines as in [`Self::set_river_lines`], whose points
     /// have `close`). Their colours follow with [`Self::set_close_up_colours`]. `planet_cell_m`: how far apart the planet's own heights are.
     pub fn set_close_ups(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, images: &[CloseUpImage], rivers: &[Vec<RiverPoint>], radius_m: f64, planet_cell_m: f64) {
+        self.redraw();
         self.close_ups.set(device, queue, images, planet_cell_m);
         self.close_rivers.set(device, rivers, radius_m);
         self.rebind(device);
     }
 
     /// How much close-up `k` shows, 0..1, for one that comes in softly. [`Self::set_close_ups`] shows all.
-    pub fn fade_close_up(&self, queue: &wgpu::Queue, k: usize, share: f32) {
+    pub fn fade_close_up(&mut self, queue: &wgpu::Queue, k: usize, share: f32) {
+        self.redraw();
         self.close_ups.fade(queue, k, share);
     }
 
     /// The layer's colours (RGBA8 sRGB) for close-up `k`.
     pub fn set_close_up_colours(&mut self, queue: &wgpu::Queue, k: usize, rgba: &[u8]) {
+        self.redraw();
         self.close_ups.set_colours(queue, k, rgba);
     }
 
     /// Replace the climate, for [`LayerLook::ClimateZones`].
     pub fn set_climate(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, img: &ClimateImage) {
+        self.redraw();
         assert_eq!(img.data.len(), 7 * (img.width * img.height) as usize);
         let years = crate::year::years(img);
         if self.climate.width() != years.width || self.climate.height() != years.height {
@@ -784,12 +824,14 @@ impl PlanetRenderer {
 
     /// How the layer set with [`Self::set_layer`] is to be drawn.
     pub fn set_look(&mut self, look: LayerLook) {
+        self.redraw();
         self.look = look;
     }
 
     /// The layers over the first one, from the bottom up; at most [`OVERLAYS`]. Each keeps its own
     /// size. They stay when the first layer changes.
     pub fn set_overlays(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, overlays: &[Overlay]) {
+        self.redraw();
         assert!(overlays.len() <= OVERLAYS, "at most {OVERLAYS} overlays");
         let mut resized = false;
         for (k, slot) in self.overlays.iter_mut().enumerate() {
@@ -813,6 +855,7 @@ impl PlanetRenderer {
 
     /// Replace the layer (albedo) texture.
     pub fn set_layer(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, img: &LayerImage) {
+        self.redraw();
         assert_eq!(img.rgba.len(), (img.width * img.height * 4) as usize);
         if self.albedo.width() != img.width || self.albedo.height() != img.height {
             self.albedo = Self::make_textures(device, img.width, img.height, 1, 1).0;
@@ -823,19 +866,23 @@ impl PlanetRenderer {
 
     /// Replace the height texture used for 2D hillshade and for what depends on the climate.
     pub fn set_heights(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, img: &HeightImage) {
+        self.redraw();
         assert_eq!(img.metres.len(), (img.width * img.height) as usize);
         if self.heights.width() != img.width || self.heights.height() != img.height {
             self.heights = Self::make_textures(device, 1, 1, img.width, img.height).1;
+            self.rises = Self::make_rise_texture(device, img.width, img.height);
             self.rebind(device);
         }
         let noise = img.snow_noise.iter().copied().chain(std::iter::repeat(0.0));
         let both: Vec<[f32; 2]> = img.metres.iter().zip(noise).map(|(&m, n)| [m, n]).collect();
         write_texture(queue, &self.heights, img.width, img.height, 8, bytemuck::cast_slice(&both));
+        write_texture(queue, &self.rises, img.width, img.height, 4, bytemuck::cast_slice(&rises(img)));
     }
 
     /// Replace the surface-gradient texture (per-pixel lighting on the globe). Stored as
     /// half floats: ~3 significant digits, plenty for slopes.
     pub fn set_gradient(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, img: &GradientImage) {
+        self.redraw();
         let n = img.res + 1;
         assert_eq!(img.data.len(), (6 * n * n) as usize);
         if self.gradient.width() != n {
@@ -845,6 +892,11 @@ impl PlanetRenderer {
         let halves: Vec<u16> =
             img.data.iter().flat_map(|g| g.map(|x| half::f16::from_f32(x).to_bits())).collect();
         write_faces(queue, &self.gradient, n, 4, bytemuck::cast_slice(&halves));
+    }
+
+    /// Draw the next picture even if nothing has changed.
+    pub fn redraw(&mut self) {
+        self.drawn = None;
     }
 
     /// What the graphics card took for a frame a moment ago. `None`: it doesn't say.
@@ -864,6 +916,7 @@ impl PlanetRenderer {
         if self.targets.as_ref().is_some_and(|t| t.size == size) {
             return false;
         }
+        self.redraw();
         let extent = wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 };
         let make = |label, format, samples, usage, view_formats| {
             device.create_texture(&wgpu::TextureDescriptor {
@@ -995,23 +1048,7 @@ impl PlanetRenderer {
         let has_lines = style.river_lines && field_rows > 1 && !self.river_lines.is_empty();
         let (field_on, lines_on) = if has_lines { handover(texels_per_px) } else { (1.0, 0.0) };
         let view = LineView { mode: lines_as, eye, view_proj: cam.view_proj_f64(aspect, clearance_m), exaggeration, aspect };
-        if lines_on > 0.0 {
-            self.river_lines.prepare(device, queue, &view);
-        }
-        self.fjords.prepare(device, queue, &view);
-        if field_rows > 1 {
-            self.close_rivers.prepare(device, queue, &view);
-        }
         let none = [0.0; 4];
-        if mode == ViewMode::Map && grid.is_none() {
-            let mesh = crate::flat_map::mesh(&on, t.size[0] as f64);
-            let bytes: &[u8] = bytemuck::cast_slice(&mesh.vertices);
-            if self.flat.vertices.size() < bytes.len() as u64 {
-                self.flat.vertices = vertex_buffer(device, "flat map", bytes.len() + bytes.len() / 2);
-            }
-            queue.write_buffer(&self.flat.vertices, 0, bytes);
-            self.flat.halves = mesh.halves;
-        }
         let beside = linear(style.background);
         let (look, area_sea, area_lake) = match self.look {
             LayerLook::Picture => (0, none, none),
@@ -1057,8 +1094,6 @@ impl PlanetRenderer {
             },
             river_lod: [field_on as f32, lines_on as f32, texel_m as f32, texels_per_px as f32],
         };
-        queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
-
         let version = Version {
             of: match mode {
                 ViewMode::Globe => Surface::Globe,
@@ -1070,6 +1105,29 @@ impl PlanetRenderer {
             overlays: over_strength.iter().any(|s| *s > 0.0),
             xray: style.xray,
         };
+        let tiles = if mode == ViewMode::Globe { self.tiles.chosen() } else { Vec::new() };
+        let drawn = Drawn { globals: g, version, map: map.clone(), tiles };
+        if self.drawn.as_ref() == Some(&drawn) && (mode == ViewMode::Map || !self.tiles.changed()) {
+            return;
+        }
+        self.drawn = Some(drawn);
+        queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
+        if lines_on > 0.0 {
+            self.river_lines.prepare(device, queue, &view);
+        }
+        self.fjords.prepare(device, queue, &view);
+        if field_rows > 1 {
+            self.close_rivers.prepare(device, queue, &view);
+        }
+        if mode == ViewMode::Map && grid.is_none() {
+            let mesh = crate::flat_map::mesh(&on, t.size[0] as f64);
+            let bytes: &[u8] = bytemuck::cast_slice(&mesh.vertices);
+            if self.flat.vertices.size() < bytes.len() as u64 {
+                self.flat.vertices = vertex_buffer(device, "flat map", bytes.len() + bytes.len() / 2);
+            }
+            queue.write_buffer(&self.flat.vertices, 0, bytes);
+            self.flat.halves = mesh.halves;
+        }
         if !self.surfaces.contains_key(&version) {
             let pipeline = self.make_surface(device, version);
             self.surfaces.insert(version, pipeline);
@@ -1167,6 +1225,19 @@ impl PlanetRenderer {
             timer.ask(slot);
         }
     }
+}
+
+/// How much the ground rises from texel to texel, eastwards and northwards, as half floats.
+fn rises(img: &HeightImage) -> Vec<[u16; 2]> {
+    let (w, h) = (img.width as usize, img.height as usize);
+    let half = |a: f32, b: f32| half::f16::from_f32(0.5 * (a - b)).to_bits();
+    let mut out = Vec::with_capacity(w * h);
+    for y in 0..h {
+        let row = |y: usize| &img.metres[y * w..][..w];
+        let (north, here, south) = (row(y.saturating_sub(1)), row(y), row((y + 1).min(h - 1)));
+        out.extend((0..w).map(|x| [half(here[(x + 1) % w], here[(x + w - 1) % w]), half(north[x], south[x])]));
+    }
+    out
 }
 
 /// `entries`: the vertex shader, and the fragment shader. Without one only the shape is drawn, into the depth
