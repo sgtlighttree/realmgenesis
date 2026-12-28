@@ -260,6 +260,11 @@ pub struct RealmApp {
     surface_texel_m: f64,
     /// The zoom floor (camera distance, m) used last frame, for the HUD and settings.
     pub zoom_floor_m: f64,
+    /// How far the eye is above the ground and how exaggerated heights are, in the frame drawn last.
+    drawn_with: (f64, f64),
+    pub measured: Option<crate::measure_drawing::Measured>,
+    /// `RG_MEASURE=1`: measure once everything is there, and quit.
+    measure_first: bool,
     /// A screenshot to save after the next render: (path, wait until the world, normals and
     /// tiles have all settled). F12, or `RG_SHOT=<path>` at startup for scripted looks.
     pending_shot: Option<(std::path::PathBuf, bool)>,
@@ -354,6 +359,9 @@ impl RealmApp {
             river_field: None,
             surface_texel_m: 0.0,
             zoom_floor_m: 0.0,
+            drawn_with: (1.0, 1.0),
+            measured: None,
+            measure_first: false,
             pending_shot: None,
             exit_after_shot: false,
             close_requested: false,
@@ -588,6 +596,7 @@ impl RealmApp {
                     self.layers.when = rg_pipeline::layers::When::Month(m - 1);
                 }
             }
+            self.measure_first = var("RG_MEASURE").is_some();
             if var("RG_PEOPLE").as_deref() == Some("0") {
                 self.people.shown = false;
             }
@@ -799,6 +808,7 @@ impl RealmApp {
                 }
             }
             Command::RemoveCloseUp(id) => crate::close_ups::remove(self, rs, id),
+            Command::MeasureDrawing => self.measure_drawing(rs),
             Command::ToggleConsole => self.shell.developer = !self.shell.developer,
             Command::Welcome(on) => {
                 self.shell.welcome = on && !self.generating();
@@ -1272,6 +1282,9 @@ impl RealmApp {
     /// Render the planet into its offscreen texture at `size_px` and return the egui id.
     pub fn planet_texture(&mut self, rs: &egui_wgpu::RenderState, size_px: [u32; 2]) -> Option<egui::TextureId> {
         let now = now_s();
+        // `RG_PX=2560x1600`: as many pixels as another screen has, for measuring.
+        #[cfg(not(target_arch = "wasm32"))]
+        let size_px = std::env::var("RG_PX").ok().and_then(|v| v.split_once('x').and_then(|(a, b)| Some([a.parse().ok()?, b.parse().ok()?]))).unwrap_or(size_px);
         self.view_aspect = size_px[0].max(1) as f64 / size_px[1].max(1) as f64;
         let radius = self.camera.radius_m;
         let shows_floor = matches!(self.layer, Layer::Satellite | Layer::Elevation);
@@ -1378,7 +1391,15 @@ impl RealmApp {
             }
             self.settling = true; // the next frame
         }
+        self.drawn_with = (clearance, exag);
         r.render(&rs.device, &rs.queue, self.view, &self.camera, clearance, exag, &self.map, &self.style);
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.measure_first && self.world.is_some() && self.gen_job.is_none() && !self.close_ups.busy() && self.normals_job.is_none() && !self.clouds.busy() && !self.streaming {
+            self.measure_first = false;
+            self.close_requested = true;
+            self.pending.push(Command::MeasureDrawing);
+        }
+        let r = self.renderer.as_mut()?;
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((path, wait)) = self.pending_shot.clone() {
             let asked = std::env::var_os("RG_QUIT").is_none() || self.document.asks();
@@ -1415,6 +1436,24 @@ impl RealmApp {
             None => self.texture_id = Some(egui_r.register_native_texture(&rs.device, view, wgpu::FilterMode::Linear)),
         }
         self.texture_id
+    }
+
+    /// The planet view's size on the graphics card.
+    pub fn drawn_px(&self) -> Option<[u32; 2]> {
+        self.renderer.as_ref()?.size()
+    }
+
+    /// Once more what was drawn last, perhaps in another way.
+    pub(crate) fn draw_planet(&mut self, rs: &egui_wgpu::RenderState, view: ViewMode, style: &RenderStyle) {
+        let (clearance, exag) = self.drawn_with;
+        if let Some(r) = self.renderer.as_mut() {
+            r.render(&rs.device, &rs.queue, view, &self.camera, clearance, exag, &self.map, style);
+        }
+    }
+
+    pub(crate) fn show_layer_now(&mut self, rs: &egui_wgpu::RenderState, layer: Layer) {
+        self.layer = layer;
+        self.bake_layer(rs);
     }
 
     /// Describe the point under the cursor (lat/lon radians).

@@ -806,6 +806,11 @@ impl PlanetRenderer {
         write_faces(queue, &self.gradient, n, 4, bytemuck::cast_slice(&halves));
     }
 
+    /// Of the picture, in pixels.
+    pub fn size(&self) -> Option<[u32; 2]> {
+        self.targets.as_ref().map(|t| t.size)
+    }
+
     /// Ensure the offscreen targets match `size`. Returns true if they were recreated, in
     /// which case the caller must re-register `output_view()` with its UI.
     pub fn resize(&mut self, device: &wgpu::Device, size: [u32; 2]) -> bool {

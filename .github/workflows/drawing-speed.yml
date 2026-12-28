@@ -1,0 +1,33 @@
+# How fast the planet is drawn by a real Apple graphics card (through Metal): the app's own
+# measurement (crates/rg-app/src/measure_drawing.rs), as many pixels as a MacBook Air's view has.
+name: drawing speed
+on:
+  push:
+    paths:
+      - .github/workflows/drawing-speed.yml
+      - crates/rg-render/**
+      - crates/rg-app/src/measure_drawing.rs
+concurrency:
+  group: speed-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build -p rg-app --release
+      - name: Measure
+        run: |
+          app=target/release/realmgenesis
+          export RG_DETAIL=0 RG_PX=2200x1500 RG_SEED=3 RG_RES=512
+          RG_SAVE=1 RG_QUIT=1 $app
+          world=$(ls $HOME/RealmGenesis/*.rgworld | head -1)
+          for at in "RG_CLOUDS=7 RG_DIST=14000000" "RG_CLOUDS=7 RG_DIST=3000000" "RG_DIST=700000" "RG_VIEW=map"; do
+            echo "== $at"
+            env $at RG_MEASURE=1 $app "$world" 2>&1 | grep -E " ms |pixels|panic|error" || true
+          done | tee speed.txt
+      - uses: actions/upload-artifact@v4
+        with: { name: drawing-speed, path: speed.txt }

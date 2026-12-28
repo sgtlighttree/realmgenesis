@@ -32,6 +32,8 @@ pub enum Command {
     /// Stop or resume background terrain-tile generation. Stopping also drops every
     /// queued tile, so the CPU goes quiet within one tile's time.
     ToggleTileStreaming,
+    /// Time how long the graphics card takes for each part of the view (`measure_drawing.rs`).
+    MeasureDrawing,
     /// Show or hide the developer window (timings, log).
     ToggleConsole,
     /// The first screen, with kinds of worlds to begin with: show it, or go back to the world.

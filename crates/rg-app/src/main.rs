@@ -24,6 +24,7 @@ mod shown;
 mod history;
 #[cfg(target_os = "macos")]
 mod mac;
+mod measure_drawing;
 mod normals;
 mod worldgen;
 mod people_edits;
