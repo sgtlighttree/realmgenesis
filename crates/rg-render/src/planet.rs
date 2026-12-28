@@ -261,6 +261,8 @@ struct Targets {
     resolve_view: wgpu::TextureView,
     ui_view: wgpu::TextureView,
     depth: wgpu::TextureView,
+    /// The same for the shader to read.
+    depth_bind: wgpu::BindGroup,
 }
 
 /// The mesh of a flat map as the GPU has it.
@@ -284,8 +286,11 @@ fn clouds_from(altitude: f64) -> f64 {
 }
 
 pub struct PlanetRenderer {
+    /// The globe's shape, depth only.
     tile_pipeline: wgpu::RenderPipeline,
-    sky_pipeline: wgpu::RenderPipeline,
+    /// Its colours and the sky, for every pixel.
+    globe_pipeline: wgpu::RenderPipeline,
+    depth_layout: wgpu::BindGroupLayout,
     cloud_pipeline: wgpu::RenderPipeline,
     map_pipeline: wgpu::RenderPipeline,
     flat_pipeline: wgpu::RenderPipeline,
@@ -425,10 +430,25 @@ impl PlanetRenderer {
                 attributes: &iattrs,
             }),
         ];
-        let make_pipeline = |label, vs, fs, buffers: &[Option<wgpu::VertexBufferLayout>], depth: bool, cull, blend| {
+        let depth_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ground depth"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: true },
+                count: None,
+            }],
+        });
+        let globe_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("globe"),
+            bind_group_layouts: &[Some(&bgl), Some(&depth_layout)],
+            immediate_size: 0,
+        });
+        let make_pipeline = |label, layout, vs, fs: Option<&str>, buffers: &[Option<wgpu::VertexBufferLayout>], depth: bool, cull, blend| {
+            let targets = [Some(wgpu::ColorTargetState { format: COLOR_FORMAT, blend, write_mask: wgpu::ColorWrites::ALL })];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
-                layout: Some(&layout),
+                layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some(vs),
@@ -445,27 +465,23 @@ impl PlanetRenderer {
                     bias: Default::default(),
                 }),
                 multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
-                fragment: Some(wgpu::FragmentState {
+                fragment: fs.map(|fs| wgpu::FragmentState {
                     module: &shader,
                     entry_point: Some(fs),
                     compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: COLOR_FORMAT,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
+                    targets: &targets,
                 }),
                 multiview_mask: None,
                 cache: None,
             })
         };
-        let tile_pipeline = make_pipeline("tiles", "vs_tile", "fs_tile", &tile_buffers, true, Some(wgpu::Face::Back), None);
-        let sky_pipeline = make_pipeline("sky", "vs_sky", "fs_sky", &[], false, None, None);
-        let cloud_pipeline = make_pipeline("clouds", "vs_sky", "fs_clouds", &[], false, None, Some(wgpu::BlendState::ALPHA_BLENDING));
-        let map_pipeline = make_pipeline("map", "vs_map", "fs_map", &[], false, None, None);
+        let tile_pipeline = make_pipeline("tiles", &layout, "vs_tile", None, &tile_buffers, true, Some(wgpu::Face::Back), None);
+        let globe_pipeline = make_pipeline("globe", &globe_layout, "vs_sky", Some("fs_globe"), &[], false, None, None);
+        let cloud_pipeline = make_pipeline("clouds", &layout, "vs_sky", Some("fs_clouds"), &[], false, None, Some(wgpu::BlendState::ALPHA_BLENDING));
+        let map_pipeline = make_pipeline("map", &layout, "vs_map", Some("fs_map"), &[], false, None, None);
         let flat_attrs = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x3];
         let flat_buffer = Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<FlatVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &flat_attrs });
-        let flat_pipeline = make_pipeline("flat map", "vs_flat", "fs_flat", &[flat_buffer], false, None, None);
+        let flat_pipeline = make_pipeline("flat map", &layout, "vs_flat", Some("fs_flat"), &[flat_buffer], false, None, None);
         let flat = FlatDraw {
             vertices: vertex_buffer(device, "flat map", 1),
             indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -497,7 +513,8 @@ impl PlanetRenderer {
         let close_rivers = RiverLines::new(device, &bgl, SAMPLES);
         let mut r = Self {
             tile_pipeline,
-            sky_pipeline,
+            globe_pipeline,
+            depth_layout,
             cloud_pipeline,
             map_pipeline,
             flat_pipeline,
@@ -840,14 +857,21 @@ impl PlanetRenderer {
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
             &[UI_FORMAT],
         );
-        let depth = make("planet depth", DEPTH_FORMAT, SAMPLES, wgpu::TextureUsages::RENDER_ATTACHMENT, &[]);
+        let depth = make("planet depth", DEPTH_FORMAT, SAMPLES, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, &[]);
+        let depth = depth.create_view(&Default::default());
+        let depth_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ground depth"),
+            layout: &self.depth_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&depth) }],
+        });
         self.targets = Some(Targets {
             size,
             msaa: msaa.create_view(&Default::default()),
             resolve_view: resolve.create_view(&Default::default()),
             ui_view: resolve.create_view(&wgpu::TextureViewDescriptor { format: Some(UI_FORMAT), ..Default::default() }),
             resolve,
-            depth: depth.create_view(&Default::default()),
+            depth,
+            depth_bind,
         });
         true
     }
@@ -1010,8 +1034,26 @@ impl PlanetRenderer {
         // Beside the map; behind the globe the sky is drawn over it.
         let clear = wgpu::Color { r: beside[0] as f64, g: beside[1] as f64, b: beside[2] as f64, a: 1.0 };
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("planet") });
+        let t = self.targets.as_ref().unwrap();
+        // The map lies flat: nothing hides anything.
+        if mode == ViewMode::Globe {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("shape of the globe"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &t.depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.set_pipeline(&self.tile_pipeline);
+            self.tiles.draw(device, queue, &mut pass);
+        }
         {
-            let t = self.targets.as_ref().unwrap();
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("planet"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1025,7 +1067,11 @@ impl PlanetRenderer {
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &t.depth,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Discard }),
+                    // Only read on the globe, by the shader too.
+                    depth_ops: match mode {
+                        ViewMode::Globe => None,
+                        ViewMode::Map => Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Discard }),
+                    },
                     stencil_ops: None,
                 }),
                 timestamp_writes: None,
@@ -1035,10 +1081,9 @@ impl PlanetRenderer {
             pass.set_bind_group(0, &self.bind_group, &[]);
             match mode {
                 ViewMode::Globe => {
-                    pass.set_pipeline(&self.sky_pipeline);
+                    pass.set_pipeline(&self.globe_pipeline);
+                    pass.set_bind_group(1, &t.depth_bind, &[]);
                     pass.draw(0..3, 0..1);
-                    pass.set_pipeline(&self.tile_pipeline);
-                    self.tiles.draw(device, queue, &mut pass);
                 }
                 ViewMode::Map if grid.is_some() => {
                     pass.set_pipeline(&self.map_pipeline);

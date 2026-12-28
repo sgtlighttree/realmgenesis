@@ -925,17 +925,11 @@ struct TileIn {
     @location(8) cell_m: f32,
 };
 
-struct TileOut {
-    @builtin(position) clip: vec4<f32>,
-    @location(0) rel: vec3<f32>,
-    @location(1) height_m: f32,
-    @location(2) st: vec2<f32>,
-    @location(3) up: vec3<f32>,
-    @location(4) @interpolate(flat) face: u32,
-};
-
+// Only the shape: what the camera sees of it is coloured afterwards (`fs_globe`), once per pixel.
+// Coloured while they are drawn, pixels were worked out again for every triangle that touches them,
+// and most triangles are only a few pixels big.
 @vertex
-fn vs_tile(v: TileIn) -> TileOut {
+fn vs_tile(v: TileIn) -> @builtin(position) vec4<f32> {
     let local = v.offset + v.pos;              // sea-level point relative to the eye
     let up = normalize(g.eye.xyz + local);     // direction only: f32 is plenty
     let exag = g.params.w;
@@ -948,26 +942,68 @@ fn vs_tile(v: TileIn) -> TileOut {
     let dist_morph = clamp((cell_px - g.lod.y) / max(g.lod.z, 0.01), 0.0, 1.0);
     let h = mix(v.parent_height_m, v.height_m, min(v.morph, dist_morph));
     let lift = max(h, 0.0) * exag - v.skirt * v.skirt_m;
-    var o: TileOut;
-    o.rel = local + up * lift;
-    o.clip = g.view_proj * vec4<f32>(o.rel, 1.0);
-    o.height_m = h;
-    o.st = v.face_uv.xy;
-    o.face = u32(v.face_uv.z + 0.5);
-    o.up = up;
-    return o;
+    return g.view_proj * vec4<f32>(local + up * lift, 1.0);
+}
+
+// How near the ground is, as `vs_tile` left it: 0 where there is only sky.
+@group(1) @binding(5) var ground_depth: texture_depth_multisampled_2d;
+
+// Metres of ground that a pixel covers, like `pixel_m`. `rel`: where it is, from the eye.
+fn ground_pixel_m(rel: vec3<f32>, up: vec3<f32>, far: f32) -> f32 {
+    let right = dpdx(rel);
+    let down = dpdy(rel);
+    let a = length(right - up * dot(right, up));
+    let b = length(down - up * dot(down, up));
+    let own = max(sqrt(a * b), 0.35 * max(a, b));
+    // Where a ridge hides the ground behind it, the next pixel is somewhere else.
+    let across = length(rel) / g.lod.x;
+    let guess = across * inverseSqrt(max(dot(up, normalize(-rel)), 0.12));
+    return select(guess, own, fwidth(far) < 0.1 * far);
 }
 
 @fragment
-fn fs_tile(i: TileOut) -> @location(0) vec4<f32> {
-    let up = normalize(i.up);
+fn fs_globe(i: SkyOut) -> @location(0) vec4<f32> {
+    // The pixel's four samples: how much is ground, and how far that is. Behind a ridge it is much
+    // further than on it: the nearer counts then, unless there is little of it.
+    let at = vec2<i32>(i.clip.xy);
+    let near = vec4<f32>(
+        textureLoad(ground_depth, at, 0),
+        textureLoad(ground_depth, at, 1),
+        textureLoad(ground_depth, at, 2),
+        textureLoad(ground_depth, at, 3),
+    );
+    let seen = vec4<f32>(near > vec4<f32>(0.0));
+    let ground_share = 0.25 * dot(seen, vec4<f32>(1.0));
+    let most = max(max(near.x, near.y), max(near.z, near.w));
+    let front = vec4<f32>(near > vec4<f32>(0.97 * most)) * seen;
+    let behind = seen - front;
+    let use_front = dot(front, vec4<f32>(1.0)) >= dot(behind, vec4<f32>(1.0));
+    let those = select(behind, front, use_front);
+    let depth = dot(near, those) / max(dot(those, vec4<f32>(1.0)), 1.0);
+
+    let look = look_through(i.at);
+    let m = transpose(g.view_proj);
+    // Depth is the near plane's distance by the distance along the camera's axis.
+    let along = dot(look, normalize(m[3].xyz));
+    let lowest = -dot(look, g.eye.xyz);
+    let far = select(max(lowest, 1.0), m[2].w / max(depth, 1e-30) / along, depth > 0.0);
+    let rel = look * far;
+    let up = normalize(g.eye.xyz + rel);
+    let on = on_cube(up);
     let lon = atan2(up.y, up.x);
     let lat = latitude(up);
     let grid = graticule(lon, lat);
-    let p = close_up_globe(up, pixel_m(up));
-    let cover = land_cover(i.st, i.face);
+    let p = close_up_globe(up, ground_pixel_m(rel, up, far));
+    let cover = land_cover(on.xy, u32(on.z + 0.5));
     let colour = albedo(lon, lat, cover, p);
-    var ground = ground_at(up, i.st, i.face, cover.x, p);
+    var sky = vec3<f32>(0.0);
+    if (ground_share < 1.0) {
+        sky = sky_colour(look);
+        if (ground_share == 0.0) {
+            return vec4<f32>(sky, 1.0);
+        }
+    }
+    var ground = ground_at(up, on.xy, u32(on.z + 0.5), cover.x, p);
     let part = parts(cover, colour.has_lake, ground.wet, p);
     // A pixel on a shore is some of both.
     var lit = vec3<f32>(0.0);
@@ -982,18 +1018,18 @@ fn fs_tile(i: TileOut) -> @location(0) vec4<f32> {
             ground.open = mix(ground.open, 1.0, flat_part);
             ground.steep *= 1.0 - flat_part;
         }
-        lit += part.x * shade_ground(land, up, ground, i.rel, grid);
+        lit += part.x * shade_ground(land, up, ground, rel, grid);
     }
     // Water is lit as a flat surface; the floor below the sea only tints its colour.
     ground.water = true;
     if (part.y > 0.0) {
         let floor = sea_floor_shade(colour.sea, lon, lat, p);
-        lit += part.y * shade_ground(colour.sea * floor, up, ground, i.rel, grid);
+        lit += part.y * shade_ground(colour.sea * floor, up, ground, rel, grid);
     }
     if (part.z > 0.0) {
-        lit += part.z * shade_ground(colour.lake, up, ground, i.rel, grid);
+        lit += part.z * shade_ground(colour.lake, up, ground, rel, grid);
     }
-    return vec4<f32>(lit, 1.0);
+    return vec4<f32>(mix(sky, lit, ground_share), 1.0);
 }
 
 // How much of the pixel is land, sea and lake. In a close-up `wet` of it is water.
@@ -1061,9 +1097,7 @@ fn look_through(at: vec2<f32>) -> vec3<f32> {
 
 // The sky behind the globe: as much air as the look crosses. Whitish at the horizon, blue above it,
 // black from high up; from orbit a thin line of light around the planet.
-@fragment
-fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
-    let look = look_through(i.at);
+fn sky_colour(look: vec3<f32>) -> vec3<f32> {
     let far = length(g.eye.xyz);
     let radius = g.params.z;
     let rise = dot(look, g.eye.xyz / far);
@@ -1080,7 +1114,7 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
     let day = smoothstep(-0.2, 0.2, dot(normalize(nearest), normalize(g.sun_dir.xyz)));
     let space = vec3<f32>(0.0012, 0.0016, 0.0030);
     let through = exp(-SCATTERS * crossed);
-    return vec4<f32>(space * through + AIR_LIGHT * day * (1.0 - through), 1.0);
+    return space * through + AIR_LIGHT * day * (1.0 - through);
 }
 
 // ---------------------------------------------------------------- texture of the ground
