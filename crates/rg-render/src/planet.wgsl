@@ -1320,6 +1320,9 @@ fn fs_clouds(i: SkyOut) -> @location(0) vec4<f32> {
     let edge = (shell - length(g.eye.xyz + look * ahead)) / (ahead / g.lod.x);
 
     let c = clouds_at(up);
+    if (c.x <= 0.0 || edge <= -0.5) {
+        return vec4<f32>(0.0); // a clear sky, or space
+    }
     var thick = c.x;
     // Finer than the picture: bumps where a cloud is neither thin nor closed.
     var p = up * (g.params.z / 9000.0);
@@ -1327,7 +1330,7 @@ fn fs_clouds(i: SkyOut) -> @location(0) vec4<f32> {
     var size = 0.26;
     for (var k = 0; k < 3; k++) {
         let share = smoothstep(2.0, 5.0, length_m / max(m_per_px, 1.0));
-        if (share > 0.0) {
+        if (share > 0.0 && c.x < 1.0) {
             thick += share * size * bumps(p) * 4.0 * c.x * (1.0 - c.x);
         }
         p = TURNED * p * 2.1 + 17.3;
