@@ -127,11 +127,21 @@ The planet knows land and sea per cell (31 km at Normal, 10 km at Ultra). A line
 - **One rule for all:** exports and close-ups read the same heights. Roads, ships, landmarks and towns ask `rg_terrain::is_land` and `lake_share`, not the sign of a height read between cells: that puts the coast near the sea cell's centre, and roads ran 1% of their length through the shown sea.
 - **Still blocky:** climate zones and bare rock, which come from the layer picture's own cells.
 
+## The globe in two passes (s12, 2026-12-28)
+
+The shape's triangles are at most 6 px wide. Coloured while they are drawn, a pixel is worked out again for every triangle that touches it. So:
+
+1. **Shape:** `vs_tile` draws the tiles into a 4x multisampled depth buffer, no colours.
+2. **Colours:** `fs_globe`, one triangle over the whole view, reads the pixel's four depths. Distance = near plane / depth, so place = ray x distance, then everything as on the map. Empty samples give the sky its share at the rim. At a ridge the side with more samples counts, the nearer one if equal; `ground_pixel_m` guesses the size of a pixel on the ground there, for its neighbour lies somewhere else.
+3. Rivers, fjords and clouds follow in the same pass as before; the depth buffer is only read.
+
+Times: "Drawing speed" in the s12 log. To measure: Show > Performance > "Measure this view".
+
 ## Layers up close (s11, 2026-12-25)
 
 A layer is a picture 2,048 to 4,096 pixels wide, so mixing its pixels blurs and steps every sharp border. `LayerLook` says how a layer is drawn:
 
 - **Picture:** mixed as before (Elevation, temperatures, ...).
 - **Areas** (States, Cultures, Religions): the picture is 8,192 wide and has the owners also under water. The shader takes the colour that most of the 3 x 3 texels around have. From afar, where a pixel is wider than a texel, it mixes.
-- **ClimateZones** (Köppen): the shader has the climate's months (360 x 180, seven RGBA32F images) and classifies four places in each pixel with the heights from the height picture. The rules are in Rust and in WGSL; `tests/zones_gpu.rs` compares them for all 30 classes. Change both. Exports still use the Rust one, at their own size.
+- **ClimateZones** (Köppen): the shader has what the climate's year comes to (`rg-render/src/year.rs`: 1440 x 720, four RGBA16F images, since 2026-12-28; before, all twelve months were added up in every pixel) and classifies four places in each pixel with the heights from the height picture. The rules are in Rust and in WGSL; `tests/zones_gpu.rs` compares them for all 30 classes. Change both. Exports still use the Rust one, at their own size.
 - **Satellite:** the same climate, with the ground tones, bare rock and snow of `layers::satellite` in WGSL (`satellite_ground`). Sea and lakes still come from the picture, which is smooth there. Same test.

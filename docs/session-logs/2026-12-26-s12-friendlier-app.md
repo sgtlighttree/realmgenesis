@@ -211,3 +211,14 @@ Goal set by Matt: natural, Earth-like terrain without an artificial look.
 - **Tried, worse:** everything carried for 18 hours: marbled paper.
 - 7 s at 1024 samples on four cloud cores. Limits of the old tests unchanged; new: `lows_turn_as_on_a_spinning_planet_and_differ`.
 - **Offered, no answer yet:** typhoon tracks (born over warm sea, drifting with the planet's wind, dying over land): seasons, stormy coasts, lore.
+
+## Drawing speed (2026-12-28)
+
+- **Matt, first look at the app on the M1 in days:** "FPS with default settings is quite bad, we need some more exposed visual debugging tools": globe 3-6, map about 15; other layers better, Satellite bad, Köppen slow too. It was all on the graphics card already; the work per pixel was the trouble.
+- **Measured on GitHub's Mac** (run 52219613061, commit `6eb7334`, 2200 x 1500, whole globe with clouds; workflow `drawing-speed.yml`): Globe Satellite 113 ms, Köppen 215, States 180, Elevation 44; Map 48, 93, 73, 19. The same picture as Matt's.
+- **Causes:** (1) Satellite and Köppen added up twelve months of climate in every pixel, 28 reads, Köppen four times over. (2) The globe's triangles are at most 6 px wide, and a pixel was coloured again for every triangle touching it: the globe cost up to five times the map.
+- **Now:** (1) `rg-render/src/year.rs` boils the year down to a dozen numbers once; the shader only fits them to the height. (2) The globe is drawn in two passes: `vs_tile` lays down the shape (depth only), `fs_globe` reads it and colours each pixel once, sky included.
+- **Same look:** old and new app side by side from four cameras (14,000 km; 5,000 km tilted, with clouds; 700 and 300 km near the horizon): 3,619, 3, 491 and 0 of 920,000 pixels differ by more than 3%, all on the steepest slopes and the rim.
+- **On this cloud machine without a graphics card** (1104 x 834): Globe Satellite with clouds 847 -> 152 ms, Köppen 888 -> 123, Elevation 529 -> 110; Map Satellite 148 -> 108, Köppen 187 -> 98.
+- **New window Performance** (Show > Performance, or View > Performance): frames per second, the card's own clock (shape and colours apart), processor, picture size, tiles; sharpness; "Softer while moving" (on; only if the card needs over 15 ms, never under half the pixels a side, sharp again at rest); switches to see what costs what; "Measure this view" with a report to copy; X-ray views Light, Slopes, Triangles, Detail. `RG_PERFORMANCE=1`, `RG_XRAY=1..4`, `RG_MEASURE=1`, `RG_PX=WxH`.
+- **Test changed on purpose:** `zones_gpu` compared Satellite on a made-up climate whose neighbouring cells differ by 4 km of height and by opposite seasons. Reading between cells, as the new way does, differs there by up to 40 of 255. Satellite is now compared on two real worlds instead (seeds 3 and 7: 99.9% of places within 3 of 255). Köppen keeps the made-up climate and its limits.
