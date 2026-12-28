@@ -5,7 +5,7 @@
 //! (metres, used for 2D hillshade). The globe additionally uses a displaced mesh: drawn first, only
 //! its depth, then coloured pixel by pixel (docs/design/raster-renderer.md).
 
-use crate::close_ups::{CloseUpImage, CloseUps};
+use crate::close_ups::{CloseUpColours, CloseUpImage, CloseUps};
 use crate::flat_map::{block_indices, FlatMap, FlatVertex, BLOCK};
 use crate::rivers::{handover, vertex_buffer, LineMode, LineView, RiverLines, RiverPoint};
 use crate::terrain::{TileCache, TileInstance, TileVertex};
@@ -802,10 +802,10 @@ impl PlanetRenderer {
         self.close_ups.fade(queue, k, share);
     }
 
-    /// The layer's colours (RGBA8 sRGB) for close-up `k`.
-    pub fn set_close_up_colours(&mut self, queue: &wgpu::Queue, k: usize, rgba: &[u8]) {
+    /// The layer's colours for close-up `k`.
+    pub fn set_close_up_colours(&mut self, queue: &wgpu::Queue, k: usize, colours: &CloseUpColours) {
         self.redraw();
-        self.close_ups.set_colours(queue, k, rgba);
+        self.close_ups.set_colours(queue, k, colours);
     }
 
     /// Replace the climate, for [`LayerLook::ClimateZones`].

@@ -70,8 +70,8 @@ fn a_close_up_lies_in_its_window() {
         let n = 256;
         let image = |lat: f64, lon: f64| CloseUpImage::new(Window::new(lat, lon, km * 1000.0, n, R), &vec![[0.0, 0.0, 500.0, 0.0]; n * n]);
         r.set_close_ups(&device, &queue, &[image(-lat, lon + 90.0), image(lat, lon)], &[], R, 40_000.0);
-        r.set_close_up_colours(&queue, 0, &[40, 200, 40, 255].repeat(n * n));
-        r.set_close_up_colours(&queue, 1, &[200, 40, 40, 255].repeat(n * n));
+        r.set_close_up_colours(&queue, 0, &CloseUpColours::new(&[40, 200, 40, 255].repeat(n * n)));
+        r.set_close_up_colours(&queue, 1, &CloseUpColours::new(&[200, 40, 40, 255].repeat(n * n)));
         let style = |cam: &EarthCamera| RenderStyle { graticule: false, ocean_specular: false, sea_floor: 0.0, sun_dir: cam.frame().0, ..Default::default() };
         for dist_m in [600.0e3, 3000.0e3] {
             let mut cam = EarthCamera::new(R);

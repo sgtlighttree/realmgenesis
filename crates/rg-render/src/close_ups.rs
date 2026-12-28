@@ -31,6 +31,23 @@ impl CloseUpImage {
     }
 }
 
+/// A close-up in the colours of a layer, with its halves, quarters, …
+pub struct CloseUpColours {
+    levels: Vec<(usize, Vec<[u8; 4]>)>,
+}
+
+impl CloseUpColours {
+    /// RGBA8, sRGB, of a square.
+    pub fn new(rgba: &[u8]) -> Self {
+        let texels = rgba.as_chunks::<4>().0;
+        let n = texels.len().isqrt();
+        assert_eq!(rgba.len(), 4 * n * n);
+        // Averaged as light: squares are near enough to sRGB.
+        let light = |t: [[u8; 4]; 4]| mean(t.map(|c| c.map(|v| (v as f32).powi(2)))).map(|v| v.sqrt().round() as u8);
+        Self { levels: mips(n, texels, light) }
+    }
+}
+
 /// How steeply the land rises around each texel of a level, m per m: the steeper of two distances, on
 /// average over eight ways. `open_sky` in the shader makes light and shade of it.
 fn sides(levels: &[(usize, Vec<[f32; 4]>)], level: usize, cell_m: f32) -> Vec<f32> {
@@ -199,13 +216,10 @@ impl CloseUps {
         queue.write_buffer(&self.table, at as u64, bytemuck::bytes_of(&share));
     }
 
-    /// The layer's colours (RGBA8, sRGB) for window `k`.
-    pub fn set_colours(&self, queue: &wgpu::Queue, k: usize, rgba: &[u8]) {
-        let n = self.colour.width() as usize;
-        assert_eq!(rgba.len(), 4 * n * n);
-        // Averaged as light: squares are near enough to sRGB.
-        let light = |t: [[u8; 4]; 4]| mean(t.map(|c| c.map(|v| (v as f32).powi(2)))).map(|v| v.sqrt().round() as u8);
-        for (level, (size, texels)) in mips(n, rgba.as_chunks::<4>().0, light).iter().enumerate() {
+    /// The layer's colours for window `k`.
+    pub fn set_colours(&self, queue: &wgpu::Queue, k: usize, colours: &CloseUpColours) {
+        assert_eq!(colours.levels[0].0, self.colour.width() as usize);
+        for (level, (size, texels)) in colours.levels.iter().enumerate() {
             write(queue, &self.colour, level, k, *size, texels.as_flattened());
         }
     }

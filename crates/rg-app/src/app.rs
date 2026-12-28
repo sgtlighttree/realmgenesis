@@ -1130,7 +1130,14 @@ impl RealmApp {
         let shown = shown.unwrap_or_else(|| Shown::of(world, self.max_tile_level));
         self.feeder.change_patches(TileGenerator { sampler: shown.terrain.clone(), planet_level: self.max_tile_level }, &mut r.tiles);
         self.take_shown(rs, shown);
-        self.bake_layer(rs);
+        // Borders and roads bend to the finer land, so the layers that show them are made again, too.
+        if self.layer.is_people() || self.layers.over.iter().any(|o| o.layer.is_people()) {
+            self.bake_layer(rs);
+        } else {
+            // The planet's own picture is the same: painting it again froze the window for a second.
+            self.paint_close_ups(rs);
+            self.paint_waters(rs);
+        }
     }
 
     /// The finest level of tiles outside close-ups.
@@ -1243,9 +1250,6 @@ impl RealmApp {
             Some(rgba) => LayerImage { width: w, height: h, rgba },
             None => LayerImage { width: eq.width, height: eq.height, rgba: eq.bake(world, self.layer) },
         };
-        for (k, c) in world.close_ups.iter().enumerate() {
-            r.set_close_up_colours(&rs.queue, k, &self.close_ups.colours(world, c, self.layer, self.people.drawn.as_ref()));
-        }
         r.set_layer(&rs.device, &rs.queue, &image);
         let over: Vec<(LayerImage, rg_render::OverlayKind)> = self
             .layers
@@ -1280,6 +1284,29 @@ impl RealmApp {
             _ => LayerLook::Picture,
         };
         r.set_look(look);
+        self.paint_close_ups(rs);
+        self.paint_waters(rs);
+        self.stats.bake_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        // Data layers read better without strong relief shading or glare.
+        self.style.relief_shading = match self.layer {
+            Layer::Satellite | Layer::Elevation => 1.0,
+            _ => 0.35,
+        };
+        self.style.ocean_specular = self.layer == Layer::Satellite;
+        self.style.river_rgb = rg_pipeline::layers::river_color(self.layer);
+    }
+
+    /// The colours of the layer for the close-ups.
+    fn paint_close_ups(&mut self, rs: &egui_wgpu::RenderState) {
+        let (Some(world), Some(r)) = (self.world.as_ref(), self.renderer.as_mut()) else { return };
+        for (k, c) in world.close_ups.iter().enumerate() {
+            r.set_close_up_colours(&rs.queue, k, &self.close_ups.colours(world, c, self.layer, self.people.drawn.as_ref()));
+        }
+    }
+
+    /// The planet's rivers and fjords, in the colours of the layer.
+    fn paint_waters(&mut self, rs: &egui_wgpu::RenderState) {
+        let (Some(world), Some(r)) = (self.world.as_ref(), self.renderer.as_mut()) else { return };
         // Rivers: their own distance-field texture, finer than the layer (s08b).
         let rivers = match &world.hydrology {
             Some(_) if rg_pipeline::layers::layer_has_rivers(self.layer) => self.river_field.as_ref(),
@@ -1296,14 +1323,6 @@ impl RealmApp {
             };
             r.set_fjords(&rs.device, &self.fjords.iter().zip(colours).map(ribbon).collect::<Vec<_>>(), terrain.radius_m);
         }
-        self.stats.bake_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        // Data layers read better without strong relief shading or glare.
-        self.style.relief_shading = match self.layer {
-            Layer::Satellite | Layer::Elevation => 1.0,
-            _ => 0.35,
-        };
-        self.style.ocean_specular = self.layer == Layer::Satellite;
-        self.style.river_rgb = rg_pipeline::layers::river_color(self.layer);
     }
 
     /// Render the planet into its offscreen texture at `size_px` and return the egui id.

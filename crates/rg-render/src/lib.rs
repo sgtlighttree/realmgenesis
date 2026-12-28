@@ -25,5 +25,5 @@ pub use flat_map::{FlatMap, FlatView};
 pub use mesh::{PlanetMesh, Vertex};
 pub use terrain::{SelectView, Selection, TileCache, TileInstance, TileUpload, TileVertex};
 pub use planet::{ClimateImage, CloudImage, CoastImage, GradientImage, HeightImage, LayerImage, LayerLook, MapView, Overlay, OverlayKind, PlanetRenderer, RenderStyle, RiverImage, ViewMode, Xray, OVERLAYS};
-pub use close_ups::{CloseUpImage, MOST_CLOSE_UPS};
+pub use close_ups::{CloseUpColours, CloseUpImage, MOST_CLOSE_UPS};
 pub use rivers::{CloseRiver, RiverPoint, WideWater};

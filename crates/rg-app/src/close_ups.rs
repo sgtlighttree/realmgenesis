@@ -11,7 +11,7 @@ use rg_pipeline::{Layer, Stage, World};
 use rg_geo::Window;
 use rg_pipeline::river_lines::mesh_height;
 use rg_terrain::TileGenerator;
-use rg_render::{CloseRiver, CloseUpImage, RiverPoint};
+use rg_render::{CloseRiver, CloseUpColours, CloseUpImage, RiverPoint};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -23,7 +23,7 @@ pub struct Made {
     /// The world that it was made for, the same with it in place, and what the app draws of that.
     ready: Option<(Arc<World>, Arc<World>, Shown)>,
     /// Its colours on the Satellite layer, which take longest.
-    painted: Option<Vec<u8>>,
+    painted: Option<Arc<CloseUpColours>>,
 }
 
 pub type CloseUpJob = Job<Made>;
@@ -45,7 +45,7 @@ impl CloseUpJob {
                 let shown = Shown::of(&with, planet_level);
                 (world, Arc::new(with), shown)
             });
-            let painted = ready.as_ref().zip(close_up.as_ref()).map(|((_, with, _), c)| c.photo(with));
+            let painted = ready.as_ref().zip(close_up.as_ref()).map(|((_, with, _), c)| Arc::new(CloseUpColours::new(&c.photo(with))));
             Some(Made { prepared, close_up, ready, painted })
         })
     }
@@ -61,7 +61,7 @@ pub struct CloseUps {
     /// `RG_CLOSE_UP`: made as soon as there is a world.
     pub at_start: Option<Window>,
     /// Pictures of the close-ups (by id) on the layers that take long to paint: Satellite, 0.2 s each.
-    painted: BTreeMap<u32, Vec<u8>>,
+    painted: BTreeMap<u32, Arc<CloseUpColours>>,
     /// The job is one that nobody asked for (`detail.rs`), only to look at.
     pub passing: bool,
     pub detail: crate::detail::Detail,
@@ -91,12 +91,12 @@ impl CloseUps {
         self.painted.clear();
     }
 
-    /// Colours (RGBA) of a close-up of this world. `people`: as they are drawn.
-    pub fn colours(&mut self, world: &World, c: &CloseUp, layer: Layer, people: Option<&Alive>) -> Vec<u8> {
+    /// Colours of a close-up of this world. `people`: as they are drawn.
+    pub fn colours(&mut self, world: &World, c: &CloseUp, layer: Layer, people: Option<&Alive>) -> Arc<CloseUpColours> {
         if layer != Layer::Satellite {
-            return c.paint(world, layer, people);
+            return Arc::new(CloseUpColours::new(&c.paint(world, layer, people)));
         }
-        self.painted.entry(c.id).or_insert_with(|| c.photo(world)).clone()
+        self.painted.entry(c.id).or_insert_with(|| Arc::new(CloseUpColours::new(&c.photo(world)))).clone()
     }
 
     /// The place of the one that the user asked for.
