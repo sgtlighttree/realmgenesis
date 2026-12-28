@@ -807,8 +807,15 @@ fn albedo(lon: f32, lat: f32, shore: vec2<f32>, p: Inside) -> Sides {
             o.has_lake = true;
         }
     } else if (LOOK == 4u) {
-        o.land = height_tint(land_at(uv).x);
-        o.sea = depth_tint(floor_at(uv));
+        // Many looks have one colour for all heights.
+        o.land = by_hand.land.rgb;
+        if (by_hand.heights[0].w < 1e8) {
+            o.land = height_tint(land_at(uv).x);
+        }
+        o.sea = by_hand.sea.rgb;
+        if (by_hand.depths[0].w > -1e8) {
+            o.sea = depth_tint(floor_at(uv));
+        }
         o.lake = by_hand.lake.rgb;
         o.has_lake = true;
     }
@@ -857,6 +864,9 @@ fn height_tint(h: f32) -> vec3<f32> {
     var c = by_hand.land.rgb;
     for (var k = 0; k < 12; k++) {
         let t = by_hand.heights[k];
+        if (abs(t.w) > 1e8) { // not used, and none after it
+            break;
+        }
         c = mix(c, t.rgb, clamp((h - t.w) / per_px + 0.5, 0.0, 1.0));
     }
     return c;
@@ -867,6 +877,9 @@ fn depth_tint(h: f32) -> vec3<f32> {
     var c = by_hand.sea.rgb;
     for (var k = 0; k < 12; k++) {
         let t = by_hand.depths[k];
+        if (abs(t.w) > 1e8) { // not used, and none after it
+            break;
+        }
         c = mix(c, t.rgb, clamp((t.w - h) / per_px + 0.5, 0.0, 1.0));
     }
     return c;

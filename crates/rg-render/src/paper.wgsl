@@ -22,11 +22,12 @@ struct DrawnStyle {
 @group(0) @binding(0) var<uniform> look: DrawnStyle;
 @group(0) @binding(1) var picture: texture_2d<f32>;
 @group(0) @binding(2) var smooth_smp: sampler;
+// What the pass before made.
 @group(0) @binding(3) var far_tex: texture_2d<f32>;
 
 const WATER: f32 = 0.3;
 // `far_tex` holds up to so many of its own texels.
-const REACH: f32 = 26.0;
+const REACH: f32 = 16.0;
 
 @vertex
 fn vs_all(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
@@ -41,35 +42,78 @@ fn reach() -> i32 {
     return i32(min(ceil(max((look.ripple.w + 0.7) * look.size.x, look.size.y) / look.size.w) + 1.0, REACH));
 }
 
+// The picture with larger pixels: how much of each is land (x), and whether there is a line to draw
+// in it (y).
+@fragment
+fn fs_shrink(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let size = vec2<f32>(textureDimensions(picture));
+    var land = 0.0;
+    var least = 1.0;
+    var most = 0.0;
+    for (var k = 0; k < 4; k++) {
+        let corner = vec2<f32>(f32(k & 1) - 0.5, f32(k >> 1u) - 0.5) * 0.5;
+        let a = textureSampleLevel(picture, smooth_smp, (at.xy + corner) * look.size.w / size, 0.0).a;
+        land += 0.25 * land_of(a);
+        // A coast may run exactly between two texels: a pixel further out too.
+        let out = sign(corner) * (0.5 + 1.0 / look.size.w);
+        let b = textureSampleLevel(picture, smooth_smp, (at.xy + out) * look.size.w / size, 0.0).a;
+        least = min(least, min(a, b));
+        most = max(most, max(a, b));
+    }
+    return vec4<f32>(land, select(0.0, 1.0, most - least > 0.02), 0.0, 1.0);
+}
+
+// How many texels around it a line's own reach.
+fn beside() -> i32 {
+    return i32(ceil(0.5 * look.coast.w / look.size.w)) + 1;
+}
+
 // How far the nearest land is along the row.
 @fragment
 fn fs_along(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
-    let size = vec2<f32>(textureDimensions(picture));
-    var near = REACH;
-    let most = reach();
-    for (var k = -most; k <= most; k++) {
-        let here = (at.xy + vec2<f32>(f32(k), 0.0)) * look.size.w / size;
-        let land = land_of(textureSampleLevel(picture, smooth_smp, here, 0.0).a);
-        // The line between land and water runs through the texel.
-        near = min(near, select(REACH, max(abs(f32(k)) + 0.5 - land, 0.0), land > 0.02));
+    let here = vec2<i32>(at.xy);
+    let width = i32(textureDimensions(far_tex).x);
+    let own = textureLoad(far_tex, here, 0);
+    var lines = own.y;
+    for (var k = 1; k <= beside(); k++) {
+        lines = max(lines, max(textureLoad(far_tex, vec2<i32>(max(here.x - k, 0), here.y), 0).y, textureLoad(far_tex, vec2<i32>(min(here.x + k, width - 1), here.y), 0).y));
     }
-    return vec4<f32>(near / REACH, 0.0, 0.0, 1.0);
+    // The line between land and water runs through the texel.
+    var near = select(REACH, 0.5 - min(own.x, 0.5), own.x > 0.02);
+    let most = reach();
+    for (var k = 1; k <= most; k++) {
+        if (f32(k) - 0.5 >= near) {
+            break;
+        }
+        let land = max(textureLoad(far_tex, vec2<i32>(max(here.x - k, 0), here.y), 0).x, textureLoad(far_tex, vec2<i32>(min(here.x + k, width - 1), here.y), 0).x);
+        near = min(near, select(REACH, f32(k) + 0.5 - land, land > 0.02));
+    }
+    return vec4<f32>(near / REACH, lines, 0.0, 1.0);
 }
 
-// And from that, how far it is in any direction.
+// And from that, how far it is in any direction (x). With it goes what else changes slowly: spots of
+// the paper (y), an unsteady hand (z), and whether there is a line to draw (w).
 @fragment
 fn fs_down(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
-    let size = vec2<i32>(textureDimensions(far_tex));
-    var near = REACH * REACH;
-    let most = reach();
-    for (var k = -most; k <= most; k++) {
-        let y = i32(at.y) + k;
-        if (y >= 0 && y < size.y) {
-            let along = textureLoad(far_tex, vec2<i32>(i32(at.x), y), 0).r * REACH;
-            near = min(near, along * along + f32(k * k));
-        }
+    let here = vec2<i32>(at.xy);
+    let height = i32(textureDimensions(far_tex).y);
+    let own = textureLoad(far_tex, here, 0);
+    var lines = own.y;
+    for (var k = 1; k <= beside(); k++) {
+        lines = max(lines, max(textureLoad(far_tex, vec2<i32>(here.x, max(here.y - k, 0)), 0).y, textureLoad(far_tex, vec2<i32>(here.x, min(here.y + k, height - 1)), 0).y));
     }
-    return vec4<f32>(sqrt(near) / REACH, 0.0, 0.0, 1.0);
+    var near = own.x * own.x * REACH * REACH;
+    let most = reach();
+    for (var k = 1; k <= most; k++) {
+        if (f32(k * k) >= near) {
+            break;
+        }
+        let along = REACH * min(textureLoad(far_tex, vec2<i32>(here.x, max(here.y - k, 0)), 0).x, textureLoad(far_tex, vec2<i32>(here.x, min(here.y + k, height - 1)), 0).x);
+        near = min(near, along * along + f32(k * k));
+    }
+    let q = at.xy * look.size.w / look.size.z;
+    let spots = 0.55 * cloudy(q / 210.0) + 0.3 * cloudy(q / 74.0 + 9.0) + 0.15 * cloudy(q / 23.0 + 31.0);
+    return vec4<f32>(sqrt(near) / REACH, 0.5 + 0.5 * spots, 0.5 + 0.5 * cloudy(q / 7.0), lines);
 }
 
 fn dice(at: vec2<i32>) -> f32 {
@@ -97,12 +141,17 @@ fn fs_paper(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let is_there = here.a > 0.5 * WATER;
     let land = land_of(here.a);
 
+    let around = textureSampleLevel(far_tex, smooth_smp, at.xy / (look.size.w * vec2<f32>(textureDimensions(far_tex))), 0.0);
+
     // What lies around, half a pen's width away: where land meets water, or the map its end.
     var most_land = land;
     var least_land = land;
-    var there = 0.0;
+    var there = select(0.0, 1.0, is_there);
     let half_pen = max(0.5 * look.coast.w, 0.6);
-    for (var k = 0; k < 8; k++) {
+    if (around.w > 0.0) {
+        there = 0.0;
+    }
+    for (var k = 0; k < 8 && around.w > 0.0; k++) {
         let turn = f32(k) * 0.785398;
         let a = textureSampleLevel(picture, smooth_smp, (at.xy + half_pen * vec2<f32>(cos(turn), sin(turn))) / size, 0.0).a;
         there += 0.125 * clamp(a / WATER, 0.0, 1.0);
@@ -114,9 +163,9 @@ fn fs_paper(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
 
     var c = here.rgb;
     if (is_there && land < 0.98) {
-        let far = textureSampleLevel(far_tex, smooth_smp, at.xy / (look.size.w * vec2<f32>(textureDimensions(far_tex))), 0.0).r * REACH * look.size.w;
+        let far = around.x * REACH * look.size.w;
         // Not exactly even, as a hand draws it.
-        let wavy = far + 0.35 * point * cloudy(at.xy / (7.0 * point));
+        let wavy = far + 0.35 * point * (2.0 * around.z - 1.0);
         var water = 0.0;
         if (look.shore.w > 0.0) {
             let near = clamp(1.0 - far / look.size.y, 0.0, 1.0);
@@ -144,7 +193,7 @@ fn fs_paper(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let age = look.paper.w;
     if (age > 0.0) {
         let q = at.xy / point;
-        let spots = 0.55 * cloudy(q / 210.0) + 0.3 * cloudy(q / 74.0 + 9.0) + 0.15 * cloudy(q / 23.0 + 31.0);
+        let spots = 2.0 * around.y - 1.0;
         let fibres = 0.6 * cloudy(vec2<f32>(q.x / 5.5, q.y / 1.3)) + 0.4 * cloudy(q / 1.1 + 57.0);
         let rim = 2.0 * abs(at.xy / size - 0.5);
         let dark = smoothstep(0.72, 1.12, max(rim.x, rim.y)) + 0.5 * smoothstep(1.0, 1.45, length(rim));

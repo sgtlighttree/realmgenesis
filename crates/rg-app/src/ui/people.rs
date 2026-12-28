@@ -114,7 +114,7 @@ struct Areas {
 #[derive(Clone, Copy)]
 pub struct Spot {
     pub dir: DVec3,
-    height_m: f64,
+    pub height_m: f64,
 }
 
 impl Spot {
@@ -599,29 +599,6 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         ViewMode::Map => app.map.width_rad() / app.map.scale_at(app.map.on(aspect).middle()) * radius_km / rect.width() as f64,
     };
     app.people.written.clear();
-    let with_arms = app.people.shown && app.people.arms && kind_on(app.layer) == Kind::State;
-    if let Some(a) = app.world.as_ref().and_then(|w| w.alive.as_ref()).filter(|_| with_arms) {
-        app.people.shields.prepare(ui.ctx(), a);
-    }
-    let v = &app.people;
-    if !v.shown {
-        return;
-    }
-    let painter = ui.painter().with_clip_rect(rect);
-    let globe = GlobeProjector::new(&app.camera, aspect);
-    let mut screen = Screen { app, globe, rect, pens: Pens::now(app.map_look.as_ref()), aspect, exaggeration: app.stats.exaggeration, sight: None };
-    if v.names || v.nature {
-        screen.sight = Sight::new(&screen, &covered);
-    }
-    let screen = screen;
-    let pens = &screen.pens;
-    // The maps of cultures and religions have their borders and names instead of the states'.
-    let kind = kind_on(app.layer);
-    let areas = match kind {
-        Kind::People => &v.marks.cultures,
-        Kind::Religion => &v.marks.religions,
-        _ => &v.marks.states,
-    };
     let (centre, horizon) = match app.view {
         // A little further than the horizon at sea level, for what is on mountains behind it.
         ViewMode::Globe => (rg_pipeline::layers::dir(app.camera.lat, app.camera.lon), (app.camera.radius_m / app.camera.eye().length()).min(1.0).acos() + 0.05),
@@ -629,6 +606,36 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
             let view = app.map.on(aspect);
             (view.middle(), view.reach())
         }
+    };
+    // From the middle to the corners. Far from the middle the globe curves away.
+    let corner = 0.5 * rect.size().length() as f64 * app.people.km_per_pt / radius_km;
+    super::symbols::prepare(app, ui.ctx(), centre, if app.view == ViewMode::Globe && corner < 0.5 { (corner * 1.2).min(horizon) } else { horizon });
+    let with_arms = app.people.shown && app.people.arms && kind_on(app.layer) == Kind::State;
+    if let Some(a) = app.world.as_ref().and_then(|w| w.alive.as_ref()).filter(|_| with_arms) {
+        app.people.shields.prepare(ui.ctx(), a);
+    }
+    let v = &app.people;
+    let painter = ui.painter().with_clip_rect(rect);
+    let globe = GlobeProjector::new(&app.camera, aspect);
+    let mut screen = Screen { app, globe, rect, pens: Pens::now(app.map_look.as_ref()), aspect, exaggeration: app.stats.exaggeration, sight: None };
+    let kind = kind_on(app.layer);
+    if v.shown && v.borders && kind == Kind::State {
+        state_edges(&painter, &screen, &v.marks.states, centre, horizon);
+    }
+    super::symbols::draw(app, &painter, &screen);
+    if !v.shown {
+        return;
+    }
+    if v.names || v.nature {
+        screen.sight = Sight::new(&screen, &covered);
+    }
+    let screen = screen;
+    let pens = &screen.pens;
+    // The maps of cultures and religions have their borders and names instead of the states'.
+    let areas = match kind {
+        Kind::People => &v.marks.cultures,
+        Kind::Religion => &v.marks.religions,
+        _ => &v.marks.states,
     };
     if v.roads || v.trade {
         v.marks.ways.draw(&painter, &screen, v.trade, centre, horizon);
@@ -643,17 +650,6 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     }
     if v.borders {
         let near = || areas.borders.iter().filter(|b| b.course.is_within(horizon, centre));
-        if let Some((wide, strong)) = pens.edge {
-            for b in near() {
-                for run in b.course.runs(&screen) {
-                    // Softer towards the middle of the state.
-                    for (side, wide) in b.sides.iter().zip([wide, -wide]) {
-                        let Some(tint) = side.and_then(|id| areas.tints.get(&id)) else { continue };
-                        painter.extend([(1.0, 0.5), (0.45, 0.45)].map(|(w, s)| pens::band(&run, wide * w, tint.gamma_multiply(strong * s))));
-                    }
-                }
-            }
-        }
         for b in near() {
             draw_border(&painter, &screen, b, b.stance.filter(|s| *s == Stance::War).map(stance_ink));
         }
@@ -683,11 +679,14 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
             if strength <= 0.0 {
                 continue;
             }
-            draw_town(&painter, pens, t.look, strength, p);
-            if v.selected == Some(Thing { kind: Kind::Settlement, id: t.id }) {
-                painter.circle_stroke(p, t.look.size as f32 + 3.0, Stroke::new(1.6, pens.chosen));
+            let drawn = super::symbols::town(app, &painter, t.id, t.look, strength, p);
+            if drawn.is_none() {
+                draw_town(&painter, pens, t.look, strength, p);
             }
-            taken.push(Rect::from_center_size(p, Vec2::splat(t.look.size as f32 + 3.0)));
+            if v.selected == Some(Thing { kind: Kind::Settlement, id: t.id }) {
+                painter.circle_stroke(p, drawn.map_or(t.look.size as f32, |r| r.width() * 0.5) + 3.0, Stroke::new(1.6, pens.chosen));
+            }
+            taken.push(drawn.unwrap_or(Rect::from_center_size(p, Vec2::splat(t.look.size as f32 + 3.0))));
             towns.push((t, p));
         }
     }
@@ -795,6 +794,20 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     let written = names.written;
     app.people.written = written;
     app.people.journey.clear(); // the card asks for it again as long as the pointer is there
+}
+
+/// The states' own colors along the inside of their borders, if the look has them.
+fn state_edges(painter: &Painter, screen: &Screen, states: &Areas, centre: DVec3, horizon: f64) {
+    let Some((wide, strong)) = screen.pens.edge else { return };
+    for b in states.borders.iter().filter(|b| b.course.is_within(horizon, centre)) {
+        for run in b.course.clear_runs(screen) {
+            // Softer towards the middle of the state.
+            for (side, wide) in b.sides.iter().zip([wide, -wide]) {
+                let Some(tint) = side.and_then(|id| states.tints.get(&id)) else { continue };
+                painter.extend([(1.0, 0.5), (0.45, 0.45)].map(|(w, s)| pens::band(&run, wide * w, tint.gamma_multiply(strong * s))));
+            }
+        }
+    }
 }
 
 /// `ink`: not the usual one.

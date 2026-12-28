@@ -1147,7 +1147,7 @@ impl PlanetRenderer {
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
         if let Some(style_of) = &by_hand {
             queue.write_buffer(&self.by_hand, 0, bytemuck::bytes_of(style_of));
-            self.paper.prepare(device, t.size, COLOR_FORMAT, &self.by_hand, style.px_per_point);
+            self.paper.prepare(device, t.size, COLOR_FORMAT, &self.by_hand, style_of.coarser());
         } else {
             self.paper.forget();
         }

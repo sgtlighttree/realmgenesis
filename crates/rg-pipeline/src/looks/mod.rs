@@ -4,6 +4,7 @@
 pub mod by_hand;
 mod draw;
 pub mod fonts;
+pub mod live;
 pub mod look;
 mod marks;
 mod names;
@@ -15,7 +16,7 @@ mod pen;
 mod place;
 mod sheet;
 mod survey;
-mod symbols;
+pub mod symbols;
 mod trace;
 
 pub use by_hand::{ByHand, Sheet};
@@ -208,6 +209,17 @@ mod tests {
             png(&text, 400, &mut file).unwrap();
             assert!(file.len() > 20_000);
         }
+        // The live view's symbols stand on dry land, and stay when the view moves.
+        let style = Look::parchment().symbols.unwrap();
+        let area = live::Area { centre: town, reach: 0.25, level: live::level_for(4.0) };
+        let there = live::place(&w, &style, area);
+        assert!(there.len() > 100, "{} symbols", there.len());
+        assert!(there.iter().all(|p| p.height_m > 0.0));
+        let beside = glam::DQuat::from_axis_angle(town.any_orthonormal_vector(), 0.05) * town;
+        let then: std::collections::HashSet<_> = live::place(&w, &style, live::Area { centre: beside, ..area }).iter().map(|p| p.dir.to_array().map(f64::to_bits)).collect();
+        let inside: Vec<_> = there.iter().filter(|p| p.dir.angle_between(town) < 0.18).collect();
+        let kept = inside.iter().filter(|p| then.contains(&p.dir.to_array().map(f64::to_bits))).count();
+        assert!(kept as f64 > 0.99 * inside.len() as f64, "{kept} of {} are still there", inside.len());
         // Other colors on the same ground and layout are the same map as one drawn from the beginning.
         let plan = MapPlan::new("Mine", Extent::Region { middle_deg, width_km: 2500.0 }, Look::parchment());
         let ground = Ground::new(&w, &plan).unwrap();

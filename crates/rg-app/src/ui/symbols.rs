@@ -1,0 +1,147 @@
+//! Mountains, woods and towns as drawings over the planet, when it is shown as a drawn map whose
+//! look has them. Where they stand is worked out in the background (`looks::live`).
+
+use super::people::{Screen, Spot};
+use crate::app::RealmApp;
+use crate::drawn_view::LARGER;
+use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, TextureHandle, TextureOptions, Vec2, pos2, vec2};
+use glam::DVec3;
+use rg_pipeline::alive::labels;
+use rg_pipeline::looks::live::{self, Area, Atlas, Placed};
+use rg_pipeline::looks::look::{SymbolStyle, Towns};
+use rg_pipeline::looks::symbols::Kind;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+
+/// How long new ones take to appear, s.
+const FADE_S: f64 = 0.25;
+
+#[derive(Default)]
+pub struct Symbols {
+    drawings: Option<Drawings>,
+    shown: Option<Set>,
+    /// Those from before, while the new ones appear.
+    before: Option<Set>,
+    since: f64,
+    job: Option<Receiver<Set>>,
+}
+
+struct Drawings {
+    /// What they were made for: the look, and pixels per point.
+    of: (SymbolStyle, f32),
+    atlas: Atlas,
+    texture: TextureHandle,
+}
+
+/// What stands in an area.
+struct Set {
+    /// The world's address, and the look.
+    of: (usize, SymbolStyle),
+    area: Area,
+    all: Vec<Placed>,
+}
+
+impl Set {
+    fn is_for(&self, of: &(usize, SymbolStyle), centre: DVec3, reach: f64, level: i32) -> bool {
+        self.of == *of && self.area.level == level && (self.area.reach >= std::f64::consts::PI || self.area.centre.angle_between(centre) + reach <= self.area.reach)
+    }
+}
+
+/// Get what the view needs. `reach`: how far (radians) it shows the planet around `centre`.
+pub fn prepare(app: &mut RealmApp, ctx: &egui::Context, centre: DVec3, reach: f64) {
+    let look = app.map_look.as_ref().and_then(|l| l.symbols.clone());
+    let (Some(style), Some(world)) = (look, app.world.clone()) else {
+        app.symbols = Symbols::default();
+        return;
+    };
+    let level = live::level_for(app.people.km_per_pt * LARGER);
+    let s = &mut app.symbols;
+    let for_these = (style.clone(), ctx.pixels_per_point());
+    if s.drawings.as_ref().is_none_or(|d| d.of != for_these) {
+        // Up to 1.2 times as large as they were drawn.
+        s.drawings = live::atlas(&style, LARGER * 1.2 * ctx.pixels_per_point() as f64).map_err(|e| eprintln!("no symbols: {e}")).ok().map(|atlas| {
+            let width = atlas.picture.width as usize;
+            let image = egui::ColorImage::from_rgba_unmultiplied([width, atlas.picture.pixels.len() / 4 / width], &atlas.picture.pixels);
+            Drawings { of: for_these, atlas, texture: ctx.load_texture("symbols", image, TextureOptions::LINEAR) }
+        });
+    }
+    let now = ctx.input(|i| i.time);
+    if let Some(set) = s.job.as_ref().and_then(|j| j.try_recv().ok()) {
+        (s.job, s.before, s.since) = (None, s.shown.replace(set), now);
+    }
+    if now - s.since < FADE_S {
+        ctx.request_repaint();
+    } else {
+        s.before = None;
+    }
+    let of = (Arc::as_ptr(&world) as usize, style);
+    if s.job.is_some() || s.shown.as_ref().is_some_and(|x| x.is_for(&of, centre, reach, level)) {
+        return;
+    }
+    // Some more around the view, so that a little movement needs nothing new.
+    let reach = if reach > 0.8 { (reach + 0.4).min(std::f64::consts::PI) } else { reach * 1.5 };
+    let area = Area { centre, reach, level };
+    let (tx, rx) = channel();
+    let ctx = ctx.clone();
+    let work = move || {
+        rg_geo::lower_priority();
+        let all = live::place(&world, &of.1, area);
+        drop(tx.send(Set { of, area, all }));
+        ctx.request_repaint();
+    };
+    match std::thread::Builder::new().name("symbols".into()).spawn(work) {
+        Ok(_) => s.job = Some(rx),
+        Err(e) => eprintln!("no symbols: {e}"),
+    }
+}
+
+/// Mountains, trees and all that stands on the ground, from north to south.
+pub fn draw(app: &RealmApp, painter: &Painter, screen: &Screen) {
+    let s = &app.symbols;
+    let Some(d) = &s.drawings else { return };
+    let age = ((painter.ctx().input(|i| i.time) - s.since) / FADE_S).clamp(0.0, 1.0) as f32;
+    let near = screen.rect.expand(40.0);
+    // The old ones stay until the new ones are there: they are mostly the same.
+    for (set, strength) in [(&s.before, 1.0 - age), (&s.shown, if s.before.is_some() { age.sqrt() } else { age })] {
+        let Some(set) = set.as_ref().filter(|_| strength > 0.0) else { continue };
+        let scale = (live::km_per_pt(set.area.level) / screen.km_per_pt()).clamp(LARGER * 0.4, LARGER * 2.5) as f32;
+        let mut mesh = Mesh::with_texture(d.texture.id());
+        for p in &set.all {
+            let spot = Spot { dir: p.dir, height_m: p.height_m as f64 };
+            let Some(at) = screen.at(spot).filter(|at| near.contains(*at)) else { continue };
+            let clear = screen.strength(spot) * strength;
+            if clear > 0.0 {
+                put(&mut mesh, &d.atlas, p, at, scale, clear);
+            }
+        }
+        painter.add(Shape::mesh(mesh));
+    }
+}
+
+fn put(mesh: &mut Mesh, atlas: &Atlas, p: &Placed, at: Pos2, scale: f32, strength: f32) -> Option<Rect> {
+    let c = atlas.cell(p)?;
+    let by = scale * p.size / c.size;
+    let rect = Rect::from_min_max(at + Vec2::from(c.from) * by, at + Vec2::from(c.to) * by);
+    let [a, b] = c.uv.map(|v| pos2(v[0], v[1]));
+    mesh.add_rect_with_uv(rect, Rect::from_min_max(a, b), Color32::WHITE.gamma_multiply(strength));
+    Some(rect)
+}
+
+/// A town as houses, if the look draws them. Returns the space they take.
+pub fn town(app: &RealmApp, painter: &Painter, id: u32, look: labels::Look, strength: f32, at: Pos2) -> Option<Rect> {
+    let d = app.symbols.drawings.as_ref().filter(|_| app.map_look.as_ref().is_some_and(|l| l.towns == Towns::Drawn))?;
+    // Widths on paper, by how large its mark would be.
+    let (kind, size) = match look.size {
+        s if look.square => (Kind::Castle, if s > 5.0 { 14.0 } else { 10.4 }),
+        s if s > 5.5 => (Kind::Town(3), 18.0),
+        s if s > 4.5 => (Kind::Town(2), 14.0),
+        s if s > 3.5 => (Kind::Town(1), 10.4),
+        _ => (Kind::Town(0), 8.0),
+    };
+    let p = Placed { kind, dir: DVec3::Z, height_m: 0.0, size, tall: 0.0, pick: id };
+    let mut mesh = Mesh::with_texture(d.texture.id());
+    let foot = at + vec2(0.0, size * 0.25 * LARGER as f32);
+    let rect = put(&mut mesh, &d.atlas, &p, foot, LARGER as f32, strength)?;
+    painter.add(Shape::mesh(mesh));
+    Some(rect.shrink2(rect.size() * 0.12))
+}

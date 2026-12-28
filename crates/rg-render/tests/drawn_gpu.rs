@@ -83,7 +83,9 @@ fn a_drawn_map_has_coasts_tints_and_paper() {
     near(at(320, 210), PEN, "the coast");
     // Lines 8 and 16 pixels out, and nothing after them.
     let red = |x: u32| at(x, 210)[1];
-    assert!(red(328) < red(324) && red(336) < red(332), "water lines: {:?}", (320..340).map(red).collect::<Vec<_>>());
+    // The hand that draws them isn't quite steady.
+    let line = |x: u32| red(x - 1).min(red(x));
+    assert!(line(328) < red(324) && line(336) < red(332), "water lines: {:?}", (320..340).map(red).collect::<Vec<_>>());
     near(at(350, 210), SEA, "the sea beyond the lines");
     near(at(256, 20), PAPER.map(|c| (c as f32 * 0.972).round() as u8), "beside the map");
     let at = picture(ViewMode::Globe);

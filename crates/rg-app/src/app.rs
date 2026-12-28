@@ -323,6 +323,7 @@ pub struct RealmApp {
     /// Maps being written on a background thread (native only; see `exporting.rs`).
     pub(crate) export_job: Option<ExportJob>,
     pub finished_maps: crate::finished_maps::FinishedMaps,
+    pub symbols: crate::ui::symbols::Symbols,
     /// The look of a drawn map that the planet wears; the layer is [`Layer::Plain`] then.
     pub map_look: Option<rg_pipeline::looks::Look>,
     pub my_looks: crate::my_looks::MyLooks,
@@ -415,6 +416,7 @@ impl RealmApp {
             people_history: Default::default(),
             export_job: None,
             finished_maps: Default::default(),
+            symbols: Default::default(),
             map_look: None,
             my_looks: Default::default(),
             game: Default::default(),

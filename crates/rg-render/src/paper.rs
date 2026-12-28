@@ -74,7 +74,7 @@ impl DrawnStyle {
             ripple: with(ripple, n as f32),
             shore: with(shore, strength),
             grid: linear(l.grid),
-            size: [step * px_per_point, SHORE * px_per_point, px_per_point, coarser(px_per_point) as f32],
+            size: [step * px_per_point, SHORE * px_per_point, px_per_point, l.coarser(px_per_point) as f32],
             relief: [0.0, l.relief, 0.0, 0.0],
             heights: tints(&l.heights, 1e9),
             depths: tints(&l.depths, -1e9),
@@ -82,9 +82,20 @@ impl DrawnStyle {
     }
 }
 
-/// Distances to the coast are worked out on every second pixel where pixels are small.
-fn coarser(px_per_point: f32) -> u32 {
-    if px_per_point >= 1.5 { 2 } else { 1 }
+impl DrawnStyle {
+    /// See [`DrawnLook::coarser`].
+    pub(crate) fn coarser(&self) -> u32 {
+        self.size[3] as u32
+    }
+}
+
+impl DrawnLook {
+    /// Distances to the coast are worked out on larger pixels, this many of the screen's wide: so
+    /// that the furthest ripple is at most 14 of them away.
+    pub(crate) fn coarser(&self, px_per_point: f32) -> u32 {
+        let furthest = SHORE.max((self.ripples.0 as f32 + 0.7) * self.ripples.1) * px_per_point;
+        ((furthest / 14.0).ceil() as u32).clamp(1, 6)
+    }
 }
 
 struct Sheets {
@@ -92,9 +103,10 @@ struct Sheets {
     coarser: u32,
     /// The picture in flat colours.
     flat: wgpu::TextureView,
+    land: wgpu::TextureView,
     along: wgpu::TextureView,
     far: wgpu::TextureView,
-    binds: [wgpu::BindGroup; 3],
+    binds: [wgpu::BindGroup; 4],
 }
 
 /// The land's share is in the alpha; water has this much ([`crate::planet`], `WATER` in the shaders).
@@ -102,7 +114,7 @@ pub(crate) const WATER: f64 = 0.3;
 
 pub(crate) struct Paper {
     layout: wgpu::BindGroupLayout,
-    pipelines: [wgpu::RenderPipeline; 3],
+    pipelines: [wgpu::RenderPipeline; 4],
     sampler: wgpu::Sampler,
     sheets: Option<Sheets>,
 }
@@ -122,7 +134,7 @@ impl Paper {
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("paper"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-        let pipelines = [("fs_along", FAR_FORMAT), ("fs_down", FAR_FORMAT), ("fs_paper", color)].map(|(entry, format)| {
+        let pipelines = [("fs_shrink", LAND_FORMAT), ("fs_along", LAND_FORMAT), ("fs_down", FAR_FORMAT), ("fs_paper", color)].map(|(entry, format)| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&pipeline_layout),
@@ -140,8 +152,7 @@ impl Paper {
     }
 
     /// Where the flat picture goes: as large as the finished one.
-    pub fn prepare(&mut self, device: &wgpu::Device, size: [u32; 2], color: wgpu::TextureFormat, style: &wgpu::Buffer, px_per_point: f32) {
-        let coarser = coarser(px_per_point);
+    pub fn prepare(&mut self, device: &wgpu::Device, size: [u32; 2], color: wgpu::TextureFormat, style: &wgpu::Buffer, coarser: u32) {
         if self.sheets.as_ref().is_some_and(|s| s.size == size && s.coarser == coarser) {
             return;
         }
@@ -159,7 +170,8 @@ impl Paper {
             texture.create_view(&Default::default())
         };
         let small = size.map(|n| n.div_ceil(coarser));
-        let (flat, along, far) = (make("flat map picture", size, color), make("land along the rows", small, FAR_FORMAT), make("way to the land", small, FAR_FORMAT));
+        let (flat, land) = (make("flat map picture", size, color), make("land", small, LAND_FORMAT));
+        let (along, far) = (make("land along the rows", small, LAND_FORMAT), make("way to the land", small, FAR_FORMAT));
         let bind = |second: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("paper"),
@@ -173,8 +185,8 @@ impl Paper {
             })
         };
         // The first one doesn't read what it is given; it must not be what it writes.
-        let binds = [bind(&far), bind(&along), bind(&far)];
-        self.sheets = Some(Sheets { size, coarser, flat, along, far, binds });
+        let binds = [bind(&far), bind(&land), bind(&along), bind(&far)];
+        self.sheets = Some(Sheets { size, coarser, flat, land, along, far, binds });
     }
 
     pub fn flat(&self) -> Option<&wgpu::TextureView> {
@@ -184,11 +196,11 @@ impl Paper {
     /// From the flat picture to the finished one.
     pub fn draw(&self, enc: &mut wgpu::CommandEncoder, out: &wgpu::TextureView, mut timed: Option<wgpu::RenderPassTimestampWrites>) {
         let Some(s) = &self.sheets else { return };
-        for (k, ((pipeline, bind), to)) in self.pipelines.iter().zip(&s.binds).zip([&s.along, &s.far, out]).enumerate() {
+        for (k, ((pipeline, bind), to)) in self.pipelines.iter().zip(&s.binds).zip([&s.land, &s.along, &s.far, out]).enumerate() {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("paper"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: to, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
-                timestamp_writes: if k == 2 { timed.take() } else { None },
+                timestamp_writes: if k == 3 { timed.take() } else { None },
                 ..Default::default()
             });
             pass.set_pipeline(pipeline);
@@ -203,4 +215,5 @@ impl Paper {
     }
 }
 
-const FAR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+const LAND_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg8Unorm;
+const FAR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;

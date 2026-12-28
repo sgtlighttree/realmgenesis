@@ -19,6 +19,7 @@ pub mod icons;
 pub mod measure;
 pub mod nature;
 pub mod pens;
+pub mod symbols;
 pub mod people;
 pub mod people_card;
 pub mod people_tools;

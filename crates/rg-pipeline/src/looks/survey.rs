@@ -104,7 +104,7 @@ pub fn step(a: f32, b: f32, x: f32) -> f32 {
 
 /// From warmth and rain, by the same measures as the colours of the globe (`layers::ground_tone`).
 /// `farmed`: people per km² on the land, who have cut the woods for their fields.
-fn cover_of(s: &ClimateSample, lat: f64, farmed: f32) -> Cover {
+pub fn cover_of(s: &ClimateSample, lat: f64, farmed: f32) -> Cover {
     let mean = s.t.iter().sum::<f32>() / 12.0;
     let coldest = s.t.iter().copied().fold(f32::MAX, f32::min);
     let warmest = s.t.iter().copied().fold(f32::MIN, f32::max);

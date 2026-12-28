@@ -74,6 +74,12 @@ impl Course {
         self.centre.angle_between(centre) <= far + self.reach
     }
 
+    /// The parts in view that aren't seen from the side, at the edge of the globe.
+    pub fn clear_runs(&self, screen: &Screen) -> Vec<Vec<Pos2>> {
+        let line = if screen.km_per_pt() > 2.5 { &self.coarse } else { &self.line };
+        line.split(|s| screen.strength(*s) < 0.5).flat_map(|part| screen.runs(part)).collect()
+    }
+
     /// The parts in view.
     pub fn runs(&self, screen: &Screen) -> Vec<Vec<Pos2>> {
         screen.runs(if screen.km_per_pt() > 2.5 { &self.coarse } else { &self.line })
