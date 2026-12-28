@@ -21,8 +21,64 @@ impl CloseUpImage {
     pub fn new(window: Window, ground: &[[f32; 4]]) -> Self {
         assert_eq!(ground.len(), window.n * window.n);
         let halves = |texels: &[[f32; 4]]| texels.iter().flatten().map(|&v| half::f16::from_f32(v).to_bits()).collect();
-        Self { window, levels: mips(window.n, ground, mean).iter().map(|(size, texels)| (*size, halves(texels))).collect() }
+        let mut levels = mips(window.n, ground, mean);
+        // The heights are only for this. (Worked out for every pixel of every frame it was a third of the drawing.)
+        let sides: Vec<Vec<f32>> = (0..levels.len()).map(|k| sides(&levels, k, window.cell_m() as f32)).collect();
+        for ((_, texels), sides) in levels.iter_mut().zip(sides) {
+            texels.iter_mut().zip(sides).for_each(|(t, side)| t[2] = side);
+        }
+        Self { window, levels: levels.iter().map(|(size, texels)| (*size, halves(texels))).collect() }
     }
+}
+
+/// How steeply the land rises around each texel of a level, m per m: the steeper of two distances, on
+/// average over eight ways. `open_sky` in the shader makes light and shade of it.
+fn sides(levels: &[(usize, Vec<[f32; 4]>)], level: usize, cell_m: f32) -> Vec<f32> {
+    let n = levels[level].0;
+    let unit = (cell_m * (1u32 << level) as f32).max(49.0); // m
+    // The further off, the coarser it is read.
+    let rings = [5.0, 16.0].map(|far| {
+        let from = ((far * unit / cell_m).log2() - 1.4).round().max(0.0) as usize;
+        let (size, texels) = &levels[from.min(levels.len() - 1)];
+        let off: [[f32; 2]; 8] = std::array::from_fn(|k| {
+            let a = k as f32 * std::f32::consts::FRAC_PI_4 + 0.4;
+            [a.cos(), a.sin()].map(|v| v * far * unit / cell_m / levels[0].0 as f32)
+        });
+        (far * unit, *size, texels, off)
+    });
+    let mut out = vec![0.0; n * n];
+    let row = |y: usize, row: &mut [f32]| {
+        for (x, out) in row.iter_mut().enumerate() {
+            let at = [x, y].map(|v| (v as f32 + 0.5) / n as f32);
+            let here = height_at(rings[0].1, rings[0].2, at);
+            let up = |k: usize| rings.iter().map(|(far, size, texels, off)| (height_at(*size, texels, [at[0] + off[k][0], at[1] + off[k][1]]) - here) / far).fold(0.0, f32::max);
+            *out = (0..8).map(up).sum::<f32>() / 8.0;
+        }
+    };
+    let workers = if cfg!(target_arch = "wasm32") || n < 64 { 1 } else { std::thread::available_parallelism().map_or(1, |n| n.get()) };
+    let share = n.div_ceil(workers);
+    let part = |k: usize, rows: &mut [f32]| rows.chunks_mut(n).enumerate().for_each(|(y, out)| row(k * share + y, out));
+    if workers == 1 {
+        part(0, &mut out);
+    } else {
+        std::thread::scope(|s| {
+            for (k, rows) in out.chunks_mut(share * n).enumerate() {
+                let part = &part;
+                s.spawn(move || part(k, rows));
+            }
+        });
+    }
+    out
+}
+
+/// As the sampler reads it: between the four nearest texels, and the edge goes on outside.
+fn height_at(n: usize, texels: &[[f32; 4]], at: [f32; 2]) -> f32 {
+    let [x, y] = at.map(|v| (v * n as f32 - 0.5).clamp(0.0, (n - 1) as f32));
+    let (x0, y0) = (x as usize, y as usize);
+    let (x1, y1) = ((x0 + 1).min(n - 1), (y0 + 1).min(n - 1));
+    let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+    let h = |x: usize, y: usize| texels[y * n + x][2];
+    (h(x0, y0) * (1.0 - fx) + h(x1, y0) * fx) * (1.0 - fy) + (h(x0, y1) * (1.0 - fx) + h(x1, y1) * fx) * fy
 }
 
 #[repr(C)]
@@ -201,4 +257,20 @@ fn write(queue: &wgpu::Queue, texture: &wgpu::Texture, level: usize, layer: usiz
         wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bytes.len() as u32 / size), rows_per_image: Some(size) },
         wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sides_rise_around_a_valley_and_not_around_a_ridge() {
+        let n = 128usize;
+        // 100 m between samples; both sides rise 1 in 5 from the middle.
+        let land = |way: f32| -> Vec<[f32; 4]> { (0..n * n).map(|i| [0.0, 0.0, way * 20.0 * (i % n).abs_diff(n / 2) as f32, 0.0]).collect() };
+        let middle = |ground: &[[f32; 4]]| sides(&mips(n, ground, mean), 0, 100.0)[n / 2 * n + n / 2];
+        // On average over all the ways: 2/pi of what it is straight up.
+        assert!((middle(&land(1.0)) - 0.2 * 2.0 / std::f32::consts::PI).abs() < 0.02, "{}", middle(&land(1.0)));
+        assert!(middle(&land(-1.0)) < 0.01);
+    }
 }

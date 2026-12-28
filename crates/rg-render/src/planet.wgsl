@@ -103,7 +103,19 @@ struct Inside {
     own: f32,
     lod: f32, // level whose texels are about as big as a pixel
     px: f32,  // how many of that level's texels a pixel covers, up to 1
+    // What nearly everything needs, read once (`read_inside`).
+    water: vec3<f32>,  // `close_water`
+    colour: vec4<f32>, // the layer's; alpha: see `sandy`
 };
+
+fn read_inside(p: Inside) -> Inside {
+    var o = p;
+    if (HAS_CLOSE_UPS && p.weight > 0.0) {
+        o.water = close_water(p);
+        o.colour = close_colour_at(p, vec2<f32>(0.0));
+    }
+    return o;
+}
 
 // The two that come first at a place: their numbers (-1: none), rank, distance to the edge as a share
 // of the size, and texture coordinates.
@@ -179,6 +191,11 @@ fn inside_of(two: Found, m_per_px: f32) -> Inside {
 }
 
 fn close_up_globe(up: vec3<f32>, m_per_px: f32) -> Inside {
+    return read_inside(place_on_globe(up, m_per_px));
+}
+
+// The same without what `read_inside` adds.
+fn place_on_globe(up: vec3<f32>, m_per_px: f32) -> Inside {
     var f = nothing_found();
     for (var k = 0; HAS_CLOSE_UPS && k < i32(close_ups.info.x); k++) {
         let c = close_ups.items[k];
@@ -202,6 +219,10 @@ fn fine_sine(x: f32) -> vec2<f32> {
 
 // The same from longitude and latitude, by the small differences to the window's centre.
 fn close_up_map(lon: f32, lat: f32, m_per_px: f32) -> Inside {
+    return read_inside(place_on_map(lon, lat, m_per_px));
+}
+
+fn place_on_map(lon: f32, lat: f32, m_per_px: f32) -> Inside {
     var f = nothing_found();
     for (var k = 0; HAS_CLOSE_UPS && k < i32(close_ups.info.x); k++) {
         let c = close_ups.items[k];
@@ -233,25 +254,20 @@ fn close_ground_at(p: Inside, off: vec2<f32>, more: f32) -> vec4<f32> {
     return mix(two, one, p.own);
 }
 
-fn close_colour_at(p: Inside, off: vec2<f32>) -> vec3<f32> {
-    let one = textureSampleLevel(close_colour, close_smp, p.uv + off, p.k, p.lod).rgb;
+fn close_colour_at(p: Inside, off: vec2<f32>) -> vec4<f32> {
+    let one = textureSampleLevel(close_colour, close_smp, p.uv + off, p.k, p.lod);
     if (p.own >= 1.0) {
         return one;
     }
     let finer = close_ups.items[p.k].place.z / close_ups.items[p.k2].place.z;
-    return mix(textureSampleLevel(close_colour, close_smp, p.uv2 + off * finer, p.k2, p.lod2).rgb, one, p.own);
+    return mix(textureSampleLevel(close_colour, close_smp, p.uv2 + off * finer, p.k2, p.lod2), one, p.own);
 }
 
 // How much of the ground here is beach. A close-up's alpha says how far it is to the inner edge of
 // the sand (`rg_pipeline::beaches`, which has the same span).
 fn sandy(p: Inside) -> f32 {
-    let one = textureSampleLevel(close_colour, close_smp, p.uv, p.k, p.lod).a;
-    var a = one;
-    if (p.own < 1.0) {
-        a = mix(textureSampleLevel(close_colour, close_smp, p.uv2, p.k2, p.lod2).a, one, p.own);
-    }
     let m_per_px = m_per_px_in(p);
-    let past = (a - 0.5) * 1200.0;
+    let past = (p.colour.a - 0.5) * 1200.0;
     // From far off it is thinner than a pixel.
     return clamp(past / max(m_per_px, 12.0) + 0.5, 0.0, 1.0) * (1.0 - smoothstep(120.0, 500.0, m_per_px)) * p.weight;
 }
@@ -260,6 +276,11 @@ fn sandy(p: Inside) -> f32 {
 // texel, or 0 away from shores). Samples are water or not, so four reads round the shore off, or
 // it would run in steps.
 fn close_water(p: Inside) -> vec3<f32> {
+    // Most places are far from any shore: this one covers all that the four could read.
+    let around = close_ground_at(p, vec2<f32>(0.0), 2.0).w;
+    if (around <= 0.0 || around >= 1.0) {
+        return vec3<f32>(0.0, 0.0, around);
+    }
     let texel = exp2(p.lod) / close_ups.info.y;
     var sum = 0.0;
     var way = vec2<f32>(0.0);
@@ -322,26 +343,10 @@ fn gentle_lift(slope: vec2<f32>, lift: f32) -> f32 {
 }
 
 // How much of the sky the ground sees, 1 on a plain: valleys lie in the shade of their sides, which
-// the light alone doesn't show. The steepest look up to two distances, all around.
-fn open_sky(p: Inside, lift: f32) -> f32 {
-    let cell = close_ups.items[p.k].place.z;
-    let unit = max(m_per_px_in(p), 49.0); // m
-    let near = max(log2(5.0 * unit / cell) - 1.4, 0.0) - p.lod;
-    let wide = max(log2(16.0 * unit / cell) - 1.4, 0.0) - p.lod;
-    let here = close_ground_at(p, vec2<f32>(0.0), near).z;
-    var hidden = 0.0;
-    for (var k = 0; k < 8; k++) {
-        let a = f32(k) * PI / 4.0 + 0.4;
-        let way = vec2<f32>(cos(a), sin(a));
-        var up = 0.0;
-        for (var ring = 0; ring < 2; ring++) {
-            let far = unit * select(5.0, 16.0, ring == 1);
-            let there = close_ground_at(p, way * far / cell / close_ups.info.y, select(near, wide, ring == 1)).z;
-            up = max(up, (there - here) * lift / far);
-        }
-        hidden += up / sqrt(1.0 + up * up) / 8.0;
-    }
-    return 1.0 - hidden;
+// the light alone doesn't show. `sides`: how steeply they rise (`sides` in close_ups.rs).
+fn open_sky(sides: f32, lift: f32) -> f32 {
+    let up = sides * lift;
+    return 1.0 - up / sqrt(1.0 + up * up);
 }
 
 fn shade_of_sides(open: f32) -> f32 {
@@ -350,9 +355,9 @@ fn shade_of_sides(open: f32) -> f32 {
 
 // Relief on the map. Real slopes need less exaggeration than the planet's smooth ones.
 fn close_map_shade(p: Inside) -> f32 {
-    let slope = close_ground_at(p, vec2<f32>(0.0), 0.0).xy;
+    let ground = close_ground_at(p, vec2<f32>(0.0), 0.0);
     let lift = close_lift(p);
-    return mix(1.0, slope_shade(slope, gentle_lift(slope, lift)) * shade_of_sides(open_sky(p, lift)), g.params.x);
+    return mix(1.0, slope_shade(ground.xy, gentle_lift(ground.xy, lift)) * shade_of_sides(open_sky(ground.z, lift)), g.params.x);
 }
 
 // Which way north is on the screen (x right, y up), of length 1: not up everywhere on every map.
@@ -392,18 +397,19 @@ fn ground_at(up: vec3<f32>, st: vec2<f32>, face: u32, land: f32, p: Inside) -> G
     o.open = 1.0;
     if (p.weight > 0.0) {
         let lift = close_lift(p);
-        let slope = close_slope(p, 0.0);
+        let here = close_ground_at(p, vec2<f32>(0.0), 0.0);
+        let slope = here.xy;
         let axes = close_ups.items[p.k];
         let rise = axes.east.xyz * slope.x + axes.north.xyz * slope.y;
         let own = normalize(up - lift * (rise - up * dot(rise, up)));
         let shown = normalize(up - gentle_lift(slope, lift) * (rise - up * dot(rise, up)));
         o.normal = normalize(mix(o.normal, shown, p.weight));
-        o.open = mix(1.0, open_sky(p, lift), p.weight);
+        o.open = mix(1.0, open_sky(here.z, lift), p.weight);
         // Near, real slopes show rock where they are steep; from afar it is the planet's rule.
         let steep = mix(1.0 - inverseSqrt(1.0 + dot(slope, slope)), 1.0 - dot(own, up), smoothstep(1.5, 8.0, lift));
         o.steep = mix(o.steep, steep, p.weight);
         if (p.weight > 0.5) {
-            o.wet = close_water(p).z;
+            o.wet = p.water.z;
             o.water = o.wet > 0.5;
         }
     }
@@ -744,10 +750,13 @@ fn albedo(lon: f32, lat: f32, shore: vec2<f32>, p: Inside) -> Sides {
     let uv = lonlat_to_uv(lon, lat);
     // In a close-up its own water counts.
     let needed = vec3<bool>(shore.x < 1.0 || p.weight > 0.0, shore.y > 0.0, shore.x > 0.0 || p.weight > 0.0);
+    let hidden = p.weight >= 1.0; // under a close-up, which has its own colours
     // What the layer's picture is asked for: some looks have their own land, or everything.
-    var o = layer_sides(albedo_tex, uv, needed & vec3<bool>(LOOK != 1u, LOOK != 1u, LOOK == 0u));
+    var o = layer_sides(albedo_tex, uv, needed & vec3<bool>(LOOK != 1u, LOOK != 1u, LOOK == 0u) & vec3<bool>(!hidden));
     let across = vec4<f32>(turn(dpdx(lon)), dpdx(lat), turn(dpdy(lon)), dpdy(lat));
-    if (LOOK == 1u) {
+    if (hidden) {
+        o.has_lake = true;
+    } else if (LOOK == 1u) {
         o.land = area(albedo_tex, uv, texels_per_pixel(albedo_tex, across), true).rgb;
         o.sea = g.area_sea.rgb;
         o.lake = g.area_lake.rgb;
@@ -782,11 +791,15 @@ fn albedo(lon: f32, lat: f32, shore: vec2<f32>, p: Inside) -> Sides {
     o.land = mix(o.land, g.river.xyz, cover);
     if (p.weight > 0.0) {
         // Near a shore each side takes its colour from a little further in.
-        let way = close_water(p).xy;
-        // Not as far as the other bank of a narrow one.
-        let beyond = close_ground_at(p, 1.5 * way, 0.0).w;
-        let dry = close_colour_at(p, -1.5 * way);
-        let wet = close_colour_at(p, (0.5 + beyond) * way);
+        let way = p.water.xy;
+        var dry = p.colour.rgb;
+        var wet = dry;
+        if (any(way != vec2<f32>(0.0))) {
+            // Not as far as the other bank of a narrow one.
+            let beyond = close_ground_at(p, 1.5 * way, 0.0).w;
+            dry = close_colour_at(p, -1.5 * way).rgb;
+            wet = close_colour_at(p, (0.5 + beyond) * way).rgb;
+        }
         o.land = mix(o.land, dry, p.weight);
         o.sea = mix(o.sea, wet, p.weight);
         o.lake = mix(o.lake, wet, p.weight);
@@ -1419,7 +1432,7 @@ fn map_colour(lon: f32, lat: f32, cover: vec2<f32>, p: Inside, grid: f32) -> vec
     let colour = uncoloured(albedo(lon, lat, cover, p), p);
     var wet = 0.0;
     if (p.weight > 0.5) {
-        wet = close_water(p).z;
+        wet = p.water.z;
     }
     let part = parts(cover, colour.has_lake, wet, p);
     let photo = as_photo();

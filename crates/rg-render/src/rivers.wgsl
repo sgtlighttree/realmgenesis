@@ -246,7 +246,7 @@ fn fs_river(i: RiverOut) -> @location(0) vec4<f32> {
     let on_face = cube_face(up);
     // Wide water is lit as the sea is: flat.
     let is_wide = i.colour.x >= 0.0 && i.seen_m == 0.0;
-    let p = close_up_globe(up, pixel_m(up));
+    let p = place_on_globe(up, pixel_m(up));
     var ground = ground_at(up, on_face.xy, u32(on_face.z + 0.5), 1.0, p);
     ground.water = is_wide;
     // Among the real slopes of a close-up a river is flat, or it would flicker from bank to bank.
@@ -325,7 +325,7 @@ fn fs_river_map(i: RiverOut) -> @location(0) vec4<f32> {
     let grid = graticule(i.at.x, i.at.y);
     let is_wide = i.colour.x >= 0.0 && i.seen_m == 0.0;
     north = normalize(i.up.xy); // a river is lit as the ground beside it
-    let p = close_up_map(i.at.x, i.at.y, map_pixel_m());
+    let p = place_on_map(i.at.x, i.at.y, map_pixel_m());
     let shade = select(map_hillshade(lonlat_to_uv(i.at.x, i.at.y), i.at.y, p), 1.0, i.seen_m > 0.0);
     var water = select(river_colour() * shade, i.colour, i.colour.x >= 0.0);
     if (as_photo()) {

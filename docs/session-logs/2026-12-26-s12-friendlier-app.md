@@ -231,3 +231,8 @@ Goal set by Matt: natural, Earth-like terrain without an artificial look.
 - **Coarser mesh:** cells up to 12 px (6) and errors up to 3 px (2): light no longer comes from the mesh, so it only has to have the right outline. The shape costs less than half from far away, same picture. Fewer tiles to make, too.
 - **Where the app's own time goes** (measured here, per frame): names, borders, roads 2 to 7 ms, everything else about 1. Lines with fewer points far away: no faster, taken out again.
 - GitHub cancelled Mac jobs for lack of Macs (runs 52224743536 and the native build 52224743628): measuring now shares the Mac that builds the app.
+- **Close-ups cost six times as much as the planet** (here 297 ms for the colours against 37 without one, view of 150 km). Found by leaving parts out one by one:
+  - their rivers: every piece, also those too small to show, and each pixel of them worked out the ground's light only to drop it. Now they lie in groups of 39 km, biggest first, and only what shows is sent (`Group::pieces`);
+  - how much sky a valley sees took 17 reads per pixel: now worked out once when the close-up is made (`close_ups.rs::sides`, in the ground texture instead of the height);
+  - water and colour were read three times; the planet's own colours were worked out under it. Now 88 ms, 2 pixels of 920,000 differ.
+- The Mac runner: "not acquired by Runner … capacity constraints", GitHub gives up after 15 minutes. That is what cancels the jobs, not us.

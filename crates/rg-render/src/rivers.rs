@@ -10,6 +10,7 @@ use crate::{FlatMap, MapView};
 use bytemuck::{Pod, Zeroable};
 use glam::{DMat4, DVec3};
 use rg_geo::{CubeFace, TileId};
+use std::collections::BTreeMap;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use wgpu::util::DeviceExt;
 
@@ -73,6 +74,8 @@ fn colour(p: &RiverPoint) -> [u8; 4] {
 const GROUP_LEVEL: u8 = 3;
 /// 6 faces × 8 × 8 tiles. `rivers.wgsl` holds the same number.
 const GROUPS: usize = 6 * 64;
+/// The rivers of close-ups, which are only seen from near, in smaller groups (39 km).
+const CLOSE_GROUP_LEVEL: u8 = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -110,13 +113,27 @@ struct FlatPoint {
 struct Group {
     /// Index into the shader's table of group centres.
     slot: u32,
+    /// The points are relative to this.
+    origin: DVec3,
+    /// All of them lie within `radius_m` of this.
     centre: DVec3,
     radius_m: f64,
     max_height_m: f64,
-    /// Instances to draw.
-    pieces: std::ops::Range<u32>,
+    /// Its first instance.
+    first: u32,
+    /// Those that show from farthest away come first: `CloseRiver::seen_m` (infinity for others), and
+    /// the last instance (plus 1) up to there.
+    sizes: Vec<(f32, u32)>,
     /// For maps other than the plain grid.
     lines: Vec<Vec<RiverPoint>>,
+}
+
+impl Group {
+    /// The instances that show where a pixel covers so many metres (`too_small` in the shader).
+    fn pieces(&self, m_per_px: f64) -> std::ops::Range<u32> {
+        let shown = self.sizes.partition_point(|(seen, _)| *seen as f64 > m_per_px);
+        self.first..shown.checked_sub(1).map_or(self.first, |k| self.sizes[k].1)
+    }
 }
 
 /// On what the lines are drawn.
@@ -137,6 +154,10 @@ pub(crate) struct LineView<'a> {
     pub view_proj: DMat4,
     pub exaggeration: f64,
     pub aspect: f64,
+    /// How many pixels one radian takes in the middle of the globe's view.
+    pub px_per_rad: f64,
+    /// On maps: metres that a pixel covers.
+    pub m_per_px: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -160,9 +181,9 @@ pub(crate) struct RiverLines {
     points: Option<wgpu::Buffer>,
     groups: Vec<Group>,
     radius_m: f64,
-    /// This frame's draws: (group index, vertices). On the map a group can be drawn up to
+    /// This frame's draws: (group index, vertices, instances). On the map a group can be drawn up to
     /// three times (see `vs_river_map`).
-    draws: Vec<(usize, std::ops::Range<u32>)>,
+    draws: Vec<(usize, std::ops::Range<u32>, std::ops::Range<u32>)>,
 }
 
 /// How strongly to draw the distance field and the lines when one screen pixel covers `tpp`
@@ -290,24 +311,26 @@ impl RiverLines {
     /// Replace all lines. The first and last point of each line are guides: they aren't drawn,
     /// they only say which way the river goes on.
     pub fn set(&mut self, device: &wgpu::Device, lines: &[Vec<RiverPoint>], radius_m: f64) {
-        let mut by_group: Vec<Vec<&Vec<RiverPoint>>> = vec![Vec::new(); GROUPS];
+        let mut by_group: BTreeMap<(usize, usize), Vec<&Vec<RiverPoint>>> = BTreeMap::new();
         for line in lines.iter().filter(|l| l.len() >= 4) {
-            by_group[group_of(line[1].dir)].push(line);
+            let smaller = line[1].close.map_or(0, |_| cell_of(line[1].dir, CLOSE_GROUP_LEVEL));
+            by_group.entry((cell_of(line[1].dir, GROUP_LEVEL), smaller)).or_default().push(line);
         }
         let mut points: Vec<GpuPoint> = Vec::new();
         self.groups.clear();
-        for (slot, lines) in by_group.iter().enumerate().filter(|(_, l)| !l.is_empty()) {
-            let centre = group_centre(slot) * radius_m;
+        for ((slot, _), mut lines) in by_group {
+            let seen = |l: &[RiverPoint]| l.iter().map(|p| p.close.map_or(f32::INFINITY, |c| c.seen_m)).fold(0.0, f32::max);
+            lines.sort_by(|a, b| seen(b).total_cmp(&seen(a)));
+            let origin = group_centre(slot) * radius_m;
+            let all = || lines.iter().flat_map(|l| l.iter());
+            let centre = all().map(|p| p.dir).sum::<DVec3>() / all().count() as f64 * radius_m;
             let first = points.len() as u32;
-            let (mut radius, mut max_height) = (0f64, 0f64);
-            for line in lines {
+            let mut sizes = Vec::with_capacity(lines.len());
+            for line in &lines {
                 for (k, p) in line.iter().enumerate() {
                     let guide = k == 0 || k == line.len() - 1;
-                    let rel = p.dir * radius_m - centre;
-                    radius = radius.max(rel.length());
-                    max_height = max_height.max(p.height_m as f64);
                     points.push(GpuPoint {
-                        pos: rel.as_vec3().to_array(),
+                        pos: (p.dir * radius_m - origin).as_vec3().to_array(),
                         height_m: p.height_m,
                         bonus: if guide { -1.0 } else { p.bonus },
                         half_m: signed_half_m(p),
@@ -316,10 +339,19 @@ impl RiverLines {
                         group: slot as u32,
                     });
                 }
+                // Instance i draws from point i + 1 to i + 2, and reads up to i + 3.
+                sizes.push((seen(line), points.len() as u32 - 3));
             }
-            // Instance i draws from point i + 1 to i + 2, and reads up to i + 3.
-            let pieces = first..points.len() as u32 - 3;
-            self.groups.push(Group { slot: slot as u32, centre, radius_m: radius, max_height_m: max_height, pieces, lines: lines.iter().map(|l| l.to_vec()).collect() });
+            self.groups.push(Group {
+                slot: slot as u32,
+                origin,
+                centre,
+                radius_m: all().map(|p| (p.dir * radius_m - centre).length()).fold(0.0, f64::max),
+                max_height_m: all().map(|p| p.height_m as f64).fold(0.0, f64::max),
+                first,
+                sizes,
+                lines: lines.iter().map(|l| l.to_vec()).collect(),
+            });
         }
         self.radius_m = radius_m;
         self.draws.clear();
@@ -358,18 +390,22 @@ impl RiverLines {
         for (i, group) in self.groups.iter().enumerate() {
             match view.mode {
                 LineMode::Grid(map) => {
+                    let pieces = group.pieces(view.m_per_px);
                     for copy in 0..3u32 {
-                        if self.on_map(group, &map, view.aspect, copy as f64 - 1.0) {
-                            self.draws.push((i, copy * 4..copy * 4 + 4));
+                        if !pieces.is_empty() && self.on_map(group, &map, view.aspect, copy as f64 - 1.0) {
+                            self.draws.push((i, copy * 4..copy * 4 + 4, pieces.clone()));
                         }
                     }
-                    centres[group.slot as usize] = group.centre.as_vec3().extend(0.0).to_array();
+                    centres[group.slot as usize] = group.origin.as_vec3().extend(0.0).to_array();
                 }
                 _ => {
-                    if self.on_globe(group, view) {
-                        self.draws.push((i, 0..4));
+                    // Where it is nearest to the eye.
+                    let nearest = (group.centre - view.eye).length() - group.radius_m - group.max_height_m * view.exaggeration;
+                    let pieces = group.pieces(nearest.max(0.0) / view.px_per_rad);
+                    if !pieces.is_empty() && self.on_globe(group, view) {
+                        self.draws.push((i, 0..4, pieces));
                     }
-                    centres[group.slot as usize] = (group.centre - view.eye).as_vec3().extend(0.0).to_array();
+                    centres[group.slot as usize] = (group.origin - view.eye).as_vec3().extend(0.0).to_array();
                 }
             }
         }
@@ -526,8 +562,8 @@ impl RiverLines {
         for slot in 0..4 {
             pass.set_vertex_buffer(slot, points.slice(slot as u64 * std::mem::size_of::<GpuPoint>() as u64..));
         }
-        for (i, vertices) in &self.draws {
-            pass.draw(vertices.clone(), self.groups[*i].pieces.clone());
+        for (_, vertices, pieces) in &self.draws {
+            pass.draw(vertices.clone(), pieces.clone());
         }
     }
 }
@@ -542,9 +578,10 @@ pub(crate) fn vertex_buffer(device: &wgpu::Device, label: &str, bytes: usize) ->
     })
 }
 
-fn group_of(dir: DVec3) -> usize {
+/// Number of the cube tile of this level.
+fn cell_of(dir: DVec3, level: u8) -> usize {
     let (face, u, v) = CubeFace::from_dir(dir);
-    let n = 1u32 << GROUP_LEVEL;
+    let n = 1u32 << level;
     let cell = |a: f64| (((a + 1.0) * 0.5 * n as f64) as u32).min(n - 1);
     face as usize * (n * n) as usize + (cell(v) * n + cell(u)) as usize
 }
@@ -563,6 +600,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_lines_that_show_are_drawn() {
+        let sizes = vec![(f32::INFINITY, 7), (800.0, 17), (800.0, 27), (100.0, 40)];
+        let g = Group { slot: 0, origin: DVec3::X, centre: DVec3::X, radius_m: 1.0, max_height_m: 0.0, first: 3, sizes, lines: Vec::new() };
+        assert_eq!([50.0, 100.0, 799.0, 800.0].map(|m| g.pieces(m)), [3..40, 3..27, 3..27, 3..7]);
+        let small = Group { sizes: vec![(100.0, 12)], ..g };
+        assert!(small.pieces(100.0).is_empty());
+    }
+
+    #[test]
     fn one_of_the_two_drawings_is_always_at_full_strength() {
         for k in 0..400 {
             let (field, lines) = handover(k as f64 * 0.01);
@@ -578,7 +624,7 @@ mod tests {
             let t = k as f64 * 0.77;
             let d = DVec3::new(t.sin(), (t * 1.3).cos(), (t * 0.7).sin()).normalize();
             // A level-3 tile spans about 11°, so its corners are within 9° of the middle.
-            assert!(d.angle_between(group_centre(group_of(d))).to_degrees() < 9.0);
+            assert!(d.angle_between(group_centre(cell_of(d, GROUP_LEVEL))).to_degrees() < 9.0);
         }
     }
 }

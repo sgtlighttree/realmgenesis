@@ -1048,7 +1048,7 @@ impl PlanetRenderer {
         // (A 1×1 field means this layer shows no rivers.)
         let has_lines = style.river_lines && field_rows > 1 && !self.river_lines.is_empty();
         let (field_on, lines_on) = if has_lines { handover(texels_per_px) } else { (1.0, 0.0) };
-        let view = LineView { mode: lines_as, eye, view_proj: cam.view_proj_f64(aspect, clearance_m), exaggeration, aspect };
+        let view = LineView { mode: lines_as, eye, view_proj: cam.view_proj_f64(aspect, clearance_m), exaggeration, aspect, px_per_rad: t.size[1] as f64 / (2.0 * (0.5 * cam.fov_y).tan()), m_per_px };
         let none = [0.0; 4];
         let beside = linear(style.background);
         let (look, area_sea, area_lake) = match self.look {
