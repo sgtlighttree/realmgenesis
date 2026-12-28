@@ -51,8 +51,7 @@ struct CloseUps {
 // The planet's coast (x) and the shores of its lakes (y): 128/255 on the line, more on land and in
 // lakes (rg_pipeline::layers::bake_coast).
 @group(0) @binding(11) var coast_tex: texture_2d_array<f32>;
-// The climate model's months: temperature (°C, layers 0 to 2), rain (mm, 3 to 5), and the height it
-// saw (m, layer 6).
+// What the climate's year comes to, everywhere: four images, see year.rs and `Year`.
 @group(0) @binding(12) var climate_tex: texture_2d_array<f32>;
 struct Zones {
     rule: vec4<f32>,               // how warmth and rain change with height, see `zone`
@@ -452,7 +451,8 @@ struct Sides {
 
 // The layer's texels are far bigger than a pixel when zoomed in. Each side only takes the texels
 // of its own kind (their alpha), so all keep their colours right up to the shore.
-fn layer_sides(tex: texture_2d<f32>, uv: vec2<f32>) -> Sides {
+// `needed`: which of sea, lake and land the pixel shows; only those are looked for further away.
+fn layer_sides(tex: texture_2d<f32>, uv: vec2<f32>, needed: vec3<bool>) -> Sides {
     let size = vec2<i32>(textureDimensions(tex));
     let at = uv * vec2<f32>(size) - 0.5;
     let first = vec2<i32>(floor(at));
@@ -465,7 +465,7 @@ fn layer_sides(tex: texture_2d<f32>, uv: vec2<f32>) -> Sides {
         let t = texel(tex, first + off, size);
         near[t.kind] += vec4<f32>(t.rgb, 1.0) * w.x * w.y;
     }
-    if (near[0].w < 1e-4 || near[1].w < 1e-4 || near[2].w < 1e-4) {
+    if (any((vec3<f32>(near[0].w, near[1].w, near[2].w) < vec3<f32>(1e-4)) & needed)) {
         // The others from a little further away, if there are any.
         var far = array<vec4<f32>, 3>();
         for (var k = 0; k < 16; k++) {
@@ -520,6 +520,14 @@ fn area(tex: texture_2d<f32>, uv: vec2<f32>, per_px: f32, all_of_it: bool) -> ve
         part[k] = w.x * w.y;
         mean += rgb[k] * part[k];
     }
+    // Far from any border.
+    var same = true;
+    for (var k = 0; k < 9; k++) {
+        same = same && all(rgb[k] == rgb[4]);
+    }
+    if (same) {
+        return rgb[4];
+    }
     var most = 0.0;
     var best = rgb[4];
     for (var k = 0; k < 9; k++) {
@@ -549,103 +557,78 @@ fn area(tex: texture_2d<f32>, uv: vec2<f32>, per_px: f32, all_of_it: bool) -> ve
     return mix(mix(other, best, cover), mean, smoothstep(0.5, 1.0, per_px));
 }
 
-// The colour of the climate zones in a pixel on land. `across`: how longitude and latitude change
-// over a pixel, to the right (xy) and down (zw).
-fn zone_colour(lon: f32, lat: f32, across: vec4<f32>) -> vec3<f32> {
-    let size = vec2<i32>(textureDimensions(climate_tex));
-    let at = lonlat_to_uv(lon, lat) * vec2<f32>(size) - 0.5;
-    let first = vec2<i32>(floor(at));
-    // The climate at the four cells around. Between them it changes evenly: it is `a + b x + c y +
-    // d x y`. The pixel is far smaller than a cell, so these do for all of it.
-    var a: array<vec4<f32>, 7>;
-    var b: array<vec4<f32>, 7>;
-    var c: array<vec4<f32>, 7>;
-    var d: array<vec4<f32>, 7>;
-    let x = vec2<i32>((first.x + size.x) % size.x, (first.x + 1 + size.x) % size.x);
-    let y = clamp(vec2<i32>(first.y, first.y + 1), vec2<i32>(0), vec2<i32>(size.y - 1));
-    for (var m = 0; m < 7; m++) {
-        let v = textureLoad(climate_tex, vec2<i32>(x.x, y.x), m, 0);
-        let right = textureLoad(climate_tex, vec2<i32>(x.y, y.x), m, 0);
-        let below = textureLoad(climate_tex, vec2<i32>(x.x, y.y), m, 0);
-        a[m] = v;
-        b[m] = right - v;
-        c[m] = below - v;
-        d[m] = textureLoad(climate_tex, vec2<i32>(x.y, y.y), m, 0) - right - below + v;
+// What a year's weather comes to at a place, as year.rs works it out: for the height the climate saw.
+struct Year {
+    warmth: vec4<f32>, // °C: mean, warmest month, coldest month, fourth warmest
+    rain: vec4<f32>,   // mm from April to September, in the other half; that height, m; drought there
+    months: vec4<f32>, // mm in the driest month of each half, in the wettest of each
+};
+
+fn year_at(uv: vec2<f32>) -> Year {
+    return Year(
+        textureSampleLevel(climate_tex, albedo_smp, uv, 0, 0.0),
+        textureSampleLevel(climate_tex, albedo_smp, uv, 1, 0.0),
+        textureSampleLevel(climate_tex, albedo_smp, uv, 2, 0.0),
+    );
+}
+
+// The same at the ground's own height, as `rg_pipeline::layers::ClimateSample`.
+fn at_height(year: Year, height_m: f32) -> Year {
+    let up = height_m - year.rain.z;
+    let sum = year.rain.x + year.rain.y;
+    let more = exp(zones.rule.y * max(1.0 - sum / zones.rule.z, 0.0) * clamp(up, -2000.0, 2000.0));
+    return Year(year.warmth - zones.rule.x * up, vec4<f32>(year.rain.xy * more, year.rain.zw), year.months * more);
+}
+
+// How dry the months are, 0 to 1. It doesn't simply grow with height, so it is given at five heights.
+fn drought_at(uv: vec2<f32>, here: f32, up: f32) -> f32 {
+    let other = textureSampleLevel(climate_tex, albedo_smp, uv, 3, 0.0);
+    if (up < 0.0) {
+        return mix(here, other.x, min(up / -1200.0, 1.0));
     }
+    if (up < 1200.0) {
+        return mix(here, other.y, up / 1200.0);
+    }
+    if (up < 2800.0) {
+        return mix(other.y, other.z, (up - 1200.0) / 1600.0);
+    }
+    return mix(other.z, other.w, min((up - 2800.0) / 2200.0, 1.0));
+}
+
+// The colour of the climate zones in a pixel on land.
+fn zone_colour(uv: vec2<f32>, lat: f32) -> vec3<f32> {
+    let year = year_at(uv);
+    let height = land_at(uv).x;
+    let right = Year(dpdx(year.warmth), dpdx(year.rain), dpdx(year.months));
+    let down = Year(dpdy(year.warmth), dpdy(year.rain), dpdy(year.months));
+    let higher = vec2<f32>(dpdx(height), dpdy(height));
+    let north = vec2<f32>(dpdx(lat), dpdy(lat));
     // Four places in the pixel, for smooth borders.
     var rgb = vec3<f32>(0.0);
     for (var k = 0; k < 4; k++) {
         let s = vec2<f32>(f32(k & 1), f32(k >> 1u)) * 0.5 - 0.25;
-        let off = s.x * across.xy + s.y * across.zw;
-        // Around a pole a pixel can span many cells.
-        let f = at - floor(at) + clamp(off * vec2<f32>(0.5, -1.0) / PI * vec2<f32>(size), vec2<f32>(-0.5), vec2<f32>(0.5));
-        var got: array<vec4<f32>, 7>;
-        for (var m = 0; m < 7; m++) {
-            got[m] = a[m] + b[m] * f.x + c[m] * f.y + d[m] * f.x * f.y;
-        }
-        rgb += 0.25 * zones.colours[zone(&got, lonlat_to_uv(lon + off.x, lat + off.y), lat + off.y)].rgb;
+        let there = Year(
+            year.warmth + s.x * right.warmth + s.y * down.warmth,
+            year.rain + s.x * right.rain + s.y * down.rain,
+            year.months + s.x * right.months + s.y * down.months,
+        );
+        rgb += 0.25 * zones.colours[zone(at_height(there, height + dot(s, higher)), lat + dot(s, north))].rgb;
     }
     return rgb;
-}
-
-// Months of a place, four to a vector.
-struct Months {
-    t: array<vec4<f32>, 3>, // °C
-    p: array<vec4<f32>, 3>, // mm of rain
-};
-
-// From the climate model's cells to the ground's own height (x), as
-// `rg_pipeline::layers::ClimateSample`.
-fn at_height(climate: ptr<function, array<vec4<f32>, 7>>, height_m: f32) -> Months {
-    let got = *climate;
-    let up = height_m - got[6].x;
-    let year = dot(got[3] + got[4] + got[5], vec4<f32>(1.0));
-    let more = exp(zones.rule.y * max(1.0 - year / zones.rule.z, 0.0) * clamp(up, -2000.0, 2000.0));
-    var o: Months;
-    for (var k = 0; k < 3; k++) {
-        o.t[k] = got[k] - zones.rule.x * up;
-        o.p[k] = max(got[3 + k] * more, vec4<f32>(0.0));
-    }
-    return o;
-}
-
-fn is_summer(m: i32, lat: f32) -> bool {
-    return (m >= 3 && m <= 8) == (lat >= 0.0);
 }
 
 // Ground, what grows on it, bare rock and snow: `rg_pipeline::layers::satellite` for land, in every
 // pixel (test `zones_gpu`).
 fn satellite_ground(uv: vec2<f32>, lat: f32) -> vec3<f32> {
-    let size = vec2<i32>(textureDimensions(climate_tex));
-    let at = uv * vec2<f32>(size) - 0.5;
-    let first = vec2<i32>(floor(at));
-    let f = at - floor(at);
-    var got: array<vec4<f32>, 7>;
-    for (var c = 0; c < 4; c++) {
-        let off = vec2<i32>(c & 1, c >> 1u);
-        let w = mix(1.0 - f, f, vec2<f32>(off));
-        let k = vec2<i32>((first.x + off.x + size.x) % size.x, clamp(first.y + off.y, 0, size.y - 1));
-        for (var m = 0; m < 7; m++) {
-            got[m] += textureLoad(climate_tex, k, m, 0) * w.x * w.y;
-        }
-    }
     let ground = land_at(uv);
-    let c = at_height(&got, ground.x);
-    let one = vec4<f32>(1.0);
-    let mean = dot(c.t[0] + c.t[1] + c.t[2], one) / 12.0;
-    let rain = dot(c.p[0] + c.p[1] + c.p[2], one);
-    var warmest = -1e9;
-    var coldest = 1e9;
-    var summer = 0.0;
-    var drought = 0.0;
-    for (var m = 0; m < 12; m++) {
-        let t = c.t[m / 4][m % 4];
-        let p = c.p[m / 4][m % 4];
-        warmest = max(warmest, t);
-        coldest = min(coldest, t);
-        summer += select(0.0, p, is_summer(m, lat));
-        drought += clamp((2.0 * t - p) / (max(t, 5.0) + 10.0), 0.0, 1.0) / 12.0;
-    }
+    let year = year_at(uv);
+    let c = at_height(year, ground.x);
+    let mean = c.warmth.x;
+    let warmest = c.warmth.y;
+    let coldest = c.warmth.z;
+    let rain = c.rain.x + c.rain.y;
+    let summer = select(c.rain.y, c.rain.x, lat >= 0.0);
+    let drought = drought_at(uv, year.rain.w, ground.x - year.rain.z);
 
     // `ground_tone`. The numbers are Köppen's classes.
     let moist = rain / max(10.0 * (2.0 * mean + 28.0 * summer / max(rain, 1.0)), 80.0);
@@ -673,31 +656,18 @@ fn satellite_ground(uv: vec2<f32>, lat: f32) -> vec3<f32> {
     return select(pow((rgb + 0.055) / 1.055, vec3<f32>(2.4)), rgb / 12.92, rgb <= vec3<f32>(0.04045));
 }
 
-// The Köppen class of a place, from the climate there, as `rg_pipeline::layers::ClimateSample` and
+// The Köppen class of a year, as `rg_pipeline::layers::ClimateSample` and
 // `rg_climate::Koppen::classify` have it (test `zones_gpu`).
-fn zone(climate: ptr<function, array<vec4<f32>, 7>>, uv: vec2<f32>, lat: f32) -> u32 {
-    let c = at_height(climate, land_at(uv).x);
-
+fn zone(c: Year, lat: f32) -> u32 {
     // Peel et al. 2007, in the order of `Koppen::classify`.
-    var hot = -1e9;
-    var cold = 1e9;
-    var warm_months = 0;
-    var mean_t = 0.0;
-    var sum = vec2<f32>(0.0); // rain in winter, in summer
-    var dry = vec2<f32>(1e9);
-    var wet = vec2<f32>(0.0);
-    for (var m = 0; m < 12; m++) {
-        let t = c.t[m / 4][m % 4];
-        let p = c.p[m / 4][m % 4];
-        hot = max(hot, t);
-        cold = min(cold, t);
-        warm_months += select(0, 1, t > 10.0);
-        mean_t += t / 12.0;
-        let half = select(0, 1, is_summer(m, lat));
-        sum[half] += p;
-        dry[half] = min(dry[half], p);
-        wet[half] = max(wet[half], p);
-    }
+    let mean_t = c.warmth.x;
+    let hot = c.warmth.y;
+    let cold = c.warmth.z;
+    // Of the winter's months (x) and the summer's (y).
+    let north = lat >= 0.0;
+    let sum = select(c.rain.xy, c.rain.yx, north);
+    let dry = select(c.months.xy, c.months.yx, north);
+    let wet = select(c.months.zw, c.months.wz, north);
     let rain = sum.x + sum.y;
     let driest = min(dry.x, dry.y);
     if (hot < 10.0) {
@@ -719,7 +689,7 @@ fn zone(climate: ptr<function, array<vec4<f32>, 7>>, uv: vec2<f32>, lat: f32) ->
     let dry_summer = dry.y < 40.0 && dry.y < wet.x / 3.0;
     let dry_winter = dry.x < wet.y / 10.0;
     let second = select(select(2u, 1u, dry_winter), 0u, dry_summer);
-    var third = select(select(2u, 1u, warm_months >= 4), 0u, hot >= 22.0);
+    var third = select(select(2u, 1u, c.warmth.w > 10.0), 0u, hot >= 22.0);
     if (cold > 0.0) {
         return 8u + 3u * second + third;
     }
@@ -748,9 +718,12 @@ fn texel(tex: texture_2d<f32>, at: vec2<i32>, size: vec2<i32>) -> Texel {
 // `rg_pipeline::layers::bake_rivers`): `r · 8 − 2` = texels from the nearest river's centre line,
 // less its size bonus; 1.0 = no river near. A river is drawn about 1.2 px wide on screen at any
 // zoom (plus the bonus), not as a baked band that the view magnifies.
-fn albedo(lon: f32, lat: f32, p: Inside) -> Sides {
+// `shore`: see `land_cover`.
+fn albedo(lon: f32, lat: f32, shore: vec2<f32>, p: Inside) -> Sides {
     let uv = lonlat_to_uv(lon, lat);
-    var o = layer_sides(albedo_tex, uv);
+    // In a close-up its own water counts.
+    let needed = vec3<bool>(shore.x < 1.0 || p.weight > 0.0, shore.y > 0.0, shore.x > 0.0 || p.weight > 0.0);
+    var o = layer_sides(albedo_tex, uv, needed);
     let across = vec4<f32>(turn(dpdx(lon)), dpdx(lat), turn(dpdy(lon)), dpdy(lat));
     if (g.look.x == 1.0) {
         o.land = area(albedo_tex, uv, texels_per_pixel(albedo_tex, across), true).rgb;
@@ -758,7 +731,7 @@ fn albedo(lon: f32, lat: f32, p: Inside) -> Sides {
         o.lake = g.area_lake.rgb;
         o.has_lake = true;
     } else if (g.look.x == 2.0) {
-        o.land = zone_colour(lon, lat, across);
+        o.land = zone_colour(uv, lat);
     } else if (g.look.x == 3.0) {
         o.land = satellite_ground(uv, lat);
         if (!o.has_lake) {
@@ -794,9 +767,9 @@ fn albedo(lon: f32, lat: f32, p: Inside) -> Sides {
         o.sea = mix(o.sea, wet, p.weight);
         o.lake = mix(o.lake, wet, p.weight);
     }
-    o = overlaid(o, over_a, uv, across, g.over_strength.x, g.over_kind.x);
-    o = overlaid(o, over_b, uv, across, g.over_strength.y, g.over_kind.y);
-    o = overlaid(o, over_c, uv, across, g.over_strength.z, g.over_kind.z);
+    o = overlaid(o, over_a, uv, across, needed, g.over_strength.x, g.over_kind.x);
+    o = overlaid(o, over_b, uv, across, needed, g.over_strength.y, g.over_kind.y);
+    o = overlaid(o, over_c, uv, across, needed, g.over_strength.z, g.over_kind.z);
     return o;
 }
 
@@ -805,7 +778,7 @@ fn texels_per_pixel(tex: texture_2d<f32>, across: vec4<f32>) -> f32 {
 }
 
 // `under` with another layer over it. `rg_pipeline::layers::overlay` does the same for files.
-fn overlaid(under: Sides, tex: texture_2d<f32>, uv: vec2<f32>, across: vec4<f32>, strength: f32, kind: f32) -> Sides {
+fn overlaid(under: Sides, tex: texture_2d<f32>, uv: vec2<f32>, across: vec4<f32>, needed: vec3<bool>, strength: f32, kind: f32) -> Sides {
     var o = under;
     if (strength <= 0.0) {
         return o;
@@ -815,7 +788,7 @@ fn overlaid(under: Sides, tex: texture_2d<f32>, uv: vec2<f32>, across: vec4<f32>
         o.land = o.land * (1.0 - strength * own.w) + strength * own.rgb;
         return o;
     }
-    let top = layer_sides(tex, uv);
+    let top = layer_sides(tex, uv, needed);
     o.land = mix(o.land, top.land, strength);
     if (kind == 2.0) {
         o.sea = mix(o.sea, top.sea, strength);
@@ -993,7 +966,7 @@ fn fs_tile(i: TileOut) -> @location(0) vec4<f32> {
     let grid = graticule(lon, lat);
     let p = close_up_globe(up, pixel_m(up));
     let cover = land_cover(i.st, i.face);
-    let colour = albedo(lon, lat, p);
+    let colour = albedo(lon, lat, cover, p);
     var ground = ground_at(up, i.st, i.face, cover.x, p);
     let part = parts(cover, colour.has_lake, ground.wet, p);
     // A pixel on a shore is some of both.
@@ -1377,7 +1350,7 @@ fn fs_map(i: MapOut) -> @location(0) vec4<f32> {
 
 fn map_colour(lon: f32, lat: f32, cover: vec2<f32>, p: Inside, grid: f32) -> vec4<f32> {
     let uv = lonlat_to_uv(lon, lat);
-    let colour = albedo(lon, lat, p);
+    let colour = albedo(lon, lat, cover, p);
     var wet = 0.0;
     if (p.weight > 0.5) {
         wet = close_water(p).z;

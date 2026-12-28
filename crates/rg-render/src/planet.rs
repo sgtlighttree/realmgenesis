@@ -376,7 +376,7 @@ impl PlanetRenderer {
                 tex_entry(16, wgpu::TextureSampleType::Float { filterable: true }),
                 faces_entry(11),
                 faces_entry(17),
-                entry(12, wgpu::TextureSampleType::Float { filterable: false }, wgpu::TextureViewDimension::D2Array),
+                faces_entry(12),
                 wgpu::BindGroupLayoutEntry {
                     binding: 13,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -550,11 +550,11 @@ impl PlanetRenderer {
     fn make_climate_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
         device.create_texture(&wgpu::TextureDescriptor {
             label: Some("climate"),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 7 },
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: crate::year::LAYERS as u32 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba32Float,
+            format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         })
@@ -731,11 +731,12 @@ impl PlanetRenderer {
     /// Replace the climate, for [`LayerLook::ClimateZones`].
     pub fn set_climate(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, img: &ClimateImage) {
         assert_eq!(img.data.len(), 7 * (img.width * img.height) as usize);
-        if self.climate.width() != img.width || self.climate.height() != img.height {
-            self.climate = Self::make_climate_texture(device, img.width, img.height);
+        let years = crate::year::years(img);
+        if self.climate.width() != years.width || self.climate.height() != years.height {
+            self.climate = Self::make_climate_texture(device, years.width, years.height);
             self.rebind(device);
         }
-        write_layers(queue, &self.climate, [img.width, img.height, 7], 16, bytemuck::cast_slice(&img.data));
+        write_layers(queue, &self.climate, [years.width, years.height, crate::year::LAYERS as u32], 8, bytemuck::cast_slice(&years.data));
         let [lapse, rain, wet] = img.rule;
         let zones = Zones { rule: [lapse, rain, wet, 0.0], colours: img.colours.map(linear), ground: img.ground.map(|rgb| [rgb[0], rgb[1], rgb[2], 255].map(|c| c as f32 / 255.0)) };
         queue.write_buffer(&self.zones, 0, bytemuck::bytes_of(&zones));

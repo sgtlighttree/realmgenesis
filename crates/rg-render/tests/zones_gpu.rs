@@ -1,6 +1,10 @@
 //! The shader works out Köppen's climate zones and the ground seen from space by itself for every
 //! pixel. They must be what `rg_pipeline` finds, since the legend, readouts and exports use that. Skipped where there's no
 //! GPU (or software Vulkan).
+//!
+//! The ground is compared on worlds as they are made: what a year comes to is worked out for a grid
+//! (`year.rs`), and between its places a climate that jumps from cell to cell, as the made-up one does
+//! over 4 km high cliffs, would come out a little different.
 #![allow(clippy::disallowed_methods)] // see rg-render/src/lib.rs
 
 use rg_pipeline::layers;
@@ -98,13 +102,42 @@ fn the_shader_finds_the_same_climate() {
     let share = wrong.len() as f64 / seen.iter().sum::<u32>() as f64;
     assert!(share < 1e-3, "{} pixels differ ({share:.4}), such as {:?}", wrong.len(), &wrong[..wrong.len().min(8)]);
 
-    r.set_look(LayerLook::Satellite { lake: [40, 80, 120] });
-    r.render(&device, &queue, ViewMode::Map, &cam, cam.altitude_m(), 1.0, map, &style);
-    let (_, _, rgba) = r.read_output(&device, &queue).unwrap();
-    let ours = eq.bake(&world, layers::Layer::Satellite);
-    let off = |at: usize| (0..3).map(|c| rgba[at + c].abs_diff(ours[at + c])).max().unwrap();
-    let mut wrong: Vec<_> = (0..ours.len() / 4).filter(|k| off(4 * k) > 3).collect();
-    wrong.sort_by_key(|k| std::cmp::Reverse(off(4 * k)));
-    let show: Vec<_> = wrong.iter().take(6).map(|k| (k % 1024, k / 1024, &rgba[4 * k..4 * k + 3], &ours[4 * k..4 * k + 3])).collect();
-    assert!(wrong.is_empty(), "{} pixels differ on Satellite, such as {show:?}", wrong.len());
+}
+
+#[test]
+fn the_shader_finds_the_same_ground() {
+    let instance = wgpu::Instance::default();
+    let Ok(adapter) = block_on(instance.request_adapter(&Default::default())) else {
+        eprintln!("skipped: no GPU adapter");
+        return;
+    };
+    let (device, queue) = block_on(adapter.request_device(&Default::default())).unwrap();
+    for seed in [3, 7] {
+        let mut p = rg_pipeline::WorldParams::default();
+        p.tectonics.seed = seed;
+        p.tectonics.res = 96;
+        let world = rg_pipeline::generate(&p);
+        let eq = layers::Equirect::new(&world, SIZE[0], SIZE[1]);
+        let mut r = PlanetRenderer::new(&device, &queue, &rg_terrain::tile_indices(), TILE_CELLS, 900);
+        r.resize(&device, SIZE);
+        r.set_heights(&device, &queue, &HeightImage { width: eq.width, height: eq.height, metres: eq.heights.clone(), snow_noise: eq.ragged.clone() });
+        // No coast field: everything is drawn as land.
+        r.set_layer(&device, &queue, &LayerImage { width: 1, height: 1, rgba: vec![0, 0, 0, 255] });
+        r.set_rivers(&device, &queue, &RiverImage { width: 1, height: 1, field: vec![255] }); // none
+        let c = &world.climate;
+        r.set_climate(&device, &queue, &ClimateImage { width: c.width, height: c.height, data: layers::climate_images(&world), rule: layers::CLIMATE_RULE, colours: layers::koppen_colours(), ground: layers::ground_colours() });
+        r.set_look(LayerLook::Satellite { lake: [40, 80, 120] });
+        let cam = EarthCamera::new(6_371_000.0);
+        let map = MapView { center_lon: 0.0, center_lat: 0.0, width_rad: std::f64::consts::TAU };
+        let style = RenderStyle { relief_shading: 0.0, graticule: false, sea_floor: 0.0, ..Default::default() };
+        r.render(&device, &queue, ViewMode::Map, &cam, cam.altitude_m(), 1.0, map, &style);
+        let (_, _, rgba) = r.read_output(&device, &queue).unwrap();
+        let ours = eq.bake(&world, layers::Layer::Satellite);
+        let off = |at: usize| (0..3).map(|c| rgba[at + c].abs_diff(ours[at + c])).max().unwrap();
+        let mut off: Vec<u8> = (0..ours.len() / 4).filter(|&k| eq.heights[k] > 0.0).map(|k| off(4 * k)).collect();
+        off.sort();
+        assert!(off.len() > 50_000, "seed {seed} has land");
+        let (most, nearly_all) = (off[off.len() - 1], off[(off.len() - 1) * 999 / 1000]);
+        assert!(nearly_all <= 3 && most <= 10, "seed {seed}: 1 pixel in 1000 is off by {nearly_all} of 255 or more, one by {most}");
+    }
 }

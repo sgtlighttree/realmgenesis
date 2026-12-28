@@ -16,6 +16,7 @@ pub mod mesh;
 pub mod planet;
 pub mod rivers;
 pub mod terrain;
+mod year;
 
 pub use camera::OrbitCamera;
 pub use earth_camera::EarthCamera;
