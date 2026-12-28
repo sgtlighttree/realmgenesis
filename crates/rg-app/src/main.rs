@@ -20,6 +20,7 @@ mod files;
 mod finished_maps;
 mod my_looks;
 mod my_maps;
+mod sharpness;
 mod shown;
 mod history;
 #[cfg(target_os = "macos")]
@@ -49,7 +50,18 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    let mut graphics = egui_wgpu::WgpuConfiguration::default();
+    if let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut graphics.wgpu_setup {
+        // The card's own clock, where it has one, for the window Performance.
+        let usual = setup.device_descriptor.clone();
+        setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+            let mut d = usual(adapter);
+            d.required_features |= adapter.features() & rg_render::timer::FEATURE;
+            d
+        });
+    }
     let options = eframe::NativeOptions {
+        wgpu_options: graphics,
         viewport: egui::ViewportBuilder::default()
             .with_title("RealmGenesis")
             .with_inner_size([1440.0, 900.0])

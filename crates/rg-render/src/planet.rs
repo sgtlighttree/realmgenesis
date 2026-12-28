@@ -8,6 +8,7 @@ use crate::terrain::{TileCache, TileInstance, TileVertex};
 use crate::close_ups::{CloseUpImage, CloseUps};
 use crate::flat_map::{block_indices, FlatMap, FlatVertex, BLOCK};
 use crate::rivers::{handover, vertex_buffer, LineMode, LineView, RiverLines, RiverPoint};
+use crate::timer::{FrameTime, GpuTimer};
 use crate::EarthCamera;
 use bytemuck::{Pod, Zeroable};
 use glam::DVec3;
@@ -161,8 +162,25 @@ impl MapView {
     }
 }
 
+/// Something else than the picture, for finding out what is wrong with it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Xray {
+    #[default]
+    Off,
+    /// Light and shadow on white ground.
+    Light,
+    /// Which way the ground faces, as the light sees it: red east, green north, blue up.
+    Slopes,
+    /// The triangles of the shape itself, each lit as flat as it is. Only on the globe.
+    Triangles,
+    /// How fine the ground is that is known here: grey the planet's own, then from blue to red the
+    /// finer the close-up.
+    Detail,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct RenderStyle {
+    pub xray: Xray,
     pub sun_dir: DVec3,
     /// 0 = flat colour, 1 = full relief shading.
     pub relief_shading: f32,
@@ -192,6 +210,7 @@ pub struct RenderStyle {
 impl Default for RenderStyle {
     fn default() -> Self {
         Self {
+            xray: Xray::Off,
             sun_dir: DVec3::new(1.0, 0.6, 0.35),
             relief_shading: 1.0,
             ocean_specular: true,
@@ -233,7 +252,7 @@ struct Globals {
     /// Overlays: strength (0 = none) and kind.
     over_strength: [f32; 4],
     over_kind: [f32; 4],
-    /// Clouds: how much of them (x), how high above the ground they are drawn, m (y).
+    /// Clouds: how much of them (x), how high above the ground they are drawn, m (y). [`Xray`] (z).
     clouds: [f32; 4],
 }
 
@@ -325,6 +344,7 @@ pub struct PlanetRenderer {
     /// the same scale so a tile equals its parent exactly where the parent would be drawn.
     pub max_cell_px: f64,
     targets: Option<Targets>,
+    timer: Option<GpuTimer>,
 }
 
 impl PlanetRenderer {
@@ -542,6 +562,7 @@ impl PlanetRenderer {
             close_rivers,
             max_cell_px: 6.0,
             targets: None,
+            timer: GpuTimer::new(device, queue),
         };
         r.set_layer(device, queue, &LayerImage { width: 1, height: 1, rgba: vec![40, 80, 120, 255] });
         r.set_coast(device, queue, &CoastImage { res: 1, field: [255, 0].repeat(6 * 4) });
@@ -824,6 +845,11 @@ impl PlanetRenderer {
         write_faces(queue, &self.gradient, n, 4, bytemuck::cast_slice(&halves));
     }
 
+    /// What the graphics card took for a frame a moment ago. `None`: it doesn't say.
+    pub fn frame_time(&mut self) -> Option<FrameTime> {
+        self.timer.as_mut().map(|t| t.last())
+    }
+
     /// Of the picture, in pixels.
     pub fn size(&self) -> Option<[u32; 2]> {
         self.targets.as_ref().map(|t| t.size)
@@ -1002,11 +1028,11 @@ impl PlanetRenderer {
             };
         }
         let cloudy = match mode {
-            ViewMode::Globe => style.clouds.clamp(0.0, 1.0) * clouds_from(eye.length() / style.radius_m - 1.0) as f32,
-            ViewMode::Map => 0.0,
+            ViewMode::Globe if style.xray == Xray::Off => style.clouds.clamp(0.0, 1.0) * clouds_from(eye.length() / style.radius_m - 1.0) as f32,
+            _ => 0.0,
         };
         let g = Globals {
-            clouds: [cloudy, (CLOUD_HEIGHT * style.radius_m) as f32, 0.0, 0.0],
+            clouds: [cloudy, (CLOUD_HEIGHT * style.radius_m) as f32, style.xray as u32 as f32, 0.0],
             look: [look, beside[0], beside[1], beside[2]],
             area_sea,
             area_lake,
@@ -1035,6 +1061,12 @@ impl PlanetRenderer {
         let clear = wgpu::Color { r: beside[0] as f64, g: beside[1] as f64, b: beside[2] as f64, a: 1.0 };
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("planet") });
         let t = self.targets.as_ref().unwrap();
+        let size = t.size;
+        let slot = self.timer.as_mut().and_then(|t| {
+            t.last(); // frees slots
+            t.begin([mode == ViewMode::Globe, true], size)
+        });
+        let timed = |pass| slot.and_then(|_| self.timer.as_ref().map(|t| t.of_pass(pass)));
         // The map lies flat: nothing hides anything.
         if mode == ViewMode::Globe {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1045,7 +1077,7 @@ impl PlanetRenderer {
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: timed(0),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1074,7 +1106,7 @@ impl PlanetRenderer {
                     },
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: timed(1),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1113,7 +1145,13 @@ impl PlanetRenderer {
                 pass.draw(0..3, 0..1);
             }
         }
+        if let (Some(slot), Some(timer)) = (slot, &self.timer) {
+            timer.collect(&mut enc, slot);
+        }
         queue.submit([enc.finish()]);
+        if let (Some(slot), Some(timer)) = (slot, &self.timer) {
+            timer.ask(slot);
+        }
     }
 }
 

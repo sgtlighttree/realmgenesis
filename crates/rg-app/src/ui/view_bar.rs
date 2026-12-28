@@ -100,6 +100,8 @@ fn shown(app: &mut RealmApp, ui: &mut egui::Ui) {
             ui.checkbox(&mut app.display.keep_relief, "The same relief close to the ground");
             Slide::new("Shading of the flat map", 1.0..=40.0).show_f32(ui, &mut app.style.map_exaggeration, 1.0);
         });
+        ui.separator();
+        ui.checkbox(&mut app.shell.developer, "Performance").on_hover_text("How fast the planet is drawn, what takes the time, and X-ray views for finding faults.");
         theme::popup_edge(ui);
     });
 }

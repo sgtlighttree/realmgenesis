@@ -48,6 +48,8 @@ pub struct DisplayParams {
     pub legend: bool,
     /// How strongly the sea floor's relief shows through the water, 0..1.
     pub sea_floor: f32,
+    /// Light and shadow on the ground. Off only to see what they cost.
+    pub light: bool,
 }
 
 impl DisplayParams {
@@ -74,7 +76,7 @@ impl Default for DisplayParams {
         // 35: Matt's pick on the M1 (s02); 20 made network valleys read as flat grooves.
         // 32 px per texel: ~1300 km above an Ultra world on a 1600 px tall view (s03 start
         // value; Matt tunes it).
-        Self { exaggeration: 35.0, keep_relief: false, max_px_per_texel: 32.0, legend: true, sea_floor: 0.7 }
+        Self { exaggeration: 35.0, keep_relief: false, max_px_per_texel: 32.0, legend: true, sea_floor: 0.7, light: true }
     }
 }
 
@@ -83,7 +85,7 @@ impl Default for DisplayParams {
 /// - **FPS**: frames actually presented per second (wall clock). egui only repaints on
 ///   input or when asked, so an idle app shows "idle", not a misleading low number.
 /// - **CPU frame time**: how long our own `ui()` call took (UI + render submission).
-///   It's what we control; GPU time needs timestamp queries (later).
+/// - **GPU time**: by the card's own clock, where it has one ([`rg_render::timer`]).
 #[derive(Default)]
 pub struct FrameStats {
     /// Wall-clock start times of recent frames, seconds.
@@ -91,6 +93,10 @@ pub struct FrameStats {
     /// (wall-clock time, CPU ms) of recent frames.
     cpu: std::collections::VecDeque<(f64, f32)>,
     pub bake_ms: f64,
+    pub frame_time: Option<rg_render::timer::FrameTime>,
+    /// The picture of the planet, in pixels, and how many of the screen's that is along a side.
+    pub drawn_px: [u32; 2],
+    pub drawn_share: f32,
     last_log: f64,
     pub tiles_drawn: usize,
     pub tiles_resident: usize,
@@ -262,6 +268,7 @@ pub struct RealmApp {
     pub zoom_floor_m: f64,
     /// How far the eye is above the ground and how exaggerated heights are, in the frame drawn last.
     drawn_with: (f64, f64),
+    pub sharpness: crate::sharpness::Sharpness,
     pub measured: Option<crate::measure_drawing::Measured>,
     /// `RG_MEASURE=1`: measure once everything is there, and quit.
     measure_first: bool,
@@ -360,6 +367,7 @@ impl RealmApp {
             surface_texel_m: 0.0,
             zoom_floor_m: 0.0,
             drawn_with: (1.0, 1.0),
+            sharpness: Default::default(),
             measured: None,
             measure_first: false,
             pending_shot: None,
@@ -597,6 +605,12 @@ impl RealmApp {
                 }
             }
             self.measure_first = var("RG_MEASURE").is_some();
+            self.shell.developer = var("RG_PERFORMANCE").is_some();
+            // 1 to 4: light, slopes, triangles, detail.
+            use rg_render::Xray;
+            if let Some(x) = var("RG_XRAY").and_then(|v| v.parse::<usize>().ok()).and_then(|k| [Xray::Off, Xray::Light, Xray::Slopes, Xray::Triangles, Xray::Detail].get(k).copied()) {
+                self.style.xray = x;
+            }
             if var("RG_PEOPLE").as_deref() == Some("0") {
                 self.people.shown = false;
             }
@@ -1285,6 +1299,10 @@ impl RealmApp {
         // `RG_PX=2560x1600`: as many pixels as another screen has, for measuring.
         #[cfg(not(target_arch = "wasm32"))]
         let size_px = std::env::var("RG_PX").ok().and_then(|v| v.split_once('x').and_then(|(a, b)| Some([a.parse().ok()?, b.parse().ok()?]))).unwrap_or(size_px);
+        self.stats.frame_time = self.gpu_time();
+        let share = self.sharpness.now(now, self.stats.frame_time.map(|t| (t.total(), t.size[0] as f32 / size_px[0].max(1) as f32)));
+        let size_px = size_px.map(|n| ((n as f32 * share).round() as u32).max(1));
+        (self.stats.drawn_px, self.stats.drawn_share) = (size_px, share);
         self.view_aspect = size_px[0].max(1) as f64 / size_px[1].max(1) as f64;
         let radius = self.camera.radius_m;
         let shows_floor = matches!(self.layer, Layer::Satellite | Layer::Elevation);
@@ -1392,7 +1410,11 @@ impl RealmApp {
             self.settling = true; // the next frame
         }
         self.drawn_with = (clearance, exag);
-        r.render(&rs.device, &rs.queue, self.view, &self.camera, clearance, exag, &self.map, &self.style);
+        let mut style = self.style;
+        if !self.display.light {
+            style.relief_shading = 0.0;
+        }
+        r.render(&rs.device, &rs.queue, self.view, &self.camera, clearance, exag, &self.map, &style);
         #[cfg(not(target_arch = "wasm32"))]
         if self.measure_first && self.world.is_some() && self.gen_job.is_none() && !self.close_ups.busy() && self.normals_job.is_none() && !self.clouds.busy() && !self.streaming {
             self.measure_first = false;
@@ -1441,6 +1463,11 @@ impl RealmApp {
     /// The planet view's size on the graphics card.
     pub fn drawn_px(&self) -> Option<[u32; 2]> {
         self.renderer.as_ref()?.size()
+    }
+
+    /// What the graphics card's clock says of it, if it has one.
+    pub(crate) fn gpu_time(&mut self) -> Option<rg_render::timer::FrameTime> {
+        self.renderer.as_mut()?.frame_time()
     }
 
     /// Once more what was drawn last, perhaps in another way.

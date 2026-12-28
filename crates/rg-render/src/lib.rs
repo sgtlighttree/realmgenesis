@@ -16,6 +16,7 @@ pub mod mesh;
 pub mod planet;
 pub mod rivers;
 pub mod terrain;
+pub mod timer;
 mod year;
 
 pub use camera::OrbitCamera;
@@ -23,6 +24,6 @@ pub use earth_camera::EarthCamera;
 pub use flat_map::{FlatMap, FlatView};
 pub use mesh::{PlanetMesh, Vertex};
 pub use terrain::{SelectView, Selection, TileCache, TileInstance, TileUpload, TileVertex};
-pub use planet::{ClimateImage, CloudImage, CoastImage, GradientImage, HeightImage, LayerImage, LayerLook, MapView, Overlay, OverlayKind, PlanetRenderer, RenderStyle, RiverImage, ViewMode, OVERLAYS};
+pub use planet::{ClimateImage, CloudImage, CoastImage, GradientImage, HeightImage, LayerImage, LayerLook, MapView, Overlay, OverlayKind, PlanetRenderer, RenderStyle, RiverImage, ViewMode, Xray, OVERLAYS};
 pub use close_ups::{CloseUpImage, MOST_CLOSE_UPS};
 pub use rivers::{CloseRiver, RiverPoint, WideWater};

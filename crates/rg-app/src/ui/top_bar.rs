@@ -134,7 +134,7 @@ fn view(app: &mut RealmApp, ui: &mut egui::Ui) {
         if item(ui, true, if app.show_panel.unwrap_or(true) { "Hide the panel" } else { "Show the panel" }, "H") {
             app.push(Command::TogglePanel);
         }
-        if item(ui, true, "Developer window", "") {
+        if item(ui, true, "Performance", "") {
             app.push(Command::ToggleConsole);
         }
     });

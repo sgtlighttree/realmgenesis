@@ -14,18 +14,27 @@ const FRAMES: usize = 12;
 /// Slow cases get fewer frames.
 const AT_MOST_S: f64 = 0.7;
 
+/// One way of drawing the planet.
+#[derive(Clone)]
+pub struct Case {
+    pub what: String,
+    pub ms: f64,
+    /// By the card's own clock: the globe's shape, and the colours.
+    pub own: Option<[f32; 2]>,
+}
+
 #[derive(Clone, Default)]
 pub struct Measured {
     pub size: [u32; 2],
-    /// What was drawn, and milliseconds per frame.
-    pub cases: Vec<(String, f64)>,
+    pub cases: Vec<Case>,
 }
 
 impl Measured {
     pub fn text(&self, card: &str) -> String {
         let mut out = format!("{card}, {} x {} pixels\n", self.size[0], self.size[1]);
-        for (what, ms) in &self.cases {
-            out += &format!("{ms:8.1} ms  {:5.0} fps  {what}\n", 1000.0 / ms.max(0.01));
+        for Case { what, ms, own } in &self.cases {
+            let own = own.map_or(String::new(), |[shape, colours]| format!("  (shape {shape:.1}, colors {colours:.1})"));
+            out += &format!("{ms:8.1} ms  {:5.0} fps  {what}{own}\n", 1000.0 / ms.max(0.01));
         }
         out
     }
@@ -39,7 +48,7 @@ impl RealmApp {
         let mut cases = Vec::new();
         // The view as it is, then without one thing after another.
         let name = |view| if view == ViewMode::Globe { "Globe" } else { "Map" };
-        cases.push((format!("{}, {}, as now", name(view), layer.label()), self.time_frames(rs, view, &style)));
+        cases.push(self.time_frames(rs, view, &style, format!("{}, {}, as now", name(view), layer.label())));
         type Without = fn(&mut RenderStyle);
         let without: [(&str, Without); 4] = [
             ("without clouds", |s| s.clouds = 0.0),
@@ -50,7 +59,7 @@ impl RealmApp {
         for (what, change) in without {
             let mut other = style;
             change(&mut other);
-            cases.push((format!("  {what}"), self.time_frames(rs, view, &other)));
+            cases.push(self.time_frames(rs, view, &other, format!("  {what}")));
         }
         for other in [Layer::Satellite, Layer::Koppen, Layer::Elevation, Layer::States] {
             self.show_layer_now(rs, other);
@@ -58,7 +67,7 @@ impl RealmApp {
             style.clouds = 0.0;
             // In the map view the globe's tiles aren't chosen.
             for v in [ViewMode::Globe, ViewMode::Map].into_iter().filter(|v| *v == view || *v == ViewMode::Map) {
-                cases.push((format!("{}, {}", name(v), other.label()), self.time_frames(rs, v, &style)));
+                cases.push(self.time_frames(rs, v, &style, format!("{}, {}", name(v), other.label())));
             }
         }
         self.show_layer_now(rs, layer);
@@ -70,7 +79,7 @@ impl RealmApp {
         self.measured = Some(done);
     }
 
-    fn time_frames(&mut self, rs: &egui_wgpu::RenderState, view: ViewMode, style: &RenderStyle) -> f64 {
+    fn time_frames(&mut self, rs: &egui_wgpu::RenderState, view: ViewMode, style: &RenderStyle, what: String) -> Case {
         let start = now_s();
         let mut times = Vec::new();
         for k in 0..WARM_UP + FRAMES {
@@ -85,6 +94,6 @@ impl RealmApp {
             }
         }
         times.sort_by(f64::total_cmp);
-        times[times.len() / 2]
+        Case { what, ms: times[times.len() / 2], own: self.gpu_time().map(|t| t.ms) }
     }
 }

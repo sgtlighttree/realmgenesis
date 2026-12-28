@@ -364,6 +364,17 @@ fn viewport(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
     // Repaint for real input only: hovering alone used to keep a 60 fps loop running.
     let input_moving = response.hovered()
         && ui.input(|i| i.pointer.is_moving() || i.smooth_scroll_delta != egui::Vec2::ZERO || i.zoom_delta() != 1.0);
+    let now = crate::app::now_s();
+    // Hovering alone moves nothing.
+    let view_moves = (response.dragged() && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO)) || touching || app.flight.is_some()
+        || (response.hovered() && ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO || i.zoom_delta() != 1.0));
+    if view_moves {
+        app.sharpness.moved(now);
+    }
+    if app.sharpness.moving(now) {
+        // One more frame, as sharp as can be, when it rests.
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(crate::sharpness::REST_S * 1.1));
+    }
     if response.dragged() || input_moving || touching || app.settling || app.flight.is_some() || app.busy.is_some() || app.streaming {
         ui.ctx().request_repaint();
     }

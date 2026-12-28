@@ -20,7 +20,7 @@ struct Globals {
     // land, 1 areas of one colour each, 2 a picture over land and water.
     over_strength: vec4<f32>,
     over_kind: vec4<f32>,
-    clouds: vec4<f32>,   // x: how much of the clouds is there, 0..1; y: how high above the ground they are drawn, m
+    clouds: vec4<f32>,   // x: how much of the clouds is there, 0..1; y: how high above the ground they are drawn, m; z: `Xray`
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -945,6 +945,27 @@ fn vs_tile(v: TileIn) -> @builtin(position) vec4<f32> {
     return g.view_proj * vec4<f32>(local + up * lift, 1.0);
 }
 
+// Without the layer's own colours for `Xray::Light`, and with others for `Xray::Detail`.
+fn uncoloured(own: Sides, p: Inside) -> Sides {
+    var o = own;
+    if (g.clouds.z == 1.0) {
+        o.land = vec3<f32>(0.6);
+        o.sea = o.land;
+        o.lake = o.land;
+    } else if (g.clouds.z == 4.0) {
+        var c = vec3<f32>(0.25);
+        if (p.weight > 0.0) {
+            // Blue at 1 km, red at 30 m.
+            let fine = clamp(log2(1000.0 / close_ups.items[p.k].place.z) / 5.0, 0.0, 1.0);
+            c = mix(c, clamp(vec3<f32>(2.0 * fine - 0.5, 1.0 - abs(2.0 * fine - 1.0), 1.2 - 2.0 * fine), vec3<f32>(0.03), vec3<f32>(1.0)), p.weight);
+        }
+        o.land = c;
+        o.sea = 0.5 * c;
+        o.lake = o.sea;
+    }
+    return o;
+}
+
 // How near the ground is, as `vs_tile` left it: 0 where there is only sky.
 @group(1) @binding(5) var ground_depth: texture_depth_multisampled_2d;
 
@@ -995,7 +1016,8 @@ fn fs_globe(i: SkyOut) -> @location(0) vec4<f32> {
     let grid = graticule(lon, lat);
     let p = close_up_globe(up, ground_pixel_m(rel, up, far));
     let cover = land_cover(on.xy, u32(on.z + 0.5));
-    let colour = albedo(lon, lat, cover, p);
+    let colour = uncoloured(albedo(lon, lat, cover, p), p);
+    let facet = normalize(cross(dpdy(rel), dpdx(rel)));
     var sky = vec3<f32>(0.0);
     if (ground_share < 1.0) {
         sky = sky_colour(look);
@@ -1005,6 +1027,13 @@ fn fs_globe(i: SkyOut) -> @location(0) vec4<f32> {
     }
     var ground = ground_at(up, on.xy, u32(on.z + 0.5), cover.x, p);
     let part = parts(cover, colour.has_lake, ground.wet, p);
+    if (g.clouds.z == 2.0 || g.clouds.z == 3.0) {
+        let n = select(facet * sign(dot(facet, -look)), ground.normal, g.clouds.z == 2.0);
+        let east = east_of(up);
+        let seen = 0.5 + 0.5 * vec3<f32>(dot(n, east), dot(n, cross(up, east)), dot(n, up));
+        let shown = select(vec3<f32>(clamp(dot(n, normalize(g.sun_dir.xyz)), 0.05, 1.0)), seen * seen, g.clouds.z == 2.0);
+        return vec4<f32>(mix(sky, shown, ground_share), 1.0);
+    }
     // A pixel on a shore is some of both.
     var lit = vec3<f32>(0.0);
     if (part.x > 0.0) {
@@ -1045,7 +1074,7 @@ fn parts(cover: vec2<f32>, has_lake: bool, wet: f32, p: Inside) -> vec3<f32> {
 const DARK_WATER: f32 = 0.66;
 
 fn as_photo() -> bool {
-    return g.look.x == 3.0 && g.eye.w > 0.5;
+    return g.look.x == 3.0 && g.eye.w > 0.5 && g.clouds.z == 0.0;
 }
 
 // The satellite layer as a photograph is developed: more contrast between dark and middle tones, while
@@ -1384,7 +1413,7 @@ fn fs_map(i: MapOut) -> @location(0) vec4<f32> {
 
 fn map_colour(lon: f32, lat: f32, cover: vec2<f32>, p: Inside, grid: f32) -> vec4<f32> {
     let uv = lonlat_to_uv(lon, lat);
-    let colour = albedo(lon, lat, cover, p);
+    let colour = uncoloured(albedo(lon, lat, cover, p), p);
     var wet = 0.0;
     if (p.weight > 0.5) {
         wet = close_water(p).z;
