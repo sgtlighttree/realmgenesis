@@ -885,6 +885,7 @@ fn apply_snapshot(app: &mut RealmApp, snap: Snapshot) {
     app.params.tectonics.conditioning = snap.cond;
     app.params.tectonics.by_hand = snap.by_hand;
     app.params.climate_by_hand = snap.climate;
+    app.params.shape = snap.shape;
     app.coasts.file_name = snap.file_name;
     app.coasts.sync_from_mask(&app.params.tectonics.conditioning);
 }

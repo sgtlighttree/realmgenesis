@@ -2,10 +2,12 @@
 //! rivers are the coarser one's, so the land stays the same when the view comes closer; the solve
 //! only adds the gullies and ribs that were too small for it.
 
-use crate::bake::{flood, keep_falling, rock, smooth, steepest, Bake, LEAST_FALL_M};
+use crate::bake::{creep, flood, headward, keep_falling, lean, rock, smooth, steepest, Bake, LEAST_FALL_M};
 use crate::evolve::{coarser, evolve, finer, Rules};
 use crate::floors;
 use crate::planet::{roughness, Planet};
+use crate::shape::LandShape;
+use crate::strata::Strata;
 use glam::DVec3;
 use rg_erosion::transient::{landslides_by, uneven_ground};
 use rg_erosion::Network;
@@ -29,6 +31,8 @@ pub struct Coarse<'a> {
     pub rivers: Vec<Vec<(DVec3, f64, f64)>>,
     /// Smaller ones aren't among them, km².
     pub least_km2: f64,
+    /// What it was made with.
+    pub shape: LandShape,
 }
 
 /// Shores are rounded over so many of the coarser samples (Gaussian σ), and water is where at least so
@@ -185,7 +189,8 @@ pub fn closer(planet: &Planet, coarse: &Coarse, w: &Window, on_round: &dyn Fn(u3
     banks(w.n, cell, &is_bed, &given, &mut h);
 
     // --- The land wears down ---
-    let rock = rock(planet, &grid, w, &sea, 1.0);
+    let rock = rock(planet, &grid, w, &sea, 1.0, &coarse.shape);
+    let strata = Strata::new(&grid, radius, &coarse.shape, seed);
     let soft = |i: usize| rock.fabric[i][0] as f64;
     let agree = AGREE * step / cell;
     let free: Vec<f64> = given.iter().map(|&g| !g as u8 as f64).collect();
@@ -195,7 +200,7 @@ pub fn closer(planet: &Planet, coarse: &Coarse, w: &Window, on_round: &dyn Fn(u3
         smooth(w.n, &masked, agree).iter().zip(&share).map(|(v, s)| v / s.max(1e-3)).collect()
     };
     let lift: Vec<f64> = (0..n).map(|i| rock.fabric[i][1] as f64).collect();
-    let walls: Vec<f64> = (0..n).map(|i| (-0.1 * soft(i)).exp_det()).collect();
+    let walls: Vec<f64> = (0..n).map(|i| lean(&coarse.shape) * (-0.1 * soft(i)).exp_det()).collect();
     let stages = || STAGES.into_iter().filter(|s| s.0 == 1 || s.0 as f64 * cell < 0.9 * step);
     let all: u32 = stages().map(|s| s.1).sum();
     let mut done = 0;
@@ -217,6 +222,9 @@ pub fn closer(planet: &Planet, coarse: &Coarse, w: &Window, on_round: &dyn Fn(u3
             head_m2: &mean(&rock.head_m2),
             wet_m2: &coarser(w.n, b, &wet, true),
             steepest: &mean(&walls),
+            creep: creep(&coarse.shape, cell * b as f64),
+            headward: headward(&coarse.shape),
+            strata: strata.as_ref().map(|s| s.coarser(w.n, b)),
         };
         evolve(&rules, &mut now, steps, seed ^ (100 + b as u64), &mut || {
             done += 1;
@@ -237,7 +245,7 @@ pub fn closer(planet: &Planet, coarse: &Coarse, w: &Window, on_round: &dyn Fn(u3
     }
 
     // --- Rivers fall all the way, on floors ---
-    let steepest = |i: usize| steepest(soft(i));
+    let steepest = |i: usize| steepest(soft(i), &coarse.shape);
     let rough: Vec<f32> = par_map(n, |i| 8f64.powf_det(2.0 * roughness(grid.dir[i], radius, 12_000.0, 2.0 * cell, salt(seed, 79)) - soft(i)) as f32);
     let held: Vec<bool> = (0..n).map(|i| given[i] || wet_here(i)).collect();
     let mut net = Network::new(n);

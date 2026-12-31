@@ -10,7 +10,7 @@ use crate::meanders::{self, Course, Oxbow, Place, MOST_FREE};
 use crate::{Progress, Stage, World};
 use rg_geo::{CubeField, DetMath, Window};
 use rg_noise::gradient3;
-use rg_regional::{Bake, BakeParams, Planet};
+use rg_regional::{Bake, BakeParams, LandShape, Planet};
 use rg_terrain::{Patch, TerrainSampler};
 use rg_world::{Chunk, WorldFile};
 use serde::{Deserialize, Serialize};
@@ -50,6 +50,8 @@ pub struct CloseUp {
     /// Width of the edge in which it fades into the planet, m.
     pub band_m: f64,
     pub made_by: u32,
+    /// What the author wanted more or less of then.
+    pub shape: LandShape,
     /// Ground, m above sea level, beds of lakes and seas included. Land is above 0; of what is not,
     /// `water` says sea.
     pub height_m: Vec<f32>,
@@ -471,7 +473,13 @@ pub fn make(world: &World, prepared: &Preparation, window: Window, on: &dyn Fn(P
 /// valleys, without the small ones. The finest close-ups come without one.
 pub fn make_with_first(world: &World, prepared: &Preparation, window: Window, on: &dyn Fn(Progress) -> bool, first: Option<&dyn Fn(CloseUp)>) -> Option<CloseUp> {
     assert!(window.n == SAMPLES && window.radius_m == world.params.tectonics.radius_m, "not a window for a close-up of this world");
-    bake(world, prepared, window, on, first)
+    bake(world, prepared, window, world.params.shape, on, first)
+}
+
+/// One to try a shape of the land out on: with any number of samples, never a part of the world.
+pub fn preview(world: &World, prepared: &Preparation, window: Window, shape: LandShape, on: &dyn Fn(Progress) -> bool) -> Option<CloseUp> {
+    let bare = World { close_ups: Vec::new(), ..World::clone(world) };
+    bake(&bare, prepared, window, shape, on, None)
 }
 
 /// The size of the finest ones, km. They need one of the others around them ([`parent`]).
@@ -515,23 +523,24 @@ fn inside(planet: &Planet, of: &CloseUp, window: Window, on: &dyn Fn(u32, u32) -
         receiver: &of.receiver,
         rivers: of.rivers().iter().map(|l| l[1..l.len() - 1].iter().map(river).collect()).collect(),
         least_km2: of.least_river_km2() as f64,
+        shape: of.shape,
     };
     rg_regional::closer(planet, &coarse, &window, on)
 }
 
-/// [`make`] at any number of samples.
-fn bake(world: &World, prepared: &Preparation, window: Window, on: &dyn Fn(Progress) -> bool, first: Option<&dyn Fn(CloseUp)>) -> Option<CloseUp> {
+/// [`make`] at any number of samples. A finest one has the shape of the one around it.
+fn bake(world: &World, prepared: &Preparation, window: Window, shape: LandShape, on: &dyn Fn(Progress) -> bool, first: Option<&dyn Fn(CloseUp)>) -> Option<CloseUp> {
     let hydrology = world.hydrology.as_ref()?;
     let erosion = erosion_params(&world.params);
     let planet = Planet::new(planet_input(world, hydrology, &prepared.history, prepared.ice_line_m.as_ref(), &erosion));
     let on = |step, steps| on(Progress { stage: Stage::CloseUp, step, steps });
     let id = world.close_ups.iter().map(|c| c.id + 1).max().unwrap_or(0);
     if let Some(of) = parent(world, &window) {
-        return Some(CloseUp::new(id, inside(&planet, of, window, &on)?));
+        return Some(CloseUp { shape: of.shape, ..CloseUp::new(id, inside(&planet, of, window, &on)?) });
     }
     // (The finest ones have deltas and bends from the one around them.)
     let whole = |b| {
-        let mut c = CloseUp::new(id, b);
+        let mut c = CloseUp { shape, ..CloseUp::new(id, b) };
         c.build_deltas(world.params.tectonics.seed);
         c.round();
         c
@@ -542,7 +551,7 @@ fn bake(world: &World, prepared: &Preparation, window: Window, on: &dyn Fn(Progr
         }
     };
     let first = first.is_some().then_some(&hand_over as &dyn Fn(rg_regional::Bake));
-    Some(whole(rg_regional::bake_with_first(&planet, &window, &BakeParams::default(), &on, first)?))
+    Some(whole(rg_regional::bake_with_first(&planet, &window, &BakeParams { shape, ..Default::default() }, &on, first)?))
 }
 
 /// The surface as the app shows it: the planet with its close-ups in place.
@@ -853,6 +862,7 @@ impl CloseUp {
             window: b.window,
             band_m: b.band_m,
             made_by: MADE_BY,
+            shape: LandShape::default(),
             height_m: b.height_m,
             lake_level_m: b.lake_level_m,
             drainage_km2: b.drainage_km2,
@@ -1537,6 +1547,8 @@ struct Entry {
     size_m: f64,
     samples: usize,
     band_m: f64,
+    #[serde(default, skip_serializing_if = "LandShape::is_natural")]
+    shape: LandShape,
     #[serde(flatten)]
     steps: Steps,
 }
@@ -1597,6 +1609,7 @@ pub(crate) fn header(world: &World) -> serde_json::Value {
     let entry = |c: &Arc<CloseUp>| Entry {
         id: c.id,
         made_by: c.made_by,
+        shape: c.shape,
         projection: "gnomonic".into(),
         centre: c.window.centre.to_array(),
         size_m: c.window.size_m,
@@ -1684,6 +1697,7 @@ fn read(f: &WorldFile, e: Entry, radius_m: f64) -> Result<CloseUp, String> {
         window: Window { centre, size_m: e.size_m, n, radius_m },
         band_m: e.band_m,
         made_by: e.made_by,
+        shape: e.shape.sound(),
         water,
         height_m: numbers("height")?.into_iter().map(|v| s.metres(v)).collect(),
         lake_level_m: match chunk("lake") {
@@ -1753,6 +1767,27 @@ pub(crate) mod tests {
             assert!(bits(&a.height_m) == bits(&b.height_m) && bits(&a.drainage_km2) == bits(&b.drainage_km2));
             assert!(a.lake_level_m.iter().zip(&b.lake_level_m).all(|(x, y)| x == y || (x.is_nan() && y.is_nan())));
         }
+    }
+
+    #[test]
+    fn a_world_keeps_the_shape_of_its_land() {
+        let mut w = small_world();
+        w.close_ups = vec![Arc::new(made_up(0, 0.0))];
+        let natural = bytes(&w);
+        assert!(!String::from_utf8_lossy(&natural).contains("\"shape\""), "natural worlds are written as before");
+        let shape = LandShape { steps: 100, ice: -40, ..Default::default() };
+        w.params.shape = shape;
+        w.close_ups = vec![Arc::new(made_up(0, 0.0)), Arc::new(CloseUp { shape, ..made_up(3, 20.0) })];
+        let loaded = crate::file::from_file(&WorldFile::read_from(&bytes(&w)[..]).unwrap()).unwrap();
+        assert_eq!(loaded.params.shape, shape);
+        assert_eq!(loaded.close_ups.iter().map(|c| c.shape).collect::<Vec<_>>(), [LandShape::default(), shape]);
+        assert!(bytes(&loaded) == bytes(&w));
+        // One without the setting is natural, and a wild one is brought within the limits.
+        let old = crate::file::from_file(&WorldFile::read_from(&natural[..]).unwrap()).unwrap();
+        assert!(old.params.shape.is_natural() && old.close_ups[0].shape.is_natural());
+        w.params.shape.ice = 127;
+        let wild = crate::file::from_file(&WorldFile::read_from(&bytes(&w)[..]).unwrap()).unwrap();
+        assert_eq!(wild.params.shape.ice, 100);
     }
 
     #[test]
@@ -1999,11 +2034,12 @@ pub(crate) mod tests {
         let w = small_world();
         assert!(can_have(&w));
         let ready = prepare(&w, &|_| true).unwrap();
+        let natural = LandShape::default();
         let (k, _, _, _, d) = w.tectonics.height_m.iter_samples().filter(|s| w.tectonics.height_m.data[s.0] > 300.0).max_by(|a, b| w.tectonics.height_m.data[a.0].total_cmp(&w.tectonics.height_m.data[b.0])).unwrap();
         assert!(w.tectonics.height_m.data[k] > 300.0);
         let window = Window { centre: d, size_m: 600_000.0, n: 256, radius_m: w.params.tectonics.radius_m };
-        assert!(bake(&w, &ready, window, &|p| p.step < 1, None).is_none(), "it can't be stopped");
-        let c = bake(&w, &ready, window, &|_| true, None).unwrap();
+        assert!(bake(&w, &ready, window, natural, &|p| p.step < 1, None).is_none(), "it can't be stopped");
+        let c = bake(&w, &ready, window, natural, &|_| true, None).unwrap();
         assert!(c.height_m.iter().all(|h| h.is_finite()));
         // A river ends at the edge and doesn't run along it.
         for line in c.rivers() {
@@ -2019,8 +2055,10 @@ pub(crate) mod tests {
         assert!(can_hold(&c.window, &near) && !can_hold(&near, &c.window));
         let mut with = w.clone();
         with.close_ups = vec![Arc::new(c.clone())];
-        let f = bake(&with, &ready, near, &|_| true, None).unwrap();
-        assert!(f.height_m == bake(&with, &ready, near, &|_| true, None).unwrap().height_m, "not the same each time");
+        let f = bake(&with, &ready, near, natural, &|_| true, None).unwrap();
+        // It has the shape of the land around it, whatever is set now.
+        let again = bake(&with, &ready, near, LandShape { slopes: -100, ..natural }, &|_| true, None).unwrap();
+        assert!(again.shape.is_natural() && f.height_m == again.height_m, "not the same each time");
         let coarse = |i: usize| c.window.place(near.dir((i % 256) as f64, (i / 256) as f64)).map(|(x, y)| y.round() as usize * 256 + x.round() as usize).unwrap();
         let off = (0..256 * 256).map(|i| (f.top_m(i) - c.top_m(coarse(i))) as f64).sum::<f64>() / 65536.0;
         assert!(off.abs() < 40.0, "{off} m higher than before");
@@ -2039,7 +2077,7 @@ pub(crate) mod tests {
         assert!(w.history.is_some());
         let mut loaded = w.clone();
         loaded.history = None;
-        let again = bake(&loaded, &prepare(&loaded, &|_| true).unwrap(), window, &|_| true, None).unwrap();
+        let again = bake(&loaded, &prepare(&loaded, &|_| true).unwrap(), window, natural, &|_| true, None).unwrap();
         assert!(c.height_m == again.height_m && c.receiver == again.receiver, "another land after loading");
     }
 }

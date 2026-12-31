@@ -13,3 +13,4 @@ rg-erosion = { path = "../rg-erosion" }
 # The displayed surface of the planet: what a window must agree with.
 rg-terrain = { path = "../rg-terrain" }
 glam.workspace = true
+serde = { version = "1", features = ["derive"] }

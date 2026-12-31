@@ -862,6 +862,7 @@ impl RealmApp {
             Command::UpdatePeople if self.generating() => {}
             Command::UpdatePeople => self.update_people(rs),
             Command::MakeCloseUp(window) => crate::close_ups::start(self, window),
+            Command::RemakeCloseUp(id) => crate::close_ups::remake(self, id),
             Command::KeepCloseUp(id) => crate::close_ups::keep(self, id),
             Command::StopCloseUp => {
                 if let Some(job) = &self.close_ups.job {
@@ -1684,6 +1685,7 @@ impl eframe::App for RealmApp {
         self.coasts.history.track(&before, &self.params, pointer_down);
         let typing = ui.ctx().memory(|m| m.focused().is_some());
         crate::climate_job::follow(self, &rs, ui.ctx(), !pointer_down && !typing);
+        crate::land_shape::follow(self, ui.ctx(), !pointer_down && !typing);
         self.people_history.see_coast_edit(self.coasts.history.undo_at());
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((path, part)) = self.ui_shot_due.take() {

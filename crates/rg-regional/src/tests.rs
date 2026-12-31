@@ -2,7 +2,7 @@
 
 use rg_geo::DetMath;
 use crate::planet::Crossing;
-use crate::{bake, closer, Bake, Coarse, BakeParams, FjordBed, IceAge, Planet, PlanetInput, Window};
+use crate::{bake, closer, Bake, Coarse, BakeParams, FjordBed, IceAge, LandShape, Planet, PlanetInput, Window};
 use glam::DVec3;
 use rg_erosion::refine_aged::AgedLand;
 use rg_erosion::{priority_flood_fill, ErosionParams, Network};
@@ -419,6 +419,7 @@ fn a_large_river_stays_in_a_finer_window() {
     }
     let coarse = Coarse {
         window: of,
+        shape: LandShape::default(),
         height_m: &height_m,
         lake_level_m: &vec![f32::NAN; n * n],
         sea: vec![false; n * n],
@@ -477,7 +478,7 @@ fn rock_and_uplift_pass_smoothly_from_cell_to_cell() {
     for (i, j) in (0..COARSE).flat_map(|i| (0..8 * COARSE).map(move |j| (i, j))) {
         let at = |x: f64| face.uv_to_dir(x / COARSE as f64 * 2.0 - 1.0, (j as f64 + 0.37) / (4 * COARSE) as f64 - 1.0);
         let read = |d: DVec3| {
-            let f = crate::fabric::Fabric::at(&p, d, 100.0);
+            let f = crate::fabric::Fabric::at(&p, d, 100.0, &LandShape::default());
             let mut up = [0.0; 2];
             p.uplift(d, 0.0, 100.0, &mut up);
             [f.soft, f.lift, f.head, up[0] * 1.0e4, p.erodibility(d, 0.0, 200.0).0.ln_det()]
@@ -493,4 +494,112 @@ fn rock_and_uplift_pass_smoothly_from_cell_to_cell() {
         }
     }
     assert!(coasts > 20, "only {coasts} places near the coast");
+}
+
+/// Every trait of the land at both ends, and some together.
+fn shapes() -> Vec<LandShape> {
+    let ends: [fn(&mut LandShape, i8); 8] =
+        [|s, v| s.layers = v, |s, v| s.blocks = v, |s, v| s.steps = v, |s, v| s.slopes = v, |s, v| s.valleys = v, |s, v| s.floors = v, |s, v| s.ice = v, |s, v| s.lowlands = v];
+    let mut all: Vec<LandShape> = Vec::new();
+    for set in ends {
+        for v in [-100, 100] {
+            let mut s = LandShape::default();
+            set(&mut s, v);
+            all.push(s.sound());
+        }
+    }
+    let most = |v| LandShape { layers: v, blocks: v, steps: v, slopes: v, valleys: v, floors: v, ice: v, lowlands: v }.sound();
+    all.extend([most(100), most(-100)]);
+    all.retain(|s| !s.is_natural());
+    all
+}
+
+fn shaped(p: &Planet, w: Window, shape: LandShape) -> Bake {
+    bake(p, &w, &BakeParams { shape, ..Default::default() }, &|_, _| true).unwrap()
+}
+
+/// Whatever the author wants: coasts, lakes, rivers across the edge and heights over a planet cell are the
+/// planet's, and rivers fall.
+#[test]
+fn the_planet_stays_true_in_any_shape() {
+    let world = world();
+    let low = snow_line(300.0);
+    let p = with_ice(&world, Some(IceAge { snow_line_m: &low, fjords: true }));
+    let all = shapes();
+    for w in [coast(), with_lake()] {
+        let (natural, s) = (baked(&p, w), surface(&p, &w));
+        let is_sea = |b: &Bake, i: usize| b.height_m[i] <= 0.0 && !b.lake_level_m[i].is_finite();
+        let relief = s.iter().fold(0.0f32, |a, &v| a.max(v)) as f64;
+        // The lake is in low ground, where only these make a difference.
+        let inland = w.n == with_lake().n && w.centre == with_lake().centre;
+        for &shape in all.iter().filter(|s| !inland || s.lowlands != 0 || s.ice != 0 || s.floors != 0) {
+            let b = shaped(&p, w, shape);
+            assert!(b.height_m.iter().all(|h| h.is_finite()), "{shape:?}");
+            for (i, planets) in s.iter().enumerate() {
+                if w.from_edge(i) == 0 {
+                    assert_eq!(b.height_m[i], *planets, "{shape:?}: edge sample {i}");
+                }
+                assert!(!is_sea(&natural, i) || natural.fjord[i] || is_sea(&b, i), "{shape:?}: land in the planet's sea");
+                assert!(!is_sea(&b, i) || b.fjord[i] || is_sea(&natural, i), "{shape:?}: the coast has moved");
+            }
+            assert_eq!((b.crossings.len(), b.crossings.iter().map(|c| c.at).max()), (natural.crossings.len(), natural.crossings.iter().map(|c| c.at).max()));
+            let fjords = |b: &Bake| b.fjord.iter().filter(|f| **f).count();
+            assert!(shape.slopes != 0 || shape.ice <= 0 || shape.valleys != 0 || fjords(&b) <= fjords(&natural) + 40, "{shape:?}: {} of fjord, {} usually", fjords(&b), fjords(&natural));
+            for by in 0..5 {
+                for bx in 0..5 {
+                    let cells: Vec<usize> = (0..32 * 32).map(|k| (by * 32 + k / 32) * w.n + bx * 32 + k % 32).filter(|&i| s[i] > 0.0 && b.height_m[i] > 0.0).collect();
+                    let off = cells.iter().map(|&i| (b.height_m[i] - s[i]) as f64).sum::<f64>() / cells.len().max(1) as f64;
+                    // As much as natural land for one trait; everything at its most at once a little more.
+                    let most = if shape == all[all.len() - 2] { 0.12 } else { 0.08 };
+                    assert!(cells.len() < 300 || off.abs() < most * relief, "{shape:?}: a block is off by {off:.0} m where the planet reaches {relief:.0} m");
+                }
+            }
+            // Lakes one below the other may differ by some centimeters the wrong way.
+            let water = |k: usize| if b.lake_level_m[k].is_finite() { b.lake_level_m[k] } else { b.height_m[k].max(0.0) };
+            for i in (0..s.len()).filter(|&i| b.from_band(i) && b.height_m[i] > 0.0) {
+                let r = b.receiver[i] as usize;
+                assert!(!b.from_band(r) || water(r) <= water(i) + 0.3, "{shape:?}: climbs from {} to {}", water(i), water(r));
+            }
+        }
+    }
+}
+
+/// Each trait changes what its name says.
+#[test]
+fn each_trait_does_what_it_says() {
+    let world = world();
+    let low = snow_line(300.0);
+    let p = with_ice(&world, Some(IceAge { snow_line_m: &low, fjords: true }));
+    let w = valleys();
+    let slopes = |b: &Bake| {
+        let up = |i: usize| ((b.height_m[i + 1] - b.height_m[i - 1]) as f64).hypot_det((b.height_m[i + w.n] - b.height_m[i - w.n]) as f64) / (2.0 * w.cell_m());
+        let mut all: Vec<f64> = (0..w.n * w.n).filter(|&i| b.from_band(i)).map(up).collect();
+        all.sort_by(f64::total_cmp);
+        all
+    };
+    let middle = |b: &Bake| { let s = slopes(b); s[s.len() / 2] };
+    let steep = |b: &Bake| { let s = slopes(b); s[s.len() * 95 / 100] };
+    let flat = |b: &Bake| slopes(b).iter().filter(|s| **s < 0.01).count();
+    let lakes = |b: &Bake| b.lake_level_m.iter().filter(|l| l.is_finite()).count();
+    let of = |set: &dyn Fn(&mut LandShape, i8), v: i8| {
+        let mut s = LandShape::default();
+        set(&mut s, v);
+        shaped(&p, w, s)
+    };
+    let natural = baked(&p, w);
+    let (gentle, sharp) = (of(&|s, v| s.slopes = v, -100), of(&|s, v| s.slopes = v, 100));
+    assert!(1.3 * middle(&gentle) < middle(&natural) && 1.2 * middle(&natural) < middle(&sharp), "{} {} {}", middle(&gentle), middle(&natural), middle(&sharp));
+    let (few, many) = (of(&|s, v| s.valleys = v, -100), of(&|s, v| s.valleys = v, 100));
+    assert!(middle(&few) < middle(&natural) && middle(&natural) < middle(&many));
+    assert!(flat(&of(&|s, v| s.floors = v, 100)) > flat(&natural) + 300);
+    assert!(steep(&of(&|s, v| s.steps = v, 100)) > 1.1 * steep(&natural));
+    assert_eq!(lakes(&of(&|s, v| s.ice = v, -100)), 0);
+    assert!(lakes(&of(&|s, v| s.ice = v, 100)) > lakes(&natural));
+}
+
+/// Numbers from a file can be anything.
+#[test]
+fn shapes_stay_within_their_limits() {
+    let wild = LandShape { layers: -128, steps: -5, floors: -100, ice: 127, ..Default::default() }.sound();
+    assert_eq!(wild, LandShape { layers: -100, steps: 0, floors: 0, ice: 100, ..Default::default() });
 }

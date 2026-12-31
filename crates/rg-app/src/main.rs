@@ -27,6 +27,7 @@ mod my_maps;
 mod sharpness;
 mod shown;
 mod history;
+mod land_shape;
 #[cfg(target_os = "macos")]
 mod mac;
 mod measure_drawing;

@@ -99,6 +99,8 @@ pub enum Command {
     UpdatePeople,
     /// Bake a close-up of this square and keep it in the world.
     MakeCloseUp(rg_geo::Window),
+    /// Make one (its id) again, with the shape of the land as it is set now.
+    RemakeCloseUp(u32),
     /// Make one that came by itself (its id) a part of the world.
     KeepCloseUp(u32),
     /// Stop making one.

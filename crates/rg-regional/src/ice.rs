@@ -5,6 +5,7 @@
 //! finds is the ice's surface, and the rock lies below it by the thickness of the ice.
 
 use crate::planet::{Planet, FULL_ICE_M, MELT_RATIO};
+use crate::shape::{from_none, LandShape};
 use rg_geo::Window;
 use rg_erosion::glacial::{ice_flux, ice_share, IceShape, Snowfall};
 use rg_erosion::Network;
@@ -30,6 +31,9 @@ const USUAL_FALL: f64 = 0.04;
 const FALL_OVER_M: f64 = 5_000.0;
 /// Ice is at most this much thicker than its valley is deep: small valleys have small glaciers.
 const OF_VALLEY: f64 = 1.2;
+
+/// How much lower the snow line of the ice ages lies where the author wants the most ice, m.
+const LOWER_M: f64 = 500.0;
 
 /// Glaciers narrower than this to each side dig no trough of their own, m.
 const LEAST_REACH_M: f64 = 400.0;
@@ -58,14 +62,23 @@ pub struct Ground<'a> {
 ///
 /// Ground that wore down under ice is the ice's own surface: the same law, only faster. The rock lies
 /// deeper by the thickness of the ice, which fades to nothing at the divides.
-pub fn thickness(planet: &Planet, w: &Window, g: &Ground, age: &IceAge) -> Option<Vec<f64>> {
+pub fn thickness(planet: &Planet, w: &Window, g: &Ground, age: &IceAge, shape: &LandShape) -> Option<Vec<f64>> {
     let n = g.grid.n;
-    let line: Vec<f64> = par_map(n, |i| age.snow_line_m.sample(g.grid.dir[i]) as f64);
+    if shape.ice <= -100 {
+        return None;
+    }
+    // More of it comes further down, in wider and deeper valleys.
+    let more = shape.ice.max(0) as f64 / 100.0;
+    let (much, wider) = (from_none(shape.ice, 1.5), 1.0 + 0.5 * more);
+    // Where only the author's wish made the valleys of a plain deeper, ice had no more to dig in: those
+    // valleys would all be lakes.
+    let deeper = 1.5 * shape.lowlands.max(0) as f64 / 100.0;
+    let line: Vec<f64> = par_map(n, |i| age.snow_line_m.sample(g.grid.dir[i]) as f64 - LOWER_M * more);
     if !(0..n).any(|i| !g.sea[i] && g.height_m[i] > line[i]) && g.ice_in_m2.iter().all(|&f| f <= 0.0) {
         return None;
     }
     let radius = planet.input.radius_m;
-    let shape = IceShape::default();
+    let form = IceShape::default();
     let apart = |a: usize, b: usize| (g.grid.dir[a] - g.grid.dir[b]).length() * radius;
     let receiver = &g.net.receiver;
     let length: Vec<f64> = par_map(n, |i| apart(i, receiver[i] as usize).max(1.0));
@@ -76,12 +89,12 @@ pub fn thickness(planet: &Planet, w: &Window, g: &Ground, age: &IceAge) -> Optio
         let all = g.ice_in_m2[i] + cell_m2 * g.rain[i] * share[i].max(0.0);
         (area[i], share[i]) = (all / g.rain[i], 1.0);
     }
-    let ice = ice_flux(&Snowfall { receiver, order: &g.net.stack, length_m: &length, cell_m2: &area, rain: g.rain, share: &share, melt_ratio: MELT_RATIO }, &shape);
+    let ice = ice_flux(&Snowfall { receiver, order: &g.net.stack, length_m: &length, cell_m2: &area, rain: g.rain, share: &share, melt_ratio: MELT_RATIO }, &form);
     // Across the whole trough, whichever way the ground there drains: only then is the trough smooth.
     let mut thick = vec![0.0f64; n];
     let side = g.side;
     for c in (0..n).filter(|&c| ice[c] > 1.0e6 && !g.sea[c]) {
-        let (reach, most) = (WIDER * shape.width_m(ice[c]) / 2.0, DEEPER * shape.thickness_m(ice[c]).min(THICKEST_M));
+        let (reach, most) = (wider * WIDER * form.width_m(ice[c]) / 2.0, much * DEEPER * form.thickness_m(ice[c]).min(THICKEST_M));
         // The flatter its valley, the thicker the ice has to stand to flow.
         let (mut at, mut far) = (c, 0.0);
         while far < FALL_OVER_M && receiver[at] as usize != at {
@@ -94,7 +107,9 @@ pub fn thickness(planet: &Planet, w: &Window, g: &Ground, age: &IceAge) -> Optio
         // gully left rows of pits on steep slopes.
         let most = most * smoothstep(1.0, 2.5, reach / w.cell_m().max(LEAST_REACH_M));
         // Ice fills a valley, it doesn't stand above it.
-        let most = most.min(OF_VALLEY * crate::floors::walls_m(side, g.height_m, c, reach / w.cell_m()));
+        let walls = crate::floors::walls_m(side, g.height_m, c, reach / w.cell_m());
+        let walls = walls / (1.0 + deeper / (1.0 + (walls / 200.0).powi_det(2)));
+        let most = most.min(much * OF_VALLEY * walls);
         let r = (reach / w.cell_m()) as i64;
         let (x, y) = ((c % side) as i64, (c / side) as i64);
         for v in (y - r).max(0)..=(y + r).min(side as i64 - 1) {

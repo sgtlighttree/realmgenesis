@@ -24,13 +24,14 @@ pub struct Work {
     /// What the shown world was made with, without its seed, size and coasts. (Sliders that no
     /// world was made with yet aren't work.)
     land: (rg_pipeline::TectonicsParams, rg_pipeline::ErosionParams),
-    close_ups: Vec<rg_geo::Window>,
+    close_ups: Vec<(rg_geo::Window, rg_pipeline::LandShape)>,
+    shape: rg_pipeline::LandShape,
     maps: Vec<rg_pipeline::looks::KeptMap>,
 }
 
 impl PartialEq for Work {
     fn eq(&self, o: &Work) -> bool {
-        same_edits(&self.coasts, &o.coasts) && self.mountains == o.mountains && self.climate == o.climate && self.planet == o.planet && self.people == o.people && self.land == o.land && self.close_ups == o.close_ups && self.maps == o.maps
+        same_edits(&self.coasts, &o.coasts) && self.mountains == o.mountains && self.climate == o.climate && self.planet == o.planet && self.people == o.people && self.land == o.land && self.close_ups == o.close_ups && self.shape == o.shape && self.maps == o.maps
     }
 }
 
@@ -46,7 +47,8 @@ impl Work {
             planet: planet(params),
             people: params.alive.clone(),
             land: (ground, erosion),
-            close_ups: world.map_or(Vec::new(), |w| close_up::kept(w).map(|c| c.window).collect()),
+            close_ups: world.map_or(Vec::new(), |w| close_up::kept(w).map(|c| (c.window, c.shape)).collect()),
+            shape: params.shape,
             maps: params.maps.clone(),
         }
     }
@@ -112,12 +114,12 @@ fn unsaved(app: &RealmApp) -> bool {
     Work { close_ups: close_ups(app), ..Work::of(of_shown(app), app.world.as_deref()) } != app.document.saved
 }
 
-/// The places of those that belong to the shown world or are on their way into it.
-fn close_ups(app: &RealmApp) -> Vec<rg_geo::Window> {
+/// The places and shapes of those that belong to the shown world or are on their way into it.
+fn close_ups(app: &RealmApp) -> Vec<(rg_geo::Window, rg_pipeline::LandShape)> {
     let Some(w) = &app.world else { return Vec::new() };
     let mut all = w.close_ups.clone();
     app.close_ups.apply_waiting(&mut all);
-    all.iter().filter(|c| c.kept).map(|c| c.window).collect()
+    all.iter().filter(|c| c.kept).map(|c| (c.window, c.shape)).collect()
 }
 
 /// Are there close-ups that no file has?
@@ -245,11 +247,12 @@ fn with_edits(app: &RealmApp, world: &Arc<World>) -> (Arc<World>, bool) {
     // Edits that the people haven't followed yet go into the file too. Loading works them out.
     let params = of_shown(app);
     let waiting = world.alive.is_some() && !world.params.alive.edits.same_places(&params.alive.edits);
-    if !waiting && world.params.maps == params.maps && !app.close_ups.has_waiting() {
+    if !waiting && world.params.maps == params.maps && world.params.shape == params.shape && !app.close_ups.has_waiting() {
         return (Arc::clone(world), false);
     }
     let mut w = World::clone(world);
     w.params.maps = params.maps.clone();
+    w.params.shape = params.shape;
     app.close_ups.apply_waiting(&mut w.close_ups);
     if waiting {
         w.params.alive = params.alive.clone();
@@ -436,7 +439,7 @@ mod tests {
             p
         };
         let (a, b) = (Arc::new(vec![1.0]), Arc::new(vec![1.0]));
-        let keeps = |before: &rg_pipeline::WorldParams, now: &rg_pipeline::WorldParams, close_ups: Vec<rg_geo::Window>| {
+        let keeps = |before: &rg_pipeline::WorldParams, now: &rg_pipeline::WorldParams, close_ups: Vec<(rg_geo::Window, rg_pipeline::LandShape)>| {
             let mut d = Document { path: Some("klerga.rgworld".into()), ..Default::default() };
             d.saved.close_ups = close_ups;
             d.new_world(Some(before), now);
@@ -451,7 +454,7 @@ mod tests {
         assert!(!keeps(&at(12, &[&a]), &at(12, &[]), vec![]));
         assert!(!keeps(&at(12, &[]), &at(12, &[&a]), vec![]));
         // The file has a close-up, which the new world hasn't.
-        assert!(!keeps(&at(12, &[]), &at(12, &[]), vec![crate::close_ups::window(0.0, 0.0, 300.0, 6.371e6)]));
+        assert!(!keeps(&at(12, &[]), &at(12, &[]), vec![(crate::close_ups::window(0.0, 0.0, 300.0, 6.371e6), Default::default())]));
     }
 
     fn import(data: Arc<Vec<f32>>) -> rg_pipeline::mask::RasterMask {

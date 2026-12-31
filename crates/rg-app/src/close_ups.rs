@@ -92,7 +92,7 @@ pub struct CloseUps {
     /// Where that one goes.
     place: Option<Window>,
     /// Kept for the next one (about 70 MB). It fits only the world it was made from.
-    prepared: Option<Arc<Preparation>>,
+    pub prepared: Option<Arc<Preparation>>,
     /// `RG_CLOSE_UP`: made as soon as there is a world.
     pub at_start: Option<Window>,
     /// Pictures of the close-ups (by id) on the layers that take long to paint: Satellite, 0.2 s each.
@@ -100,12 +100,14 @@ pub struct CloseUps {
     /// The job is one that nobody asked for (`detail.rs`), only to look at.
     pub passing: bool,
     pub detail: crate::detail::Detail,
+    pub preview: crate::land_shape::Preview,
 }
 
 impl CloseUps {
     /// The ground is another one now. Returns whether a close-up was in the making.
     pub fn new_world(&mut self) -> bool {
         self.prepared = None;
+        self.preview = Default::default();
         self.detail.forget();
         (self.waiting, self.settling) = (Vec::new(), None);
         (self.first, self.rough) = (None, None);
@@ -206,8 +208,22 @@ pub fn start(app: &mut RealmApp, window: Window) {
     launch(app, Some(window), false);
 }
 
+/// Make one again, with the shape of the land as it is set now.
+pub fn remake(app: &mut RealmApp, id: u32) {
+    let Some(old) = app.world.as_ref().and_then(|w| w.close_ups.iter().find(|c| c.id == id)) else { return };
+    let window = old.window;
+    if app.generating() || app.close_ups.making().is_some() || app.close_ups.has_waiting() {
+        return app.log("One close-up at a time.");
+    }
+    app.close_ups.drop_passing();
+    launch(app, Some(window), false);
+    // The old one stays until this one is done, so nobody needs its rough version.
+    app.close_ups.first = None;
+}
+
 /// `window`: None for the preparation alone. `passing`: nobody asked for it.
 pub fn launch(app: &mut RealmApp, window: Option<Window>, passing: bool) {
+    crate::land_shape::take(app);
     let Some(world) = &app.world else { return };
     let (tx, first) = channel();
     match CloseUpJob::make(Arc::clone(world), app.close_ups.prepared.clone(), window, passing, tx) {
@@ -247,8 +263,10 @@ fn drop_orphans(close_ups: &mut Vec<Arc<CloseUp>>, new: Option<&Window>) {
 /// Put one into the world. Those that are only to look at make room: where it lies, and the oldest
 /// when there are too many. Returns whether there was room.
 fn put_in(close_ups: &mut Vec<Arc<CloseUp>>, new: Arc<CloseUp>) -> bool {
-    // A coarser one stays below a finer one.
-    close_ups.retain(|c| c.kept || !takes_room(&new.window, &c.window));
+    // Those with another shape of the land go from beside it, too: they don't fit together.
+    let other_land = |c: &CloseUp| c.shape != new.shape && !close_up::is_finest(&new.window) && close_up::touch(&c.window, &new.window);
+    // A coarser one stays below a finer one. A kept one goes only for itself, made again.
+    close_ups.retain(|c| if c.kept { !(new.kept && c.window == new.window) } else { !takes_room(&new.window, &c.window) && !other_land(c) });
     let most = if new.kept { usize::MAX } else { PASSING - 1 };
     while close_ups.len() >= close_up::MOST || close_ups.iter().filter(|c| !c.kept).count() > most {
         let all: Vec<_> = close_ups.iter().map(|c| (c.window, c.kept)).collect();
@@ -459,7 +477,7 @@ mod tests {
 
     fn empty(id: u32, lon: f64, kept: bool) -> CloseUp {
         let window = window(0.0, lon, 300.0, 6_371_000.0);
-        CloseUp { id, kept, window, band_m: 0.0, made_by: 0, height_m: Vec::new(), water: Vec::new(), lake_level_m: Vec::new(), drainage_km2: Vec::new(), receiver: Vec::new() }
+        CloseUp { id, kept, window, band_m: 0.0, made_by: 0, height_m: Vec::new(), water: Vec::new(), lake_level_m: Vec::new(), drainage_km2: Vec::new(), receiver: Vec::new(), shape: Default::default() }
     }
 
     #[test]

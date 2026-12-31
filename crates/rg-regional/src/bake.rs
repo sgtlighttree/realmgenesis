@@ -4,9 +4,11 @@
 use rg_geo::DetMath;
 use crate::fabric::Fabric;
 use crate::floors;
-use crate::evolve::{coarser, evolve, finer, Rules};
+use crate::evolve::{coarser, evolve, finer, Rules, CREEP, HEADWARD};
 use crate::ice::{hollows, thickness, Ground};
 use crate::planet::{roughness, Crossing, Planet};
+use crate::shape::{from_none, times, LandShape};
+use crate::strata::Strata;
 use rg_geo::Window;
 use glam::DVec3;
 use rg_erosion::transient::{landslides_by, uneven_ground, STEEPEST_M};
@@ -26,11 +28,13 @@ pub struct BakeParams {
     pub agree_cells: f64,
     /// How strongly rock layers, faults and blocks shape the land; 0 = even ground.
     pub fabric: f64,
+    /// What the author wants more or less of.
+    pub shape: LandShape,
 }
 
 impl Default for BakeParams {
     fn default() -> Self {
-        Self { band_cells: 1.0, agree_cells: 1.0, fabric: 1.0 }
+        Self { band_cells: 1.0, agree_cells: 1.0, fabric: 1.0, shape: LandShape::default() }
     }
 }
 
@@ -74,7 +78,7 @@ pub(crate) struct Rock {
     pub head_m2: Vec<f64>,
 }
 
-pub(crate) fn rock(planet: &Planet, grid: &Grid, w: &Window, sea: &[bool], strength: f64) -> Rock {
+pub(crate) fn rock(planet: &Planet, grid: &Grid, w: &Window, sea: &[bool], strength: f64, shape: &LandShape) -> Rock {
     let (n, seed, radius, cell) = (grid.n, planet.input.erosion.seed, w.radius_m, w.cell_m());
     // The history's cells are 31 km wide and read linearly, so a change of rock from one to the
     // next showed as a straight line on the map. Looking a few km to the side bends it.
@@ -86,20 +90,26 @@ pub(crate) fn rock(planet: &Planet, grid: &Grid, w: &Window, sea: &[bool], stren
     let band: Vec<f32> = par_map(n, |i| if sea[i] { 0.0 } else { planet.band(under[i]) as f32 });
     let (k, m): (Vec<f64>, Vec<f64>) = par_map(n, |i| planet.erodibility(under[i], band[i] as f64, 2.0 * cell)).into_iter().unzip();
     let fabric: Vec<[f32; 3]> = par_map(n, |i| {
-        let f = Fabric::at(planet, grid.dir[i], cell);
+        let f = Fabric::at(planet, grid.dir[i], cell, shape);
         [(strength * f.soft) as f32, (strength * f.lift).exp_det() as f32, (strength * f.head).exp_det() as f32]
     });
     let k: Vec<f64> = par_map(n, |i| k[i] * (fabric[i][0] as f64).exp_det());
     // Above the stream heads nothing cuts deeper than the smallest stream would.
     // Areas count by their rain, but dry country is bare and has at least as many gullies as wet.
-    let head_m2: Vec<f64> = par_map(n, |i| HEAD_M2 * fabric[i][2] as f64 * planet.runoff(grid.dir[i]).min(1.0));
+    let head = HEAD_M2 * times(shape.valleys, 12.0, 0.15);
+    let head_m2: Vec<f64> = par_map(n, |i| head * fabric[i][2] as f64 * planet.runoff(grid.dir[i]).min(1.0));
     Rock { under, k, m, fabric, head_m2 }
 }
 
 /// Hard rock stands in steeper walls: about 27 degrees between samples 300 m apart in clay, 40 in
 /// granite.
-pub(crate) fn steepest(soft: f64) -> f64 {
-    1.7 * STEEPEST_M * (-0.22 * soft).exp_det().clamp(0.7, 1.3)
+pub(crate) fn steepest(soft: f64, shape: &LandShape) -> f64 {
+    lean(shape) * 1.7 * STEEPEST_M * (-0.22 * soft).exp_det().clamp(0.7, 1.3)
+}
+
+/// How steep the author lets slopes be, as a share of what is natural.
+pub(crate) fn lean(shape: &LandShape) -> f64 {
+    times(shape.slopes, 0.4, 1.35)
 }
 
 /// Bake one window. The same planet, window and parameters always give the same bytes.
@@ -170,9 +180,10 @@ pub fn bake_with_first(planet: &Planet, w: &Window, p: &BakeParams, on_round: &d
         .collect();
 
     // --- Rock and uplift ---
-    let Rock { under, k, m, fabric, head_m2 } = rock(planet, &grid, w, &sea, p.fabric);
+    let Rock { under, k, m, fabric, head_m2 } = rock(planet, &grid, w, &sea, p.fabric, &p.shape);
     let uneven: Vec<f32> = par_map(n, |i| uneven_ground(grid.dir[i], radius, cell, seed) as f32);
-    let steepest = |i: usize| steepest(fabric[i][0] as f64);
+    let steepest = |i: usize| steepest(fabric[i][0] as f64, &p.shape);
+    let strata = Strata::new(&grid, radius, &p.shape, seed);
 
     // --- The land wears down ---
     // How hard flat ground is to cross, 1/8 to 8: rivers wind through the easy parts.
@@ -214,9 +225,19 @@ pub fn bake_with_first(planet: &Planet, w: &Window, p: &BakeParams, on_round: &d
             // Mountains have deeper valleys than these already.
             let middle = averaged(&|i| h[i]);
             let hilly = averaged(&|i| (h[i] - middle[i]).abs());
-            let deep_m = par_map(n, |i| p.fabric / (1.0 + (hilly[i] / 60.0).powi_det(2)) * floors::cut_into_plains_m(grid.dir[i], radius, surface[i], fabric[i][0] as f64, seed));
+            let much = from_none(p.shape.lowlands, 3.5);
+            let deep_m = par_map(n, |i| much * p.fabric / (1.0 + (hilly[i] / 60.0).powi_det(2)) * floors::cut_into_plains_m(grid.dir[i], radius, surface[i], fabric[i][0] as f64, seed));
             let fresh = floors::young_valleys(&net, &given, &|i| length_m(&grid, &net, i, radius), &deep_m);
             (0..n).for_each(|i| h[i] += fresh[i]);
+            if p.shape.lowlands != 0 {
+                // What hills plains have already, too.
+                let more = if much > 1.0 { 0.8 * (much - 1.0) } else { 0.85 * (much - 1.0) };
+                for i in (0..n).filter(|&i| !given[i]) {
+                    // A plain just above the sea has no room for deep valleys.
+                    let room = (0.4 * middle[i] / hilly[i].max(1.0) - 1.0).max(0.0);
+                    h[i] = (h[i] + more.min(room) / (1.0 + (hilly[i] / 60.0).powi_det(2)) * (h[i] - middle[i])).max(0.5);
+                }
+            }
         }
 
         // --- The same planet: what still differs over about a planet cell goes ---
@@ -224,6 +245,11 @@ pub fn bake_with_first(planet: &Planet, w: &Window, p: &BakeParams, on_round: &d
         let corrected_m = (off.iter().zip(&free).map(|(o, f)| o * o * f).sum::<f64>() / free.iter().sum::<f64>().max(1.0)).sqrt();
         for i in (0..n).filter(|&i| !given[i]) {
             h[i] = (h[i] - off[i]).max(1.0);
+        }
+        // Once is enough for natural land, not for the hills and valleys an author can ask for.
+        for _ in 0..if p.shape.is_natural() { 0 } else { 2 } {
+            let off = averaged(&|i| h[i] - surface[i]);
+            (0..n).filter(|&i| !given[i]).for_each(|i| h[i] = (h[i] - off[i]).max(1.0));
         }
         // Rivers have to keep falling. `lowest`: the least a cell can have above its river's end.
         // Where a river cuts down through high ground it leaves a slot: the walls slide, and then
@@ -262,7 +288,14 @@ pub fn bake_with_first(planet: &Planet, w: &Window, p: &BakeParams, on_round: &d
                 ice_in_m2: &ice_in,
             };
             // Where the sea lifts the ice off the ground it stops digging.
-            let by = thickness(planet, w, &ground, age).map(|t| (0..n).map(|i| t[i].min(h[i] + FLOATS * t[i])).collect::<Vec<_>>());
+            let digs = |shape: &LandShape| thickness(planet, w, &ground, age, shape).map(|t| (0..n).map(|i| t[i].min(h[i] + FLOATS * t[i])).collect::<Vec<_>>());
+            let mut by = digs(&p.shape);
+            if let (Some(by), true) = (&mut by, p.shape.ice > 0) {
+                // More ice makes no more sea, so the coast stays the planet's: what usual ice leaves above
+                // the sea stays above it.
+                let usual = digs(&LandShape { ice: 0, ..p.shape }).unwrap_or(vec![0.0; n]);
+                (0..n).for_each(|i| by[i] = by[i].min(usual[i].max(h[i] - DRY_M)));
+            }
             by.map(|by| (by, rises, age.fjords))
         });
         if let Some((by, rises, fjords)) = ice {
@@ -284,13 +317,15 @@ pub fn bake_with_first(planet: &Planet, w: &Window, p: &BakeParams, on_round: &d
             let dug = hollows(&net, &bed, &given, &stands, &|i| is_mouth(i) || (sea[i] && fjords), cell * cell, &gravel);
             // Lakes and fjords end where the window starts to fade into the planet; a fjord needs its
             // whole way to the sea.
+            // (Lakes that more ice digs are long: cut off along a straight line they'd show where it is.)
+            let aside = |i: usize| if p.shape.ice > 0 { 0.8 * band_m * (0.5 + 0.5 * roughness(grid.dir[i], radius, 9_000.0, 2.0 * cell, salt(seed, 113))) } else { 0.0 };
             let mut deep = vec![0.0; n];
             for &i in &net.stack {
                 let i = i as usize;
                 let r = net.receiver[i] as usize;
                 let of_sea = sea[dug.sill[i] as usize];
                 if !given[i] && (!of_sea || sea[r] || fjord[r]) {
-                    deep[i] = dug.deep_m[i] * smoothstep(band_m, 1.5 * band_m, from_edge_m(i));
+                    deep[i] = dug.deep_m[i] * smoothstep(band_m, 1.5 * band_m, from_edge_m(i) - aside(i));
                     fjord[i] = of_sea && deep[i] > 0.0;
                 }
             }
@@ -318,6 +353,17 @@ pub fn bake_with_first(planet: &Planet, w: &Window, p: &BakeParams, on_round: &d
         {
             let wet: Vec<bool> = (0..n).map(|i| given[i] || fjord[i] || level[i].is_finite()).collect();
             floors::fill(w.n, cell, &net, &wet, &half_widths(&net), &mut h);
+            if p.shape.floors > 0 {
+                let before = h.clone();
+                // Wider in soft rock.
+                let much = |i: usize| p.shape.floors as f64 / 100.0 * (0.35 * fabric[i][0] as f64).clamp(-0.7, 0.7).exp_det();
+                floors::widen(&grid, w, &net, &wet, &much, seed, &mut h);
+                // The hills around rise by what is gone, so that the country keeps its height.
+                let hill = |i: usize| if wet[i] { 0.0 } else { 1.0 - ((before[i] - h[i]) / 30.0).clamp(0.0, 1.0) };
+                let (gone, hills) = (averaged(&|i| if wet[i] { 0.0 } else { before[i] - h[i] }), averaged(&hill));
+                let rise: Vec<f64> = (0..n).map(|i| hill(i) * gone[i].max(0.0) / hills[i].max(0.3)).collect();
+                (0..n).for_each(|i| h[i] += rise[i]);
+            }
             // Undercut walls slide. Side rivers come down to the new floor.
             let lakes: Vec<bool> = (0..n).map(|i| given[i] || fjord[i] || level[i].is_finite()).collect();
             landslides_by(&grid, &mut h, &lakes, radius, &steepest);
@@ -358,6 +404,13 @@ pub fn bake_with_first(planet: &Planet, w: &Window, p: &BakeParams, on_round: &d
                 }
             }
             (0..n).filter(|&i| !lakes[i]).for_each(|i| h[i] = ground[i]);
+            // Where a fjord's way out crosses its low bank, the bank is under water too. (Natural land has
+            // hardly any such places, and stays as it was made before there were shapes.)
+            for i in (0..n).filter(|&i| !p.shape.is_natural() && !lakes[i]) {
+                if h[i] <= 0.0 {
+                    (fjord[i], h[i]) = (true, -5.0);
+                }
+            }
         }
 
         // Edge band, and beds under water: the planet's surface. Land stays land.
@@ -400,7 +453,7 @@ pub fn bake_with_first(planet: &Planet, w: &Window, p: &BakeParams, on_round: &d
     let all_work: f64 = stages.iter().map(work).sum();
     let mut worked = 0.0;
     let lift: Vec<f64> = (0..n).map(|i| fabric[i][1] as f64).collect();
-    let walls: Vec<f64> = (0..n).map(|i| (-0.1 * fabric[i][0] as f64).exp_det()).collect();
+    let walls: Vec<f64> = (0..n).map(|i| lean(&p.shape) * (-0.1 * fabric[i][0] as f64).exp_det()).collect();
     for &(b, steps) in &stages {
         let c = w.n.div_ceil(b);
         let mean = |v: &[f64]| coarser(w.n, b, v, false);
@@ -421,6 +474,9 @@ pub fn bake_with_first(planet: &Planet, w: &Window, p: &BakeParams, on_round: &d
             head_m2: &mean(&head_m2),
             wet_m2: &coarser(w.n, b, &wet, true),
             steepest: &mean(&walls),
+            creep: creep(&p.shape, cell * b as f64),
+            headward: headward(&p.shape),
+            strata: strata.as_ref().map(|s| s.coarser(w.n, b)),
         };
         risen = evolve(&rules, &mut now, steps, seed ^ b as u64, &mut || {
             done += 1;
@@ -505,11 +561,26 @@ fn steps_for(cell_m: f64) -> u32 {
     }
 }
 
+/// How much of its height above the ground around a hilltop loses to creeping soil in a pass
+/// ([`Rules::creep`]) on cells of this size: the gentler the slopes that the author wants, the rounder.
+pub(crate) fn creep(shape: &LandShape, cell_m: f64) -> f64 {
+    let gentle = (-shape.slopes as f64 / 100.0).max(0.0);
+    CREEP * times(shape.slopes.max(0), 1.0, 0.3) + (0.03 * gentle * (300.0 / cell_m).powi_det(2)).min(0.08)
+}
+
+/// How fast slopes steepen towards the crests ([`Rules::headward`]).
+pub(crate) fn headward(shape: &LandShape) -> f64 {
+    let v = shape.slopes as f64 / 100.0;
+    HEADWARD + if v > 0.0 { 0.09 * v } else { 0.13 * v }
+}
+
 /// Land that feeds the smallest stream, m², in usual rock.
 const HEAD_M2: f64 = 65_000.0;
 
 /// Share of the ice that hangs in the water where the sea carries it.
 const FLOATS: f64 = 0.89;
+/// How far above the sea more ice than usual still digs, m.
+const DRY_M: f64 = 5.0;
 
 /// How far aside rock and uplift are read, m, at most.
 const ASIDE_M: f64 = 25_000.0;

@@ -147,6 +147,7 @@ mod tests {
         };
         let height_m: Vec<f32> = (0..n * n).map(height).collect();
         CloseUp {
+            shape: Default::default(),
             id: 0,
             kept: true,
             window,

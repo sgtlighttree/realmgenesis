@@ -27,6 +27,7 @@ use serde_json::json;
 /// 9: `by_hand` in the header (mountains drawn by the author). Optional.
 /// 10: `climate_by_hand` and `eroded_by_hand` in the header (climate painted by the author),
 /// `maps` in the header (finished maps the author keeps),
+/// `shape` in the header (what close-ups have more or less of; also in each of `close_ups`),
 /// chunks `climate.current_u/v` (empty currents when absent) and `climate.unpainted_*`. Optional.
 pub const WORLD_SCHEMA: u32 = 10;
 
@@ -79,6 +80,9 @@ pub fn to_file(w: &World) -> WorldFile {
     }
     if !w.params.maps.is_empty() {
         header["maps"] = serde_json::to_value(&w.params.maps).expect("plain numbers");
+    }
+    if !w.params.shape.is_natural() {
+        header["shape"] = serde_json::to_value(w.params.shape).expect("plain numbers");
     }
     header["alive"] = serde_json::to_value(&w.params.alive).expect("plain numbers");
     // A file without people has settings and edits too, so they carry the version themselves.
@@ -214,6 +218,10 @@ pub fn from_file(f: &WorldFile) -> Result<World, String> {
         None => Vec::new(),
     };
     maps.retain(|m| m.is_sound());
+    let shape: rg_regional::LandShape = match h.get("shape") {
+        Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("shape of the land: {e}"))?,
+        None => Default::default(),
+    };
     let planet = read_planet(&h["planet"], tectonics.radius_m)?;
     // Not written before schema 8: then the climate wasn't changed later, most likely.
     let eroded_under = h.get("eroded_under").map_or(Ok(planet), |v| read_planet(v, tectonics.radius_m))?;
@@ -326,7 +334,7 @@ pub fn from_file(f: &WorldFile) -> Result<World, String> {
         eroded_by_hand: climate_edits("eroded_by_hand")?,
         close_ups: crate::close_up::from_file(f, tectonics.radius_m)?,
         history: None,
-        params: WorldParams { tectonics, erosion, planet, alive: alive_params, climate_by_hand: climate_edits("climate_by_hand")?, maps },
+        params: WorldParams { tectonics, erosion, planet, alive: alive_params, climate_by_hand: climate_edits("climate_by_hand")?, maps, shape: shape.sound() },
         tectonics: snapshot,
         climate_heights,
         climate,

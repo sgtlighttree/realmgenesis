@@ -33,6 +33,7 @@ mod deltas;
 mod palette;
 pub mod svg;
 pub mod typhoons;
+pub mod terrain_controls;
 pub mod vector;
 /// The coast mask types (R3), re-exported for the app.
 use rg_geo::DetMath;
@@ -40,6 +41,7 @@ pub use rg_tectonics::mask;
 
 pub use rg_climate::PlanetParams;
 pub use rg_erosion::ErosionParams;
+pub use rg_regional::LandShape;
 pub use rg_tectonics::TectonicsParams;
 use rg_climate::by_hand::ClimateEdits;
 use rg_climate::{ClimateFields, ClimateInput, LatLonGrid};
@@ -63,6 +65,8 @@ pub struct WorldParams {
     pub climate_by_hand: ClimateEdits,
     /// Finished maps that the author keeps with the world. Nothing in the world follows from them.
     pub maps: Vec<looks::KeptMap>,
+    /// What the land that close-ups work out has more or less of. The planet itself doesn't change.
+    pub shape: LandShape,
 }
 
 /// Wall-clock timings of the last run of each stage, for the HUD.

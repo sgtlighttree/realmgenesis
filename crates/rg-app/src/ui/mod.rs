@@ -27,6 +27,7 @@ pub mod people_tools;
 pub mod search;
 pub mod shell;
 pub mod tabs;
+mod terrain_controls;
 pub mod theme;
 mod top_bar;
 pub mod view_bar;

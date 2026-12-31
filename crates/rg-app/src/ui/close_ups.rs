@@ -114,6 +114,12 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
                     app.push(Command::RemoveCloseUp(c.id));
                 }
             }
+            if c.shape != app.params.shape {
+                let again = ui.add_enabled(app.close_ups.making().is_none() && !app.close_ups.has_waiting() && !app.generating(), egui::Button::new(icons::REDO));
+                if again.on_hover_text("Make it again with the shape of the land as it is set now. Takes about a minute.").clicked() {
+                    app.push(Command::RemakeCloseUp(c.id));
+                }
+            }
             let export = ui.add_enabled(!app.exporting(), egui::Button::new(icons::DOWNLOAD));
             if export.on_hover_text("Export for Blender and After Effects: heights (16-bit PNG and EXR), color, and masks for land, lakes, rivers and fjords. Goes to ~/RealmGenesis/export-<seed>/").clicked() {
                 app.push(Command::ExportCloseUp(c.id));
@@ -131,6 +137,7 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
             app.close_up_tool.removing = None;
         }
     }
+    super::terrain_controls::section(app, ui);
 }
 
 /// Show the whole square, from above.

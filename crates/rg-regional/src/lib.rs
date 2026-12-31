@@ -14,6 +14,8 @@
 //! - [`closer`]: a finer window inside one that is baked already.
 //! - [`floors`]: the flat floors of larger valleys.
 //! - [`ice`]: what the glaciers of the ice ages did to it.
+//! - [`strata`]: flat-lying hard and soft layers, if the author wants them.
+//! - [`shape`]: what the author wants more or less of.
 
 pub mod bake;
 pub mod closer;
@@ -22,6 +24,8 @@ pub mod fabric;
 pub mod floors;
 pub mod ice;
 pub mod planet;
+pub mod shape;
+pub mod strata;
 pub mod window;
 
 #[cfg(test)]
@@ -32,3 +36,4 @@ pub use closer::{closer, Coarse};
 pub use ice::IceAge;
 pub use planet::{FjordBed, Planet, PlanetInput};
 pub use rg_geo::Window;
+pub use shape::LandShape;

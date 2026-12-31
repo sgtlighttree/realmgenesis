@@ -8,6 +8,7 @@
 //! Heights stay the planet's: what the average over about one of its cells loses comes back as uplift.
 
 use crate::bake::smooth;
+use crate::strata::Strata;
 use rg_geo::DetMath;
 use rg_tectonics::util::{par_map, par_map_heavy};
 use std::cmp::Reverse;
@@ -32,6 +33,14 @@ pub struct Rules<'a> {
     pub wet_m2: &'a [f64],
     /// The slope at which a hillside slides.
     pub steepest: &'a [f64],
+    /// Share of the height difference to its neighbours that a hilltop loses to creeping soil in a pass,
+    /// usually [`CREEP`].
+    pub creep: f64,
+    /// In the valleys above the rivers water cuts as area to this power, usually [`HEADWARD`]. The higher,
+    /// the steeper the ground gets towards the crests.
+    pub headward: f64,
+    /// Flat-lying layers of hard and soft rock.
+    pub strata: Option<Strata>,
 }
 
 /// The ground loses about this share of its relief in a step.
@@ -43,8 +52,10 @@ const RIVER_M2: f64 = 200.0e6;
 const ASIDE: f64 = 0.35;
 /// How differently passable the ways down from a cell are; they change every few steps.
 const WANDER: f64 = 0.5;
-/// Share of the height difference to its neighbours that a hilltop loses to creeping soil in a pass.
-const CREEP: f64 = 0.004;
+/// The power of the area in valleys above the rivers ([`Rules::headward`]).
+pub const HEADWARD: f64 = 0.25;
+/// How much soil creeps ([`Rules::creep`]) where nobody wants another shape.
+pub const CREEP: f64 = 0.004;
 /// Share of what is too steep that slides in a pass, and passes in a step.
 const SLIDES: f64 = 0.12;
 const PASSES: u32 = 3;
@@ -105,7 +116,7 @@ pub fn evolve(r: &Rules, h: &mut Vec<f64>, steps: u32, seed: u64, go_on: &mut dy
     let largest: Vec<f64> = par_map(all, |i| r.k[i] * RIVER_M2.powf_det(r.m[i]));
     let speed = |i: usize, area: f64| {
         let share = area.max(r.head_m2[i]) / RIVER_M2;
-        largest[i] * if share < 1.0 { share.sqrt().sqrt() } else { share.powf_det(r.m[i]) }
+        largest[i] * if share >= 1.0 { share.powf_det(r.m[i]) } else if r.headward == HEADWARD { share.sqrt().sqrt() } else { share.powf_det(r.headward) }
     };
     // The neighbour on a side that water flows to: always one on the grid.
     let to = |i: usize, s: usize| (i as i64 + AROUND[s].1 as i64 * n as i64 + AROUND[s].0 as i64) as usize;
@@ -150,7 +161,13 @@ pub fn evolve(r: &Rules, h: &mut Vec<f64>, steps: u32, seed: u64, go_on: &mut dy
             }
         }
         // Downstream first, so each cell sees its neighbours' new heights: stable however long a step.
-        let cut = par_map(all, |i| if r.given[i] { 0.0 } else { speed(i, area[i]) * dt });
+        let mut cut = par_map(all, |i| if r.given[i] { 0.0 } else { speed(i, area[i]) * dt });
+        // Which layer lies open changes as the land wears down.
+        let layer = r.strata.as_ref().map(|s| par_map(all, |i| s.at(i, h[i])));
+        if let Some(l) = &layer {
+            (0..all).for_each(|i| cut[i] *= l[i].0);
+        }
+        let steepest = |i: usize| layer.as_ref().map_or(r.steepest[i], |l| r.steepest[i] * l[i].1);
         for i in order {
             let i = i as usize;
             let (mut a, mut b) = (h[i], 1.0);
@@ -171,8 +188,8 @@ pub fn evolve(r: &Rules, h: &mut Vec<f64>, steps: u32, seed: u64, go_on: &mut dy
                 for (s, far) in FAR.iter().enumerate() {
                     if let Some(j) = next(n, i, s) {
                         let up = h[j].max(0.0) - h[i];
-                        let over = (up.abs() - r.steepest[i] * r.cell_m * far).max(0.0);
-                        sum += (CREEP * up + SLIDES * over.copysign(up)) / (far * far);
+                        let over = (up.abs() - steepest(i) * r.cell_m * far).max(0.0);
+                        sum += (r.creep * up + SLIDES * over.copysign(up)) / (far * far);
                     }
                 }
                 h[i] + sum
@@ -415,7 +432,7 @@ mod tests {
             })
             .collect();
         let one = vec![1.0; all];
-        let rules = Rules { n, cell_m: 600.0, given: &given, surface_m: &surface, agree: 20.0, lift: &one, k: &vec![2.0e-6; all], m: &vec![0.45; all], head_m2: &vec![5.0e5; all], wet_m2: &vec![3.6e5; all], steepest: &one };
+        let rules = Rules { n, cell_m: 600.0, given: &given, surface_m: &surface, agree: 20.0, lift: &one, k: &vec![2.0e-6; all], m: &vec![0.45; all], head_m2: &vec![5.0e5; all], wet_m2: &vec![3.6e5; all], steepest: &one, creep: CREEP, headward: HEADWARD, strata: None };
         let run = || {
             let mut h: Vec<f64> = (0..all).map(|i| if given[i] { 0.0 } else { surface[i] + random(5, i as u64) }).collect();
             let rises = evolve(&rules, &mut h, 60, 1, &mut || true).unwrap();

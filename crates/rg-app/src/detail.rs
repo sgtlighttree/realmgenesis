@@ -105,6 +105,11 @@ impl Detail {
         (self.view, self.declined, self.enough, self.came, self.new) = (None, None, None, None, None);
     }
 
+    /// What was enough may be out of date.
+    pub fn look_again(&mut self) {
+        (self.declined, self.enough) = (None, None);
+    }
+
     /// Not here, not now.
     pub fn decline(&mut self) {
         self.declined = self.view.map(|v| v.0);
@@ -291,7 +296,7 @@ fn has_land(w: &Window, land: &dyn Fn(DVec3) -> bool) -> bool {
 
 /// Whether the user is at something that this would disturb.
 fn occupied(app: &RealmApp) -> bool {
-    app.generating() || app.exporting() || app.people_job.is_some() || app.climate_jobs.running() || app.finished_maps.drawn.is_some() || app.finished_maps.drawing() || app.close_up_tool.placing || app.coasts.brush.is_some() || app.mountains.tool.is_some() || app.climate.tool.is_some()
+    app.generating() || app.close_ups.preview.busy() || crate::land_shape::waits(app) || app.exporting() || app.people_job.is_some() || app.climate_jobs.running() || app.finished_maps.drawn.is_some() || app.finished_maps.drawing() || app.close_up_tool.placing || app.coasts.brush.is_some() || app.mountains.tool.is_some() || app.climate.tool.is_some()
 }
 
 /// Wherever the view is: so nobody waits for the preparation on the way down. Once for each world.
@@ -349,7 +354,7 @@ pub fn follow(app: &mut RealmApp, ctx: &egui::Context) {
         return;
     }
     let land = |d: DVec3| app.terrain.as_ref().is_some_and(|t| t.macro_height(d) > 0.0);
-    let there: Vec<Place> = world.close_ups.iter().map(|c| Place { window: c.window, kept: c.kept }).collect();
+    let there: Vec<Place> = world.close_ups.iter().filter(|c| c.kept || !crate::land_shape::is_stale(world, c)).map(|c| Place { window: c.window, kept: c.kept }).collect();
     let window = wanted(&there, &v, world.params.tectonics.radius_m, &land);
     // The preparation comes first, and already on the way down.
     let (prepared, near) = (app.close_ups.is_prepared(), v.km <= NEAR_KM);

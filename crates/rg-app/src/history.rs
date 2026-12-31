@@ -6,6 +6,7 @@
 //! crop or channel change decodes a new one, ~250 MB for an 11200×5600 PNG), so the history
 //! is capped by those bytes as well as by count.
 
+use rg_pipeline::LandShape;
 use rg_pipeline::TectonicsParams;
 use rg_pipeline::WorldParams;
 use rg_pipeline::by_hand::ByHand;
@@ -24,13 +25,15 @@ pub struct Snapshot {
     /// Mountains, plateaus and lowlands.
     pub by_hand: ByHand,
     pub climate: ClimateEdits,
+    /// Of the land in close-ups.
+    pub shape: LandShape,
     pub file_name: String,
 }
 
 impl Snapshot {
     pub fn of(p: &WorldParams, file_name: &str) -> Self {
         let t = &p.tectonics;
-        Self { cond: t.conditioning.clone(), by_hand: t.by_hand.clone(), climate: p.climate_by_hand.clone(), file_name: file_name.to_string() }
+        Self { cond: t.conditioning.clone(), by_hand: t.by_hand.clone(), climate: p.climate_by_hand.clone(), shape: p.shape, file_name: file_name.to_string() }
     }
 }
 
@@ -53,10 +56,11 @@ pub struct EditHistory {
     skip_track: bool,
     /// The edits the shown world was generated from, to tell when it's out of date.
     pub generated: Option<TectonicsParams>,
-    /// The mountains and the climate as they were at the end of the last frame, for
-    /// [`Self::checkpoint`]: it is called by the tools for coasts, which don't change them.
+    /// The mountains, the climate and the shape of the land as they were at the end of the last frame,
+    /// for [`Self::checkpoint`]: it is called by the tools for coasts, which don't change them.
     by_hand: ByHand,
     climate: ClimateEdits,
+    shape: LandShape,
 }
 
 /// The same coasts and mountains by hand.
@@ -92,7 +96,7 @@ impl EditHistory {
     /// Record `cur` as an undo point now (before an import, or entering "Move patch").
     /// Returns the entry's index, for [`Self::cancel_to`].
     pub fn checkpoint(&mut self, cur: &Conditioning, file_name: &str) -> usize {
-        self.undo.push((next_edit(), Snapshot { cond: cur.clone(), by_hand: self.by_hand.clone(), climate: self.climate.clone(), file_name: file_name.to_string() }));
+        self.undo.push((next_edit(), Snapshot { cond: cur.clone(), by_hand: self.by_hand.clone(), climate: self.climate.clone(), shape: self.shape, file_name: file_name.to_string() }));
         self.redo.clear();
         self.skip_track = true;
         self.gesture_open = false;
@@ -108,7 +112,8 @@ impl EditHistory {
     /// End-of-frame tracking: if the edits changed this frame, the state before the change
     /// becomes an undo entry (once per gesture).
     pub fn track(&mut self, before: &Snapshot, after: &WorldParams, pointer_down: bool) {
-        let (climate, after) = (&after.climate_by_hand, &after.tectonics);
+        let (climate, shape, after) = (&after.climate_by_hand, after.shape, &after.tectonics);
+        self.shape = shape;
         if self.climate != *climate {
             self.climate = climate.clone();
         }
@@ -119,7 +124,7 @@ impl EditHistory {
             self.gesture_open = false;
             return;
         }
-        if !same_edits(&before.cond, &after.conditioning) || before.by_hand != after.by_hand || before.climate != *climate {
+        if !same_edits(&before.cond, &after.conditioning) || before.by_hand != after.by_hand || before.climate != *climate || before.shape != shape {
             if !self.gesture_open {
                 self.undo.push((next_edit(), before.clone()));
                 self.redo.clear();
@@ -267,6 +272,25 @@ mod tests {
         let mut cur = Snapshot::of(&after, "");
         assert!(h.undo(&mut cur) && cur.climate.is_empty());
         assert!(h.redo(&mut cur) && cur.climate == after.climate_by_hand);
+    }
+
+    #[test]
+    fn the_shape_of_the_land_is_undone_too() {
+        let mut h = EditHistory::default();
+        let mut p = WorldParams::default();
+        // A slider that is dragged over two frames.
+        for slopes in [20, 60] {
+            let before = Snapshot::of(&p, "");
+            p.shape.slopes = slopes;
+            h.track(&before, &p, true);
+        }
+        h.track(&Snapshot::of(&p, ""), &p, false);
+        let mark = h.checkpoint(&p.tectonics.conditioning, "");
+        let mut cur = Snapshot::of(&p, "");
+        h.cancel_to(mark, &mut cur);
+        assert_eq!(cur.shape.slopes, 60, "a cancelled import keeps it");
+        assert!(h.undo(&mut cur) && cur.shape.is_natural() && h.undo_at().is_none());
+        assert!(h.redo(&mut cur) && cur.shape == p.shape);
     }
 
     #[test]

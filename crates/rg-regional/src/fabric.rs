@@ -8,6 +8,7 @@
 
 use crate::planet::{roughness, Planet};
 use glam::DVec3;
+use crate::shape::{from_none, LandShape};
 use rg_geo::DetMath;
 use rg_noise::salt;
 use rg_tectonics::util::smoothstep;
@@ -64,7 +65,9 @@ fn faults(d: DVec3, radius: f64, q: DVec3, apart_m: f64, s: u32) -> (f64, f64) {
 }
 
 impl Fabric {
-    pub fn at(planet: &Planet, d: DVec3, finest_m: f64) -> Self {
+    pub fn at(planet: &Planet, d: DVec3, finest_m: f64, shape: &LandShape) -> Self {
+        // How much of each there is, 1 = natural.
+        let (much_layered, much_broken, much_uneven) = (from_none(shape.layers, 2.0), from_none(shape.blocks, 2.6), from_none(shape.blocks, 1.9));
         let r = planet.input.radius_m;
         let seed = planet.input.erosion.seed;
         let s = |k: u32| salt(seed, 83).wrapping_add(1000 * k);
@@ -88,18 +91,18 @@ impl Fabric {
             let apart = smoothstep(9_000.0, 18_000.0, 34_000.0 / squeezed);
             let (broken, side) = faults(d, r, long, 34_000.0, s(10 + k));
             let (broken, side) = (apart * broken, apart * side);
-            out.soft += share * (0.8 * layers(d, r, (place, squeezed), finest_m, s(2 + k)) + 2.0 * broken);
-            out.lift += share * 0.7 * side;
+            out.soft += share * (0.8 * much_layered * layers(d, r, (place, squeezed), finest_m, s(2 + k)) + 2.0 * much_broken * broken);
+            out.lift += share * 0.7 * much_broken * side;
         }
         // Faults across the rest, in any direction.
         let bent = d + DVec3::new(roughness(d, r, 50_000.0, 8_000.0, s(30)), roughness(d, r, 50_000.0, 8_000.0, s(31)), roughness(d, r, 50_000.0, 8_000.0, s(32))) * (7_000.0 / r);
         let (broken, side) = faults(d, r, bent * (r / 75_000.0), 75_000.0, s(40));
-        out.soft += 1.8 * broken;
-        out.lift += 0.35 * side;
+        out.soft += 1.8 * much_broken * broken;
+        out.lift += 0.35 * much_broken * side;
         // Some country is one kind of rock throughout: there the pattern is the rivers' own.
         let varied = 0.3 + 0.7 * smoothstep(-0.35, 0.25, roughness(d, r, 170_000.0, 40_000.0, s(41)));
         out.soft *= varied;
-        out.lift += 0.95 * roughness(d, r, 60_000.0, 15_000.0, s(42));
+        out.lift += 0.95 * much_uneven * roughness(d, r, 60_000.0, 15_000.0, s(42));
         out.head = 2.05 - 0.5 * out.soft + 0.9 * roughness(d, r, 45_000.0, 10_000.0, s(43));
         out
     }

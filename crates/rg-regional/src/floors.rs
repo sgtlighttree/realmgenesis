@@ -5,6 +5,7 @@
 use crate::planet::roughness;
 use glam::DVec3;
 use rg_erosion::Network;
+use rg_geo::Window;
 use rg_geo::DetMath;
 use rg_noise::salt;
 use rg_tectonics::grid::Grid;
@@ -122,6 +123,45 @@ pub fn fill(side: usize, cell_m: f64, net: &Network, given: &[bool], half_m: &[f
             let soft = 0.15 * (z - h[c]).max(0.0) + 1.0;
             let over = (h[i] - z) / soft;
             h[i] = if over >= 1.0 { h[i] } else if over <= -1.0 { z } else { z + soft * 0.25 * (over + 1.0) * (over + 1.0) };
+        }
+    }
+}
+
+/// Floors as wide as the author wants them, `much` 0 to 1: rivers from about 10 km² of land on have cut
+/// away the feet of the hills beside them. [`fill`] can't do that: a floor that rises closes the
+/// valleys of the brooks beside it.
+pub fn widen(grid: &Grid, w: &Window, net: &Network, given: &[bool], much: &dyn Fn(usize) -> f64, seed: u64, h: &mut [f64]) {
+    /// Half the width, m, at 1 km² of land, and how it grows. The most, m.
+    const WIDE_M: f64 = 85.0;
+    const GROWS: f64 = 0.42;
+    const MOST_M: f64 = 5_000.0;
+    /// So much of a hill's height is gone right at the river, per metre of that width; less further away.
+    /// Low ground becomes floor and high spurs stay, so its edge follows the hillsides.
+    const CUTS: f64 = 0.3;
+    let (side, cell) = (w.n, w.cell_m());
+    let before = h.to_vec();
+    for c in (0..h.len()).filter(|&c| !given[c] && net.receiver[c] != c as u32) {
+        let area = net.area[c] * 1.0e-6;
+        if area < 5.0 {
+            continue;
+        }
+        // Here wide, there a narrows: with one width everywhere it was a canal.
+        let uneven = 1.0 + 0.8 * roughness(grid.dir[c], w.radius_m, 9_000.0, 4_000.0, salt(seed, 114));
+        let half = much(c) * smoothstep(5.0, 25.0, area) * uneven * WIDE_M * area.powf_det(GROWS);
+        let half = half.min(MOST_M);
+        let reach = (half / cell) as i64;
+        let (x, y) = ((c % side) as i64, (c / side) as i64);
+        for v in (y - reach).max(0)..=(y + reach).min(side as i64 - 1) {
+            for u in (x - reach).max(0)..=(x + reach).min(side as i64 - 1) {
+                let far = ((u - x) as f64).hypot_det((v - y) as f64) * cell;
+                let i = v as usize * side + u as usize;
+                if far <= half && !given[i] {
+                    let (floor, hill) = (before[c] + RISE * far, before[i] - CUTS * (half - far));
+                    // No sharp edge where they meet.
+                    let round = (8.0 - (hill - floor).abs()).max(0.0);
+                    h[i] = h[i].min(floor.max(hill) + round * round / 32.0);
+                }
+            }
         }
     }
 }
