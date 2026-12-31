@@ -144,14 +144,14 @@ pub fn on_its_way(app: &RealmApp) -> bool {
     app.close_ups.busy() && app.close_ups.passing && view(app).is_some_and(|v| v.km <= NEAR_KM)
 }
 
-/// The one in the middle of the view that isn't kept.
+/// The one in the middle of the view that isn't kept, once it is finished.
 pub fn shown(app: &RealmApp) -> Option<&CloseUp> {
     let v = view(app)?;
     let all = &app.world.as_ref()?.close_ups;
     // The finest ones are never kept, but the one around them can be.
     let others: Vec<&Arc<CloseUp>> = all.iter().filter(|c| !close_up::is_finest(&c.window)).collect();
     let c = others[rg_geo::layered(others.iter().map(|c| &c.window), v.middle)?.main()];
-    (!c.kept && v.km < 2.0 * c.window.size_m / 1000.0).then_some(c)
+    (!c.kept && !app.close_ups.is_rough(c.id) && v.km < 2.0 * c.window.size_m / 1000.0).then_some(c)
 }
 
 /// Where there is a close-up.

@@ -23,7 +23,9 @@ Zoom in and hold still: the land in view is worked out as a close-up that is **o
 - **Waiting:** a new world keeps the history of its crust (`World::history`, 70 MB, not in files), so only the bake is left. For an opened world the history is worked out first (26 s on 4 cloud cores, in many small steps).
 - **No stop when it arrives:** the job also works out all that the app draws of it (rivers, borders and roads that follow them, colors). Main thread 3.4 -> 0.5 s with the software renderer. It comes in over 0.7 s.
 
-Not yet: a coarse version first; the finest ones in finished maps and exports, which only have what is kept.
+**A rough version comes first** (2026-12-31, `img/rough-first.jpg`: the planet, the rough one, the finished one). The solver works from large cells to small ones; after the last stage that ends within a third of its work the land is finished from there and shown, then the solver goes on (`bake_with_first`). The end is the same, bit for bit. In the app both go the way of all changes to close-ups (`waiting`, `settle` in `close_ups.rs`): the finished one takes the rough one's place by its number. The rough one is never kept, saved or offered, and goes if the work stops. The finest squares come without one: their land is there already.
+
+Not yet: the finest ones in finished maps and exports, which only have what is kept.
 
 ## Data
 

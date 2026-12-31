@@ -13,7 +13,7 @@ use rg_pipeline::river_lines::mesh_height;
 use rg_terrain::TileGenerator;
 use rg_render::{CloseRiver, CloseUpColours, CloseUpImage, RiverPoint};
 use std::collections::BTreeMap;
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Weak};
 
 /// A finished close-up, and what the next one of the same world can start from.
@@ -21,33 +21,24 @@ pub struct Made {
     prepared: Arc<Preparation>,
     /// None: only the preparation was wanted.
     close_up: Option<CloseUp>,
-    /// The world that it was made for, the same with it in place, and what the app draws of that.
-    ready: Option<(Arc<World>, Arc<World>, Shown)>,
-    /// Its colours on the Satellite layer, which take longest.
-    painted: Option<Arc<CloseUpColours>>,
 }
 
 pub type CloseUpJob = Job<Made>;
 
 impl CloseUpJob {
-    fn make(world: Arc<World>, prepared: Option<Arc<Preparation>>, window: Option<Window>, passing: bool, planet_level: u8) -> Result<Self, String> {
+    /// `first` gets a rough version while the rest is still being worked out.
+    fn make(world: Arc<World>, prepared: Option<Arc<Preparation>>, window: Option<Window>, passing: bool, first: Sender<CloseUp>) -> Result<Self, String> {
         Self::spawn("close-up", now_s(), move |report| {
             let prepared = match prepared {
                 Some(p) => p,
                 None => Arc::new(close_up::prepare(&world, report)?),
             };
+            let hand_over = |c: CloseUp| drop(first.send(CloseUp { kept: false, ..c }));
             let close_up = match window {
-                Some(w) => Some(CloseUp { kept: !passing, ..close_up::make(&world, &prepared, w, report)? }),
+                Some(w) => Some(CloseUp { kept: !passing, ..close_up::make_with_first(&world, &prepared, w, report, Some(&hand_over))? }),
                 None => None,
             };
-            let ready = close_up.as_ref().map(|c| {
-                let mut with = World::clone(&world);
-                put_in(&mut with.close_ups, Arc::new(c.clone()));
-                let shown = Shown::of(&with, planet_level);
-                (world, Arc::new(with), shown)
-            });
-            let painted = ready.as_ref().zip(close_up.as_ref()).map(|((_, with, _), c)| Arc::new(CloseUpColours::new(&c.photo(with))));
-            Some(Made { prepared, close_up, ready, painted })
+            Some(Made { prepared, close_up })
         })
     }
 }
@@ -62,6 +53,8 @@ impl Change {
     fn apply(&self, close_ups: &mut Vec<Arc<CloseUp>>) {
         match self {
             Change::Add(c) => {
+                // Its rough version.
+                close_ups.retain(|o| o.id != c.id);
                 put_in(close_ups, Arc::clone(c));
             }
             Change::Remove(id) => {
@@ -78,7 +71,14 @@ struct Settling {
     from: Weak<World>,
     /// How many of the waiting ones.
     count: usize,
-    done: Receiver<(Arc<World>, Shown)>,
+    done: Receiver<Settled>,
+}
+
+struct Settled {
+    world: Arc<World>,
+    shown: Shown,
+    /// Colours of the new ones on the Satellite layer, which take longest.
+    painted: Vec<(u32, Arc<CloseUpColours>)>,
 }
 
 #[derive(Default)]
@@ -86,6 +86,9 @@ pub struct CloseUps {
     waiting: Vec<Arc<Change>>,
     settling: Option<Settling>,
     pub job: Option<CloseUpJob>,
+    /// Where its rough version comes from, and that one's number once it is there.
+    first: Option<Receiver<CloseUp>>,
+    rough: Option<u32>,
     /// Where that one goes.
     place: Option<Window>,
     /// Kept for the next one (about 70 MB). It fits only the world it was made from.
@@ -105,6 +108,7 @@ impl CloseUps {
         self.prepared = None;
         self.detail.forget();
         (self.waiting, self.settling) = (Vec::new(), None);
+        (self.first, self.rough) = (None, None);
         self.job.take().is_some() && !self.passing
     }
 
@@ -116,6 +120,15 @@ impl CloseUps {
     pub fn drop_passing(&mut self) {
         if self.passing && let Some(job) = self.job.take() {
             job.cancel();
+            self.drop_rough();
+        }
+    }
+
+    /// The job came to nothing: nobody will finish its rough version.
+    fn drop_rough(&mut self) {
+        self.first = None;
+        if let Some(id) = self.rough.take() {
+            self.waiting.push(Arc::new(Change::Remove(id)));
         }
     }
 
@@ -196,8 +209,12 @@ pub fn start(app: &mut RealmApp, window: Window) {
 /// `window`: None for the preparation alone. `passing`: nobody asked for it.
 pub fn launch(app: &mut RealmApp, window: Option<Window>, passing: bool) {
     let Some(world) = &app.world else { return };
-    match CloseUpJob::make(Arc::clone(world), app.close_ups.prepared.clone(), window, passing, app.planet_level()) {
-        Ok(job) => (app.close_ups.job, app.close_ups.place, app.close_ups.passing) = (Some(job), window, passing),
+    let (tx, first) = channel();
+    match CloseUpJob::make(Arc::clone(world), app.close_ups.prepared.clone(), window, passing, tx) {
+        Ok(job) => {
+            (app.close_ups.job, app.close_ups.place, app.close_ups.passing) = (Some(job), window, passing);
+            (app.close_ups.first, app.close_ups.rough) = (Some(first), None);
+        }
         Err(e) => app.log(format!("⚠ Couldn't start the close-up: {e}")),
     }
 }
@@ -270,6 +287,11 @@ pub fn remove(app: &mut RealmApp, id: u32) {
 }
 
 impl CloseUps {
+    /// Is it still being worked on?
+    pub fn is_rough(&self, id: u32) -> bool {
+        self.rough == Some(id)
+    }
+
     /// Is it about to go?
     pub fn is_leaving(&self, id: u32) -> bool {
         self.waiting.iter().any(|c| matches!(**c, Change::Remove(k) if k == id))
@@ -280,7 +302,7 @@ impl CloseUps {
 fn settle(app: &mut RealmApp, rs: &egui_wgpu::RenderState, ctx: &egui::Context) {
     let Some(world) = &app.world else { return };
     if let Some(s) = &app.close_ups.settling {
-        let (with, shown) = match s.done.try_recv() {
+        let settled = match s.done.try_recv() {
             Ok(done) => done,
             Err(TryRecvError::Empty) => return ctx.request_repaint_after(std::time::Duration::from_millis(50)),
             Err(TryRecvError::Disconnected) => {
@@ -292,13 +314,24 @@ fn settle(app: &mut RealmApp, rs: &egui_wgpu::RenderState, ctx: &egui::Context) 
         let (count, is_same) = (s.count, s.from.as_ptr() == Arc::as_ptr(world));
         app.close_ups.settling = None;
         if is_same {
-            app.world = Some(with);
-            let arrived: Vec<u32> = app.close_ups.waiting.drain(..count).filter_map(|c| match &*c {
-                Change::Add(c) => Some(c.id),
-                Change::Remove(_) => None,
-            }).collect();
-            take_over(app, rs, shown);
-            arrived.into_iter().for_each(|id| app.close_ups.detail.arrived(id));
+            let before: Vec<u32> = world.close_ups.iter().map(|c| c.id).collect();
+            let there = |id: u32| settled.world.close_ups.iter().any(|c| c.id == id);
+            let (mut news, mut lost) = (Vec::new(), false);
+            for change in app.close_ups.waiting.drain(..count) {
+                match &*change {
+                    Change::Add(c) if there(c.id) => news.push(c.id),
+                    Change::Add(c) if c.kept => lost = true,
+                    _ => {}
+                }
+            }
+            app.world = Some(settled.world);
+            app.close_ups.painted.extend(settled.painted);
+            take_over(app, rs, settled.shown);
+            if lost {
+                app.log("⚠ There was no room left for the close-up.");
+            }
+            // The finished one takes the place of its rough version at once.
+            news.into_iter().filter(|id| !before.contains(id)).for_each(|id| app.close_ups.detail.arrived(id));
             return;
         }
     }
@@ -315,7 +348,9 @@ fn settle(app: &mut RealmApp, rs: &egui_wgpu::RenderState, ctx: &egui::Context) 
         drop(base);
         changes.iter().for_each(|c| c.apply(&mut with.close_ups));
         let shown = Shown::of(&with, level);
-        drop(tx.send((Arc::new(with), shown)));
+        let new = |c: &&Arc<CloseUp>| changes.iter().any(|change| matches!(&**change, Change::Add(a) if Arc::ptr_eq(a, c)));
+        let painted = with.close_ups.iter().filter(new).map(|c| (c.id, Arc::new(CloseUpColours::new(&c.photo(&with))))).collect();
+        drop(tx.send(Settled { world: Arc::new(with), shown, painted }));
         again.request_repaint();
     };
     app.close_ups.settling = Some(Settling { from, count: app.close_ups.waiting.len(), done: rx });
@@ -348,6 +383,11 @@ pub fn progress(job: &CloseUpJob) -> (&'static str, f32) {
 /// Take a finished one over.
 pub fn poll(app: &mut RealmApp, rs: &egui_wgpu::RenderState, ctx: &egui::Context) {
     settle(app, rs, ctx);
+    if let Some(c) = app.close_ups.first.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        app.close_ups.rough = Some(c.id);
+        app.close_ups.waiting.push(Arc::new(Change::Add(Arc::new(c))));
+        ctx.request_repaint();
+    }
     let Some(job) = &mut app.close_ups.job else { return };
     let (started, cancelled, passing) = (job.started_s, job.cancelling(), app.close_ups.passing);
     let mut why = String::new();
@@ -361,34 +401,24 @@ pub fn poll(app: &mut RealmApp, rs: &egui_wgpu::RenderState, ctx: &egui::Context
         }
     };
     app.close_ups.job = None;
+    if made.is_none() {
+        app.close_ups.drop_rough();
+    }
     if passing && made.is_none() {
         app.close_ups.detail.decline();
         if cancelled {
             return;
         }
     }
-    let (Some(made), Some(world)) = (made, &mut app.world) else {
+    let Some(made) = made else {
         return app.log(if cancelled { "Close-up stopped.".into() } else { format!("⚠ The close-up couldn't be made ({why}).") });
     };
+    (app.close_ups.first, app.close_ups.rough) = (None, None);
     app.close_ups.prepared = Some(made.prepared);
     let Some(new) = made.close_up else { return };
-    let t0 = web_time::Instant::now();
-    let id = new.id;
-    app.close_ups.painted.remove(&id); // an older one may have had the same
-    match made.ready {
-        Some((from, with, shown)) if Arc::ptr_eq(&from, world) && app.close_ups.waiting.is_empty() => {
-            *world = with;
-            app.close_ups.painted.extend(made.painted.map(|p| (id, p)));
-            take_over(app, rs, shown);
-            app.close_ups.detail.arrived(id);
-        }
-        // The world has changed meanwhile: what the app draws is another thing now.
-        _ => {
-            app.close_ups.waiting.push(Arc::new(Change::Add(Arc::new(new))));
-            return ctx.request_repaint();
-        }
-    }
-    app.log(format!("Close-up ready in {:.0} s, shown in {:.0} ms", now_s() - started, t0.elapsed().as_secs_f64() * 1000.0));
+    app.close_ups.waiting.push(Arc::new(Change::Add(Arc::new(new))));
+    app.log(format!("Close-up ready in {:.0} s", now_s() - started));
+    ctx.request_repaint();
 }
 
 /// What the renderer needs besides the colours, which follow the layer.

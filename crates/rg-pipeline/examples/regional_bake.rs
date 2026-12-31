@@ -4,6 +4,7 @@
 //!
 //! Writes, all `n × n` with north up (gnomonic projection about the centre):
 //! - `<out>.png`: hillshade with rivers and lakes, light from the north-west;
+//! - `<out>_first.png`: the rough version that comes first;
 //! - `<out>_planet.png`: the same window from the committed planet, for comparison;
 //! - `<out>_height.png`: 16-bit grey heights; metres = offset + step · value (see the JSON);
 //! - `<out>.json`: place, scale and statistics.
@@ -20,7 +21,7 @@ use rg_erosion::refine_aged::AgedLand;
 use rg_geo::CubeField;
 use rg_pipeline::regional::{crust_history, erosion_params, ice_line, planet_input, CrustHistory};
 use rg_pipeline::World;
-use rg_regional::{bake, Bake, BakeParams, Planet, Window};
+use rg_regional::{bake_with_first, Bake, BakeParams, Planet, Window};
 use rg_world::{Chunk, WorldFile};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -45,7 +46,11 @@ fn main() {
     if let Some(f) = env("RG_FABRIC") {
         p.fabric = f;
     }
-    let b = bake(&planet, &window, &p, &|_, _| true).expect("never stopped");
+    let first = |b: Bake| {
+        eprintln!("a rough version after {:.1} s", t1.elapsed().as_secs_f64());
+        write_shade(&format!("{out}_first.png"), &b, &b.height_m, true);
+    };
+    let b = bake_with_first(&planet, &window, &p, &|_, _| true, Some(&first)).expect("never stopped");
     let seconds = t1.elapsed().as_secs_f64();
 
     let n = window.n;

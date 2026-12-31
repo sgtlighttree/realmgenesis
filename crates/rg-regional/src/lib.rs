@@ -27,7 +27,7 @@ pub mod window;
 #[cfg(test)]
 mod tests;
 
-pub use bake::{bake, Bake, BakeParams};
+pub use bake::{bake, bake_with_first, Bake, BakeParams};
 pub use closer::{closer, Coarse};
 pub use ice::IceAge;
 pub use planet::{FjordBed, Planet, PlanetInput};
