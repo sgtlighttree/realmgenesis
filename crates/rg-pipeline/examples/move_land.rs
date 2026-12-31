@@ -8,6 +8,7 @@
 #[path = "common/mod.rs"]
 mod common;
 
+use rg_geo::DetMath;
 use rg_pipeline::World;
 use rg_pipeline::layers::Layer;
 use rg_pipeline::picture::{View, ground};
@@ -118,7 +119,7 @@ fn report(before: &World, after: &World) {
         let off: Vec<(f32, usize)> = (0..grid.n).filter(|&a| piece[a] as usize == p && (is[a] - was[a]).abs() > 1.0).map(|a| ((is[a] - was[a]).abs(), a)).collect();
         if let Some((most, a)) = off.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0)) {
             let d = grid.dir[a];
-            println!("  {} cells over 1 m on a landmass of {:.2} million km², most {most:.0} m at {:.1}, {:.1}", off.len(), km2[p] / 1e6, d.z.asin().to_degrees(), d.y.atan2(d.x).to_degrees());
+            println!("  {} cells over 1 m on a landmass of {:.2} million km², most {most:.0} m at {:.1}, {:.1}", off.len(), km2[p] / 1e6, d.z.asin_det().to_degrees(), d.y.atan2_det(d.x).to_degrees());
         }
     }
     let sea: Vec<f32> = (0..grid.n).filter(|&a| was[a] <= 0.0 && is[a] <= 0.0).map(|a| (is[a] - was[a]).abs()).collect();
