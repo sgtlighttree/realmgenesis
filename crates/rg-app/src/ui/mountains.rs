@@ -30,6 +30,8 @@ pub enum Tool {
     Relief(ReliefKind),
     River,
     Lake,
+    /// Move a landmass (`move_land`).
+    Move,
 }
 
 const LAKE_TIP: &str = "A lake. Rivers run into it, and one runs out of it.";
@@ -51,6 +53,7 @@ pub struct Mountains {
     lake: (f64, f64),
     /// The stroke in the list that the sliders change.
     chosen: Option<u32>,
+    pub moving: super::move_land::Moving,
     drawing: Vec<DVec3>,
     sketch: Sketch,
     /// How high the strokes of this world came out, and how deep its lakes. For a river any number:
@@ -61,7 +64,7 @@ pub struct Mountains {
 impl Default for Mountains {
     fn default() -> Self {
         let wish = |height_m, width_km| Wish { height_m, width_km, age: Age::Young };
-        Self { tool: None, wishes: [wish(4000.0, 300.0), wish(2500.0, 800.0), wish(100.0, 600.0)], lake: (150.0, 200.0), chosen: None, drawing: Vec::new(), sketch: Sketch::default(), came_out: Default::default() }
+        Self { tool: None, wishes: [wish(4000.0, 300.0), wish(2500.0, 800.0), wish(100.0, 600.0)], lake: (150.0, 200.0), chosen: None, moving: Default::default(), drawing: Vec::new(), sketch: Sketch::default(), came_out: Default::default() }
     }
 }
 
@@ -78,6 +81,7 @@ pub fn take(app: &mut RealmApp, tool: Option<Tool>) {
         (app.climate.tool, app.climate.chosen) = (None, None);
         (app.coasts.brush, app.coasts.placing) = (None, false);
         app.mountains.chosen = None;
+        super::move_land::drop_it(app);
     }
     app.mountains.tool = tool;
     app.mountains.drawing.clear();
@@ -89,11 +93,12 @@ pub fn escape(app: &mut RealmApp) {
         take(app, None);
     } else {
         app.mountains.chosen = None;
+        super::move_land::drop_it(app);
     }
 }
 
 pub fn wants_escape(app: &RealmApp) -> bool {
-    app.mountains.tool.is_some() || app.mountains.chosen.is_some()
+    app.mountains.tool.is_some() || app.mountains.chosen.is_some() || super::move_land::in_hand(app)
 }
 
 /// The part of the Land tab.
@@ -116,7 +121,8 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
     let m = &mut app.mountains;
     // An undo can take the chosen one away.
     let chosen = m.chosen.and_then(|id| edits.edits.iter_mut().find(|e| e.id == id && e.seed.is_none_or(|s| s == seed)));
-    let kind = match (&chosen, m.tool) {
+    let tool = m.tool.filter(|t| *t != Tool::Move);
+    let kind = match (&chosen, tool) {
         (Some(Edit { shape: Shape::Relief(r), .. }), _) => {
             m.wishes[place(r.kind)] = Wish { height_m: r.height_m, width_km: r.width_km, age: r.age };
             Some(r.kind)
@@ -131,7 +137,7 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
             tool.and_then(|t| if let Tool::Relief(kind) = t { Some(kind) } else { None })
         }
     };
-    let lake = matches!(chosen, Some(Edit { shape: Shape::Lake(_), .. })) || (chosen.is_none() && m.tool == Some(Tool::Lake));
+    let lake = matches!(chosen, Some(Edit { shape: Shape::Lake(_), .. })) || (chosen.is_none() && tool == Some(Tool::Lake));
     if lake {
         ui.add_space(4.0);
         Slide::new("Width", NARROWEST_LAKE_KM..=WIDEST_LAKE_KM).logarithmic().suffix(" km").show(ui, &mut m.lake.0);
@@ -147,7 +153,7 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
             (r.height_m, r.width_km, r.age) = (wish.height_m, wish.width_km, wish.age);
         }
     }
-    ui.label(note(match m.tool {
+    ui.label(note(match tool {
         Some(Tool::River) => "Draw it from the source to the sea. Where the line stops on land, the river finds its own way from there. Press Apply changes and it cuts its valley.",
         Some(Tool::Relief(ReliefKind::Range)) => "Draw a line on the planet; the right mouse button still turns it. What you see is a sketch: press Apply changes and rivers cut the valleys.",
         Some(_) => "Click the planet for a round one, or draw a line. What you see is a sketch: press Apply changes and rivers shape it.",
@@ -157,7 +163,8 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
     let made = app.world.as_ref().filter(|w| w.params.tectonics.seed == seed);
     if let Some(w) = made.filter(|w| !m.came_out.0.ptr_eq(&Arc::downgrade(w))) {
         let t = &w.params.tectonics;
-        let water = t.by_hand.on(seed).filter_map(|e| match &e.shape {
+        let placed = t.by_hand.placed(seed);
+        let water = placed.on(seed).filter_map(|e| match &e.shape {
             Shape::River(r) => Some((e.id, flows(w, r).then_some(0.0))),
             Shape::Lake(l) => Some((e.id, depth_of(w, l))),
             Shape::Relief(_) | Shape::Move(_) => None,
@@ -187,7 +194,7 @@ fn sliders(ui: &mut egui::Ui, kind: ReliefKind, wish: &mut Wish) {
 /// One row for each stroke: on or off, choose, delete.
 fn list(ui: &mut egui::Ui, m: &mut Mountains, edits: &mut ByHand, in_world: Option<&ByHand>, seed: u64, radius_m: f64) {
     let mut gone = None;
-    for e in edits.edits.iter_mut().filter(|e| e.seed.is_none_or(|s| s == seed)) {
+    for e in edits.edits.iter_mut().filter(|e| e.seed.is_none_or(|s| s == seed) && !matches!(e.shape, Shape::Move(_))) {
         // What it was made with: until the next "Apply changes" that is what stands there.
         let same = in_world.is_some_and(|w| w.edits.contains(e));
         let stands = m.came_out.1.iter().find(|c| same && c.0 == e.id).and_then(|c| c.1);
@@ -265,6 +272,9 @@ fn says(shape: &Shape, in_world: bool, stands: Option<f64>) -> Option<String> {
 /// where the button went down.
 pub fn paint(app: &mut RealmApp, dragging: bool, released: bool, clicked: bool, from: Option<(f64, f64)>, at: Option<(f64, f64)>) -> bool {
     let Some(tool) = app.mountains.tool else { return false };
+    if tool == Tool::Move {
+        return super::move_land::paint(app, dragging, released, clicked, from, at);
+    }
     // The right button turns the planet; only a click or the end of a drawing counts.
     let released = released && (clicked || !app.mountains.drawing.is_empty());
     if !dragging && !released {
@@ -281,6 +291,7 @@ pub fn paint(app: &mut RealmApp, dragging: bool, released: bool, clicked: bool, 
         Tool::Relief(kind) => 0.5 * m.wishes[place(kind)].width_km * 1000.0 / radius_m,
         Tool::River => RIVER_STEP_M / radius_m,
         Tool::Lake => 0.25 * m.lake.0 * 1000.0 / radius_m,
+        Tool::Move => return false, // above
     };
     let start = from.filter(|_| m.drawing.is_empty());
     for (lat, lon) in start.into_iter().chain(at) {
@@ -288,7 +299,7 @@ pub fn paint(app: &mut RealmApp, dragging: bool, released: bool, clicked: bool, 
     }
     if released && !m.drawing.is_empty() {
         let path = std::mem::take(&mut m.drawing);
-        let shape = m.shape(tool, path);
+        let Some(shape) = m.shape(tool, path) else { return true };
         let t = &mut app.params.tectonics;
         match t.by_hand.add(shape, t.seed) {
             Ok(_) => app.status = "Drawn · press Apply changes".into(),
@@ -304,12 +315,13 @@ pub fn on_its_planet(app: &RealmApp) -> bool {
 }
 
 impl Mountains {
-    fn shape(&self, tool: Tool, path: Vec<DVec3>) -> Shape {
-        match tool {
+    fn shape(&self, tool: Tool, path: Vec<DVec3>) -> Option<Shape> {
+        Some(match tool {
             Tool::Relief(kind) => relief(kind, self.wishes[place(kind)], path),
             Tool::River => Shape::River(River { path }),
             Tool::Lake => Shape::Lake(Lake { path, width_km: self.lake.0, depth_m: self.lake.1 }),
-        }
+            Tool::Move => return None,
+        })
     }
 }
 
@@ -321,11 +333,12 @@ fn relief(kind: ReliefKind, wish: Wish, path: Vec<DVec3>) -> Shape {
 /// width of the tool under the pointer.
 pub fn overlay(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, hover: Option<(f64, f64)>) {
     let Some(world) = app.world.clone().filter(|_| on_its_planet(app)) else { return };
+    super::move_land::overlay(app, ui, rect, aspect);
     let t = &app.params.tectonics;
     let mut wanted = t.by_hand.clone();
-    if let Some(tool) = app.mountains.tool.filter(|_| !app.mountains.drawing.is_empty()) {
+    if let Some(shape) = app.mountains.tool.filter(|_| !app.mountains.drawing.is_empty()).and_then(|t| app.mountains.shape(t, app.mountains.drawing.clone())) {
         // A stroke too large to be allowed is refused when it ends; until then nothing shows.
-        let _ = wanted.add(app.mountains.shape(tool, app.mountains.drawing.clone()), t.seed);
+        let _ = wanted.add(shape, t.seed);
     }
     if !app.mountains.sketch.follow(&world, &wanted) {
         ui.ctx().request_repaint();
@@ -333,12 +346,13 @@ pub fn overlay(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, hover
     let canvas = Canvas::new(app, ui, rect, aspect);
     canvas.patchwork(&app.mountains.sketch.ground);
     let radius_m = app.params.tectonics.radius_m;
-    for e in wanted.on(t.seed).filter(|e| !world.params.tectonics.by_hand.edits.contains(e)) {
+    let now = wanted.placed(t.seed);
+    for e in now.on(t.seed).filter(|e| is_new(&world, &wanted, e.id)) {
         if let Shape::River(r) = &e.shape {
             canvas.line(&r.path, false, 3.0, RIVER);
         }
     }
-    if let Some(e) = app.mountains.chosen.and_then(|id| wanted.edits.iter().find(|e| e.id == id)) {
+    if let Some(e) = app.mountains.chosen.and_then(|id| now.edits.iter().chain(&wanted.edits).find(|e| e.id == id)) {
         let path = e.shape.path();
         canvas.line(path, false, 2.0, theme::ACCENT);
         path.first().into_iter().chain(path.last()).for_each(|&p| canvas.dot(p, 4.0, theme::ACCENT));
@@ -348,6 +362,7 @@ pub fn overlay(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, hover
             Tool::Relief(kind) => 0.5 * app.mountains.wishes[place(kind)].width_km * 1000.0 / radius_m,
             Tool::River => RIVER_STEP_M / radius_m,
             Tool::Lake => 0.5 * app.mountains.lake.0 * 1000.0 / radius_m,
+            Tool::Move => return,
         };
         canvas.cursor(rg_render::earth_camera::dir(lat, lon), half, [255, 206, 92]);
     }
@@ -381,11 +396,16 @@ impl Sketch {
     }
 }
 
+/// Isn't it in the world yet? (As it is stored: one that a move carries along is there.)
+fn is_new(world: &World, wanted: &ByHand, id: u32) -> bool {
+    wanted.edits.iter().any(|e| e.id == id && !world.params.tectonics.by_hand.edits.contains(e))
+}
+
 /// Samples that would change: height and whether water stands there.
 fn sketched(world: &World, wanted: &ByHand) -> Vec<(u32, f32, bool)> {
-    let (seed, there) = (world.params.tectonics.seed, &world.params.tectonics.by_hand);
+    let now = wanted.placed(world.params.tectonics.seed);
     let mut out: BTreeMap<u32, (f32, bool)> = preview(world, wanted).into_iter().map(|(k, h)| (k, (h, false))).collect();
-    let new: Vec<&Lake> = wanted.on(seed).filter(|e| !there.edits.contains(e)).filter_map(|e| if let Shape::Lake(l) = &e.shape { Some(l) } else { None }).collect();
+    let new: Vec<&Lake> = now.edits.iter().filter(|e| is_new(world, wanted, e.id)).filter_map(|e| if let Shape::Lake(l) = &e.shape { Some(l) } else { None }).collect();
     if !new.is_empty() {
         for k in covers(world, &new) {
             let h = out.get(&k).map_or(world.tectonics.height_m.data[k as usize], |o| o.0);
@@ -437,7 +457,7 @@ fn drawn(world: &World, changed: &[(u32, f32, bool)]) -> Patchwork {
 }
 
 /// From lowland to snow.
-fn tint(height_m: f64, lit: f64) -> Color32 {
+pub(super) fn tint(height_m: f64, lit: f64) -> Color32 {
     const STEPS: [(f64, [f64; 3]); 6] =
         [(0.0, [84.0, 116.0, 66.0]), (500.0, [128.0, 138.0, 84.0]), (1500.0, [160.0, 138.0, 96.0]), (3000.0, [140.0, 112.0, 90.0]), (4200.0, [172.0, 162.0, 156.0]), (5500.0, [240.0, 242.0, 246.0])];
     let k = STEPS.iter().rposition(|s| s.0 <= height_m).unwrap_or(0).min(STEPS.len() - 2);

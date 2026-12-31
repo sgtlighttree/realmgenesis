@@ -144,15 +144,10 @@ fn compass(d: DVec3) -> (DVec3, DVec3) {
     (east, d.cross(east))
 }
 
-/// The turn that keeps a landmass as it lies while its middle goes from one place to the next by the
-/// shortest way, degrees. Near the poles north soon points elsewhere, and land that kept to it would
-/// spin under the mouse.
-pub fn turn_on_the_way(from: DVec3, to: DVec3) -> f64 {
-    let axis = from.cross(to);
-    let c = from.dot(to);
-    let (north, (east_now, north_now)) = (compass(from).1, compass(to));
-    let carried = north * c + axis.cross(north) + axis * (axis.dot(north) / (1.0 + c).max(1e-9));
-    carried.dot(east_now).atan2_det(carried.dot(north_now)).to_degrees()
+/// `v` turned with the globe so that `now` comes to lie at `then`, the shortest way.
+fn turned(v: DVec3, now: DVec3, then: DVec3) -> DVec3 {
+    let (axis, c) = (now.cross(then), now.dot(then));
+    v * c + axis.cross(v) + axis * (axis.dot(v) / (1.0 + c).max(1e-9))
 }
 
 /// `d` seen from `middle`, `size` times as far off (in stereographic projection).
@@ -169,6 +164,30 @@ fn scaled(d: DVec3, middle: DVec3, size: f64) -> DVec3 {
 }
 
 impl Move {
+    /// Moves on so that the ground at `now` comes to lie at `then`. `keep_north`: without turning, if
+    /// that can be. Near the poles north soon points elsewhere, and land that kept to it would spin
+    /// under the mouse; there, and where it can't be, the globe carries it over and it turns with it.
+    pub fn drag(&mut self, now: DVec3, then: DVec3, keep_north: bool) {
+        let place = Way::of(self).back(now);
+        if keep_north {
+            let mut to = self.to;
+            for _ in 0..20 {
+                let there = Way::of(&Move { to, ..self.clone() }).there(place);
+                if (there - then).length() < 1e-7 {
+                    self.to = to;
+                    return;
+                }
+                to = turned(to, there, then).normalize();
+            }
+        }
+        let (east, north) = compass(self.to);
+        let (s, c) = self.turn_deg.to_radians().sin_cos_det();
+        let ahead = turned(north * c + east * s, now, then);
+        self.to = turned(self.to, now, then).normalize();
+        let (east, north) = compass(self.to);
+        self.turn_deg = ahead.dot(east).atan2_det(ahead.dot(north)).to_degrees();
+    }
+
     pub(super) fn check(&self) -> Result<(), String> {
         if !self.land.is_whole() {
             return Err("The move doesn't say which land it means.".into());
@@ -340,6 +359,19 @@ impl ByHand {
         Some(out)
     }
 
+    /// A coast stroke where it lies now: with the land that moved after it was painted.
+    pub fn after_moves(&self, stroke: &Stroke, seed: u64) -> Stroke {
+        let mut out = stroke.clone();
+        for (_, m) in self.moves(seed).filter(|(id, _)| *id > stroke.after.unwrap_or(0)) {
+            if m.land.open().holds_most(&out.path) {
+                let way = Way::of(m);
+                out.path.iter_mut().for_each(|d| *d = way.there(*d));
+                out.radius_km *= way.grown(out.path[out.path.len() / 2]);
+            }
+        }
+        out
+    }
+
     /// The number of the last move on this world, for [`Stroke::after`].
     pub fn last_move(&self, seed: u64) -> Option<u32> {
         self.moves(seed).last().map(|m| m.0)
@@ -442,12 +474,17 @@ mod tests {
         // North stays north, unless it is turned.
         let way = Way::of(&Move { from: dir_of(50.0, 20.0), to: dir_of(-10.0, 160.0), turn_deg: 0.0, size: 1.0, ..m.clone() });
         assert!((way.there(dir_of(55.0, 20.0)) - dir_of(-5.0, 160.0)).length() < 1e-9);
-        // By the shortest way over the pole, what was north is south.
-        assert!((turn_on_the_way(dir_of(80.0, 0.0), dir_of(80.0, 179.999)).abs() - 180.0).abs() < 0.1);
-        assert!(turn_on_the_way(dir_of(0.0, 0.0), dir_of(0.0, 50.0)).abs() < 1e-9);
-        let (a, b) = (dir_of(70.0, 0.0), dir_of(75.0, 60.0));
-        let way = Way::of(&Move { from: a, to: b, turn_deg: turn_on_the_way(a, b), size: 1.0, ..m.clone() });
-        assert!((way.there(b) - b).length() < 1.01 * (a - b).length() && way.there(a.cross(b).normalize()).dot(a.cross(b).normalize()) > 0.999_999);
+        // Carried over the pole, what was north is south, and the ground stays under the mouse.
+        let mut over = Move { from: dir_of(80.0, 0.0), to: dir_of(80.0, 0.0), turn_deg: 0.0, size: 1.0, ..m.clone() };
+        over.drag(over.to, dir_of(80.0, 179.999), false);
+        assert!((over.turn_deg.abs() - 180.0).abs() < 0.1);
+        for keep in [true, false] {
+            let mut on = m.clone();
+            let place = dir_of(8.0, 6.0);
+            on.drag(Way::of(&on).there(place), dir_of(30.0, 20.0), keep);
+            assert!((Way::of(&on).there(place) - dir_of(30.0, 20.0)).length() < 1e-6);
+            assert_eq!(on.turn_deg == m.turn_deg, keep);
+        }
         // Around the globe and over the poles.
         for to in [dir_of(0.0, 180.0), dir_of(90.0, 0.0), dir_of(-90.0, 0.0)] {
             let way = Way::of(&Move { to, turn_deg: 0.0, ..m.clone() });
@@ -486,6 +523,7 @@ mod tests {
         let paint = |lat: f64, lon: f64, after| Stroke { after, seed: Some(1), ..Stroke::new(vec![dir_of(lat, lon)], 150.0, StrokeOp::Land) };
         let back = all.before_moves(&paint(40.0, 60.0, Some(first)), 1).unwrap();
         assert!((back.path[0] - dir_of(0.0, 0.0)).length() < 1e-9 && (back.radius_km - 100.0).abs() < 0.1);
+        assert!((all.after_moves(&paint(0.0, 0.0, None), 1).path[0] - dir_of(-30.0, 170.0)).length() < 1e-9);
         assert_eq!(all.before_moves(&paint(0.0, 0.0, Some(first)), 1), None);
         assert_eq!(all.before_moves(&paint(0.0, 0.0, None), 1), Some(paint(0.0, 0.0, None)));
         assert_eq!(all.before_moves(&paint(0.0, 100.0, Some(first)), 1).unwrap().path, paint(0.0, 100.0, None).path);

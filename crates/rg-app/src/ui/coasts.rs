@@ -927,12 +927,16 @@ pub fn paint(app: &mut RealmApp, dragging_primary: bool, released: bool, at: Opt
         super::brush::extend(&mut app.coasts.drawing, d, app.coasts.brush_km * 1000.0 / app.params.tectonics.radius_m);
     }
     if released && !app.coasts.drawing.is_empty() {
-        let c = &mut app.params.tectonics.conditioning;
-        if matches!(op, StrokeOp::Land | StrokeOp::Sea) {
-            c.strict = true;
-        }
         let mut st = Stroke::new(std::mem::take(&mut app.coasts.drawing), app.coasts.brush_km, op);
         st.seed = Some(app.params.tectonics.seed); // strokes belong to their seed (Matt, s06)
+        // On land that was moved it has to go with that land.
+        st.after = app.params.tectonics.by_hand.last_move(app.params.tectonics.seed);
+        if app.params.tectonics.by_hand.before_moves(&st, app.params.tectonics.seed).is_none() {
+            app.status = "⚠ This is where moved land was: nothing can be painted here while that move is on".into();
+            return true;
+        }
+        let c = &mut app.params.tectonics.conditioning;
+        c.strict |= matches!(op, StrokeOp::Land | StrokeOp::Sea);
         c.strokes.push(st);
         app.status = "Painted · press Apply changes".into();
     }
@@ -1066,6 +1070,7 @@ pub fn overlay(app: &RealmApp, ui: &egui::Ui, rect: egui::Rect, aspect: f64, hov
     let rad = |km: f64| km * 1000.0 / app.params.tectonics.radius_m;
     let seed = app.params.tectonics.seed;
     for st in app.params.tectonics.conditioning.strokes.iter().filter(|st| st.applies(seed)) {
+        let st = app.params.tectonics.by_hand.after_moves(st, seed);
         canvas.band(&st.path, rad(st.radius_km), op_colour(st.op), 80);
     }
     canvas.band(&app.coasts.drawing, rad(app.coasts.brush_km), op_colour(op), 110);

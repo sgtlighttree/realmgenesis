@@ -9,6 +9,7 @@ use rg_tectonics::by_hand::rough::Rough;
 use rg_tectonics::by_hand::{Line, lake};
 pub use rg_tectonics::by_hand::{Age, ByHand, Edit, HIGHEST_M, NARROWEST_KM, DEEPEST_LAKE_M, Lake, NARROWEST_LAKE_KM, Relief, ReliefKind, River, Shape, WIDEST_KM, WIDEST_LAKE_KM};
 pub use rg_tectonics::by_hand::landmass::{self, Move};
+pub use rg_tectonics::moved::Refused;
 use rg_tectonics::grid::Grid;
 use rg_tectonics::util::{par_map, par_map_heavy};
 use std::collections::BTreeMap;

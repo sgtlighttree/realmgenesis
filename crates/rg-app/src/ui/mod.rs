@@ -11,6 +11,7 @@ mod developer;
 mod export_tab;
 pub mod layers;
 pub mod mountains;
+pub mod move_land;
 mod finished_map;
 mod own_look;
 pub mod game;
