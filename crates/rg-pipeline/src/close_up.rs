@@ -2014,21 +2014,23 @@ pub(crate) mod tests {
         assert!(joined(0, 1) + joined(1, 0) > 0);
     }
 
-    /// The whole way, on a small world: prepared, baked and painted. The planet and its people stay.
     #[test]
     fn a_rough_version_comes_first() {
         let w = small_world();
         let ready = prepare(&w, &|_| true).unwrap();
         let highest = w.tectonics.height_m.iter_samples().max_by(|a, b| w.tectonics.height_m.data[a.0].total_cmp(&w.tectonics.height_m.data[b.0])).unwrap().4;
         let window = Window { centre: highest, size_m: 140_000.0, n: 256, radius_m: w.params.tectonics.radius_m };
-        let first = std::cell::RefCell::new(None);
-        let c = bake(&w, &ready, window, &|_| true, Some(&|c| drop(first.replace(Some(c))))).unwrap();
-        let first: CloseUp = first.take().expect("a rough version comes first");
-        let high = |c: &CloseUp| c.height_m.iter().map(|&h| h.max(0.0) as f64).sum::<f64>() / c.height_m.len() as f64;
-        assert!((first.id, first.window) == (c.id, c.window) && first.height_m != c.height_m && (high(&first) / high(&c) - 1.0).abs() < 0.1, "{} and {} m", high(&first), high(&c));
-        assert!(c.height_m == bake(&w, &ready, window, &|_| true, None).unwrap().height_m, "the rough version changes the end");
+        for shape in [LandShape::default(), LandShape { slopes: 80, steps: 60, floors: 80, ..Default::default() }] {
+            let first = std::cell::RefCell::new(None);
+            let c = bake(&w, &ready, window, shape, &|_| true, Some(&|c| drop(first.replace(Some(c))))).unwrap();
+            let first: CloseUp = first.take().expect("a rough version comes first");
+            let high = |c: &CloseUp| c.height_m.iter().map(|&h| h.max(0.0) as f64).sum::<f64>() / c.height_m.len() as f64;
+            assert!((first.id, first.window, first.shape) == (c.id, c.window, shape) && first.height_m != c.height_m && (high(&first) / high(&c) - 1.0).abs() < 0.1, "{} and {} m", high(&first), high(&c));
+            assert!(c.height_m == bake(&w, &ready, window, shape, &|_| true, None).unwrap().height_m, "the rough version changes the end");
+        }
     }
 
+    /// The whole way, on a small world: prepared, baked and painted. The planet and its people stay.
     #[test]
     fn made_from_a_world() {
         let w = small_world();
