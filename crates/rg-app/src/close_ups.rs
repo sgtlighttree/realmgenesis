@@ -42,7 +42,7 @@ impl CloseUpJob {
             };
             let ready = close_up.as_ref().map(|c| {
                 let mut with = World::clone(&world);
-                put_in(&mut with.close_ups, c.clone());
+                put_in(&mut with.close_ups, Arc::new(c.clone()));
                 let shown = Shown::of(&with, planet_level);
                 (world, Arc::new(with), shown)
             });
@@ -54,14 +54,16 @@ impl CloseUpJob {
 
 /// A change to the close-ups of the world that is shown.
 enum Change {
-    Add(Box<CloseUp>),
+    Add(Arc<CloseUp>),
     Remove(u32),
 }
 
 impl Change {
     fn apply(&self, close_ups: &mut Vec<Arc<CloseUp>>) {
         match self {
-            Change::Add(c) => put_in(close_ups, CloseUp::clone(c)),
+            Change::Add(c) => {
+                put_in(close_ups, Arc::clone(c));
+            }
             Change::Remove(id) => {
                 close_ups.retain(|c| c.id != *id);
                 drop_orphans(close_ups, None);
@@ -140,6 +142,16 @@ impl CloseUps {
         self.place.as_ref().filter(|_| self.job.is_some() && self.passing)
     }
 
+    /// Changes that the shown world hasn't got yet.
+    pub fn has_waiting(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    /// The close-ups as they will be with those changes.
+    pub fn apply_waiting(&self, close_ups: &mut Vec<Arc<CloseUp>>) {
+        self.waiting.iter().for_each(|c| c.apply(close_ups));
+    }
+
     pub fn busy(&self) -> bool {
         self.job.is_some() || self.at_start.is_some() || !self.waiting.is_empty()
     }
@@ -158,6 +170,9 @@ pub fn why_not(app: &RealmApp, world: &World) -> Option<&'static str> {
         Some("The next world is on its way.")
     } else if app.close_ups.job.is_some() && !app.close_ups.passing {
         Some("One close-up at a time.")
+    } else if app.close_ups.has_waiting() {
+        // The next one starts from the world with it, and takes the next free number.
+        Some("The last one is still being put in place. Try again in a moment.")
     } else if !close_up::can_have(world) {
         Some("This world can't have close-ups: it was made without rivers or in the quick way. World, Detail, More has both.")
     } else if close_up::kept(world).count() >= close_up::MOST {
@@ -213,19 +228,20 @@ fn drop_orphans(close_ups: &mut Vec<Arc<CloseUp>>, new: Option<&Window>) {
 }
 
 /// Put one into the world. Those that are only to look at make room: where it lies, and the oldest
-/// when there are too many.
-fn put_in(close_ups: &mut Vec<Arc<CloseUp>>, new: CloseUp) {
+/// when there are too many. Returns whether there was room.
+fn put_in(close_ups: &mut Vec<Arc<CloseUp>>, new: Arc<CloseUp>) -> bool {
     // A coarser one stays below a finer one.
     close_ups.retain(|c| c.kept || !takes_room(&new.window, &c.window));
     let most = if new.kept { usize::MAX } else { PASSING - 1 };
     while close_ups.len() >= close_up::MOST || close_ups.iter().filter(|c| !c.kept).count() > most {
         let all: Vec<_> = close_ups.iter().map(|c| (c.window, c.kept)).collect();
-        let Some(oldest) = goes_next(&all, Some(&new.window)) else { return };
+        let Some(oldest) = goes_next(&all, Some(&new.window)) else { return false };
         close_ups.remove(oldest);
     }
     let window = new.window;
-    close_ups.push(Arc::new(new));
+    close_ups.push(new);
     drop_orphans(close_ups, Some(&window));
+    true
 }
 
 /// One that was only to look at now belongs to the world.
@@ -233,6 +249,14 @@ pub fn keep(app: &mut RealmApp, id: u32) {
     let Some(world) = &mut app.world else { return };
     if world.close_ups.iter().any(|c| c.id == id && close_up::overlaps(world, &c.window)) {
         return app.log("Close-ups that belong to the world can't overlap.");
+    }
+    // One that is being made has its place already.
+    let coming = app.close_ups.making();
+    if coming.is_some_and(|w| world.close_ups.iter().any(|c| c.id == id && close_up::touch(&c.window, w))) {
+        return app.log("The close-up that is being made needs this place.");
+    }
+    if close_up::kept(world).count() + coming.is_some() as usize >= close_up::MOST {
+        return app.log("This world has as many close-ups as it can hold. Remove one first.");
     }
     if let Some(c) = Arc::make_mut(world).close_ups.iter_mut().find(|c| c.id == id) {
         Arc::make_mut(c).kept = true;
@@ -261,7 +285,8 @@ fn settle(app: &mut RealmApp, rs: &egui_wgpu::RenderState, ctx: &egui::Context) 
             Err(TryRecvError::Empty) => return ctx.request_repaint_after(std::time::Duration::from_millis(50)),
             Err(TryRecvError::Disconnected) => {
                 (app.close_ups.waiting, app.close_ups.settling) = (Vec::new(), None);
-                return app.log("⚠ The close-ups couldn't be changed.");
+                app.close_ups.detail.decline(); // else it would be made again, forever
+                return app.log("⚠ The close-ups couldn't be changed. That is a bug.");
             }
         };
         let (count, is_same) = (s.count, s.from.as_ptr() == Arc::as_ptr(world));
@@ -359,7 +384,7 @@ pub fn poll(app: &mut RealmApp, rs: &egui_wgpu::RenderState, ctx: &egui::Context
         }
         // The world has changed meanwhile: what the app draws is another thing now.
         _ => {
-            app.close_ups.waiting.push(Arc::new(Change::Add(Box::new(new))));
+            app.close_ups.waiting.push(Arc::new(Change::Add(Arc::new(new))));
             return ctx.request_repaint();
         }
     }
@@ -412,15 +437,15 @@ mod tests {
         let ids = |all: &[Arc<CloseUp>]| all.iter().map(|c| c.id).collect::<Vec<_>>();
         let mut all = Vec::new();
         for (id, lon, kept) in [(0, 0.0, true), (1, 10.0, false), (2, 20.0, false), (3, 30.0, false), (12, 130.0, false), (13, 140.0, false), (14, 150.0, false)] {
-            put_in(&mut all, empty(id, lon, kept));
+            put_in(&mut all, Arc::new(empty(id, lon, kept)));
         }
         assert_eq!(ids(&all), [0, 1, 2, 3, 12, 13, 14]);
-        put_in(&mut all, empty(4, 40.0, false));
+        put_in(&mut all, Arc::new(empty(4, 40.0, false)));
         assert_eq!(ids(&all), [0, 2, 3, 12, 13, 14, 4], "the oldest goes");
-        put_in(&mut all, empty(5, 31.0, true));
+        put_in(&mut all, Arc::new(empty(5, 31.0, true)));
         assert_eq!(ids(&all), [0, 2, 12, 13, 14, 4, 5], "the one that it lies on goes");
         for id in 6..12 {
-            put_in(&mut all, empty(id, 10.0 * id as f64, true));
+            put_in(&mut all, Arc::new(empty(id, 10.0 * id as f64, true)));
         }
         assert_eq!(ids(&all), [0, 5, 6, 7, 8, 9, 10, 11]);
     }

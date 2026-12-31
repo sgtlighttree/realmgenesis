@@ -1618,7 +1618,25 @@ pub(crate) fn from_file(f: &WorldFile, radius_m: f64) -> Result<Vec<Arc<CloseUp>
     if entries.len() > MOST {
         return Err(format!("{} close-ups; a world has at most {MOST}", entries.len()));
     }
+    // Two with one number would share their land.
+    let mut seen = std::collections::BTreeSet::new();
+    if let Some(e) = entries.iter().find(|e| !seen.insert(e.id)) {
+        return Err(format!("two close-ups have the number {}", e.id));
+    }
     entries.into_iter().map(|e| read(f, e, radius_m).map(Arc::new)).collect()
+}
+
+fn runs_in_circles(receiver: &[u32]) -> bool {
+    // The walk that came by here first, counted from 1.
+    let mut by = vec![0u32; receiver.len()];
+    (0..receiver.len()).any(|start| {
+        let (walk, mut i) = (start as u32 + 1, start);
+        while by[i] == 0 {
+            by[i] = walk;
+            i = receiver[i] as usize;
+        }
+        by[i] == walk && receiver[i] as usize != i
+    })
 }
 
 fn read(f: &WorldFile, e: Entry, radius_m: f64) -> Result<CloseUp, String> {
@@ -1645,6 +1663,9 @@ fn read(f: &WorldFile, e: Entry, radius_m: f64) -> Result<CloseUp, String> {
         })
         .collect::<Option<Vec<u32>>>()
         .ok_or_else(|| wrong("a river leaves the window"))?;
+    if runs_in_circles(&receiver) {
+        return Err(wrong("a river runs in a circle"));
+    }
     Ok(CloseUp {
         id: e.id,
         kept: true,
@@ -1695,6 +1716,13 @@ pub(crate) mod tests {
         let mut out = Vec::new();
         crate::file::to_file(w).write_to(&mut out).unwrap();
         out
+    }
+
+    #[test]
+    fn rivers_in_a_damaged_file_are_seen_to_run_in_circles() {
+        assert!(!runs_in_circles(&[0, 0, 1, 1, 4]));
+        assert!(runs_in_circles(&[0, 2, 3, 1, 1]));
+        assert!(runs_in_circles(&[1, 0]));
     }
 
     #[test]

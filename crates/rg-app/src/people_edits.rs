@@ -240,6 +240,10 @@ pub fn catching_up(app: &RealmApp) -> bool {
 
 /// Say so, and see to it that the world does catch up. Returns whether the caller has to stop.
 fn busy(app: &mut RealmApp) -> bool {
+    if app.before.is_some() {
+        refuse(app, "Another world is being made. Stop that first to change this one.".into());
+        return true;
+    }
     if app.generating() || !catching_up(app) {
         return false;
     }

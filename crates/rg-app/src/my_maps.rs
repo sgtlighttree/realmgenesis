@@ -29,7 +29,7 @@ pub fn current(app: &RealmApp) -> Option<&KeptMap> {
 
 /// Keep the drawn map with the world, as it is now.
 pub fn keep(app: &mut RealmApp) {
-    let Some(seed) = seed(app) else { return };
+    let Some(seed) = seed(app).filter(|_| app.before.is_none()) else { return };
     let (maps, all) = (&mut app.finished_maps, &mut app.params.maps);
     let Some(drawn) = &maps.drawn else { return };
     let plan = maps.wanted(&drawn.plan);
@@ -51,7 +51,9 @@ pub fn follow(app: &mut RealmApp) {
         keep(app);
     }
     // Not while a thread reads the world: that would copy all of it for a few lines of text.
-    if let Some(w) = app.world.as_mut().and_then(Arc::get_mut)
+    // Nor while another world is being made: the list is that one's.
+    if app.before.is_none()
+        && let Some(w) = app.world.as_mut().and_then(Arc::get_mut)
         && w.params.maps != app.params.maps
     {
         w.params.maps = app.params.maps.clone();

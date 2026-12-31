@@ -280,12 +280,11 @@ fn earlier_worlds(app: &mut RealmApp, ui: &mut egui::Ui) {
         }
     });
     if let Some(i) = restore {
+        crate::before::set_aside(app);
         // Names stay: they belong to their seed, not to a moment.
-        let edits = std::mem::take(&mut app.params.alive.edits);
-        let maps = std::mem::take(&mut app.params.maps);
-        app.params = app.world_history[i].clone();
-        app.params.alive.edits = edits;
-        app.params.maps = maps;
+        let now = std::mem::replace(&mut app.params, app.world_history[i].clone());
+        app.params.alive.edits = now.alive.edits;
+        app.params.maps = now.maps;
         super::coasts::after_params_replaced(app);
         app.push(Command::Regenerate);
     }

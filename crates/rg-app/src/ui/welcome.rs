@@ -88,6 +88,7 @@ impl Kind {
 /// Begin with a kind of world.
 pub fn begin(app: &mut RealmApp, kind: Kind) {
     app.shell.welcome = false;
+    crate::before::set_aside(app);
     // Edits belong to the world they were made on.
     let mut p = app.params.clone();
     kind.set(&mut p);
@@ -105,6 +106,7 @@ pub fn begin(app: &mut RealmApp, kind: Kind) {
     if kind == Kind::MyMap {
         // Its map comes first. (Without another world in the way.)
         app.world = None;
+        app.before = None;
         app.close_ups.new_world();
         app.people.selected = None;
     } else {

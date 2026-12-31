@@ -16,7 +16,8 @@ pub struct Autosave {
     looked_s: f64,
     /// What the last copy holds.
     copied: Option<Work>,
-    writing: Option<Receiver<Result<(), String>>>,
+    /// What is being written, and how it went.
+    writing: Option<(Work, Receiver<Result<(), String>>)>,
 }
 
 /// Is it one of our copies? It must not become the world's file: the next copies overwrite it.
@@ -39,13 +40,20 @@ fn newest_first(dir: &Path) -> Vec<PathBuf> {
 /// Call once a frame.
 pub fn poll(app: &mut RealmApp, ctx: &egui::Context) {
     let every_s = std::env::var("RG_AUTOSAVE").ok().and_then(|v| v.parse().ok()).unwrap_or(EVERY_S);
-    if let Some(rx) = &app.autosave.writing {
+    if let Some((work, rx)) = app.autosave.writing.take() {
         match rx.try_recv() {
-            Err(TryRecvError::Empty) => return ctx.request_repaint_after(std::time::Duration::from_millis(500)),
+            Err(TryRecvError::Empty) => {
+                app.autosave.writing = Some((work, rx));
+                return ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            }
+            Ok(Ok(())) => {
+                app.autosave.copied = Some(work);
+                app.log("A copy of your work is in autosaves.");
+            }
+            // It is tried again next time.
             Ok(Err(why)) => app.log(format!("⚠ Autosave: {why}")),
-            _ => app.log("A copy of your work is in autosaves."),
+            Err(TryRecvError::Disconnected) => app.log("⚠ Autosave didn't come to an end. That is a bug."),
         }
-        app.autosave.writing = None;
     }
     let now = now_s();
     if now - app.autosave.looked_s < every_s {
@@ -60,7 +68,6 @@ pub fn poll(app: &mut RealmApp, ctx: &egui::Context) {
     if app.autosave.copied.as_ref() == Some(&work) {
         return;
     }
-    app.autosave.copied = Some(work);
     let name = app.document.path.as_deref().and_then(|p| p.file_stem()).map_or(format!("world-{}", world.params.tectonics.seed), |n| n.to_string_lossy().into_owned());
     let (tx, rx) = channel();
     let write = move || {
@@ -68,7 +75,7 @@ pub fn poll(app: &mut RealmApp, ctx: &egui::Context) {
         let _ = tx.send(folder().and_then(|dir| copy(&world, &dir.join(FOLDER), &name)));
     };
     if std::thread::Builder::new().name("autosave".into()).spawn(write).is_ok() {
-        app.autosave.writing = Some(rx);
+        app.autosave.writing = Some((work, rx));
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
     }
 }
@@ -81,6 +88,9 @@ fn copy(world: &rg_pipeline::World, dir: &Path, name: &str) -> Result<(), String
     for old in newest_first(dir).into_iter().skip(KEEP) {
         let _ = std::fs::remove_file(old);
     }
+    // The app was closed while it wrote these.
+    let left = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "rgworld-unfinished"));
+    left.for_each(|p| drop(std::fs::remove_file(p)));
     Ok(())
 }
 

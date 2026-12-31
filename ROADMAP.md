@@ -37,7 +37,7 @@ Where they stand (2026-12-26):
 
 1. **Everyday things: done.** Search, measuring, scale bar, autosave.
 2. **Mountains and rivers by hand: built.** Mountains, plateaus, lowlands, rivers, lakes; ⌘Z; it survives "Generate" (`terrain-by-hand.md`). **Open:** move, turn or resize a landmass.
-3. **Map looks: built.** Parchment, atlas, ink; symbols follow the real terrain and climate (`map-looks.md`). **Open:** one's own colors, fonts and symbols; more looks.
+3. **Map looks: built.** Seven (parchment, atlas, ink, storybook, watercolor, sea chart, midnight), live and as finished maps, and one's own colors; symbols follow the real terrain and climate (`map-looks.md`). **Open:** one's own fonts and symbols.
 4. **A finished map: done.** Names moved, sized, bent, hidden; free text; title, frame, compass, scale, legend; PNG, PDF, SVG; maps stay with the world.
 5. **Projections: done.** Ten, on screen and in exports (`projections.md`). **Open:** the d20 is slow at middle zoom.
 6. **Layers and climate: done.** Months, winds, currents, up to three layers over the first, climate by hand (`layers-and-climate-by-hand.md`).

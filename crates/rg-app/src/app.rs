@@ -313,6 +313,8 @@ pub struct RealmApp {
     pub close_requested: bool,
     /// World generation running on a background thread (native only; see `worldgen.rs`).
     gen_job: Option<GenJob>,
+    /// The shown world's own settings, while one with others is being made.
+    pub before: Option<Box<crate::before::Before>>,
     pub close_ups: crate::close_ups::CloseUps,
     pub close_up_tool: crate::ui::close_ups::CloseUpTool,
     /// The people being settled again after a change of their settings.
@@ -409,6 +411,7 @@ impl RealmApp {
             ui_shot_done: Default::default(),
             ui_shot_waits: false,
             gen_job: None,
+            before: None,
             close_ups: Default::default(),
             close_up_tool: Default::default(),
             people_job: None,
@@ -821,7 +824,7 @@ impl RealmApp {
     fn apply(&mut self, c: Command, rs: &egui_wgpu::RenderState) {
         match c {
             // Enforced here, not only by disabled buttons: the G/R shortcuts bypass buttons.
-            Command::Regenerate | Command::RandomizeSeed | Command::OpenWorld(_)
+            Command::Regenerate | Command::RandomizeSeed | Command::OpenWorld(_) | Command::NewWorld(_)
                 if self.generating() =>
             {
                 self.log("Busy generating a world; that will have to wait until it's done.");
@@ -920,8 +923,7 @@ impl RealmApp {
             self.params.tectonics.seed = random_seed();
         }
         let (seed, res) = (self.params.tectonics.seed, self.params.tectonics.res);
-        // History (s06): what the world is generated from, and the list to go back to.
-        self.coasts.history.generated = Some(self.params.tectonics.clone());
+        // The list to go back to.
         self.world_history.push(self.params.clone());
         if self.world_history.len() > 30 {
             self.world_history.remove(0);
@@ -937,7 +939,10 @@ impl RealmApp {
                 self.log(format!("Generating world: seed {seed}, {res} cells per face"));
                 self.gen_job = Some(job);
             }
-            Err(e) => self.log(format!("⚠ Couldn't start generation: {e}")),
+            Err(e) => {
+                self.log(format!("⚠ Couldn't start generation: {e}"));
+                crate::before::put_back(self);
+            }
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -962,6 +967,8 @@ impl RealmApp {
             Poll::Working => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
             Poll::Done(world) => {
                 self.gen_job = None;
+                self.before = None;
+                self.coasts.history.generated = Some(world.params.tectonics.clone());
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(how) = std::env::var_os("RG_SAVE") {
                     self.push(if how == "ask" { Command::SaveWorldAs } else { Command::SaveWorld });
@@ -993,11 +1000,13 @@ impl RealmApp {
             }
             Poll::Cancelled => {
                 self.gen_job = None;
+                crate::before::put_back(self);
                 self.log(format!("Generation cancelled after {:.1} s. The previous world is still shown.", now_s() - started));
                 self.people_catch_up();
             }
             Poll::Failed(why) => {
                 self.gen_job = None;
+                crate::before::put_back(self);
                 self.log(format!("⚠ World generation failed ({why}). That is a bug. The previous world is still shown."));
                 self.people_catch_up();
             }

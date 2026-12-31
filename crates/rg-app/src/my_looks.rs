@@ -27,6 +27,8 @@ pub struct MyLooks {
     redo: Vec<Look>,
     /// One that was just deleted.
     removed: Option<OwnLook>,
+    /// A file couldn't be written: the next try is then.
+    again_s: f64,
 }
 
 impl MyLooks {
@@ -196,9 +198,13 @@ pub fn bring_back(app: &mut RealmApp) {
 
 /// Once a frame.
 pub fn poll(app: &mut RealmApp, ctx: &egui::Context) {
-    if !ctx.egui_wants_keyboard_input() && !ctx.input(|i| i.pointer.any_down()) {
+    // A name may still be in the making when the window closes.
+    let closing = ctx.input(|i| i.viewport().close_requested());
+    if closing || !ctx.egui_wants_keyboard_input() && !ctx.input(|i| i.pointer.any_down()) {
         app.my_looks.finish_step();
-        write(app);
+        if closing || crate::app::now_s() >= app.my_looks.again_s {
+            write(app);
+        }
     }
 }
 
@@ -206,8 +212,6 @@ pub fn poll(app: &mut RealmApp, ctx: &egui::Context) {
 fn write(app: &mut RealmApp) {
     let mut told = None;
     for l in app.my_looks.all.iter_mut().filter(|l| l.written.as_ref() != Some(&l.own)) {
-        // Whether it works or not: not again until it changes.
-        l.written = Some(l.own.clone());
         let written = l.file.clone().map_or_else(|| folder().map(|dir| free_file(&dir, &l.own.look.name)), Ok).and_then(|file| {
             // In one go, so that a crash leaves the old one.
             let new = file.with_extension("new");
@@ -215,11 +219,12 @@ fn write(app: &mut RealmApp) {
             Ok(file)
         });
         match written {
-            Ok(file) => l.file = Some(file),
+            Ok(file) => (l.file, l.written) = (Some(file), Some(l.own.clone())),
             Err(e) => told = Some(e),
         }
     }
     if let Some(e) = told {
+        app.my_looks.again_s = crate::app::now_s() + 60.0;
         app.tell(Err(e));
     }
 }

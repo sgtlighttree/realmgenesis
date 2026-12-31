@@ -2,6 +2,7 @@
 //! would be lost. Native only: the web preview can't write files.
 
 use crate::app::RealmApp;
+use crate::before::of_shown;
 use crate::commands::{Command, Open};
 use crate::history::same_edits;
 use rg_pipeline::{close_up, World};
@@ -108,12 +109,20 @@ impl Document {
 
 /// Is there work that no file has?
 fn unsaved(app: &RealmApp) -> bool {
-    Work::of(&app.params, app.world.as_deref()) != app.document.saved
+    Work { close_ups: close_ups(app), ..Work::of(of_shown(app), app.world.as_deref()) } != app.document.saved
+}
+
+/// The places of those that belong to the shown world or are on their way into it.
+fn close_ups(app: &RealmApp) -> Vec<rg_geo::Window> {
+    let Some(w) = &app.world else { return Vec::new() };
+    let mut all = w.close_ups.clone();
+    app.close_ups.apply_waiting(&mut all);
+    all.iter().filter(|c| c.kept).map(|c| c.window).collect()
 }
 
 /// Are there close-ups that no file has?
 fn unsaved_close_ups(app: &RealmApp) -> bool {
-    app.world.as_ref().is_some_and(|w| close_up::kept(w).any(|c| !app.document.saved.close_ups.contains(&c.window)))
+    close_ups(app).iter().any(|c| !app.document.saved.close_ups.contains(c))
 }
 
 /// Ask before another world takes the place of one with close-ups that no file has, or with one in
@@ -234,14 +243,16 @@ fn save_to(app: &mut RealmApp, path: PathBuf) -> Result<String, String> {
 /// The world as a file should have it, and whether edits wait in it.
 fn with_edits(app: &RealmApp, world: &Arc<World>) -> (Arc<World>, bool) {
     // Edits that the people haven't followed yet go into the file too. Loading works them out.
-    let waiting = world.alive.is_some() && !world.params.alive.edits.same_places(&app.params.alive.edits);
-    if !waiting && world.params.maps == app.params.maps {
+    let params = of_shown(app);
+    let waiting = world.alive.is_some() && !world.params.alive.edits.same_places(&params.alive.edits);
+    if !waiting && world.params.maps == params.maps && !app.close_ups.has_waiting() {
         return (Arc::clone(world), false);
     }
     let mut w = World::clone(world);
-    w.params.maps = app.params.maps.clone();
+    w.params.maps = params.maps.clone();
+    app.close_ups.apply_waiting(&mut w.close_ups);
     if waiting {
-        w.params.alive = app.params.alive.clone();
+        w.params.alive = params.alive.clone();
         if let Some(a) = &mut w.alive {
             a.behind = true;
         }
@@ -328,9 +339,9 @@ pub fn ask(app: &mut RealmApp, ctx: &egui::Context, rs: &egui_wgpu::RenderState)
         app.document.asking = Some(Next::Quit);
     }
     let Some(next) = app.document.asking.clone() else { return };
-    let not_in_world = app.world.as_ref().is_none_or(|w| !crate::history::same_drawing(&w.params.tectonics, &app.params.tectonics));
+    let not_in_world = app.world.as_ref().is_none_or(|w| !crate::history::same_drawing(&w.params.tectonics, &of_shown(app).tectonics));
     let not_followed = app.world.as_ref().is_some_and(|w| {
-        let (made, set) = (&w.params, &app.params);
+        let (made, set) = (&w.params, of_shown(app));
         made.alive.settle != set.alive.settle || made.alive.realms != set.alive.realms
     });
     let climate_waits = crate::climate_job::waits(app);
@@ -375,6 +386,9 @@ pub fn ask(app: &mut RealmApp, ctx: &egui::Context, rs: &egui_wgpu::RenderState)
     });
     if stay || answer.should_close() {
         app.document.asking = None;
+        if !app.generating() {
+            crate::before::put_back(app);
+        }
         return;
     }
     if save_first {

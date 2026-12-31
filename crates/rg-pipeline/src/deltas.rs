@@ -57,16 +57,19 @@ impl CloseUp {
     pub(crate) fn build_deltas(&mut self, seed: u64) {
         let (n, cell_km) = (self.window.n, self.window.cell_m() / 1000.0);
         let at = |i: usize| ((i % n) as f64, (i / n) as f64);
-        let mut built: Vec<Place> = Vec::new();
+        let mut built: Vec<(Place, f64)> = Vec::new();
         for mouth in self.mouths(LEAST_KM2) {
             let (first, area) = (self.receiver[mouth] as usize, self.drainage_km2[mouth]);
             let (reach, (x0, y0)) = (km(LOBE_KM, area) / cell_km, at(first));
+            if !self.open_sea(first) {
+                continue; // a larger river has built land there
+            }
             // Where the window fades into the planet, the coast stays the planet's.
             let clear = self.band_m / 1000.0 / cell_km + 2.0 * reach;
-            if (self.window.from_edge(first) as f64) < clear || built.iter().any(|b| (b.0 - x0).hypot_det(b.1 - y0) < 2.0 * reach) {
+            if (self.window.from_edge(first) as f64) < clear || built.iter().any(|(b, far)| (b.0 - x0).hypot_det(b.1 - y0) < reach + far) {
                 continue;
             }
-            built.push((x0, y0));
+            built.push(((x0, y0), reach));
             self.level_plain((x0, y0), km(FAN_KM, area) / cell_km, seed);
             let r = (2.2 * reach) as i64 + 1;
             let near: Vec<usize> = (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy))).map(|(dx, dy)| ((y0 as i64 + dy) * n as i64 + x0 as i64 + dx) as usize).filter(|&i| self.open_sea(i)).collect();

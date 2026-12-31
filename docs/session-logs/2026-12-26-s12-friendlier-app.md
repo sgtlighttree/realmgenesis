@@ -259,3 +259,17 @@ Goal set by Matt: natural, Earth-like terrain without an artificial look.
 - **The wheel on the globe zooms to the pointer** (`EarthCamera::zoom_at`), as on flat maps. It went to the middle of the view, often the sea, where no detail comes.
 - **Not done:** a one-click way from a look in the view to the finished map in the same look; symbols don't keep clear of roads (roads are drawn over them); legends of symbols.
 - **Checked (`b9e6e05`):** the whole test suite here (566 passed, 1 ignored), clippy, and on GitHub web, Windows and Linux (same worlds). **Not yet:** the Mac build and its speed numbers for the drawn looks; GitHub had no free Mac (run 52257167457).
+
+## More looks, two fresh reviews (2026-12-31)
+
+- **Matt: "Looks pretty nice, keep going", with a higher burn rate.** Agents running: landmasses that can be moved, turned and resized (`docs/design/move-land.md`), and terrain controls for advanced users (`docs/design/terrain-controls.md`).
+- **The Mac build of `b9e6e05` is green** (run 52257167457), and that of `65d2385` with all seven looks (run 52923118749; both have the app to download). The drawn looks turn at 59-60 fps there with the whole window.
+- **Four more looks:** Storybook, Watercolor, Sea Chart, Midnight (`rg-pipeline/src/looks/more.rs`), live and as finished maps. **"Finish"** beside the layer menu draws the finished map of what the view shows, in its look.
+- **First review (10 findings), fixed in `65d2385`:** symbols near the ground walked through a billion blocks, the zoom flipped over the poles, symbols stayed after an edit, a close-up that came after an edit froze the window (now settled in the background: `Settling`), and others.
+- **Second review (11 findings), the files not covered before. Three could lose work:**
+  - **Stopping "New world" left the old world with the new one's settings, and the next save wrote them into its file** (borders, names, maps gone). Now the shown world's own settings are kept aside until the other one is there (`rg-app/src/before.rs`); "Bring back" uses it too. Tried in the app: stop, save, and save while the other one is being made.
+  - A close-up that was done but still being put in place wasn't counted as unsaved, and wasn't saved. Now it is both (`apply_waiting`).
+  - Two close-ups could get one number; after opening, one had the other's land. No new one starts before the last one is in place, and a file with two of one number is refused.
+  - Also: "Keep it" could take the last place from one in the making; undo after a stopped "Apply changes" made the same world again; a failed autosave or look file wasn't tried again; a damaged length in a file ended the app; a small delta could be built over a large river's; unfinished autosave files stayed forever.
+  - Left: finished maps that a file has in a broken form are dropped without a word (only possible in a file changed by hand).
+- **Measured for "a coarse version first"** (a 300 km close-up here, with two agents building beside it): the solver takes 90% of the time, in three stages on cells of 1.2 km, 0.6 km and 0.3 km that end after about 25%, 50% and 95%. A first picture after the first stage would come about three times sooner.
