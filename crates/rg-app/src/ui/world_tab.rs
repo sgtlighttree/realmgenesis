@@ -167,7 +167,7 @@ pub fn make_buttons(app: &mut RealmApp, ui: &mut egui::Ui) {
     if app.world.is_some() && !busy && !current {
         let t = &app.params.tectonics;
         // Mountains by hand: the land is worked out without them first.
-        let twice = if t.by_hand.any_on(t.seed) { 7.0 } else { 0.0 };
+        let twice = if t.by_hand.placed(t.seed).any_on(t.seed) { 7.0 } else { 0.0 };
         ui.label(note(format!("Takes {}.", in_words(estimate_generate_s(t.res) + twice))));
     }
     ui.add_space(6.0);

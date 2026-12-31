@@ -87,6 +87,8 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
         mountains::take(app, (!on).then_some(Tool::Move));
     }
     follow(app);
+    // Above the sliders, so that a row stays under the mouse when they come and go.
+    list(app, ui);
     if let Some(p) = app.mountains.moving.picked.clone() {
         let mut m = p.now.clone();
         ui.add_space(4.0);
@@ -107,7 +109,6 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
         (false, true) => "Pick up Move land to drag it.",
         (false, false) => "Mountains, their age and what you drew on the land go with it. Climate, rivers and people come anew.",
     }));
-    list(app, ui);
 }
 
 /// One row for each move: on or off, choose, delete.
@@ -419,7 +420,7 @@ impl Sketch {
                     let east = DVec3::Z.cross(d).normalize_or_zero();
                     let toward = (d + (d.cross(east) - east).normalize_or_zero() * step).normalize();
                     let rise = (h.max(0.0) - height.sample(toward).max(0.0)) as f64;
-                    let lit = (0.95 + rise / 1800.0).clamp(0.6, 1.25);
+                    let lit = (1.15 + rise / 1800.0).clamp(0.7, 1.4);
                     out.land.dirs.push(before);
                     out.land.colours.push(if h > 0.0 { tint(h as f64, lit) } else { Color32::TRANSPARENT });
                     out.left.dirs.push(d);
