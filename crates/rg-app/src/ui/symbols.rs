@@ -6,12 +6,14 @@ use crate::app::RealmApp;
 use crate::drawn_view::LARGER;
 use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, TextureHandle, TextureOptions, Vec2, pos2, vec2};
 use glam::DVec3;
+use rg_render::{EarthCamera, ViewMode};
+use rg_pipeline::World;
 use rg_pipeline::alive::labels;
 use rg_pipeline::looks::live::{self, Area, Atlas, Placed};
 use rg_pipeline::looks::look::{SymbolStyle, Towns};
 use rg_pipeline::looks::symbols::Kind;
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::{Arc, Weak};
 
 /// How long new ones take to appear, s.
 const FADE_S: f64 = 0.25;
@@ -24,6 +26,8 @@ pub struct Symbols {
     before: Option<Set>,
     since: f64,
     job: Option<Receiver<Set>>,
+    /// What couldn't be drawn or placed: not tried again and again.
+    failed: Option<(SymbolStyle, f32)>,
 }
 
 struct Drawings {
@@ -33,17 +37,27 @@ struct Drawings {
     texture: TextureHandle,
 }
 
+/// The world and the look. As it is a weak one, a world that is changed gets another address
+/// (`Arc::make_mut`), and no other world gets this one.
+type Of = (Weak<World>, SymbolStyle);
+
 /// What stands in an area.
 struct Set {
-    /// The world's address, and the look.
-    of: (usize, SymbolStyle),
+    of: Of,
     area: Area,
     all: Vec<Placed>,
 }
 
 impl Set {
-    fn is_for(&self, of: &(usize, SymbolStyle), centre: DVec3, reach: f64, level: i32) -> bool {
-        self.of == *of && self.area.level == level && (self.area.reach >= std::f64::consts::PI || self.area.centre.angle_between(centre) + reach <= self.area.reach)
+    fn is_for(&self, of: &Of, centre: DVec3, reach: f64, level: i32) -> bool {
+        self.of.0.ptr_eq(&of.0) && self.of.1 == of.1 && self.area.level == level && (self.area.reach >= std::f64::consts::PI || self.area.centre.angle_between(centre) + reach <= self.area.reach)
+    }
+}
+
+impl Symbols {
+    /// The planet is another one: nothing stands where it stood.
+    pub fn forget(&mut self) {
+        (self.shown, self.before, self.job, self.failed) = (None, None, None, None);
     }
 }
 
@@ -57,24 +71,39 @@ pub fn prepare(app: &mut RealmApp, ctx: &egui::Context, centre: DVec3, reach: f6
     let level = live::level_for(app.people.km_per_pt * LARGER);
     let s = &mut app.symbols;
     let for_these = (style.clone(), ctx.pixels_per_point());
+    if s.failed.as_ref() == Some(&for_these) {
+        return;
+    }
     if s.drawings.as_ref().is_none_or(|d| d.of != for_these) {
         // Up to 1.2 times as large as they were drawn.
-        s.drawings = live::atlas(&style, LARGER * 1.2 * ctx.pixels_per_point() as f64).map_err(|e| eprintln!("no symbols: {e}")).ok().map(|atlas| {
-            let width = atlas.picture.width as usize;
-            let image = egui::ColorImage::from_rgba_unmultiplied([width, atlas.picture.pixels.len() / 4 / width], &atlas.picture.pixels);
-            Drawings { of: for_these, atlas, texture: ctx.load_texture("symbols", image, TextureOptions::LINEAR) }
-        });
+        let atlas = match live::atlas(&style, LARGER * 1.2 * ctx.pixels_per_point() as f64) {
+            Ok(atlas) => atlas,
+            Err(e) => {
+                eprintln!("no symbols: {e}");
+                *s = Symbols { failed: Some(for_these), ..Default::default() };
+                return;
+            }
+        };
+        let width = atlas.picture.width as usize;
+        let image = egui::ColorImage::from_rgba_unmultiplied([width, atlas.picture.pixels.len() / 4 / width], &atlas.picture.pixels);
+        s.drawings = Some(Drawings { of: for_these.clone(), atlas, texture: ctx.load_texture("symbols", image, TextureOptions::LINEAR) });
     }
     let now = ctx.input(|i| i.time);
-    if let Some(set) = s.job.as_ref().and_then(|j| j.try_recv().ok()) {
-        (s.job, s.before, s.since) = (None, s.shown.replace(set), now);
+    match s.job.as_ref().map(|j| j.try_recv()) {
+        Some(Ok(set)) => (s.job, s.before, s.since) = (None, s.shown.replace(set), now),
+        // Its thread is gone without a result.
+        Some(Err(TryRecvError::Disconnected)) => {
+            (s.job, s.failed) = (None, Some(for_these));
+            return;
+        }
+        Some(Err(TryRecvError::Empty)) | None => {}
     }
     if now - s.since < FADE_S {
         ctx.request_repaint();
     } else {
         s.before = None;
     }
-    let of = (Arc::as_ptr(&world) as usize, style);
+    let of = (Arc::downgrade(&world), style);
     if s.job.is_some() || s.shown.as_ref().is_some_and(|x| x.is_for(&of, centre, reach, level)) {
         return;
     }
@@ -102,6 +131,7 @@ pub fn draw(app: &RealmApp, painter: &Painter, screen: &Screen, names: &[Rect]) 
     let Some(d) = &s.drawings else { return };
     let age = ((painter.ctx().input(|i| i.time) - s.since) / FADE_S).clamp(0.0, 1.0) as f32;
     let near = screen.rect.expand(40.0);
+    let perspective = Perspective::of(app);
     // The old ones stay until the new ones are there: they are mostly the same.
     for (set, strength) in [(&s.before, 1.0 - age), (&s.shown, if s.before.is_some() { age.sqrt() } else { age })] {
         let Some(set) = set.as_ref().filter(|_| strength > 0.0) else { continue };
@@ -112,13 +142,59 @@ pub fn draw(app: &RealmApp, painter: &Painter, screen: &Screen, names: &[Rect]) 
             let Some(at) = screen.at(spot).filter(|at| near.contains(*at)) else { continue };
             let is_growth = !matches!(p.kind, Kind::Mountain | Kind::Volcano | Kind::Hill);
             let behind = is_growth && names.iter().any(|r| r.expand2(vec2(2.0, 4.0)).contains(at - vec2(0.0, 3.0)));
-            let clear = screen.strength(spot) * strength * if behind { 0.2 } else { 1.0 };
+            let (size, seen) = perspective.at(p.dir);
+            let clear = screen.strength(spot) * strength * seen * if behind { 0.2 } else { 1.0 };
             if clear > 0.0 {
-                put(&mut mesh, &d.atlas, p, at, scale, clear);
+                put(&mut mesh, &d.atlas, p, at, scale * size, clear);
             }
         }
         painter.add(Shape::mesh(mesh));
     }
+}
+
+/// In a tilted view, what is far away is smaller, and what is too small is left out.
+struct Perspective {
+    eye: DVec3,
+    radius_m: f64,
+    /// Where things have their usual size.
+    usual_m: f64,
+    /// 0: seen from above, all of one size as on a map.
+    tilted: f64,
+}
+
+/// The smallest that are drawn whole, in their usual size.
+const SMALLEST: f64 = 0.42;
+
+impl Perspective {
+    fn of(app: &RealmApp) -> Self {
+        let c = &app.camera;
+        let tilted = if app.view == ViewMode::Globe { (c.tilt / 0.3).clamp(0.0, 1.0) } else { 0.0 };
+        Self { eye: c.eye(), radius_m: c.radius_m, usual_m: c.distance_m, tilted }
+    }
+
+    /// How large, and how clearly it is seen.
+    fn at(&self, dir: DVec3) -> (f32, f32) {
+        if self.tilted == 0.0 {
+            return (1.0, 1.0);
+        }
+        let size = (self.usual_m / self.eye.distance(dir * self.radius_m).max(1.0)).min(1.5);
+        let seen = ((size - 0.8 * SMALLEST) / (0.2 * SMALLEST)).clamp(0.0, 1.0);
+        ((1.0 + self.tilted * (size - 1.0)) as f32, (1.0 + self.tilted * (seen - 1.0)) as f32)
+    }
+}
+
+/// The part of the ground that a tilted view shows with symbols: its middle, and how far it reaches.
+pub fn footprint(camera: &EarthCamera, aspect: f64) -> Option<(DVec3, f64)> {
+    const N: usize = 9;
+    let eye = camera.eye();
+    let spots = (0..N * N).filter_map(|k| {
+        let (lat, lon) = camera.pick((k % N) as f64 / (N - 1) as f64, (k / N) as f64 / (N - 1) as f64, aspect)?;
+        let d = rg_render::earth_camera::dir(lat, lon);
+        (eye.distance(d * camera.radius_m) * 0.8 * SMALLEST <= camera.distance_m).then_some(d)
+    });
+    let spots: Vec<DVec3> = spots.collect();
+    let middle = spots.iter().sum::<DVec3>().try_normalize()?;
+    Some((middle, spots.iter().map(|d| d.angle_between(middle)).fold(0.0, f64::max) * 1.1))
 }
 
 fn put(mesh: &mut Mesh, atlas: &Atlas, p: &Placed, at: Pos2, scale: f32, strength: f32) -> Option<()> {

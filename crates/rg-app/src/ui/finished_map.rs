@@ -14,11 +14,28 @@ use rg_pipeline::looks::by_hand::{Change, NameId, Style, MOST_BEND_DEG, SIZES};
 use rg_pipeline::looks::{Extent, Look, MapPlan, Paper};
 
 /// The looks in the order of `Look::built_in()`, and a sample of each: the same coast.
-const LOOKS: [(&str, &[u8]); 3] = [
+const LOOKS: [(&str, &[u8]); 7] = [
     ("Parchment", include_bytes!("../../assets/looks/parchment.png")),
     ("Atlas", include_bytes!("../../assets/looks/atlas.png")),
     ("Ink", include_bytes!("../../assets/looks/ink.png")),
+    ("Storybook", include_bytes!("../../assets/looks/storybook.png")),
+    ("Watercolor", include_bytes!("../../assets/looks/watercolor.png")),
+    ("Sea Chart", include_bytes!("../../assets/looks/sea-chart.png")),
+    ("Midnight", include_bytes!("../../assets/looks/midnight.png")),
 ];
+
+/// From the look of the view to a finished map in the same look: names and symbols find better
+/// places there, and it has a title, a frame and a legend.
+pub fn finish_view(app: &mut RealmApp) {
+    let Some(look) = app.map_look.clone() else { return };
+    app.shell.tab = super::tabs::Tab::Map;
+    app.show_panel = Some(true);
+    // From far away, the whole world.
+    let shows = if app.shown_region().is_some() { Shows::View } else { Shows::World };
+    let w = &mut app.finished_maps.wishes;
+    (w.look, w.shows) = (look, shows);
+    app.push(Command::DrawMap);
+}
 
 pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
     if app.world.is_none() {

@@ -417,7 +417,7 @@ mod tests {
             kind.put_on(&mut line);
             assert_eq!(Stroke::of(&line), kind);
         }
-        assert_eq!(Look::built_in().iter().map(|l| Stroke::of(&l.state_border)).collect::<Vec<_>>(), [Stroke::Dashes, Stroke::DashDot, Stroke::DashDot]);
+        assert_eq!(Look::built_in().iter().map(|l| Stroke::of(&l.state_border)).collect::<Vec<_>>(), [Stroke::Dashes, Stroke::DashDot, Stroke::DashDot, Stroke::Dots, Stroke::Dashes, Stroke::DashDot, Stroke::Dashes]);
     }
 
     #[test]

@@ -22,7 +22,7 @@ impl Line {
         Self { color, width, dash: Vec::new() }
     }
 
-    fn dash(self, dash: &[f64]) -> Self {
+    pub(super) fn dash(self, dash: &[f64]) -> Self {
         Self { dash: dash.to_vec(), ..self }
     }
 }
@@ -43,15 +43,15 @@ pub struct Lettering {
 }
 
 impl Lettering {
-    fn new(font: Font, color: Rgb) -> Self {
+    pub(super) fn new(font: Font, color: Rgb) -> Self {
         Self { font, color, capitals: false, size: 1.0, spacing: 0.0 }
     }
 
-    fn capitals(self, spacing: f64) -> Self {
+    pub(super) fn capitals(self, spacing: f64) -> Self {
         Self { capitals: true, spacing, ..self }
     }
 
-    fn size(self, size: f64) -> Self {
+    pub(super) fn size(self, size: f64) -> Self {
         Self { size, ..self }
     }
 }
@@ -204,7 +204,7 @@ pub struct Look {
 impl Look {
     /// Those that come with the program.
     pub fn built_in() -> Vec<Look> {
-        vec![Self::parchment(), Self::atlas(), Self::ink()]
+        vec![Self::parchment(), Self::atlas(), Self::ink(), Self::storybook(), Self::watercolor(), Self::sea_chart(), Self::midnight()]
     }
 
     /// A good school atlas: heights as colours, soft light, clear lettering.

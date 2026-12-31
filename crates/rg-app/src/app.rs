@@ -651,7 +651,7 @@ impl RealmApp {
                 && let Some(l) = Layer::ALL.get(n.saturating_sub(1)) {
                     self.layer = *l;
                 }
-            if let Some(look) = var("RG_LOOK").and_then(|v| rg_pipeline::looks::Look::built_in().into_iter().find(|l| l.name.eq_ignore_ascii_case(&v))) {
+            if let Some(look) = var("RG_LOOK").and_then(|v| rg_pipeline::looks::Look::built_in().into_iter().find(|l| l.name.replace(' ', "").eq_ignore_ascii_case(&v))) {
                 (self.layer, self.map_look) = (Layer::Plain, Some(look));
             }
         }
@@ -860,7 +860,7 @@ impl RealmApp {
                     job.cancel();
                 }
             }
-            Command::RemoveCloseUp(id) => crate::close_ups::remove(self, rs, id),
+            Command::RemoveCloseUp(id) => crate::close_ups::remove(self, id),
             Command::MeasureDrawing => self.measure_drawing(rs),
             Command::ToggleConsole => self.shell.developer = !self.shell.developer,
             Command::Welcome(on) => {
@@ -1127,6 +1127,7 @@ impl RealmApp {
             }
             self.equirect = Some(eq);
             self.stats.bake_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            self.symbols.forget();
             if self.close_ups.new_world() {
                 self.log("The close-up in the making belonged to the last world.");
             }
@@ -1151,10 +1152,9 @@ impl RealmApp {
     }
 
     /// The same after a close-up came or went. The planet itself didn't change, so only what shows
-    /// the close-up is made again. `shown`: worked out already.
-    pub fn after_close_ups_changed(&mut self, rs: &egui_wgpu::RenderState, shown: Option<Shown>) {
-        let (Some(world), Some(r)) = (self.world.as_ref(), self.renderer.as_mut()) else { return };
-        let shown = shown.unwrap_or_else(|| Shown::of(world, self.max_tile_level));
+    /// the close-up is made again.
+    pub fn after_close_ups_changed(&mut self, rs: &egui_wgpu::RenderState, shown: Shown) {
+        let Some(r) = self.renderer.as_mut() else { return };
         self.feeder.change_patches(TileGenerator { sampler: shown.terrain.clone(), planet_level: self.max_tile_level }, &mut r.tiles);
         self.take_shown(rs, shown);
         // Borders and roads bend to the finer land, so the layers that show them are made again, too.

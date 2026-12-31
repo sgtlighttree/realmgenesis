@@ -6,7 +6,7 @@ use rg_pipeline::layers::When;
 use rg_pipeline::World;
 use rg_render::CloudImage;
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 /// Samples along a face of the cube: 10 km apart on the Earth.
 const RES: u32 = 1536;
@@ -25,7 +25,7 @@ pub struct Clouds {
     /// Another number, other weather.
     pub day: u32,
     /// The climate of the world last seen, so that editing its people doesn't make new clouds.
-    climate: Option<(Arc<World>, u64)>,
+    climate: Option<(Weak<World>, u64)>,
     shown: Option<Of>,
     job: Option<(Of, Receiver<CloudImage>)>,
     failed: Option<Of>,
@@ -62,8 +62,9 @@ impl Clouds {
             }
         }
         let world = world.filter(|_| self.on)?;
-        if self.climate.as_ref().is_none_or(|(w, _)| !Arc::ptr_eq(w, world)) {
-            self.climate = Some((Arc::clone(world), fingerprint(world)));
+        // A weak one doesn't keep the world, and changes to the world move it away from here.
+        if self.climate.as_ref().is_none_or(|(w, _)| w.as_ptr() != Arc::as_ptr(world)) {
+            self.climate = Some((Arc::downgrade(world), fingerprint(world)));
         }
         let of = Of { climate: self.climate.as_ref()?.1, weather: self.weather(when) };
         if self.shown != Some(of) && self.failed != Some(of) {

@@ -149,10 +149,35 @@ impl<'a> Land<'a> {
 
     fn blocks(&self, area: Area) -> Vec<Block> {
         let n = self.side / BLOCK;
-        // From the middle of a block to its corners.
-        let half = FRAC_PI_2 / n as f64 * 0.75;
-        let all = CubeFace::ALL.into_iter().flat_map(|face| (0..n * n).map(move |k| Block { face, x: k % n, y: k / n }));
-        all.filter(|b| self.at(b.face, (b.x as f64 + 0.5) * BLOCK as f64, (b.y as f64 + 0.5) * BLOCK as f64).angle_between(area.centre) <= area.reach + half).collect()
+        let mut out = Vec::new();
+        CubeFace::ALL.into_iter().for_each(|face| self.gather(face, [0, 0], [n, n], area, &mut out));
+        // In the same order whatever the area is.
+        out.sort_by_key(|b| (b.face as u8, b.y, b.x));
+        out
+    }
+
+    /// The blocks of this part of a face that touch the area. Halves the part again and again and
+    /// leaves out what is too far: near the ground a planet has a billion blocks.
+    fn gather(&self, face: CubeFace, from: [usize; 2], to: [usize; 2], area: Area, out: &mut Vec<Block>) {
+        let place = |x: f64, y: f64| self.at(face, x * BLOCK as f64, y * BLOCK as f64);
+        let [x0, y0] = from.map(|v| v as f64);
+        let [x1, y1] = to.map(|v| v as f64);
+        let middle = place(0.5 * (x0 + x1), 0.5 * (y0 + y1));
+        // Its sides are parts of great circles, so nothing in it is further away than a corner.
+        let half = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].into_iter().map(|(x, y)| place(x, y).angle_between(middle)).fold(0.0, f64::max);
+        if middle.angle_between(area.centre) > area.reach + half {
+            return;
+        }
+        let wide = [to[0] - from[0], to[1] - from[1]];
+        if wide == [1, 1] {
+            return out.push(Block { face, x: from[0], y: from[1] });
+        }
+        let along = usize::from(wide[1] > wide[0]);
+        let (mut end, mut begin) = (to, from);
+        end[along] = from[along] + wide[along] / 2;
+        begin[along] = end[along];
+        self.gather(face, from, end, area, out);
+        self.gather(face, begin, to, area, out);
     }
 
     /// `x` and `y` in steps from the corner of the face.
@@ -333,9 +358,22 @@ impl<'a> Land<'a> {
         let near = |d: DVec3| d.angle_between(area.centre) <= area.reach + 20.0 / self.pt;
         // A mountain may cover where a river begins: only from where it is a little larger.
         let least = 1.5 * (34.0 * self.km).powi_det(2);
-        for r in self.world.hydrology.iter().flat_map(|h| &h.rivers).filter(|r| r.area_km2 as f64 >= least && near(r.from)) {
-            let n = (r.from.angle_between(r.to) / out.side * 1.5).ceil().max(1.0) as usize;
-            (0..=n).for_each(|k| out.add(r.from.lerp(r.to, k as f64 / n as f64).normalize()));
+        let mut line = |a: DVec3, b: DVec3| {
+            if near(a) || near(b) {
+                let n = (a.angle_between(b) / out.side * 1.5).ceil().max(1.0) as usize;
+                (0..=n).for_each(|k| out.add(a.lerp(b, k as f64 / n as f64).normalize()));
+            }
+        };
+        // Close-ups have rivers of their own.
+        let windows = crate::close_up::windows(self.world);
+        let closer = |d: DVec3| rg_geo::layered(windows.iter(), d).is_some();
+        for r in self.world.hydrology.iter().flat_map(|h| &h.rivers).filter(|r| r.area_km2 as f64 >= least && !(closer(r.from) && closer(r.to))) {
+            line(r.from, r.to);
+        }
+        if !windows.is_empty() {
+            for (_, river) in crate::close_up::rivers(self.world) {
+                river.windows(2).filter(|p| p[0].seen_m as f64 > 1000.0 * self.km).for_each(|p| line(p[0].dir, p[1].dir));
+            }
         }
         let towns = self.world.alive.iter().flat_map(crate::alive::labels::towns);
         for (t, _) in towns.filter(|(t, look)| look.symbol_km * 1.3 >= self.km && near(t.dir)) {
@@ -539,6 +577,30 @@ mod tests {
                     assert!((y0..y1).any(|y| (x0..x1).any(|x| drawn(x, y))), "{kind:?} is empty");
                     assert!(!(y0..y1).any(|y| drawn(x0, y) || drawn(x1 - 1, y)) && !(x0..x1).any(|x| drawn(x, y0) || drawn(x, y1 - 1)), "{kind:?} of {} is cut off", c.size);
                 }
+            }
+        }
+    }
+
+    /// Near the ground the planet has a billion blocks: only those around the view are looked at.
+    #[test]
+    fn blocks_cover_the_area_and_little_more() {
+        let mut p = crate::WorldParams::default();
+        p.tectonics.res = 32;
+        let world = crate::generate(&p);
+        for (level, reach, centre) in [(-13, 0.002, DVec3::new(1.0, 1.0, 1.0)), (6, 0.3, DVec3::Z), (9, 4.0, DVec3::X)] {
+            let land = Land::new(&world, level);
+            let area = Area { centre: centre.normalize(), reach, level };
+            let blocks = land.blocks(area);
+            let wide = FRAC_PI_2 / (land.side / BLOCK) as f64;
+            let most = 6.0 + 4.0 * (reach.min(2.0) / wide + 2.0).powi_det(2);
+            assert!((blocks.len() as f64) < most, "{} blocks at level {level}", blocks.len());
+            let all: std::collections::HashSet<_> = blocks.iter().map(|b| (b.face as u8, b.x, b.y)).collect();
+            for k in 0..500 {
+                let (turn, far) = (k as f64 * 2.4, reach * (k as f64 / 500.0).sqrt());
+                let d = land.moved(area.centre, DVec2::new(turn.cos_det(), turn.sin_det()) * far.min(1.0) * land.pt);
+                let (face, u, v) = CubeFace::from_dir(d);
+                let place = |v: f64| (((v + 1.0) * 0.5 * land.side as f64) as usize).min(land.side - 1) / BLOCK;
+                assert!(d.angle_between(area.centre) > reach || all.contains(&(face as u8, place(u), place(v))), "a hole at level {level}");
             }
         }
     }

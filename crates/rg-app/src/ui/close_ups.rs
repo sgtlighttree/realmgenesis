@@ -98,7 +98,9 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
     }
     let hint = "Works out the land in view when you have zoomed in and hold still, half a minute or so. It is only to look at until you keep it.";
     ui.checkbox(&mut app.close_ups.detail.on, "Detail by itself when I zoom in").on_hover_text(hint);
-    for c in kept(&world) {
+    // One that was removed takes a moment to leave the world.
+    let leaving: Vec<u32> = kept(&world).map(|c| c.id).filter(|id| app.close_ups.is_leaving(*id)).collect();
+    for c in kept(&world).filter(|c| !leaving.contains(&c.id)) {
         let name = format!("{} · {:.0} km", place_name(&world, &c.window), c.window.size_m / 1000.0);
         // From the right, so that the name gets what is left.
         let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);

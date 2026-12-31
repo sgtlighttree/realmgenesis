@@ -610,7 +610,10 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
     };
     // From the middle to the corners. Far from the middle the globe curves away.
     let corner = 0.5 * rect.size().length() as f64 * app.people.km_per_pt / radius_km;
-    super::symbols::prepare(app, ui.ctx(), centre, if app.view == ViewMode::Globe && corner < 0.5 { (corner * 1.2).min(horizon) } else { horizon });
+    let near = if app.view == ViewMode::Globe && corner < 0.5 { (corner * 1.2).min(horizon) } else { horizon };
+    let tilted = (app.view == ViewMode::Globe && app.camera.tilt > 0.02).then(|| super::symbols::footprint(&app.camera, aspect)).flatten();
+    let (middle, reach) = tilted.unwrap_or((centre, near));
+    super::symbols::prepare(app, ui.ctx(), middle, reach);
     let with_arms = app.people.shown && app.people.arms && kind_on(app.layer) == Kind::State;
     if let Some(a) = app.world.as_ref().and_then(|w| w.alive.as_ref()).filter(|_| with_arms) {
         app.people.shields.prepare(ui.ctx(), a);

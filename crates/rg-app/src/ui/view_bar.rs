@@ -26,6 +26,10 @@ pub fn top(app: &mut RealmApp, ui: &egui::Ui, view: Rect) -> Rect {
                     projections(app, ui);
                 }
                 colours(app, ui);
+                let hint = "Draw this view as a finished map in the same style, with title, frame and legend, to save as a picture, PDF or SVG";
+                if app.map_look.is_some() && app.world.is_some() && ui.button(format!("{}  Finish", icons::PALETTE)).on_hover_text(hint).clicked() {
+                    super::finished_map::finish_view(app);
+                }
                 shown(app, ui);
                 let on = app.shell.measure.is_some();
                 if ui.add(egui::Button::selectable(on, format!("{}  Measure", icons::RULER))).on_hover_text("Distances, days of travel, areas").clicked() {

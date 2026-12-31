@@ -13,7 +13,8 @@ use rg_pipeline::river_lines::mesh_height;
 use rg_terrain::TileGenerator;
 use rg_render::{CloseRiver, CloseUpColours, CloseUpImage, RiverPoint};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::{Arc, Weak};
 
 /// A finished close-up, and what the next one of the same world can start from.
 pub struct Made {
@@ -51,8 +52,37 @@ impl CloseUpJob {
     }
 }
 
+/// A change to the close-ups of the world that is shown.
+enum Change {
+    Add(Box<CloseUp>),
+    Remove(u32),
+}
+
+impl Change {
+    fn apply(&self, close_ups: &mut Vec<Arc<CloseUp>>) {
+        match self {
+            Change::Add(c) => put_in(close_ups, CloseUp::clone(c)),
+            Change::Remove(id) => {
+                close_ups.retain(|c| c.id != *id);
+                drop_orphans(close_ups, None);
+            }
+        }
+    }
+}
+
+/// Changes on their way into the world: what the app draws then takes seconds to work out.
+struct Settling {
+    /// The world they were worked out for. If it was edited meanwhile, all is done again.
+    from: Weak<World>,
+    /// How many of the waiting ones.
+    count: usize,
+    done: Receiver<(Arc<World>, Shown)>,
+}
+
 #[derive(Default)]
 pub struct CloseUps {
+    waiting: Vec<Arc<Change>>,
+    settling: Option<Settling>,
     pub job: Option<CloseUpJob>,
     /// Where that one goes.
     place: Option<Window>,
@@ -72,6 +102,7 @@ impl CloseUps {
     pub fn new_world(&mut self) -> bool {
         self.prepared = None;
         self.detail.forget();
+        (self.waiting, self.settling) = (Vec::new(), None);
         self.job.take().is_some() && !self.passing
     }
 
@@ -110,7 +141,7 @@ impl CloseUps {
     }
 
     pub fn busy(&self) -> bool {
-        self.job.is_some() || self.at_start.is_some()
+        self.job.is_some() || self.at_start.is_some() || !self.waiting.is_empty()
     }
 }
 
@@ -210,14 +241,73 @@ pub fn keep(app: &mut RealmApp, id: u32) {
     }
 }
 
-pub fn remove(app: &mut RealmApp, rs: &egui_wgpu::RenderState, id: u32) {
+pub fn remove(app: &mut RealmApp, id: u32) {
+    app.close_ups.waiting.push(Arc::new(Change::Remove(id)));
+}
+
+impl CloseUps {
+    /// Is it about to go?
+    pub fn is_leaving(&self, id: u32) -> bool {
+        self.waiting.iter().any(|c| matches!(**c, Change::Remove(k) if k == id))
+    }
+}
+
+/// Bring waiting changes into the world, off the UI thread.
+fn settle(app: &mut RealmApp, rs: &egui_wgpu::RenderState, ctx: &egui::Context) {
+    let Some(world) = &app.world else { return };
+    if let Some(s) = &app.close_ups.settling {
+        let (with, shown) = match s.done.try_recv() {
+            Ok(done) => done,
+            Err(TryRecvError::Empty) => return ctx.request_repaint_after(std::time::Duration::from_millis(50)),
+            Err(TryRecvError::Disconnected) => {
+                (app.close_ups.waiting, app.close_ups.settling) = (Vec::new(), None);
+                return app.log("⚠ The close-ups couldn't be changed.");
+            }
+        };
+        let (count, is_same) = (s.count, s.from.as_ptr() == Arc::as_ptr(world));
+        app.close_ups.settling = None;
+        if is_same {
+            app.world = Some(with);
+            let arrived: Vec<u32> = app.close_ups.waiting.drain(..count).filter_map(|c| match &*c {
+                Change::Add(c) => Some(c.id),
+                Change::Remove(_) => None,
+            }).collect();
+            take_over(app, rs, shown);
+            arrived.into_iter().for_each(|id| app.close_ups.detail.arrived(id));
+            return;
+        }
+    }
+    if app.close_ups.waiting.is_empty() {
+        return;
+    }
+    let Some(world) = &app.world else { return };
+    let (tx, rx) = channel();
+    let (from, changes, level, again) = (Arc::downgrade(world), app.close_ups.waiting.clone(), app.planet_level(), ctx.clone());
+    let base = Arc::clone(world);
+    let work = move || {
+        let mut with = World::clone(&base);
+        // Else it would count as another owner, and an edit meanwhile would copy the whole world.
+        drop(base);
+        changes.iter().for_each(|c| c.apply(&mut with.close_ups));
+        let shown = Shown::of(&with, level);
+        drop(tx.send((Arc::new(with), shown)));
+        again.request_repaint();
+    };
+    app.close_ups.settling = Some(Settling { from, count: app.close_ups.waiting.len(), done: rx });
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Err(e) = std::thread::Builder::new().name("close-ups".into()).spawn(work) {
+        app.log(format!("⚠ The close-ups couldn't be changed: {e}"));
+    }
+    #[cfg(target_arch = "wasm32")]
+    work();
+}
+
+/// The world has other close-ups now, and `shown` is what the app draws of it.
+fn take_over(app: &mut RealmApp, rs: &egui_wgpu::RenderState, shown: Shown) {
+    let there: Vec<u32> = app.world.iter().flat_map(|w| &w.close_ups).map(|c| c.id).collect();
+    app.close_ups.painted.retain(|k, _| there.contains(k)); // the next one can get the same id
     app.finished_maps.forget_ground();
-    let Some(world) = &mut app.world else { return };
-    let close_ups = &mut Arc::make_mut(world).close_ups;
-    close_ups.retain(|c| c.id != id);
-    drop_orphans(close_ups, None);
-    app.close_ups.painted.remove(&id); // the next one can get the same id
-    app.after_close_ups_changed(rs, None);
+    app.after_close_ups_changed(rs, shown);
 }
 
 /// What it is doing, and how much of that is done. The first close-up of a world needs the history of
@@ -232,6 +322,7 @@ pub fn progress(job: &CloseUpJob) -> (&'static str, f32) {
 
 /// Take a finished one over.
 pub fn poll(app: &mut RealmApp, rs: &egui_wgpu::RenderState, ctx: &egui::Context) {
+    settle(app, rs, ctx);
     let Some(job) = &mut app.close_ups.job else { return };
     let (started, cancelled, passing) = (job.started_s, job.cancelling(), app.close_ups.passing);
     let mut why = String::new();
@@ -259,23 +350,19 @@ pub fn poll(app: &mut RealmApp, rs: &egui_wgpu::RenderState, ctx: &egui::Context
     let t0 = web_time::Instant::now();
     let id = new.id;
     app.close_ups.painted.remove(&id); // an older one may have had the same
-    // Unless the world has changed meanwhile, all is worked out.
-    let shown = match made.ready {
-        Some((from, with, shown)) if Arc::ptr_eq(&from, world) => {
+    match made.ready {
+        Some((from, with, shown)) if Arc::ptr_eq(&from, world) && app.close_ups.waiting.is_empty() => {
             *world = with;
             app.close_ups.painted.extend(made.painted.map(|p| (id, p)));
-            Some(shown)
+            take_over(app, rs, shown);
+            app.close_ups.detail.arrived(id);
         }
+        // The world has changed meanwhile: what the app draws is another thing now.
         _ => {
-            put_in(&mut Arc::make_mut(world).close_ups, new);
-            None
+            app.close_ups.waiting.push(Arc::new(Change::Add(Box::new(new))));
+            return ctx.request_repaint();
         }
-    };
-    let there: Vec<u32> = world.close_ups.iter().map(|c| c.id).collect();
-    app.close_ups.painted.retain(|k, _| there.contains(k));
-    app.finished_maps.forget_ground();
-    app.after_close_ups_changed(rs, shown);
-    app.close_ups.detail.arrived(id);
+    }
     app.log(format!("Close-up ready in {:.0} s, shown in {:.0} ms", now_s() - started, t0.elapsed().as_secs_f64() * 1000.0));
 }
 

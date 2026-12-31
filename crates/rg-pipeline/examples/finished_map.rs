@@ -56,9 +56,9 @@ fn main() -> Result<(), String> {
         Extent::World => None,
     });
     let grid = grid.map(|(cells, wide)| Grid::fitting(cells, wide));
-    for look in Look::built_in().into_iter().filter(|l| wanted == "all" || l.name.eq_ignore_ascii_case(wanted)) {
+    for look in Look::built_in().into_iter().filter(|l| wanted == "all" || l.name.replace(' ', "").eq_ignore_ascii_case(wanted)) {
         let t = std::time::Instant::now();
-        let name = look.name.to_lowercase();
+        let name = look.name.to_lowercase().replace(' ', "-");
         let files = export(&world, &MapPlan { projection, grid, ..MapPlan::new(title, extent, look) }, Some(pixels), folder.as_ref(), &name)?;
         for f in &files[..2] {
             println!("{:7.2} MB  {}", std::fs::metadata(f).map_or(0, |m| m.len()) as f64 / 1e6, f.display());
