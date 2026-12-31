@@ -32,6 +32,7 @@ mod meanders;
 mod deltas;
 mod palette;
 pub mod svg;
+pub mod typhoons;
 pub mod vector;
 /// The coast mask types (R3), re-exported for the app.
 use rg_geo::DetMath;

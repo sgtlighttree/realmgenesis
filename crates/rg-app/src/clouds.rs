@@ -100,7 +100,7 @@ impl Clouds {
 }
 
 /// Changes with anything clouds are made from.
-fn fingerprint(world: &World) -> u64 {
+pub(crate) fn fingerprint(world: &World) -> u64 {
     let c = &world.climate;
     let months = [&c.temp_c, &c.precip_mm, &c.wind_u, &c.wind_v].into_iter().flat_map(|v| v.iter().flatten());
     let all = months.chain(&world.climate_heights.data);

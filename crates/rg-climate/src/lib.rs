@@ -15,6 +15,7 @@ pub mod insolation;
 pub mod koppen;
 pub mod synthetic;
 pub mod physics;
+pub mod storms;
 pub mod sweep;
 #[cfg(test)]
 mod tests;

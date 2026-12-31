@@ -157,7 +157,7 @@ pub struct MapView {
 
 impl Default for MapView {
     fn default() -> Self {
-        Self { center_lon: 0.0, center_lat: 0.0, width_rad: std::f64::consts::TAU * 1.05 }
+        Self { center_lon: 0.0, center_lat: 0.0, width_rad: std::f64::consts::TAU }
     }
 }
 

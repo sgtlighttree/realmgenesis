@@ -281,3 +281,7 @@ Goal set by Matt: natural, Earth-like terrain without an artificial look.
 - **Own drawings and fonts in map looks:** "Drawn by you" (SVG or PNG for each kind of symbol, kept in the look) and "A font file of your own…" in the menus of letters (`docs/design/map-looks.md`, "Own drawings and fonts"). The last open item of roadmap step 3.
 - **The Mac build of `8898aae`** is green (rough version first, early preparation, titles).
 - Two agents still at work: terrain controls (`swarm/knobs`), moving a landmass (`swarm/move-land`).
+- **Typhoons** (`docs/design/typhoons.md`): simulated tracks, set on the real Earth (81 named storms a year, 86 in truth), drawn over globe and maps, on town cards, and where the storms in the clouds stand. Winds, currents and typhoons are in the vector export now.
+- The plain grid shows once around and no more: lines and names were cut at 180° while the picture went on.
+- The test `skies_follow_the_climate` measured one sky; its limit for rainy lands (0.30) held by luck of that day (0.28 over five days, with or without typhoons). It takes five days now and asks for three times the cover of deserts.
+- The container restarted at 09:19 UTC; nothing was lost. Matt at 09:45 UTC: slow down. Terrain controls are parked, see `docs/design/parked/`.

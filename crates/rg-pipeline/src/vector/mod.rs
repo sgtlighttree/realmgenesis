@@ -17,6 +17,9 @@ pub mod svg_out;
 use crate::export_raster::{Files, Ground};
 use crate::alive::{atlas, labels, notes};
 use crate::alive::symbols::Part;
+use crate::flow_lines;
+use crate::layers::When;
+use crate::typhoons::Typhoons;
 use crate::World;
 use extract::{contours, finer, regions, sample_lattice, Region, Ring};
 use glam::DVec3;
@@ -379,6 +382,15 @@ pub fn world_map_svg(world: &World, ground: &[MapLayer], what: MapProjection, ki
     svg(&with_people(world, ground, kind, &sheet, WORLD_POINT, Detail::All), &sheet, title)
 }
 
+/// The winds and currents of the year as lines, and the ways of the typhoons of three years.
+fn climate_lines(world: &World) -> Vec<MapLayer> {
+    let mut out = vec![flow_lines::wind_layer(&flow_lines::winds(world, When::Year, 450.0))];
+    out.extend(flow_lines::current_layers(&flow_lines::currents(world, 350.0)));
+    out.extend(Typhoons::of(world).layers(When::Year));
+    out.retain(|l| !l.features.is_empty());
+    out
+}
+
 /// Write only [`world_map_svg`], as `<name>.svg` in the folder `dir`, with a grid of
 /// `grid_deg` degrees if there is one. `on_progress` as in [`export_vectors`].
 pub fn export_world_map(world: &World, what: MapProjection, grid_deg: Option<f64>, dir: &Path, name: &str, on_progress: &dyn Fn(f64) -> bool) -> Result<PathBuf, String> {
@@ -454,6 +466,7 @@ pub fn export_region(world: &World, region: RegionalMap, dir: &Path, name: &str,
 /// - `<name>_coast.svg`: only the land, for the coast import (which takes any fill as land);
 /// - `<name>_cultures.svg` and `<name>_religions.svg`: the world map with these in place of states,
 ///   when people live there;
+/// - `<name>_climate.svg`: winds, currents and the ways of typhoons;
 /// - `<name>_region.svg`: a regional map, if `options.region` asks for one;
 /// - `<name>_land.geojson` and one more for each other layer except the names. Seas, lakes, ranges
 ///   and rivers with a name are points in `<name>_places.geojson`;
@@ -499,6 +512,11 @@ pub fn export_vectors(world: &World, options: &VectorOptions, extra: &[MapLayer]
             }
         }
         put(format!("{name}_coast.svg"), svg(&ground[..1], &Sheet { ocean: None, ..sheet.clone() }, name))?;
+        let climate = climate_lines(world);
+        let under = |l: &&MapLayer| ["Land", "Lakes"].contains(&l.name.as_str());
+        let climate_map: Vec<MapLayer> = ground.iter().filter(under).chain(&climate).cloned().collect();
+        put(format!("{name}_climate.svg"), svg(&climate_map, &sheet, name))?;
+        layers.extend(climate);
         if let Some(r) = &region {
             put(format!("{name}_region.svg"), region_svg(world, &ground, Kind::State, r, REGION_POINT, Detail::All, name))?;
         }
@@ -612,7 +630,8 @@ pub(crate) mod tests {
         let border = MapLayer::lines("State borders", Style::default(), [("A-B".to_string(), vec![DVec3::X, DVec3::new(0.99, 0.1, 0.0).normalize()])]);
         let files = export_vectors(eroded_world(), &options, &[border], &dir, "w", &|_| true).unwrap();
         let names: Vec<_> = files.iter().map(|f| f.file_name().unwrap().to_str().unwrap()).collect();
-        assert_eq!(names, ["w_map.svg", "w_coast.svg", "w_region.svg", "w_land.geojson", "w_contours.geojson", "w_rivers.geojson", "w_fjords.geojson", "w_lakes.geojson", "w_state-borders.geojson"]);
+        assert_eq!(names[..10], ["w_map.svg", "w_coast.svg", "w_climate.svg", "w_region.svg", "w_land.geojson", "w_contours.geojson", "w_rivers.geojson", "w_fjords.geojson", "w_lakes.geojson", "w_state-borders.geojson"]);
+        assert!(["w_winds.geojson", "w_warm-currents.geojson", "w_typhoon.geojson"].iter().all(|n| names.contains(n)), "{names:?}");
         assert!(files.iter().all(|f| std::fs::metadata(f).unwrap().len() > 50));
         std::fs::remove_dir_all(&dir).unwrap();
         let too_big = VectorOptions { region: Some(RegionalMap { centre_deg: [0.0, 0.0], size_km: [30000.0, 2000.0] }), ..options };

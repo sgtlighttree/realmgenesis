@@ -1,0 +1,2367 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 637d4c4..41193e3 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3316,6 +3316,7 @@ dependencies = [
+  "rg-noise",
+  "rg-tectonics",
+  "rg-terrain",
++ "serde",
+ ]
+ 
+ [[package]]
+diff --git a/crates/rg-app/src/app.rs b/crates/rg-app/src/app.rs
+index 2b6d1de..5d32729 100644
+--- a/crates/rg-app/src/app.rs
++++ b/crates/rg-app/src/app.rs
+@@ -860,6 +860,7 @@ impl RealmApp {
+             Command::UpdatePeople if self.generating() => {}
+             Command::UpdatePeople => self.update_people(rs),
+             Command::MakeCloseUp(window) => crate::close_ups::start(self, window),
++            Command::RemakeCloseUp(id) => crate::close_ups::remake(self, id),
+             Command::KeepCloseUp(id) => crate::close_ups::keep(self, id),
+             Command::StopCloseUp => {
+                 if let Some(job) = &self.close_ups.job {
+@@ -1678,6 +1679,7 @@ impl eframe::App for RealmApp {
+         self.coasts.history.track(&before, &self.params, pointer_down);
+         let typing = ui.ctx().memory(|m| m.focused().is_some());
+         crate::climate_job::follow(self, &rs, ui.ctx(), !pointer_down && !typing);
++        crate::land_shape::follow(self, ui.ctx(), !pointer_down && !typing);
+         self.people_history.see_coast_edit(self.coasts.history.undo_at());
+         #[cfg(not(target_arch = "wasm32"))]
+         if let Some((path, part)) = self.ui_shot_due.take() {
+diff --git a/crates/rg-app/src/close_ups.rs b/crates/rg-app/src/close_ups.rs
+index f63efc5..1c9b7ed 100644
+--- a/crates/rg-app/src/close_ups.rs
++++ b/crates/rg-app/src/close_ups.rs
+@@ -92,7 +92,7 @@ pub struct CloseUps {
+     /// Where that one goes.
+     place: Option<Window>,
+     /// Kept for the next one (about 70 MB). It fits only the world it was made from.
+-    prepared: Option<Arc<Preparation>>,
++    pub prepared: Option<Arc<Preparation>>,
+     /// `RG_CLOSE_UP`: made as soon as there is a world.
+     pub at_start: Option<Window>,
+     /// Pictures of the close-ups (by id) on the layers that take long to paint: Satellite, 0.2 s each.
+@@ -100,12 +100,14 @@ pub struct CloseUps {
+     /// The job is one that nobody asked for (`detail.rs`), only to look at.
+     pub passing: bool,
+     pub detail: crate::detail::Detail,
++    pub preview: crate::land_shape::Preview,
+ }
+ 
+ impl CloseUps {
+     /// The ground is another one now. Returns whether a close-up was in the making.
+     pub fn new_world(&mut self) -> bool {
+         self.prepared = None;
++        self.preview = Default::default();
+         self.detail.forget();
+         (self.waiting, self.settling) = (Vec::new(), None);
+         (self.first, self.rough) = (None, None);
+@@ -206,8 +208,22 @@ pub fn start(app: &mut RealmApp, window: Window) {
+     launch(app, Some(window), false);
+ }
+ 
++/// Make one again, with the shape of the land as it is set now.
++pub fn remake(app: &mut RealmApp, id: u32) {
++    let Some(old) = app.world.as_ref().and_then(|w| w.close_ups.iter().find(|c| c.id == id)) else { return };
++    let window = old.window;
++    if app.generating() || app.close_ups.making().is_some() || app.close_ups.has_waiting() {
++        return app.log("One close-up at a time.");
++    }
++    app.close_ups.drop_passing();
++    launch(app, Some(window), false);
++    // The old one stays until this one is done, so nobody needs its rough version.
++    app.close_ups.first = None;
++}
++
+ /// `window`: None for the preparation alone. `passing`: nobody asked for it.
+ pub fn launch(app: &mut RealmApp, window: Option<Window>, passing: bool) {
++    crate::land_shape::take(app);
+     let Some(world) = &app.world else { return };
+     let (tx, first) = channel();
+     match CloseUpJob::make(Arc::clone(world), app.close_ups.prepared.clone(), window, passing, tx) {
+@@ -247,8 +263,10 @@ fn drop_orphans(close_ups: &mut Vec<Arc<CloseUp>>, new: Option<&Window>) {
+ /// Put one into the world. Those that are only to look at make room: where it lies, and the oldest
+ /// when there are too many. Returns whether there was room.
+ fn put_in(close_ups: &mut Vec<Arc<CloseUp>>, new: Arc<CloseUp>) -> bool {
+-    // A coarser one stays below a finer one.
+-    close_ups.retain(|c| c.kept || !takes_room(&new.window, &c.window));
++    // Those with another shape of the land go from beside it, too: they don't fit together.
++    let other_land = |c: &CloseUp| c.shape != new.shape && !close_up::is_finest(&new.window) && close_up::touch(&c.window, &new.window);
++    // A coarser one stays below a finer one. A kept one goes only for itself, made again.
++    close_ups.retain(|c| if c.kept { !(new.kept && c.window == new.window) } else { !takes_room(&new.window, &c.window) && !other_land(c) });
+     let most = if new.kept { usize::MAX } else { PASSING - 1 };
+     while close_ups.len() >= close_up::MOST || close_ups.iter().filter(|c| !c.kept).count() > most {
+         let all: Vec<_> = close_ups.iter().map(|c| (c.window, c.kept)).collect();
+@@ -459,7 +477,7 @@ mod tests {
+ 
+     fn empty(id: u32, lon: f64, kept: bool) -> CloseUp {
+         let window = window(0.0, lon, 300.0, 6_371_000.0);
+-        CloseUp { id, kept, window, band_m: 0.0, made_by: 0, height_m: Vec::new(), water: Vec::new(), lake_level_m: Vec::new(), drainage_km2: Vec::new(), receiver: Vec::new() }
++        CloseUp { id, kept, window, band_m: 0.0, made_by: 0, height_m: Vec::new(), water: Vec::new(), lake_level_m: Vec::new(), drainage_km2: Vec::new(), receiver: Vec::new(), shape: Default::default() }
+     }
+ 
+     #[test]
+diff --git a/crates/rg-app/src/commands.rs b/crates/rg-app/src/commands.rs
+index 3882119..1ee53f2 100644
+--- a/crates/rg-app/src/commands.rs
++++ b/crates/rg-app/src/commands.rs
+@@ -99,6 +99,8 @@ pub enum Command {
+     UpdatePeople,
+     /// Bake a close-up of this square and keep it in the world.
+     MakeCloseUp(rg_geo::Window),
++    /// Make one (its id) again, with the shape of the land as it is set now.
++    RemakeCloseUp(u32),
+     /// Make one that came by itself (its id) a part of the world.
+     KeepCloseUp(u32),
+     /// Stop making one.
+diff --git a/crates/rg-app/src/detail.rs b/crates/rg-app/src/detail.rs
+index 7224649..313f4d7 100644
+--- a/crates/rg-app/src/detail.rs
++++ b/crates/rg-app/src/detail.rs
+@@ -105,6 +105,11 @@ impl Detail {
+         (self.view, self.declined, self.enough, self.came, self.new) = (None, None, None, None, None);
+     }
+ 
++    /// What was enough may be out of date.
++    pub fn look_again(&mut self) {
++        (self.declined, self.enough) = (None, None);
++    }
++
+     /// Not here, not now.
+     pub fn decline(&mut self) {
+         self.declined = self.view.map(|v| v.0);
+@@ -291,7 +296,7 @@ fn has_land(w: &Window, land: &dyn Fn(DVec3) -> bool) -> bool {
+ 
+ /// Whether the user is at something that this would disturb.
+ fn occupied(app: &RealmApp) -> bool {
+-    app.generating() || app.exporting() || app.people_job.is_some() || app.climate_jobs.running() || app.finished_maps.drawn.is_some() || app.finished_maps.drawing() || app.close_up_tool.placing || app.coasts.brush.is_some() || app.mountains.tool.is_some() || app.climate.tool.is_some()
++    app.generating() || app.close_ups.preview.busy() || crate::land_shape::waits(app) || app.exporting() || app.people_job.is_some() || app.climate_jobs.running() || app.finished_maps.drawn.is_some() || app.finished_maps.drawing() || app.close_up_tool.placing || app.coasts.brush.is_some() || app.mountains.tool.is_some() || app.climate.tool.is_some()
+ }
+ 
+ /// Wherever the view is: so nobody waits for the preparation on the way down. Once for each world.
+@@ -349,7 +354,7 @@ pub fn follow(app: &mut RealmApp, ctx: &egui::Context) {
+         return;
+     }
+     let land = |d: DVec3| app.terrain.as_ref().is_some_and(|t| t.macro_height(d) > 0.0);
+-    let there: Vec<Place> = world.close_ups.iter().map(|c| Place { window: c.window, kept: c.kept }).collect();
++    let there: Vec<Place> = world.close_ups.iter().filter(|c| c.kept || !crate::land_shape::is_stale(world, c)).map(|c| Place { window: c.window, kept: c.kept }).collect();
+     let window = wanted(&there, &v, world.params.tectonics.radius_m, &land);
+     // The preparation comes first, and already on the way down.
+     let (prepared, near) = (app.close_ups.is_prepared(), v.km <= NEAR_KM);
+diff --git a/crates/rg-app/src/documents.rs b/crates/rg-app/src/documents.rs
+index b7e9be9..aab3f7b 100644
+--- a/crates/rg-app/src/documents.rs
++++ b/crates/rg-app/src/documents.rs
+@@ -24,13 +24,14 @@ pub struct Work {
+     /// What the shown world was made with, without its seed, size and coasts. (Sliders that no
+     /// world was made with yet aren't work.)
+     land: (rg_pipeline::TectonicsParams, rg_pipeline::ErosionParams),
+-    close_ups: Vec<rg_geo::Window>,
++    close_ups: Vec<(rg_geo::Window, rg_pipeline::LandShape)>,
++    shape: rg_pipeline::LandShape,
+     maps: Vec<rg_pipeline::looks::KeptMap>,
+ }
+ 
+ impl PartialEq for Work {
+     fn eq(&self, o: &Work) -> bool {
+-        same_edits(&self.coasts, &o.coasts) && self.mountains == o.mountains && self.climate == o.climate && self.planet == o.planet && self.people == o.people && self.land == o.land && self.close_ups == o.close_ups && self.maps == o.maps
++        same_edits(&self.coasts, &o.coasts) && self.mountains == o.mountains && self.climate == o.climate && self.planet == o.planet && self.people == o.people && self.land == o.land && self.close_ups == o.close_ups && self.shape == o.shape && self.maps == o.maps
+     }
+ }
+ 
+@@ -46,7 +47,8 @@ impl Work {
+             planet: planet(params),
+             people: params.alive.clone(),
+             land: (ground, erosion),
+-            close_ups: world.map_or(Vec::new(), |w| close_up::kept(w).map(|c| c.window).collect()),
++            close_ups: world.map_or(Vec::new(), |w| close_up::kept(w).map(|c| (c.window, c.shape)).collect()),
++            shape: params.shape,
+             maps: params.maps.clone(),
+         }
+     }
+@@ -112,12 +114,12 @@ fn unsaved(app: &RealmApp) -> bool {
+     Work { close_ups: close_ups(app), ..Work::of(of_shown(app), app.world.as_deref()) } != app.document.saved
+ }
+ 
+-/// The places of those that belong to the shown world or are on their way into it.
+-fn close_ups(app: &RealmApp) -> Vec<rg_geo::Window> {
++/// The places and shapes of those that belong to the shown world or are on their way into it.
++fn close_ups(app: &RealmApp) -> Vec<(rg_geo::Window, rg_pipeline::LandShape)> {
+     let Some(w) = &app.world else { return Vec::new() };
+     let mut all = w.close_ups.clone();
+     app.close_ups.apply_waiting(&mut all);
+-    all.iter().filter(|c| c.kept).map(|c| c.window).collect()
++    all.iter().filter(|c| c.kept).map(|c| (c.window, c.shape)).collect()
+ }
+ 
+ /// Are there close-ups that no file has?
+@@ -245,11 +247,12 @@ fn with_edits(app: &RealmApp, world: &Arc<World>) -> (Arc<World>, bool) {
+     // Edits that the people haven't followed yet go into the file too. Loading works them out.
+     let params = of_shown(app);
+     let waiting = world.alive.is_some() && !world.params.alive.edits.same_places(&params.alive.edits);
+-    if !waiting && world.params.maps == params.maps && !app.close_ups.has_waiting() {
++    if !waiting && world.params.maps == params.maps && world.params.shape == params.shape && !app.close_ups.has_waiting() {
+         return (Arc::clone(world), false);
+     }
+     let mut w = World::clone(world);
+     w.params.maps = params.maps.clone();
++    w.params.shape = params.shape;
+     app.close_ups.apply_waiting(&mut w.close_ups);
+     if waiting {
+         w.params.alive = params.alive.clone();
+@@ -436,7 +439,7 @@ mod tests {
+             p
+         };
+         let (a, b) = (Arc::new(vec![1.0]), Arc::new(vec![1.0]));
+-        let keeps = |before: &rg_pipeline::WorldParams, now: &rg_pipeline::WorldParams, close_ups: Vec<rg_geo::Window>| {
++        let keeps = |before: &rg_pipeline::WorldParams, now: &rg_pipeline::WorldParams, close_ups: Vec<(rg_geo::Window, rg_pipeline::LandShape)>| {
+             let mut d = Document { path: Some("klerga.rgworld".into()), ..Default::default() };
+             d.saved.close_ups = close_ups;
+             d.new_world(Some(before), now);
+@@ -451,7 +454,7 @@ mod tests {
+         assert!(!keeps(&at(12, &[&a]), &at(12, &[]), vec![]));
+         assert!(!keeps(&at(12, &[]), &at(12, &[&a]), vec![]));
+         // The file has a close-up, which the new world hasn't.
+-        assert!(!keeps(&at(12, &[]), &at(12, &[]), vec![crate::close_ups::window(0.0, 0.0, 300.0, 6.371e6)]));
++        assert!(!keeps(&at(12, &[]), &at(12, &[]), vec![(crate::close_ups::window(0.0, 0.0, 300.0, 6.371e6), Default::default())]));
+     }
+ 
+     fn import(data: Arc<Vec<f32>>) -> rg_pipeline::mask::RasterMask {
+diff --git a/crates/rg-app/src/history.rs b/crates/rg-app/src/history.rs
+index ed0b74a..34ed8c3 100644
+--- a/crates/rg-app/src/history.rs
++++ b/crates/rg-app/src/history.rs
+@@ -6,6 +6,7 @@
+ //! crop or channel change decodes a new one, ~250 MB for an 11200×5600 PNG), so the history
+ //! is capped by those bytes as well as by count.
+ 
++use rg_pipeline::LandShape;
+ use rg_pipeline::TectonicsParams;
+ use rg_pipeline::WorldParams;
+ use rg_pipeline::by_hand::ByHand;
+@@ -24,13 +25,15 @@ pub struct Snapshot {
+     /// Mountains, plateaus and lowlands.
+     pub by_hand: ByHand,
+     pub climate: ClimateEdits,
++    /// Of the land in close-ups.
++    pub shape: LandShape,
+     pub file_name: String,
+ }
+ 
+ impl Snapshot {
+     pub fn of(p: &WorldParams, file_name: &str) -> Self {
+         let t = &p.tectonics;
+-        Self { cond: t.conditioning.clone(), by_hand: t.by_hand.clone(), climate: p.climate_by_hand.clone(), file_name: file_name.to_string() }
++        Self { cond: t.conditioning.clone(), by_hand: t.by_hand.clone(), climate: p.climate_by_hand.clone(), shape: p.shape, file_name: file_name.to_string() }
+     }
+ }
+ 
+@@ -53,10 +56,11 @@ pub struct EditHistory {
+     skip_track: bool,
+     /// The edits the shown world was generated from, to tell when it's out of date.
+     pub generated: Option<TectonicsParams>,
+-    /// The mountains and the climate as they were at the end of the last frame, for
+-    /// [`Self::checkpoint`]: it is called by the tools for coasts, which don't change them.
++    /// The mountains, the climate and the shape of the land as they were at the end of the last frame,
++    /// for [`Self::checkpoint`]: it is called by the tools for coasts, which don't change them.
+     by_hand: ByHand,
+     climate: ClimateEdits,
++    shape: LandShape,
+ }
+ 
+ /// The same coasts and mountains by hand.
+@@ -92,7 +96,7 @@ impl EditHistory {
+     /// Record `cur` as an undo point now (before an import, or entering "Move patch").
+     /// Returns the entry's index, for [`Self::cancel_to`].
+     pub fn checkpoint(&mut self, cur: &Conditioning, file_name: &str) -> usize {
+-        self.undo.push((next_edit(), Snapshot { cond: cur.clone(), by_hand: self.by_hand.clone(), climate: self.climate.clone(), file_name: file_name.to_string() }));
++        self.undo.push((next_edit(), Snapshot { cond: cur.clone(), by_hand: self.by_hand.clone(), climate: self.climate.clone(), shape: self.shape, file_name: file_name.to_string() }));
+         self.redo.clear();
+         self.skip_track = true;
+         self.gesture_open = false;
+@@ -108,7 +112,8 @@ impl EditHistory {
+     /// End-of-frame tracking: if the edits changed this frame, the state before the change
+     /// becomes an undo entry (once per gesture).
+     pub fn track(&mut self, before: &Snapshot, after: &WorldParams, pointer_down: bool) {
+-        let (climate, after) = (&after.climate_by_hand, &after.tectonics);
++        let (climate, shape, after) = (&after.climate_by_hand, after.shape, &after.tectonics);
++        self.shape = shape;
+         if self.climate != *climate {
+             self.climate = climate.clone();
+         }
+@@ -119,7 +124,7 @@ impl EditHistory {
+             self.gesture_open = false;
+             return;
+         }
+-        if !same_edits(&before.cond, &after.conditioning) || before.by_hand != after.by_hand || before.climate != *climate {
++        if !same_edits(&before.cond, &after.conditioning) || before.by_hand != after.by_hand || before.climate != *climate || before.shape != shape {
+             if !self.gesture_open {
+                 self.undo.push((next_edit(), before.clone()));
+                 self.redo.clear();
+@@ -269,6 +274,25 @@ mod tests {
+         assert!(h.redo(&mut cur) && cur.climate == after.climate_by_hand);
+     }
+ 
++    #[test]
++    fn the_shape_of_the_land_is_undone_too() {
++        let mut h = EditHistory::default();
++        let mut p = WorldParams::default();
++        // A slider that is dragged over two frames.
++        for slopes in [20, 60] {
++            let before = Snapshot::of(&p, "");
++            p.shape.slopes = slopes;
++            h.track(&before, &p, true);
++        }
++        h.track(&Snapshot::of(&p, ""), &p, false);
++        let mark = h.checkpoint(&p.tectonics.conditioning, "");
++        let mut cur = Snapshot::of(&p, "");
++        h.cancel_to(mark, &mut cur);
++        assert_eq!(cur.shape.slopes, 60, "a cancelled import keeps it");
++        assert!(h.undo(&mut cur) && cur.shape.is_natural() && h.undo_at().is_none());
++        assert!(h.redo(&mut cur) && cur.shape == p.shape);
++    }
++
+     #[test]
+     fn cancel_returns_to_the_checkpoint() {
+         let mut h = EditHistory::default();
+diff --git a/crates/rg-app/src/land_shape.rs b/crates/rg-app/src/land_shape.rs
+new file mode 100644
+index 0000000..82af335
+--- /dev/null
++++ b/crates/rg-app/src/land_shape.rs
+@@ -0,0 +1,153 @@
++//! The shape of the land that close-ups work out (`docs/design/terrain-controls.md`): the world
++//! learns what the sliders say, and a small preview shows it before.
++
++use crate::app::{now_s, RealmApp};
++use crate::before::of_shown;
++use crate::worldgen::{Job, Poll};
++use glam::DVec3;
++use rg_geo::Window;
++use rg_pipeline::close_up::{self, CloseUp, Preparation};
++use rg_pipeline::{terrain_controls, LandShape, World};
++use std::sync::Arc;
++
++/// The square that the preview shows, km, and its samples a side: as coarse as still looks like the
++/// close-up, so that it takes a second or two.
++pub const PREVIEW_KM: f64 = 100.0;
++const PREVIEW_N: usize = 224;
++/// The view may move so far, km, before the preview follows.
++const FOLLOWS_KM: f64 = 25.0;
++
++struct Made {
++    prepared: Arc<Preparation>,
++    rgba: Vec<u8>,
++}
++
++#[derive(Default)]
++pub struct Preview {
++    /// What is being made, and for which shape and place.
++    job: Option<(Job<Made>, LandShape, DVec3)>,
++    pub picture: Option<egui::TextureHandle>,
++    /// What the picture shows, or what couldn't be shown.
++    made: Option<(LandShape, DVec3)>,
++    /// The panel asked for it in this frame.
++    asked: bool,
++}
++
++impl Preview {
++    pub fn busy(&self) -> bool {
++        self.job.is_some()
++    }
++}
++
++/// Whether a close-up was made with another shape than it would get now. The finest ones have the
++/// shape of the one around them, and are out of date with it.
++pub fn is_stale(world: &World, c: &CloseUp) -> bool {
++    let holder = close_up::holder(world.close_ups.iter().map(|c| &c.window), &c.window).map(|k| &world.close_ups[k]);
++    match holder {
++        Some(h) if h.kept => c.shape != h.shape,
++        Some(h) => c.shape != h.shape || h.shape != world.params.shape,
++        None => c.shape != world.params.shape,
++    }
++}
++
++/// The sliders say something that the shown world doesn't know yet.
++pub fn waits(app: &RealmApp) -> bool {
++    app.world.as_ref().is_some_and(|w| w.params.shape != of_shown(app).shape)
++}
++
++/// The world learns the shape at once.
++pub fn take(app: &mut RealmApp) {
++    let shape = of_shown(app).shape;
++    if waits(app) {
++        app.world_mut(|w| w.params.shape = shape);
++    }
++}
++
++/// Once a frame, after the panels: `still` = the hand has let go.
++pub fn follow(app: &mut RealmApp, ctx: &egui::Context, still: bool) {
++    // Nobody looks at the preview any more.
++    if !std::mem::take(&mut app.close_ups.preview.asked) {
++        app.close_ups.preview.job = None;
++    }
++    if still && waits(app) {
++        // Those that came by themselves are made again (`detail.rs`), one after the other. Until then
++        // the old ones stay: better than the bare planet.
++        app.close_ups.drop_passing();
++        // Not while a thread reads the world: that would copy all of it.
++        if app.world.as_ref().is_some_and(|w| Arc::strong_count(w) == 1) {
++            take(app);
++            app.close_ups.detail.look_again();
++        } else {
++            ctx.request_repaint_after(std::time::Duration::from_millis(100));
++        }
++    }
++}
++
++/// Why there is no preview now.
++pub enum Wait {
++    /// Is on its way for the first time: the land's history has to be worked out before.
++    History,
++    Sea,
++    /// Something larger is being made.
++    Busy,
++    Nothing,
++}
++
++/// Keep the preview up to date with the sliders and the middle of the view. Call while it shows.
++pub fn preview(app: &mut RealmApp, ctx: &egui::Context) -> Wait {
++    app.close_ups.preview.asked = true;
++    let Some(world) = app.world.clone() else { return Wait::Nothing };
++    let p = &mut app.close_ups.preview;
++    if let Some((job, shape, place)) = &mut p.job {
++        match job.poll().1 {
++            Poll::Working => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
++            Poll::Done(made) => {
++                let image = egui::ColorImage::from_rgba_unmultiplied([PREVIEW_N, PREVIEW_N], &made.rgba);
++                p.made = Some((*shape, *place));
++                p.picture = Some(ctx.load_texture("land-shape", image, egui::TextureOptions::LINEAR));
++                p.job = None;
++                app.close_ups.prepared = Some(made.prepared);
++            }
++            // Not again and again the same.
++            Poll::Cancelled | Poll::Failed(_) => (p.made, p.job) = (Some((*shape, *place)), None),
++        }
++    }
++    let wait = if app.close_ups.is_prepared() { Wait::Nothing } else { Wait::History };
++    if app.close_ups.preview.busy() {
++        return wait;
++    }
++    let Some(r) = app.shown_region() else { return Wait::Nothing };
++    let [lat, lon] = r.centre_deg;
++    let window = Window::new(lat, lon, PREVIEW_KM * 1000.0, PREVIEW_N, world.params.tectonics.radius_m);
++    if app.terrain.as_ref().is_none_or(|t| t.macro_height(window.centre) <= 0.0) {
++        return Wait::Sea;
++    }
++    // One that somebody asked for comes first, and a first preparation isn't made twice.
++    if app.generating() || app.close_ups.making().is_some() || (app.close_ups.job.is_some() && !app.close_ups.is_prepared()) {
++        return Wait::Busy;
++    }
++    let shape = app.params.shape;
++    let moved_km = |d: DVec3| d.angle_between(window.centre) * window.radius_m / 1000.0;
++    let done = app.close_ups.preview.made.is_some_and(|(s, d)| s == shape && (moved_km(d) < FOLLOWS_KM || ctx.input(|i| i.pointer.any_down())));
++    if done {
++        return Wait::Nothing;
++    }
++    let prepared = app.close_ups.prepared.clone();
++    let job = Job::spawn("land-shape", now_s(), move |report| {
++        let prepared = match prepared {
++            Some(p) => p,
++            None => Arc::new(close_up::prepare(&world, report)?),
++        };
++        let c = close_up::preview(&world, &prepared, window, shape, report)?;
++        Some(Made { rgba: terrain_controls::picture(&c, &world), prepared })
++    });
++    match job {
++        Ok(job) => app.close_ups.preview.job = Some((job, shape, window.centre)),
++        Err(e) => {
++            app.close_ups.preview.made = Some((shape, window.centre));
++            app.log(format!("⚠ Couldn't start the preview: {e}"));
++        }
++    }
++    ctx.request_repaint();
++    wait
++}
+diff --git a/crates/rg-app/src/main.rs b/crates/rg-app/src/main.rs
+index 3177af1..7c6804b 100644
+--- a/crates/rg-app/src/main.rs
++++ b/crates/rg-app/src/main.rs
+@@ -26,6 +26,7 @@ mod my_maps;
+ mod sharpness;
+ mod shown;
+ mod history;
++mod land_shape;
+ #[cfg(target_os = "macos")]
+ mod mac;
+ mod measure_drawing;
+diff --git a/crates/rg-app/src/ui/close_ups.rs b/crates/rg-app/src/ui/close_ups.rs
+index 5c22c5e..357411b 100644
+--- a/crates/rg-app/src/ui/close_ups.rs
++++ b/crates/rg-app/src/ui/close_ups.rs
+@@ -114,6 +114,12 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
+                     app.push(Command::RemoveCloseUp(c.id));
+                 }
+             }
++            if c.shape != app.params.shape {
++                let again = ui.add_enabled(app.close_ups.making().is_none() && !app.close_ups.has_waiting() && !app.generating(), egui::Button::new(icons::REDO));
++                if again.on_hover_text("Make it again with the shape of the land as it is set now. Takes about a minute.").clicked() {
++                    app.push(Command::RemakeCloseUp(c.id));
++                }
++            }
+             let export = ui.add_enabled(!app.exporting(), egui::Button::new(icons::DOWNLOAD));
+             if export.on_hover_text("Export for Blender and After Effects: heights (16-bit PNG and EXR), color, and masks for land, lakes, rivers and fjords. Goes to ~/RealmGenesis/export-<seed>/").clicked() {
+                 app.push(Command::ExportCloseUp(c.id));
+@@ -131,6 +137,7 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
+             app.close_up_tool.removing = None;
+         }
+     }
++    super::terrain_controls::section(app, ui);
+ }
+ 
+ /// Show the whole square, from above.
+diff --git a/crates/rg-app/src/ui/coasts.rs b/crates/rg-app/src/ui/coasts.rs
+index c007b67..03676d7 100644
+--- a/crates/rg-app/src/ui/coasts.rs
++++ b/crates/rg-app/src/ui/coasts.rs
+@@ -885,6 +885,7 @@ fn apply_snapshot(app: &mut RealmApp, snap: Snapshot) {
+     app.params.tectonics.conditioning = snap.cond;
+     app.params.tectonics.by_hand = snap.by_hand;
+     app.params.climate_by_hand = snap.climate;
++    app.params.shape = snap.shape;
+     app.coasts.file_name = snap.file_name;
+     app.coasts.sync_from_mask(&app.params.tectonics.conditioning);
+ }
+diff --git a/crates/rg-app/src/ui/mod.rs b/crates/rg-app/src/ui/mod.rs
+index 71cbe1f..5d6bb67 100644
+--- a/crates/rg-app/src/ui/mod.rs
++++ b/crates/rg-app/src/ui/mod.rs
+@@ -26,6 +26,7 @@ pub mod people_tools;
+ pub mod search;
+ pub mod shell;
+ pub mod tabs;
++mod terrain_controls;
+ pub mod theme;
+ mod top_bar;
+ pub mod view_bar;
+diff --git a/crates/rg-app/src/ui/terrain_controls.rs b/crates/rg-app/src/ui/terrain_controls.rs
+new file mode 100644
+index 0000000..42ce40c
+--- /dev/null
++++ b/crates/rg-app/src/ui/terrain_controls.rs
+@@ -0,0 +1,130 @@
++//! "Advanced: shape of the land", below the close-ups on the Land tab
++//! (`docs/design/terrain-controls.md`). Folded away: most people never need it.
++
++use super::theme;
++use super::widgets::{note, Slide};
++use crate::app::RealmApp;
++use crate::land_shape::{self, Wait};
++use rg_pipeline::terrain_controls::PRESETS;
++use rg_pipeline::{close_up, LandShape};
++
++/// A slider: its name, what its ends mean, whether it goes below natural, and what it is about.
++struct Control {
++    name: &'static str,
++    ends: (&'static str, &'static str),
++    less: bool,
++    tip: &'static str,
++    of: fn(&mut LandShape) -> &mut i8,
++}
++
++const CONTROLS: [Control; 8] = [
++    Control { name: "Slopes", ends: ("gentle, rounded", "steep, sharp"), less: true, tip: "How steeply the land rises from the valleys to the crests.", of: |s| &mut s.slopes },
++    Control { name: "Side valleys", ends: ("few", "countless"), less: true, tip: "Into how many small valleys the slopes are cut.", of: |s| &mut s.valleys },
++    Control { name: "Valley floors", ends: ("natural", "wide and flat"), less: false, tip: "Flat ground along the rivers, for fields and towns.", of: |s| &mut s.floors },
++    Control { name: "Rock layers", ends: ("even rock", "long ridges"), less: true, tip: "Hard and soft rock side by side: the soft wears down to long valleys, the hard stays as ridges.", of: |s| &mut s.layers },
++    Control { name: "Cliffs and ledges", ends: ("natural", "table mountains"), less: false, tip: "Flat layers of hard rock, which end in cliffs.", of: |s| &mut s.steps },
++    Control { name: "Uplifted blocks", ends: ("one upland", "separate mountains"), less: true, tip: "Whether the ground was pushed up as a whole, or in blocks with low ground between.", of: |s| &mut s.blocks },
++    Control { name: "Ice ages", ends: ("never any ice", "deep valleys, lakes"), less: true, tip: "How much glaciers have dug, where it was cold enough for them.", of: |s| &mut s.ice },
++    Control { name: "Lowlands", ends: ("flat", "hilly"), less: true, tip: "Hills and valleys in plains. Mountains stay as they are.", of: |s| &mut s.lowlands },
++];
++
++/// Close to the middle a dragged slider stays in it.
++const SNAPS: f64 = 4.0;
++
++pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
++    let Some(world) = app.world.clone().filter(|w| !cfg!(target_arch = "wasm32") && close_up::can_have(w)) else { return };
++    let changed = if app.params.shape.is_natural() { "" } else { " · changed" };
++    let title = format!("Advanced: shape of the land{changed}");
++    egui::CollapsingHeader::new(note(title)).id_salt("land-shape").show_unindented(ui, |ui| {
++        ui.label(note("For the land that is worked out when you zoom in. The middle of each slider is natural. Coasts, large rivers and how high the country lies stay as they are."));
++        picture(app, ui);
++        ui.horizontal_wrapped(|ui| {
++            for p in &PRESETS[1..] {
++                if ui.selectable_label(app.params.shape == p.shape, p.name).on_hover_text(p.hint).clicked() {
++                    app.params.shape = p.shape;
++                }
++            }
++        });
++        ui.add_space(4.0);
++        for c in &CONTROLS {
++            let value = (c.of)(&mut app.params.shape);
++            let mut v = *value as f64;
++            let low = if c.less { -100.0 } else { 0.0 };
++            let change = Slide::new(c.name, low..=100.0).ends(c.ends.0, c.ends.1).tip(c.tip).zero("natural").show(ui, &mut v);
++            if change.changed {
++                if c.less && !change.done && v.abs() < SNAPS {
++                    v = 0.0;
++                }
++                *value = v.round() as i8;
++            }
++        }
++        if ui.add_enabled(!app.params.shape.is_natural(), egui::Button::new("Back to natural")).clicked() {
++            app.params.shape = LandShape::default();
++        }
++        let others = close_up::kept(&world).filter(|c| c.shape != app.params.shape).count();
++        if others > 0 {
++            let which = if others == 1 { "A close-up that you kept has".to_string() } else { format!("{others} close-ups that you kept have") };
++            ui.label(note(format!("{which} another shape. {} in the list makes one again.", super::icons::REDO)));
++        }
++    });
++}
++
++/// The preview, or why there is none.
++fn picture(app: &mut RealmApp, ui: &mut egui::Ui) {
++    let wait = land_shape::preview(app, ui.ctx());
++    let side = ui.available_width().min(280.0);
++    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::hover());
++    let hint = format!("The {:.0} km in the middle of the view, roughly. The real thing has finer detail.", land_shape::PREVIEW_KM);
++    response.on_hover_text(hint);
++    let panel = ui.clip_rect();
++    if panel.intersect(rect).height() > 0.6 * side {
++        return paint(app, ui, rect, wait);
++    }
++    // Scrolled away: the lower sliders need it as much, so it goes beside the panel, below the tools.
++    let at = egui::pos2(panel.right() + 12.0, panel.top() + 28.0);
++    egui::Area::new(egui::Id::new("land-shape-preview")).fixed_pos(at).interactable(false).show(ui.ctx(), |ui| {
++        let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::hover());
++        paint(app, ui, rect, wait);
++        ui.painter().rect_stroke(rect, theme::ROUND_FLOAT, egui::Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Outside);
++    });
++}
++
++fn paint(app: &RealmApp, ui: &mut egui::Ui, rect: egui::Rect, wait: Wait) {
++    ui.painter().rect_filled(rect, theme::ROUND_FLOAT, theme::BG);
++    let preview = &app.close_ups.preview;
++    let there = preview.picture.as_ref().filter(|_| !matches!(wait, Wait::Sea));
++    if let Some(p) = there {
++        let all = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
++        ui.painter().image(p.id(), rect, all, egui::Color32::WHITE);
++    }
++    let text = match wait {
++        Wait::Sea => "Move the view to land for a preview.",
++        Wait::Busy if there.is_none() => "The preview comes when the work at hand is done.",
++        Wait::History => "Reading the land's history first. This takes a while once.",
++        _ => "",
++    };
++    if !text.is_empty() && there.is_none() {
++        let line = ui.painter().layout(text.into(), egui::FontId::proportional(12.0), theme::MUTED, rect.width() - 30.0);
++        ui.painter().galley(rect.center() - 0.5 * line.size(), line, theme::MUTED);
++    }
++    if preview.busy() {
++        let at = egui::Rect::from_center_size(rect.right_top() + egui::vec2(-14.0, 14.0), egui::Vec2::splat(14.0));
++        ui.put(at, egui::Spinner::new().size(14.0).color(theme::ACCENT));
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn every_trait_has_a_slider() {
++        let mut s = LandShape::default();
++        for c in &CONTROLS {
++            assert_eq!(*(c.of)(&mut s), 0, "{} moves what another one does", c.name);
++            *(c.of)(&mut s) = if c.less { -100 } else { 100 };
++        }
++        assert_eq!(s, s.sound());
++        assert_eq!(s, LandShape { layers: -100, blocks: -100, steps: 100, slopes: -100, valleys: -100, floors: 100, ice: -100, lowlands: -100 });
++    }
++}
+diff --git a/crates/rg-pipeline/examples/common/history.rs b/crates/rg-pipeline/examples/common/history.rs
+new file mode 100644
+index 0000000..369375d
+--- /dev/null
++++ b/crates/rg-pipeline/examples/common/history.rs
+@@ -0,0 +1,92 @@
++//! A world with the history of its crust, kept between runs of the examples that bake.
++use super::common::{self, env};
++use rg_erosion::refine_aged::AgedLand;
++use rg_geo::CubeField;
++use rg_pipeline::regional::{crust_history, CrustHistory};
++use rg_pipeline::World;
++use rg_world::{Chunk, WorldFile};
++use std::path::{Path, PathBuf};
++use std::time::Instant;
++
++/// The world and its history: from `RG_WORLD`, or generated (and kept in `RG_CACHE`).
++pub fn load(seed: u64) -> (World, CrustHistory) {
++    let read = |path: &Path| std::fs::read(path).ok().and_then(|b| WorldFile::read_from(&b[..]).ok());
++    let world_at = std::env::var("RG_WORLD").ok().map(PathBuf::from);
++    let kept = std::env::var("RG_CACHE").ok().map(|d| PathBuf::from(d).join(format!("s{seed}-r{}", env::<u32>("RG_RES").unwrap_or(0))));
++    let from = world_at.clone().or(kept.as_ref().map(|k| k.with_extension("world")));
++    let world = from.and_then(|p| read(&p)).map(|f| rg_pipeline::file::from_file(&f).expect("a world file"));
++    if world.is_none() && world_at.is_some() {
++        panic!("RG_WORLD can't be read");
++    }
++    let world = world.unwrap_or_else(|| {
++        let w = common::world(seed);
++        if let Some(k) = &kept {
++            let mut buf = Vec::new();
++            rg_pipeline::file::to_file(&w).write_to(&mut buf).unwrap();
++            std::fs::create_dir_all(k.parent().unwrap()).unwrap();
++            std::fs::write(k.with_extension("world"), buf).unwrap();
++        }
++        w
++    });
++    let kept = kept.filter(|_| world_at.is_none()).map(|k| k.with_extension("history"));
++    if let Some(h) = kept.as_ref().and_then(|p| read(p)) {
++        return (world, history_from(&h));
++    }
++    let t = Instant::now();
++    let h = crust_history(&world, &|_| true).expect("only land with ages can be baked");
++    eprintln!("history made again in {:.1} s", t.elapsed().as_secs_f64());
++    if let Some(path) = kept {
++        let mut buf = Vec::new();
++        history_file(&h).write_to(&mut buf).unwrap();
++        std::fs::write(path, buf).unwrap();
++    }
++    (world, h)
++}
++
++/// The history as a file, only for this example's cache.
++fn history_file(h: &CrustHistory) -> WorldFile {
++    let a = &h.aged;
++    let bits = |v: &[bool]| v.iter().map(|&b| b as u8).collect::<Vec<u8>>();
++    WorldFile {
++        header: serde_json::json!({ "res": a.res, "runoff_res": h.runoff.res, "edges_yr": a.edges_yr }),
++        chunks: vec![
++            Chunk::u8s("ocean", &bits(&a.ocean)),
++            Chunk::u8s("closed", &bits(&a.closed)),
++            Chunk::f32s("height_m", &a.height_m),
++            Chunk::f32s("uplift", &a.uplift),
++            Chunk::f32s("softness", &a.softness),
++            Chunk::f32s("start_m", &a.start_m),
++            Chunk::f32s("late_yr", &a.late_yr),
++            Chunk::f32s("ice_speed", &a.ice_speed),
++            Chunk::f32s("grain", &a.grain.concat()),
++            Chunk::f32s("inland_sea_m", &a.inland_sea_m),
++            Chunk::f32s("bare_m", &a.bare_m),
++            Chunk::f32s("runoff", &h.runoff.data),
++        ],
++    }
++}
++
++fn history_from(f: &WorldFile) -> CrustHistory {
++    let floats = |name: &str| f.chunk(name).and_then(Chunk::as_f32s).expect("a history file");
++    let bits = |name: &str| f.chunk(name).expect("a history file").bytes.iter().map(|&b| b != 0).collect();
++    CrustHistory {
++        aged: AgedLand {
++            res: f.header["res"].as_u64().unwrap() as u32,
++            ocean: bits("ocean"),
++            closed: bits("closed"),
++            height_m: floats("height_m"),
++            edges_yr: f.header["edges_yr"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect(),
++            uplift: floats("uplift"),
++            softness: floats("softness"),
++            start_m: floats("start_m"),
++            late_yr: floats("late_yr"),
++            ice_speed: floats("ice_speed"),
++            grain: floats("grain").chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect(),
++            inland_sea_m: floats("inland_sea_m"),
++            bare_m: floats("bare_m"),
++            rivers: Vec::new(),
++            lakes: Vec::new(),
++        },
++        runoff: CubeField { res: f.header["runoff_res"].as_u64().unwrap() as u32, data: floats("runoff") },
++    }
++}
+diff --git a/crates/rg-pipeline/examples/regional_bake.rs b/crates/rg-pipeline/examples/regional_bake.rs
+index 4d12643..6137ab4 100644
+--- a/crates/rg-pipeline/examples/regional_bake.rs
++++ b/crates/rg-pipeline/examples/regional_bake.rs
+@@ -15,15 +15,12 @@
+ //! (delete it after changing the generator).
+ #[path = "common/mod.rs"]
+ mod common;
++#[path = "common/history.rs"]
++mod history;
+ use rg_geo::DetMath;
+ use common::env;
+-use rg_erosion::refine_aged::AgedLand;
+-use rg_geo::CubeField;
+-use rg_pipeline::regional::{crust_history, erosion_params, ice_line, planet_input, CrustHistory};
+-use rg_pipeline::World;
++use rg_pipeline::regional::{erosion_params, ice_line, planet_input};
+ use rg_regional::{bake_with_first, Bake, BakeParams, Planet, Window};
+-use rg_world::{Chunk, WorldFile};
+-use std::path::{Path, PathBuf};
+ use std::time::Instant;
+ 
+ fn main() {
+@@ -33,7 +30,7 @@ fn main() {
+         eprintln!("usage: regional_bake <seed> <lat> <lon> <size_km> <n> <out_prefix>");
+         std::process::exit(2);
+     };
+-    let (world, history) = load(seed as u64);
++    let (world, history) = history::load(seed as u64);
+     let hydrology = world.hydrology.as_ref().expect("a world with rivers");
+     let erosion = erosion_params(&world.params);
+     let t0 = Instant::now();
+@@ -78,89 +75,6 @@ fn main() {
+     std::fs::write(format!("{out}.json"), serde_json::to_string_pretty(&sidecar).unwrap()).unwrap();
+ }
+ 
+-/// The world and its history: from `RG_WORLD`, or generated (and kept in `RG_CACHE`).
+-fn load(seed: u64) -> (World, CrustHistory) {
+-    let read = |path: &Path| std::fs::read(path).ok().and_then(|b| WorldFile::read_from(&b[..]).ok());
+-    let world_at = std::env::var("RG_WORLD").ok().map(PathBuf::from);
+-    let kept = std::env::var("RG_CACHE").ok().map(|d| PathBuf::from(d).join(format!("s{seed}-r{}", env::<u32>("RG_RES").unwrap_or(0))));
+-    let from = world_at.clone().or(kept.as_ref().map(|k| k.with_extension("world")));
+-    let world = from.and_then(|p| read(&p)).map(|f| rg_pipeline::file::from_file(&f).expect("a world file"));
+-    if world.is_none() && world_at.is_some() {
+-        panic!("RG_WORLD can't be read");
+-    }
+-    let world = world.unwrap_or_else(|| {
+-        let w = common::world(seed);
+-        if let Some(k) = &kept {
+-            let mut buf = Vec::new();
+-            rg_pipeline::file::to_file(&w).write_to(&mut buf).unwrap();
+-            std::fs::create_dir_all(k.parent().unwrap()).unwrap();
+-            std::fs::write(k.with_extension("world"), buf).unwrap();
+-        }
+-        w
+-    });
+-    let kept = kept.filter(|_| world_at.is_none()).map(|k| k.with_extension("history"));
+-    if let Some(h) = kept.as_ref().and_then(|p| read(p)) {
+-        return (world, history_from(&h));
+-    }
+-    let t = Instant::now();
+-    let h = crust_history(&world, &|_| true).expect("only land with ages can be baked");
+-    eprintln!("history made again in {:.1} s", t.elapsed().as_secs_f64());
+-    if let Some(path) = kept {
+-        let mut buf = Vec::new();
+-        history_file(&h).write_to(&mut buf).unwrap();
+-        std::fs::write(path, buf).unwrap();
+-    }
+-    (world, h)
+-}
+-
+-/// The history as a file, only for this example's cache.
+-fn history_file(h: &CrustHistory) -> WorldFile {
+-    let a = &h.aged;
+-    let bits = |v: &[bool]| v.iter().map(|&b| b as u8).collect::<Vec<u8>>();
+-    WorldFile {
+-        header: serde_json::json!({ "res": a.res, "runoff_res": h.runoff.res, "edges_yr": a.edges_yr }),
+-        chunks: vec![
+-            Chunk::u8s("ocean", &bits(&a.ocean)),
+-            Chunk::u8s("closed", &bits(&a.closed)),
+-            Chunk::f32s("height_m", &a.height_m),
+-            Chunk::f32s("uplift", &a.uplift),
+-            Chunk::f32s("softness", &a.softness),
+-            Chunk::f32s("start_m", &a.start_m),
+-            Chunk::f32s("late_yr", &a.late_yr),
+-            Chunk::f32s("ice_speed", &a.ice_speed),
+-            Chunk::f32s("grain", &a.grain.concat()),
+-            Chunk::f32s("inland_sea_m", &a.inland_sea_m),
+-            Chunk::f32s("bare_m", &a.bare_m),
+-            Chunk::f32s("runoff", &h.runoff.data),
+-        ],
+-    }
+-}
+-
+-fn history_from(f: &WorldFile) -> CrustHistory {
+-    let floats = |name: &str| f.chunk(name).and_then(Chunk::as_f32s).expect("a history file");
+-    let bits = |name: &str| f.chunk(name).expect("a history file").bytes.iter().map(|&b| b != 0).collect();
+-    CrustHistory {
+-        aged: AgedLand {
+-            res: f.header["res"].as_u64().unwrap() as u32,
+-            ocean: bits("ocean"),
+-            closed: bits("closed"),
+-            height_m: floats("height_m"),
+-            edges_yr: f.header["edges_yr"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect(),
+-            uplift: floats("uplift"),
+-            softness: floats("softness"),
+-            start_m: floats("start_m"),
+-            late_yr: floats("late_yr"),
+-            ice_speed: floats("ice_speed"),
+-            grain: floats("grain").chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect(),
+-            inland_sea_m: floats("inland_sea_m"),
+-            bare_m: floats("bare_m"),
+-            rivers: Vec::new(),
+-            lakes: Vec::new(),
+-        },
+-        runoff: CubeField { res: f.header["runoff_res"].as_u64().unwrap() as u32, data: floats("runoff") },
+-    }
+-}
+-
+ fn stats(b: &Bake, planet: &[f32]) -> serde_json::Value {
+     let (n, cell) = (b.window.n, b.window.cell_m());
+     let land: Vec<usize> = (0..n * n).filter(|&i| planet[i] > 0.0).collect();
+diff --git a/crates/rg-pipeline/examples/terrain_controls.rs b/crates/rg-pipeline/examples/terrain_controls.rs
+new file mode 100644
+index 0000000..85ec77a
+--- /dev/null
++++ b/crates/rg-pipeline/examples/terrain_controls.rs
+@@ -0,0 +1,101 @@
++//! What each terrain control does (`docs/design/terrain-controls.md`), as a sheet of pictures of one place:
++//! a row for each control, from the least over natural to the most.
++//!
++//! `cargo run -p rg-pipeline --release --example terrain_controls -- <seed> <lat> <lon> <size_km> <n> <out.png> [what]`
++//!
++//! `what`: names of controls with commas (all if left out), `presets`, or settings of one shape like
++//! `slopes=-50,ice=100`. `RG_CACHE=<folder>` keeps the world between runs, `RG_WORLD` opens a file.
++#[path = "common/mod.rs"]
++mod common;
++#[path = "common/history.rs"]
++mod history;
++
++use rg_geo::{DetMath, Window};
++use rg_pipeline::close_up;
++use rg_pipeline::terrain_controls::{picture, PRESETS};
++use rg_pipeline::LandShape;
++use std::sync::Arc;
++
++type Set = fn(&mut LandShape, i8);
++const CONTROLS: [(&str, Set); 8] = [
++    ("layers", |s, v| s.layers = v),
++    ("blocks", |s, v| s.blocks = v),
++    ("steps", |s, v| s.steps = v.max(0)),
++    ("slopes", |s, v| s.slopes = v),
++    ("valleys", |s, v| s.valleys = v),
++    ("floors", |s, v| s.floors = v.max(0)),
++    ("ice", |s, v| s.ice = v),
++    ("lowlands", |s, v| s.lowlands = v),
++];
++
++fn main() {
++    let a: Vec<String> = std::env::args().skip(1).collect();
++    let number = |k: usize| a[k].parse::<f64>().expect("a number");
++    let (mut world, h) = history::load(number(0) as u64);
++    world.history = Some(Arc::new(h));
++    let window = Window::new(number(1), number(2), number(3) * 1000.0, number(4) as usize, world.params.tectonics.radius_m);
++    let ready = close_up::prepare(&world, &|_| true).expect("a world that can have close-ups");
++    let what = a.get(6).map_or("", |s| s.as_str());
++    let mut rows: Vec<Vec<LandShape>> = Vec::new();
++    if what == "presets" {
++        rows.extend(PRESETS.chunks(3).map(|c| c.iter().map(|p| p.shape).collect()));
++    } else if what.contains('=') {
++        let mut s = LandShape::default();
++        for part in what.split(',') {
++            let (name, v) = part.split_once('=').expect("name=value");
++            CONTROLS.iter().find(|c| c.0 == name).expect("a control").1(&mut s, v.parse().unwrap());
++        }
++        rows.push(vec![s]);
++    } else {
++        for (_, set) in CONTROLS.iter().filter(|c| what.is_empty() || what.split(',').any(|w| w == c.0)) {
++            let one = |v: i8| {
++                let mut s = LandShape::default();
++                set(&mut s, v);
++                s
++            };
++            rows.push(vec![one(-100), one(0), one(100)]);
++        }
++    }
++    let (n, gap) = (window.n, 8);
++    let columns = rows.iter().map(|r| r.len()).max().unwrap();
++    let (wide, high) = (columns * (n + gap) - gap, rows.len() * (n + gap) - gap);
++    let mut rgb = vec![255u8; 3 * wide * high];
++    let mut made: Vec<(LandShape, Vec<u8>)> = Vec::new();
++    for (y, row) in rows.iter().enumerate() {
++        for (x, shape) in row.iter().enumerate() {
++            if !made.iter().any(|m| m.0 == *shape) {
++                let t = std::time::Instant::now();
++                let c = close_up::preview(&world, &ready, window, *shape, &|_| true).unwrap();
++                let s = summary(&c);
++                eprintln!("{shape:?}: {:.1} s; {s}", t.elapsed().as_secs_f64());
++                made.push((*shape, picture(&c, &world)));
++            }
++            let rgba = &made.iter().find(|m| m.0 == *shape).unwrap().1;
++            for j in 0..n {
++                let from = 3 * ((y * (n + gap) + j) * wide + x * (n + gap));
++                for i in 0..n {
++                    rgb[from + 3 * i..from + 3 * i + 3].copy_from_slice(&rgba[4 * (j * n + i)..4 * (j * n + i) + 3]);
++                }
++            }
++        }
++    }
++    let mut e = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(&a[5]).unwrap()), wide as u32, high as u32);
++    e.set_color(png::ColorType::Rgb);
++    e.write_header().unwrap().write_image_data(&rgb).unwrap();
++}
++
++/// How high and how steep it is, so that sheets can be compared by numbers too.
++fn summary(c: &close_up::CloseUp) -> String {
++    let n = c.window.n;
++    let edge = n / 8;
++    let land: Vec<usize> = (0..n * n).filter(|&i| c.window.from_edge(i) >= edge && !c.is_sea(i)).collect();
++    let relief = c.relief();
++    let mut slopes: Vec<f32> = land.iter().map(|&i| relief[i][0].hypot_det(relief[i][1]).atan_det().to_degrees()).collect();
++    slopes.sort_by(f32::total_cmp);
++    let at = |q: f64| slopes.get((slopes.len() as f64 * q) as usize).copied().unwrap_or(0.0);
++    let mean = land.iter().map(|&i| c.top_m(i) as f64).sum::<f64>() / land.len().max(1) as f64;
++    let sea = (0..n * n).filter(|&i| c.is_sea(i)).count();
++    let lakes = (0..n * n).filter(|&i| c.is_lake(i)).count();
++    let high = land.iter().map(|&i| c.top_m(i)).fold(0.0, f32::max);
++    format!("mean {mean:.0} m, highest {high:.0}, slopes {:.1} / {:.1} / {:.1} degrees, {sea} of sea, {lakes} of lake", at(0.5), at(0.9), at(0.99))
++}
+diff --git a/crates/rg-pipeline/src/beaches.rs b/crates/rg-pipeline/src/beaches.rs
+index c1c764f..ce81eaf 100644
+--- a/crates/rg-pipeline/src/beaches.rs
++++ b/crates/rg-pipeline/src/beaches.rs
+@@ -147,6 +147,7 @@ mod tests {
+         };
+         let height_m: Vec<f32> = (0..n * n).map(height).collect();
+         CloseUp {
++            shape: Default::default(),
+             id: 0,
+             kept: true,
+             window,
+diff --git a/crates/rg-pipeline/src/close_up.rs b/crates/rg-pipeline/src/close_up.rs
+index a477582..62b55d5 100644
+--- a/crates/rg-pipeline/src/close_up.rs
++++ b/crates/rg-pipeline/src/close_up.rs
+@@ -10,7 +10,7 @@ use crate::meanders::{self, Course, Oxbow, Place, MOST_FREE};
+ use crate::{Progress, Stage, World};
+ use rg_geo::{CubeField, DetMath, Window};
+ use rg_noise::gradient3;
+-use rg_regional::{Bake, BakeParams, Planet};
++use rg_regional::{Bake, BakeParams, LandShape, Planet};
+ use rg_terrain::{Patch, TerrainSampler};
+ use rg_world::{Chunk, WorldFile};
+ use serde::{Deserialize, Serialize};
+@@ -50,6 +50,8 @@ pub struct CloseUp {
+     /// Width of the edge in which it fades into the planet, m.
+     pub band_m: f64,
+     pub made_by: u32,
++    /// What the author wanted more or less of then.
++    pub shape: LandShape,
+     /// Ground, m above sea level, beds of lakes and seas included. Land is above 0; of what is not,
+     /// `water` says sea.
+     pub height_m: Vec<f32>,
+@@ -471,7 +473,13 @@ pub fn make(world: &World, prepared: &Preparation, window: Window, on: &dyn Fn(P
+ /// valleys, without the small ones. The finest close-ups come without one.
+ pub fn make_with_first(world: &World, prepared: &Preparation, window: Window, on: &dyn Fn(Progress) -> bool, first: Option<&dyn Fn(CloseUp)>) -> Option<CloseUp> {
+     assert!(window.n == SAMPLES && window.radius_m == world.params.tectonics.radius_m, "not a window for a close-up of this world");
+-    bake(world, prepared, window, on, first)
++    bake(world, prepared, window, world.params.shape, on, first)
++}
++
++/// One to try a shape of the land out on: with any number of samples, never a part of the world.
++pub fn preview(world: &World, prepared: &Preparation, window: Window, shape: LandShape, on: &dyn Fn(Progress) -> bool) -> Option<CloseUp> {
++    let bare = World { close_ups: Vec::new(), ..World::clone(world) };
++    bake(&bare, prepared, window, shape, on, None)
+ }
+ 
+ /// The size of the finest ones, km. They need one of the others around them ([`parent`]).
+@@ -515,23 +523,24 @@ fn inside(planet: &Planet, of: &CloseUp, window: Window, on: &dyn Fn(u32, u32) -
+         receiver: &of.receiver,
+         rivers: of.rivers().iter().map(|l| l[1..l.len() - 1].iter().map(river).collect()).collect(),
+         least_km2: of.least_river_km2() as f64,
++        shape: of.shape,
+     };
+     rg_regional::closer(planet, &coarse, &window, on)
+ }
+ 
+-/// [`make`] at any number of samples.
+-fn bake(world: &World, prepared: &Preparation, window: Window, on: &dyn Fn(Progress) -> bool, first: Option<&dyn Fn(CloseUp)>) -> Option<CloseUp> {
++/// [`make`] at any number of samples. A finest one has the shape of the one around it.
++fn bake(world: &World, prepared: &Preparation, window: Window, shape: LandShape, on: &dyn Fn(Progress) -> bool, first: Option<&dyn Fn(CloseUp)>) -> Option<CloseUp> {
+     let hydrology = world.hydrology.as_ref()?;
+     let erosion = erosion_params(&world.params);
+     let planet = Planet::new(planet_input(world, hydrology, &prepared.history, prepared.ice_line_m.as_ref(), &erosion));
+     let on = |step, steps| on(Progress { stage: Stage::CloseUp, step, steps });
+     let id = world.close_ups.iter().map(|c| c.id + 1).max().unwrap_or(0);
+     if let Some(of) = parent(world, &window) {
+-        return Some(CloseUp::new(id, inside(&planet, of, window, &on)?));
++        return Some(CloseUp { shape: of.shape, ..CloseUp::new(id, inside(&planet, of, window, &on)?) });
+     }
+     // (The finest ones have deltas and bends from the one around them.)
+     let whole = |b| {
+-        let mut c = CloseUp::new(id, b);
++        let mut c = CloseUp { shape, ..CloseUp::new(id, b) };
+         c.build_deltas(world.params.tectonics.seed);
+         c.round();
+         c
+@@ -542,7 +551,7 @@ fn bake(world: &World, prepared: &Preparation, window: Window, on: &dyn Fn(Progr
+         }
+     };
+     let first = first.is_some().then_some(&hand_over as &dyn Fn(rg_regional::Bake));
+-    Some(whole(rg_regional::bake_with_first(&planet, &window, &BakeParams::default(), &on, first)?))
++    Some(whole(rg_regional::bake_with_first(&planet, &window, &BakeParams { shape, ..Default::default() }, &on, first)?))
+ }
+ 
+ /// The surface as the app shows it: the planet with its close-ups in place.
+@@ -853,6 +862,7 @@ impl CloseUp {
+             window: b.window,
+             band_m: b.band_m,
+             made_by: MADE_BY,
++            shape: LandShape::default(),
+             height_m: b.height_m,
+             lake_level_m: b.lake_level_m,
+             drainage_km2: b.drainage_km2,
+@@ -1537,6 +1547,8 @@ struct Entry {
+     size_m: f64,
+     samples: usize,
+     band_m: f64,
++    #[serde(default, skip_serializing_if = "LandShape::is_natural")]
++    shape: LandShape,
+     #[serde(flatten)]
+     steps: Steps,
+ }
+@@ -1597,6 +1609,7 @@ pub(crate) fn header(world: &World) -> serde_json::Value {
+     let entry = |c: &Arc<CloseUp>| Entry {
+         id: c.id,
+         made_by: c.made_by,
++        shape: c.shape,
+         projection: "gnomonic".into(),
+         centre: c.window.centre.to_array(),
+         size_m: c.window.size_m,
+@@ -1684,6 +1697,7 @@ fn read(f: &WorldFile, e: Entry, radius_m: f64) -> Result<CloseUp, String> {
+         window: Window { centre, size_m: e.size_m, n, radius_m },
+         band_m: e.band_m,
+         made_by: e.made_by,
++        shape: e.shape.sound(),
+         water,
+         height_m: numbers("height")?.into_iter().map(|v| s.metres(v)).collect(),
+         lake_level_m: match chunk("lake") {
+@@ -1755,6 +1769,27 @@ pub(crate) mod tests {
+         }
+     }
+ 
++    #[test]
++    fn a_world_keeps_the_shape_of_its_land() {
++        let mut w = small_world();
++        w.close_ups = vec![Arc::new(made_up(0, 0.0))];
++        let natural = bytes(&w);
++        assert!(!String::from_utf8_lossy(&natural).contains("\"shape\""), "natural worlds are written as before");
++        let shape = LandShape { steps: 100, ice: -40, ..Default::default() };
++        w.params.shape = shape;
++        w.close_ups = vec![Arc::new(made_up(0, 0.0)), Arc::new(CloseUp { shape, ..made_up(3, 20.0) })];
++        let loaded = crate::file::from_file(&WorldFile::read_from(&bytes(&w)[..]).unwrap()).unwrap();
++        assert_eq!(loaded.params.shape, shape);
++        assert_eq!(loaded.close_ups.iter().map(|c| c.shape).collect::<Vec<_>>(), [LandShape::default(), shape]);
++        assert!(bytes(&loaded) == bytes(&w));
++        // One without the setting is natural, and a wild one is brought within the limits.
++        let old = crate::file::from_file(&WorldFile::read_from(&natural[..]).unwrap()).unwrap();
++        assert!(old.params.shape.is_natural() && old.close_ups[0].shape.is_natural());
++        w.params.shape.ice = 127;
++        let wild = crate::file::from_file(&WorldFile::read_from(&bytes(&w)[..]).unwrap()).unwrap();
++        assert_eq!(wild.params.shape.ice, 100);
++    }
++
+     #[test]
+     fn rounding_keeps_land_land_and_sea_sea() {
+         let c = made_up(0, 0.0);
+@@ -1979,31 +2014,34 @@ pub(crate) mod tests {
+         assert!(joined(0, 1) + joined(1, 0) > 0);
+     }
+ 
+-    /// The whole way, on a small world: prepared, baked and painted. The planet and its people stay.
+     #[test]
+     fn a_rough_version_comes_first() {
+         let w = small_world();
+         let ready = prepare(&w, &|_| true).unwrap();
+         let highest = w.tectonics.height_m.iter_samples().max_by(|a, b| w.tectonics.height_m.data[a.0].total_cmp(&w.tectonics.height_m.data[b.0])).unwrap().4;
+         let window = Window { centre: highest, size_m: 140_000.0, n: 256, radius_m: w.params.tectonics.radius_m };
+-        let first = std::cell::RefCell::new(None);
+-        let c = bake(&w, &ready, window, &|_| true, Some(&|c| drop(first.replace(Some(c))))).unwrap();
+-        let first: CloseUp = first.take().expect("a rough version comes first");
+-        let high = |c: &CloseUp| c.height_m.iter().map(|&h| h.max(0.0) as f64).sum::<f64>() / c.height_m.len() as f64;
+-        assert!((first.id, first.window) == (c.id, c.window) && first.height_m != c.height_m && (high(&first) / high(&c) - 1.0).abs() < 0.1, "{} and {} m", high(&first), high(&c));
+-        assert!(c.height_m == bake(&w, &ready, window, &|_| true, None).unwrap().height_m, "the rough version changes the end");
++        for shape in [LandShape::default(), LandShape { slopes: 80, steps: 60, floors: 80, ..Default::default() }] {
++            let first = std::cell::RefCell::new(None);
++            let c = bake(&w, &ready, window, shape, &|_| true, Some(&|c| drop(first.replace(Some(c))))).unwrap();
++            let first: CloseUp = first.take().expect("a rough version comes first");
++            let high = |c: &CloseUp| c.height_m.iter().map(|&h| h.max(0.0) as f64).sum::<f64>() / c.height_m.len() as f64;
++            assert!((first.id, first.window, first.shape) == (c.id, c.window, shape) && first.height_m != c.height_m && (high(&first) / high(&c) - 1.0).abs() < 0.1, "{} and {} m", high(&first), high(&c));
++            assert!(c.height_m == bake(&w, &ready, window, shape, &|_| true, None).unwrap().height_m, "the rough version changes the end");
++        }
+     }
+ 
++    /// The whole way, on a small world: prepared, baked and painted. The planet and its people stay.
+     #[test]
+     fn made_from_a_world() {
+         let w = small_world();
+         assert!(can_have(&w));
+         let ready = prepare(&w, &|_| true).unwrap();
++        let natural = LandShape::default();
+         let (k, _, _, _, d) = w.tectonics.height_m.iter_samples().filter(|s| w.tectonics.height_m.data[s.0] > 300.0).max_by(|a, b| w.tectonics.height_m.data[a.0].total_cmp(&w.tectonics.height_m.data[b.0])).unwrap();
+         assert!(w.tectonics.height_m.data[k] > 300.0);
+         let window = Window { centre: d, size_m: 600_000.0, n: 256, radius_m: w.params.tectonics.radius_m };
+-        assert!(bake(&w, &ready, window, &|p| p.step < 1, None).is_none(), "it can't be stopped");
+-        let c = bake(&w, &ready, window, &|_| true, None).unwrap();
++        assert!(bake(&w, &ready, window, natural, &|p| p.step < 1, None).is_none(), "it can't be stopped");
++        let c = bake(&w, &ready, window, natural, &|_| true, None).unwrap();
+         assert!(c.height_m.iter().all(|h| h.is_finite()));
+         // A river ends at the edge and doesn't run along it.
+         for line in c.rivers() {
+@@ -2019,8 +2057,10 @@ pub(crate) mod tests {
+         assert!(can_hold(&c.window, &near) && !can_hold(&near, &c.window));
+         let mut with = w.clone();
+         with.close_ups = vec![Arc::new(c.clone())];
+-        let f = bake(&with, &ready, near, &|_| true, None).unwrap();
+-        assert!(f.height_m == bake(&with, &ready, near, &|_| true, None).unwrap().height_m, "not the same each time");
++        let f = bake(&with, &ready, near, natural, &|_| true, None).unwrap();
++        // It has the shape of the land around it, whatever is set now.
++        let again = bake(&with, &ready, near, LandShape { slopes: -100, ..natural }, &|_| true, None).unwrap();
++        assert!(again.shape.is_natural() && f.height_m == again.height_m, "not the same each time");
+         let coarse = |i: usize| c.window.place(near.dir((i % 256) as f64, (i / 256) as f64)).map(|(x, y)| y.round() as usize * 256 + x.round() as usize).unwrap();
+         let off = (0..256 * 256).map(|i| (f.top_m(i) - c.top_m(coarse(i))) as f64).sum::<f64>() / 65536.0;
+         assert!(off.abs() < 40.0, "{off} m higher than before");
+@@ -2039,7 +2079,7 @@ pub(crate) mod tests {
+         assert!(w.history.is_some());
+         let mut loaded = w.clone();
+         loaded.history = None;
+-        let again = bake(&loaded, &prepare(&loaded, &|_| true).unwrap(), window, &|_| true, None).unwrap();
++        let again = bake(&loaded, &prepare(&loaded, &|_| true).unwrap(), window, natural, &|_| true, None).unwrap();
+         assert!(c.height_m == again.height_m && c.receiver == again.receiver, "another land after loading");
+     }
+ }
+diff --git a/crates/rg-pipeline/src/file.rs b/crates/rg-pipeline/src/file.rs
+index 7aea2a3..2086887 100644
+--- a/crates/rg-pipeline/src/file.rs
++++ b/crates/rg-pipeline/src/file.rs
+@@ -27,6 +27,7 @@ use serde_json::json;
+ /// 9: `by_hand` in the header (mountains drawn by the author). Optional.
+ /// 10: `climate_by_hand` and `eroded_by_hand` in the header (climate painted by the author),
+ /// `maps` in the header (finished maps the author keeps),
++/// `shape` in the header (what close-ups have more or less of; also in each of `close_ups`),
+ /// chunks `climate.current_u/v` (empty currents when absent) and `climate.unpainted_*`. Optional.
+ pub const WORLD_SCHEMA: u32 = 10;
+ 
+@@ -80,6 +81,9 @@ pub fn to_file(w: &World) -> WorldFile {
+     if !w.params.maps.is_empty() {
+         header["maps"] = serde_json::to_value(&w.params.maps).expect("plain numbers");
+     }
++    if !w.params.shape.is_natural() {
++        header["shape"] = serde_json::to_value(w.params.shape).expect("plain numbers");
++    }
+     header["alive"] = serde_json::to_value(&w.params.alive).expect("plain numbers");
+     // A file without people has settings and edits too, so they carry the version themselves.
+     header["alive"]["version"] = crate::alive::VERSION.into();
+@@ -214,6 +218,10 @@ pub fn from_file(f: &WorldFile) -> Result<World, String> {
+         None => Vec::new(),
+     };
+     maps.retain(|m| m.is_sound());
++    let shape: rg_regional::LandShape = match h.get("shape") {
++        Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("shape of the land: {e}"))?,
++        None => Default::default(),
++    };
+     let planet = read_planet(&h["planet"], tectonics.radius_m)?;
+     // Not written before schema 8: then the climate wasn't changed later, most likely.
+     let eroded_under = h.get("eroded_under").map_or(Ok(planet), |v| read_planet(v, tectonics.radius_m))?;
+@@ -324,7 +332,7 @@ pub fn from_file(f: &WorldFile) -> Result<World, String> {
+         eroded_by_hand: climate_edits("eroded_by_hand")?,
+         close_ups: crate::close_up::from_file(f, tectonics.radius_m)?,
+         history: None,
+-        params: WorldParams { tectonics, erosion, planet, alive: alive_params, climate_by_hand: climate_edits("climate_by_hand")?, maps },
++        params: WorldParams { tectonics, erosion, planet, alive: alive_params, climate_by_hand: climate_edits("climate_by_hand")?, maps, shape: shape.sound() },
+         tectonics: snapshot,
+         climate_heights,
+         climate,
+diff --git a/crates/rg-pipeline/src/lib.rs b/crates/rg-pipeline/src/lib.rs
+index 37a170f..5bf4b00 100644
+--- a/crates/rg-pipeline/src/lib.rs
++++ b/crates/rg-pipeline/src/lib.rs
+@@ -32,6 +32,7 @@ mod meanders;
+ mod deltas;
+ mod palette;
+ pub mod svg;
++pub mod terrain_controls;
+ pub mod vector;
+ /// The coast mask types (R3), re-exported for the app.
+ use rg_geo::DetMath;
+@@ -39,6 +40,7 @@ pub use rg_tectonics::mask;
+ 
+ pub use rg_climate::PlanetParams;
+ pub use rg_erosion::ErosionParams;
++pub use rg_regional::LandShape;
+ pub use rg_tectonics::TectonicsParams;
+ use rg_climate::by_hand::ClimateEdits;
+ use rg_climate::{ClimateFields, ClimateInput, LatLonGrid};
+@@ -62,6 +64,8 @@ pub struct WorldParams {
+     pub climate_by_hand: ClimateEdits,
+     /// Finished maps that the author keeps with the world. Nothing in the world follows from them.
+     pub maps: Vec<looks::KeptMap>,
++    /// What the land that close-ups work out has more or less of. The planet itself doesn't change.
++    pub shape: LandShape,
+ }
+ 
+ /// Wall-clock timings of the last run of each stage, for the HUD.
+diff --git a/crates/rg-pipeline/src/terrain_controls.rs b/crates/rg-pipeline/src/terrain_controls.rs
+new file mode 100644
+index 0000000..24072a0
+--- /dev/null
++++ b/crates/rg-pipeline/src/terrain_controls.rs
+@@ -0,0 +1,71 @@
++//! Ready-made shapes of the land, and small pictures to choose one by
++//! (`docs/design/terrain-controls.md`). What the sliders do is in `rg_regional::shape`.
++
++use crate::close_up::CloseUp;
++use crate::layers::Layer;
++use crate::World;
++use rg_geo::DetMath;
++use rg_regional::LandShape;
++use rg_tectonics::util::par_map;
++
++/// A name, what it is like, and the shape.
++pub struct Preset {
++    pub name: &'static str,
++    pub hint: &'static str,
++    pub shape: LandShape,
++}
++
++const NATURAL: LandShape = LandShape { layers: 0, blocks: 0, steps: 0, slopes: 0, valleys: 0, floors: 0, ice: 0, lowlands: 0 };
++
++pub const PRESETS: [Preset; 7] = [
++    Preset { name: "Natural", hint: "The land as it comes.", shape: NATURAL },
++    Preset { name: "Alps", hint: "Sharp peaks over deep, broad valleys that glaciers dug.", shape: LandShape { slopes: 65, valleys: -25, floors: 45, ice: 80, ..NATURAL } },
++    Preset { name: "Old worn hills", hint: "Low, rounded hills, as in mountains that have long stopped rising.", shape: LandShape { blocks: -50, slopes: -75, valleys: 40, floors: 30, ice: -70, ..NATURAL } },
++    Preset { name: "Long ridges", hint: "Hard and soft rock side by side: ridge after ridge with valleys between.", shape: LandShape { layers: 100, blocks: -60, floors: 25, ..NATURAL } },
++    Preset { name: "Canyon country", hint: "Flat hard layers: cliffs, ledges and table mountains.", shape: LandShape { layers: -60, steps: 100, valleys: -45, ice: -100, ..NATURAL } },
++    Preset { name: "Badlands", hint: "Bare, soft ground cut up into countless gullies.", shape: LandShape { layers: -40, steps: 25, slopes: 45, valleys: 100, ice: -100, lowlands: 60, ..NATURAL } },
++    Preset { name: "Basins and ranges", hint: "Broken into blocks: separate mountains with flat basins between.", shape: LandShape { layers: -40, blocks: 100, slopes: 20, floors: 60, ..NATURAL } },
++];
++
++/// A close-up from above in the colors of the Satellite layer, lit from the north-west, with its rivers
++/// and lakes: RGBA8, `n × n`.
++pub fn picture(c: &CloseUp, world: &World) -> Vec<u8> {
++    let n = c.window.n;
++    let colours = c.paint(world, Layer::Satellite, None);
++    let relief = c.relief();
++    // Slopes look flat from straight above, so there is a little more of them.
++    const MORE: f64 = 1.6;
++    let mut out = par_map(n * n, |i| {
++        let [east, north, _, water] = relief[i].map(|v| v as f64);
++        let light = if water > 0.0 {
++            1.0
++        } else {
++            let (x, y) = (MORE * east, MORE * north);
++            // Sun from the north-west, 40 degrees up, and some light from the sky.
++            let sun = ((0.54 * x - 0.54 * y + 0.64) / (1.0 + x * x + y * y).sqrt()).max(0.0) / 0.64;
++            0.32 + 0.68 * sun
++        };
++        let at = |k: usize| (colours[4 * i + k] as f64 * light).round().clamp(0.0, 255.0) as u8;
++        [at(0), at(1), at(2), 255]
++    });
++    // Rivers as wide as they'd be seen: a pixel for the small ones that still show.
++    for line in c.rivers() {
++        for pair in line[1..line.len() - 1].windows(2) {
++            let strong = ((pair[0].area_km2 as f64 / 60.0).log10_det() / 1.5).clamp(0.0, 0.85);
++            let (Some(p), Some(q)) = (c.window.place(pair[0].dir), c.window.place(pair[1].dir)) else { continue };
++            let parts = (2.0 * (q.0 - p.0).hypot_det(q.1 - p.1)).ceil().max(1.0);
++            for k in 0..parts as usize {
++                let t = k as f64 / parts;
++                let (x, y) = ((p.0 + (q.0 - p.0) * t).round(), (p.1 + (q.1 - p.1) * t).round());
++                if strong > 0.0 && c.window.contains((x, y)) {
++                    let px = &mut out[y as usize * n + x as usize];
++                    for (v, to) in px.iter_mut().zip([44.0, 74.0, 98.0]) {
++                        // (Steps of a line overlap: never darker than the river.)
++                        *v = (*v as f64 + (to - *v as f64) * strong).round() as u8;
++                    }
++                }
++            }
++        }
++    }
++    out.concat()
++}
+diff --git a/crates/rg-regional/Cargo.toml b/crates/rg-regional/Cargo.toml
+index 2743c3c..a3ee1f6 100644
+--- a/crates/rg-regional/Cargo.toml
++++ b/crates/rg-regional/Cargo.toml
+@@ -13,3 +13,4 @@ rg-erosion = { path = "../rg-erosion" }
+ # The displayed surface of the planet: what a window must agree with.
+ rg-terrain = { path = "../rg-terrain" }
+ glam.workspace = true
++serde = { version = "1", features = ["derive"] }
+diff --git a/crates/rg-regional/src/bake.rs b/crates/rg-regional/src/bake.rs
+index eccc5b7..3f126b9 100644
+--- a/crates/rg-regional/src/bake.rs
++++ b/crates/rg-regional/src/bake.rs
+@@ -4,9 +4,11 @@
+ use rg_geo::DetMath;
+ use crate::fabric::Fabric;
+ use crate::floors;
+-use crate::evolve::{coarser, evolve, finer, Rules};
++use crate::evolve::{coarser, evolve, finer, Rules, CREEP, HEADWARD};
+ use crate::ice::{hollows, thickness, Ground};
+ use crate::planet::{roughness, Crossing, Planet};
++use crate::shape::{from_none, times, LandShape};
++use crate::strata::Strata;
+ use rg_geo::Window;
+ use glam::DVec3;
+ use rg_erosion::transient::{landslides_by, uneven_ground, STEEPEST_M};
+@@ -26,11 +28,13 @@ pub struct BakeParams {
+     pub agree_cells: f64,
+     /// How strongly rock layers, faults and blocks shape the land; 0 = even ground.
+     pub fabric: f64,
++    /// What the author wants more or less of.
++    pub shape: LandShape,
+ }
+ 
+ impl Default for BakeParams {
+     fn default() -> Self {
+-        Self { band_cells: 1.0, agree_cells: 1.0, fabric: 1.0 }
++        Self { band_cells: 1.0, agree_cells: 1.0, fabric: 1.0, shape: LandShape::default() }
+     }
+ }
+ 
+@@ -74,7 +78,7 @@ pub(crate) struct Rock {
+     pub head_m2: Vec<f64>,
+ }
+ 
+-pub(crate) fn rock(planet: &Planet, grid: &Grid, w: &Window, sea: &[bool], strength: f64) -> Rock {
++pub(crate) fn rock(planet: &Planet, grid: &Grid, w: &Window, sea: &[bool], strength: f64, shape: &LandShape) -> Rock {
+     let (n, seed, radius, cell) = (grid.n, planet.input.erosion.seed, w.radius_m, w.cell_m());
+     // The history's cells are 31 km wide and read linearly, so a change of rock from one to the
+     // next showed as a straight line on the map. Looking a few km to the side bends it.
+@@ -86,20 +90,26 @@ pub(crate) fn rock(planet: &Planet, grid: &Grid, w: &Window, sea: &[bool], stren
+     let band: Vec<f32> = par_map(n, |i| if sea[i] { 0.0 } else { planet.band(under[i]) as f32 });
+     let (k, m): (Vec<f64>, Vec<f64>) = par_map(n, |i| planet.erodibility(under[i], band[i] as f64, 2.0 * cell)).into_iter().unzip();
+     let fabric: Vec<[f32; 3]> = par_map(n, |i| {
+-        let f = Fabric::at(planet, grid.dir[i], cell);
++        let f = Fabric::at(planet, grid.dir[i], cell, shape);
+         [(strength * f.soft) as f32, (strength * f.lift).exp_det() as f32, (strength * f.head).exp_det() as f32]
+     });
+     let k: Vec<f64> = par_map(n, |i| k[i] * (fabric[i][0] as f64).exp_det());
+     // Above the stream heads nothing cuts deeper than the smallest stream would.
+     // Areas count by their rain, but dry country is bare and has at least as many gullies as wet.
+-    let head_m2: Vec<f64> = par_map(n, |i| HEAD_M2 * fabric[i][2] as f64 * planet.runoff(grid.dir[i]).min(1.0));
++    let head = HEAD_M2 * times(shape.valleys, 12.0, 0.15);
++    let head_m2: Vec<f64> = par_map(n, |i| head * fabric[i][2] as f64 * planet.runoff(grid.dir[i]).min(1.0));
+     Rock { under, k, m, fabric, head_m2 }
+ }
+ 
+ /// Hard rock stands in steeper walls: about 27 degrees between samples 300 m apart in clay, 40 in
+ /// granite.
+-pub(crate) fn steepest(soft: f64) -> f64 {
+-    1.7 * STEEPEST_M * (-0.22 * soft).exp_det().clamp(0.7, 1.3)
++pub(crate) fn steepest(soft: f64, shape: &LandShape) -> f64 {
++    lean(shape) * 1.7 * STEEPEST_M * (-0.22 * soft).exp_det().clamp(0.7, 1.3)
++}
++
++/// How steep the author lets slopes be, as a share of what is natural.
++pub(crate) fn lean(shape: &LandShape) -> f64 {
++    times(shape.slopes, 0.4, 1.35)
+ }
+ 
+ /// Bake one window. The same planet, window and parameters always give the same bytes.
+@@ -170,9 +180,10 @@ pub fn bake_with_first(planet: &Planet, w: &Window, p: &BakeParams, on_round: &d
+         .collect();
+ 
+     // --- Rock and uplift ---
+-    let Rock { under, k, m, fabric, head_m2 } = rock(planet, &grid, w, &sea, p.fabric);
++    let Rock { under, k, m, fabric, head_m2 } = rock(planet, &grid, w, &sea, p.fabric, &p.shape);
+     let uneven: Vec<f32> = par_map(n, |i| uneven_ground(grid.dir[i], radius, cell, seed) as f32);
+-    let steepest = |i: usize| steepest(fabric[i][0] as f64);
++    let steepest = |i: usize| steepest(fabric[i][0] as f64, &p.shape);
++    let strata = Strata::new(&grid, radius, &p.shape, seed);
+ 
+     // --- The land wears down ---
+     // How hard flat ground is to cross, 1/8 to 8: rivers wind through the easy parts.
+@@ -214,9 +225,19 @@ pub fn bake_with_first(planet: &Planet, w: &Window, p: &BakeParams, on_round: &d
+             // Mountains have deeper valleys than these already.
+             let middle = averaged(&|i| h[i]);
+             let hilly = averaged(&|i| (h[i] - middle[i]).abs());
+-            let deep_m = par_map(n, |i| p.fabric / (1.0 + (hilly[i] / 60.0).powi_det(2)) * floors::cut_into_plains_m(grid.dir[i], radius, surface[i], fabric[i][0] as f64, seed));
++            let much = from_none(p.shape.lowlands, 3.5);
++            let deep_m = par_map(n, |i| much * p.fabric / (1.0 + (hilly[i] / 60.0).powi_det(2)) * floors::cut_into_plains_m(grid.dir[i], radius, surface[i], fabric[i][0] as f64, seed));
+             let fresh = floors::young_valleys(&net, &given, &|i| length_m(&grid, &net, i, radius), &deep_m);
+             (0..n).for_each(|i| h[i] += fresh[i]);
++            if p.shape.lowlands != 0 {
++                // What hills plains have already, too.
++                let more = if much > 1.0 { 0.8 * (much - 1.0) } else { 0.85 * (much - 1.0) };
++                for i in (0..n).filter(|&i| !given[i]) {
++                    // A plain just above the sea has no room for deep valleys.
++                    let room = (0.4 * middle[i] / hilly[i].max(1.0) - 1.0).max(0.0);
++                    h[i] = (h[i] + more.min(room) / (1.0 + (hilly[i] / 60.0).powi_det(2)) * (h[i] - middle[i])).max(0.5);
++                }
++            }
+         }
+ 
+         // --- The same planet: what still differs over about a planet cell goes ---
+@@ -225,6 +246,11 @@ pub fn bake_with_first(planet: &Planet, w: &Window, p: &BakeParams, on_round: &d
+         for i in (0..n).filter(|&i| !given[i]) {
+             h[i] = (h[i] - off[i]).max(1.0);
+         }
++        // Once is enough for natural land, not for the hills and valleys an author can ask for.
++        for _ in 0..if p.shape.is_natural() { 0 } else { 2 } {
++            let off = averaged(&|i| h[i] - surface[i]);
++            (0..n).filter(|&i| !given[i]).for_each(|i| h[i] = (h[i] - off[i]).max(1.0));
++        }
+         // Rivers have to keep falling. `lowest`: the least a cell can have above its river's end.
+         // Where a river cuts down through high ground it leaves a slot: the walls slide, and then
+         // the river carries that away too.
+@@ -262,7 +288,14 @@ pub fn bake_with_first(planet: &Planet, w: &Window, p: &BakeParams, on_round: &d
+                 ice_in_m2: &ice_in,
+             };
+             // Where the sea lifts the ice off the ground it stops digging.
+-            let by = thickness(planet, w, &ground, age).map(|t| (0..n).map(|i| t[i].min(h[i] + FLOATS * t[i])).collect::<Vec<_>>());
++            let digs = |shape: &LandShape| thickness(planet, w, &ground, age, shape).map(|t| (0..n).map(|i| t[i].min(h[i] + FLOATS * t[i])).collect::<Vec<_>>());
++            let mut by = digs(&p.shape);
++            if let (Some(by), true) = (&mut by, p.shape.ice > 0) {
++                // More ice makes no more sea, so the coast stays the planet's: what usual ice leaves above
++                // the sea stays above it.
++                let usual = digs(&LandShape { ice: 0, ..p.shape }).unwrap_or(vec![0.0; n]);
++                (0..n).for_each(|i| by[i] = by[i].min(usual[i].max(h[i] - DRY_M)));
++            }
+             by.map(|by| (by, rises, age.fjords))
+         });
+         if let Some((by, rises, fjords)) = ice {
+@@ -284,13 +317,15 @@ pub fn bake_with_first(planet: &Planet, w: &Window, p: &BakeParams, on_round: &d
+             let dug = hollows(&net, &bed, &given, &stands, &|i| is_mouth(i) || (sea[i] && fjords), cell * cell, &gravel);
+             // Lakes and fjords end where the window starts to fade into the planet; a fjord needs its
+             // whole way to the sea.
++            // (Lakes that more ice digs are long: cut off along a straight line they'd show where it is.)
++            let aside = |i: usize| if p.shape.ice > 0 { 0.8 * band_m * (0.5 + 0.5 * roughness(grid.dir[i], radius, 9_000.0, 2.0 * cell, salt(seed, 113))) } else { 0.0 };
+             let mut deep = vec![0.0; n];
+             for &i in &net.stack {
+                 let i = i as usize;
+                 let r = net.receiver[i] as usize;
+                 let of_sea = sea[dug.sill[i] as usize];
+                 if !given[i] && (!of_sea || sea[r] || fjord[r]) {
+-                    deep[i] = dug.deep_m[i] * smoothstep(band_m, 1.5 * band_m, from_edge_m(i));
++                    deep[i] = dug.deep_m[i] * smoothstep(band_m, 1.5 * band_m, from_edge_m(i) - aside(i));
+                     fjord[i] = of_sea && deep[i] > 0.0;
+                 }
+             }
+@@ -318,6 +353,17 @@ pub fn bake_with_first(planet: &Planet, w: &Window, p: &BakeParams, on_round: &d
+         {
+             let wet: Vec<bool> = (0..n).map(|i| given[i] || fjord[i] || level[i].is_finite()).collect();
+             floors::fill(w.n, cell, &net, &wet, &half_widths(&net), &mut h);
++            if p.shape.floors > 0 {
++                let before = h.clone();
++                // Wider in soft rock.
++                let much = |i: usize| p.shape.floors as f64 / 100.0 * (0.35 * fabric[i][0] as f64).clamp(-0.7, 0.7).exp_det();
++                floors::widen(&grid, w, &net, &wet, &much, seed, &mut h);
++                // The hills around rise by what is gone, so that the country keeps its height.
++                let hill = |i: usize| if wet[i] { 0.0 } else { 1.0 - ((before[i] - h[i]) / 30.0).clamp(0.0, 1.0) };
++                let (gone, hills) = (averaged(&|i| if wet[i] { 0.0 } else { before[i] - h[i] }), averaged(&hill));
++                let rise: Vec<f64> = (0..n).map(|i| hill(i) * gone[i].max(0.0) / hills[i].max(0.3)).collect();
++                (0..n).for_each(|i| h[i] += rise[i]);
++            }
+             // Undercut walls slide. Side rivers come down to the new floor.
+             let lakes: Vec<bool> = (0..n).map(|i| given[i] || fjord[i] || level[i].is_finite()).collect();
+             landslides_by(&grid, &mut h, &lakes, radius, &steepest);
+@@ -358,6 +404,13 @@ pub fn bake_with_first(planet: &Planet, w: &Window, p: &BakeParams, on_round: &d
+                 }
+             }
+             (0..n).filter(|&i| !lakes[i]).for_each(|i| h[i] = ground[i]);
++            // Where a fjord's way out crosses its low bank, the bank is under water too. (Natural land has
++            // hardly any such places, and stays as it was made before there were shapes.)
++            for i in (0..n).filter(|&i| !p.shape.is_natural() && !lakes[i]) {
++                if h[i] <= 0.0 {
++                    (fjord[i], h[i]) = (true, -5.0);
++                }
++            }
+         }
+ 
+         // Edge band, and beds under water: the planet's surface. Land stays land.
+@@ -400,7 +453,7 @@ pub fn bake_with_first(planet: &Planet, w: &Window, p: &BakeParams, on_round: &d
+     let all_work: f64 = stages.iter().map(work).sum();
+     let mut worked = 0.0;
+     let lift: Vec<f64> = (0..n).map(|i| fabric[i][1] as f64).collect();
+-    let walls: Vec<f64> = (0..n).map(|i| (-0.1 * fabric[i][0] as f64).exp_det()).collect();
++    let walls: Vec<f64> = (0..n).map(|i| lean(&p.shape) * (-0.1 * fabric[i][0] as f64).exp_det()).collect();
+     for &(b, steps) in &stages {
+         let c = w.n.div_ceil(b);
+         let mean = |v: &[f64]| coarser(w.n, b, v, false);
+@@ -421,6 +474,9 @@ pub fn bake_with_first(planet: &Planet, w: &Window, p: &BakeParams, on_round: &d
+             head_m2: &mean(&head_m2),
+             wet_m2: &coarser(w.n, b, &wet, true),
+             steepest: &mean(&walls),
++            creep: creep(&p.shape, cell * b as f64),
++            headward: headward(&p.shape),
++            strata: strata.as_ref().map(|s| s.coarser(w.n, b)),
+         };
+         risen = evolve(&rules, &mut now, steps, seed ^ b as u64, &mut || {
+             done += 1;
+@@ -505,11 +561,26 @@ fn steps_for(cell_m: f64) -> u32 {
+     }
+ }
+ 
++/// How much of its height above the ground around a hilltop loses to creeping soil in a pass
++/// ([`Rules::creep`]) on cells of this size: the gentler the slopes that the author wants, the rounder.
++pub(crate) fn creep(shape: &LandShape, cell_m: f64) -> f64 {
++    let gentle = (-shape.slopes as f64 / 100.0).max(0.0);
++    CREEP * times(shape.slopes.max(0), 1.0, 0.3) + (0.03 * gentle * (300.0 / cell_m).powi_det(2)).min(0.08)
++}
++
++/// How fast slopes steepen towards the crests ([`Rules::headward`]).
++pub(crate) fn headward(shape: &LandShape) -> f64 {
++    let v = shape.slopes as f64 / 100.0;
++    HEADWARD + if v > 0.0 { 0.09 * v } else { 0.13 * v }
++}
++
+ /// Land that feeds the smallest stream, m², in usual rock.
+ const HEAD_M2: f64 = 65_000.0;
+ 
+ /// Share of the ice that hangs in the water where the sea carries it.
+ const FLOATS: f64 = 0.89;
++/// How far above the sea more ice than usual still digs, m.
++const DRY_M: f64 = 5.0;
+ 
+ /// How far aside rock and uplift are read, m, at most.
+ const ASIDE_M: f64 = 25_000.0;
+diff --git a/crates/rg-regional/src/closer.rs b/crates/rg-regional/src/closer.rs
+index 145b7b9..8773131 100644
+--- a/crates/rg-regional/src/closer.rs
++++ b/crates/rg-regional/src/closer.rs
+@@ -2,10 +2,12 @@
+ //! rivers are the coarser one's, so the land stays the same when the view comes closer; the solve
+ //! only adds the gullies and ribs that were too small for it.
+ 
+-use crate::bake::{flood, keep_falling, rock, smooth, steepest, Bake, LEAST_FALL_M};
++use crate::bake::{creep, flood, headward, keep_falling, lean, rock, smooth, steepest, Bake, LEAST_FALL_M};
+ use crate::evolve::{coarser, evolve, finer, Rules};
+ use crate::floors;
+ use crate::planet::{roughness, Planet};
++use crate::shape::LandShape;
++use crate::strata::Strata;
+ use glam::DVec3;
+ use rg_erosion::transient::{landslides_by, uneven_ground};
+ use rg_erosion::Network;
+@@ -29,6 +31,8 @@ pub struct Coarse<'a> {
+     pub rivers: Vec<Vec<(DVec3, f64, f64)>>,
+     /// Smaller ones aren't among them, km².
+     pub least_km2: f64,
++    /// What it was made with.
++    pub shape: LandShape,
+ }
+ 
+ /// Shores are rounded over so many of the coarser samples (Gaussian σ), and water is where at least so
+@@ -185,7 +189,8 @@ pub fn closer(planet: &Planet, coarse: &Coarse, w: &Window, on_round: &dyn Fn(u3
+     banks(w.n, cell, &is_bed, &given, &mut h);
+ 
+     // --- The land wears down ---
+-    let rock = rock(planet, &grid, w, &sea, 1.0);
++    let rock = rock(planet, &grid, w, &sea, 1.0, &coarse.shape);
++    let strata = Strata::new(&grid, radius, &coarse.shape, seed);
+     let soft = |i: usize| rock.fabric[i][0] as f64;
+     let agree = AGREE * step / cell;
+     let free: Vec<f64> = given.iter().map(|&g| !g as u8 as f64).collect();
+@@ -195,7 +200,7 @@ pub fn closer(planet: &Planet, coarse: &Coarse, w: &Window, on_round: &dyn Fn(u3
+         smooth(w.n, &masked, agree).iter().zip(&share).map(|(v, s)| v / s.max(1e-3)).collect()
+     };
+     let lift: Vec<f64> = (0..n).map(|i| rock.fabric[i][1] as f64).collect();
+-    let walls: Vec<f64> = (0..n).map(|i| (-0.1 * soft(i)).exp_det()).collect();
++    let walls: Vec<f64> = (0..n).map(|i| lean(&coarse.shape) * (-0.1 * soft(i)).exp_det()).collect();
+     let stages = || STAGES.into_iter().filter(|s| s.0 == 1 || s.0 as f64 * cell < 0.9 * step);
+     let all: u32 = stages().map(|s| s.1).sum();
+     let mut done = 0;
+@@ -217,6 +222,9 @@ pub fn closer(planet: &Planet, coarse: &Coarse, w: &Window, on_round: &dyn Fn(u3
+             head_m2: &mean(&rock.head_m2),
+             wet_m2: &coarser(w.n, b, &wet, true),
+             steepest: &mean(&walls),
++            creep: creep(&coarse.shape, cell * b as f64),
++            headward: headward(&coarse.shape),
++            strata: strata.as_ref().map(|s| s.coarser(w.n, b)),
+         };
+         evolve(&rules, &mut now, steps, seed ^ (100 + b as u64), &mut || {
+             done += 1;
+@@ -237,7 +245,7 @@ pub fn closer(planet: &Planet, coarse: &Coarse, w: &Window, on_round: &dyn Fn(u3
+     }
+ 
+     // --- Rivers fall all the way, on floors ---
+-    let steepest = |i: usize| steepest(soft(i));
++    let steepest = |i: usize| steepest(soft(i), &coarse.shape);
+     let rough: Vec<f32> = par_map(n, |i| 8f64.powf_det(2.0 * roughness(grid.dir[i], radius, 12_000.0, 2.0 * cell, salt(seed, 79)) - soft(i)) as f32);
+     let held: Vec<bool> = (0..n).map(|i| given[i] || wet_here(i)).collect();
+     let mut net = Network::new(n);
+diff --git a/crates/rg-regional/src/evolve.rs b/crates/rg-regional/src/evolve.rs
+index 3503877..55cac2e 100644
+--- a/crates/rg-regional/src/evolve.rs
++++ b/crates/rg-regional/src/evolve.rs
+@@ -8,6 +8,7 @@
+ //! Heights stay the planet's: what the average over about one of its cells loses comes back as uplift.
+ 
+ use crate::bake::smooth;
++use crate::strata::Strata;
+ use rg_geo::DetMath;
+ use rg_tectonics::util::{par_map, par_map_heavy};
+ use std::cmp::Reverse;
+@@ -32,6 +33,14 @@ pub struct Rules<'a> {
+     pub wet_m2: &'a [f64],
+     /// The slope at which a hillside slides.
+     pub steepest: &'a [f64],
++    /// Share of the height difference to its neighbours that a hilltop loses to creeping soil in a pass,
++    /// usually [`CREEP`].
++    pub creep: f64,
++    /// In the valleys above the rivers water cuts as area to this power, usually [`HEADWARD`]. The higher,
++    /// the steeper the ground gets towards the crests.
++    pub headward: f64,
++    /// Flat-lying layers of hard and soft rock.
++    pub strata: Option<Strata>,
+ }
+ 
+ /// The ground loses about this share of its relief in a step.
+@@ -43,8 +52,10 @@ const RIVER_M2: f64 = 200.0e6;
+ const ASIDE: f64 = 0.35;
+ /// How differently passable the ways down from a cell are; they change every few steps.
+ const WANDER: f64 = 0.5;
+-/// Share of the height difference to its neighbours that a hilltop loses to creeping soil in a pass.
+-const CREEP: f64 = 0.004;
++/// The power of the area in valleys above the rivers ([`Rules::headward`]).
++pub const HEADWARD: f64 = 0.25;
++/// How much soil creeps ([`Rules::creep`]) where nobody wants another shape.
++pub const CREEP: f64 = 0.004;
+ /// Share of what is too steep that slides in a pass, and passes in a step.
+ const SLIDES: f64 = 0.12;
+ const PASSES: u32 = 3;
+@@ -105,7 +116,7 @@ pub fn evolve(r: &Rules, h: &mut Vec<f64>, steps: u32, seed: u64, go_on: &mut dy
+     let largest: Vec<f64> = par_map(all, |i| r.k[i] * RIVER_M2.powf_det(r.m[i]));
+     let speed = |i: usize, area: f64| {
+         let share = area.max(r.head_m2[i]) / RIVER_M2;
+-        largest[i] * if share < 1.0 { share.sqrt().sqrt() } else { share.powf_det(r.m[i]) }
++        largest[i] * if share >= 1.0 { share.powf_det(r.m[i]) } else if r.headward == HEADWARD { share.sqrt().sqrt() } else { share.powf_det(r.headward) }
+     };
+     // The neighbour on a side that water flows to: always one on the grid.
+     let to = |i: usize, s: usize| (i as i64 + AROUND[s].1 as i64 * n as i64 + AROUND[s].0 as i64) as usize;
+@@ -150,7 +161,13 @@ pub fn evolve(r: &Rules, h: &mut Vec<f64>, steps: u32, seed: u64, go_on: &mut dy
+             }
+         }
+         // Downstream first, so each cell sees its neighbours' new heights: stable however long a step.
+-        let cut = par_map(all, |i| if r.given[i] { 0.0 } else { speed(i, area[i]) * dt });
++        let mut cut = par_map(all, |i| if r.given[i] { 0.0 } else { speed(i, area[i]) * dt });
++        // Which layer lies open changes as the land wears down.
++        let layer = r.strata.as_ref().map(|s| par_map(all, |i| s.at(i, h[i])));
++        if let Some(l) = &layer {
++            (0..all).for_each(|i| cut[i] *= l[i].0);
++        }
++        let steepest = |i: usize| layer.as_ref().map_or(r.steepest[i], |l| r.steepest[i] * l[i].1);
+         for i in order {
+             let i = i as usize;
+             let (mut a, mut b) = (h[i], 1.0);
+@@ -171,8 +188,8 @@ pub fn evolve(r: &Rules, h: &mut Vec<f64>, steps: u32, seed: u64, go_on: &mut dy
+                 for (s, far) in FAR.iter().enumerate() {
+                     if let Some(j) = next(n, i, s) {
+                         let up = h[j].max(0.0) - h[i];
+-                        let over = (up.abs() - r.steepest[i] * r.cell_m * far).max(0.0);
+-                        sum += (CREEP * up + SLIDES * over.copysign(up)) / (far * far);
++                        let over = (up.abs() - steepest(i) * r.cell_m * far).max(0.0);
++                        sum += (r.creep * up + SLIDES * over.copysign(up)) / (far * far);
+                     }
+                 }
+                 h[i] + sum
+@@ -415,7 +432,7 @@ mod tests {
+             })
+             .collect();
+         let one = vec![1.0; all];
+-        let rules = Rules { n, cell_m: 600.0, given: &given, surface_m: &surface, agree: 20.0, lift: &one, k: &vec![2.0e-6; all], m: &vec![0.45; all], head_m2: &vec![5.0e5; all], wet_m2: &vec![3.6e5; all], steepest: &one };
++        let rules = Rules { n, cell_m: 600.0, given: &given, surface_m: &surface, agree: 20.0, lift: &one, k: &vec![2.0e-6; all], m: &vec![0.45; all], head_m2: &vec![5.0e5; all], wet_m2: &vec![3.6e5; all], steepest: &one, creep: CREEP, headward: HEADWARD, strata: None };
+         let run = || {
+             let mut h: Vec<f64> = (0..all).map(|i| if given[i] { 0.0 } else { surface[i] + random(5, i as u64) }).collect();
+             let rises = evolve(&rules, &mut h, 60, 1, &mut || true).unwrap();
+diff --git a/crates/rg-regional/src/fabric.rs b/crates/rg-regional/src/fabric.rs
+index d19ed32..3cbbde8 100644
+--- a/crates/rg-regional/src/fabric.rs
++++ b/crates/rg-regional/src/fabric.rs
+@@ -8,6 +8,7 @@
+ 
+ use crate::planet::{roughness, Planet};
+ use glam::DVec3;
++use crate::shape::{from_none, LandShape};
+ use rg_geo::DetMath;
+ use rg_noise::salt;
+ use rg_tectonics::util::smoothstep;
+@@ -64,7 +65,9 @@ fn faults(d: DVec3, radius: f64, q: DVec3, apart_m: f64, s: u32) -> (f64, f64) {
+ }
+ 
+ impl Fabric {
+-    pub fn at(planet: &Planet, d: DVec3, finest_m: f64) -> Self {
++    pub fn at(planet: &Planet, d: DVec3, finest_m: f64, shape: &LandShape) -> Self {
++        // How much of each there is, 1 = natural.
++        let (much_layered, much_broken, much_uneven) = (from_none(shape.layers, 2.0), from_none(shape.blocks, 2.6), from_none(shape.blocks, 1.9));
+         let r = planet.input.radius_m;
+         let seed = planet.input.erosion.seed;
+         let s = |k: u32| salt(seed, 83).wrapping_add(1000 * k);
+@@ -88,18 +91,18 @@ impl Fabric {
+             let apart = smoothstep(9_000.0, 18_000.0, 34_000.0 / squeezed);
+             let (broken, side) = faults(d, r, long, 34_000.0, s(10 + k));
+             let (broken, side) = (apart * broken, apart * side);
+-            out.soft += share * (0.8 * layers(d, r, (place, squeezed), finest_m, s(2 + k)) + 2.0 * broken);
+-            out.lift += share * 0.7 * side;
++            out.soft += share * (0.8 * much_layered * layers(d, r, (place, squeezed), finest_m, s(2 + k)) + 2.0 * much_broken * broken);
++            out.lift += share * 0.7 * much_broken * side;
+         }
+         // Faults across the rest, in any direction.
+         let bent = d + DVec3::new(roughness(d, r, 50_000.0, 8_000.0, s(30)), roughness(d, r, 50_000.0, 8_000.0, s(31)), roughness(d, r, 50_000.0, 8_000.0, s(32))) * (7_000.0 / r);
+         let (broken, side) = faults(d, r, bent * (r / 75_000.0), 75_000.0, s(40));
+-        out.soft += 1.8 * broken;
+-        out.lift += 0.35 * side;
++        out.soft += 1.8 * much_broken * broken;
++        out.lift += 0.35 * much_broken * side;
+         // Some country is one kind of rock throughout: there the pattern is the rivers' own.
+         let varied = 0.3 + 0.7 * smoothstep(-0.35, 0.25, roughness(d, r, 170_000.0, 40_000.0, s(41)));
+         out.soft *= varied;
+-        out.lift += 0.95 * roughness(d, r, 60_000.0, 15_000.0, s(42));
++        out.lift += 0.95 * much_uneven * roughness(d, r, 60_000.0, 15_000.0, s(42));
+         out.head = 2.05 - 0.5 * out.soft + 0.9 * roughness(d, r, 45_000.0, 10_000.0, s(43));
+         out
+     }
+diff --git a/crates/rg-regional/src/floors.rs b/crates/rg-regional/src/floors.rs
+index c6b66d8..91fd0ba 100644
+--- a/crates/rg-regional/src/floors.rs
++++ b/crates/rg-regional/src/floors.rs
+@@ -5,6 +5,7 @@
+ use crate::planet::roughness;
+ use glam::DVec3;
+ use rg_erosion::Network;
++use rg_geo::Window;
+ use rg_geo::DetMath;
+ use rg_noise::salt;
+ use rg_tectonics::grid::Grid;
+@@ -126,6 +127,45 @@ pub fn fill(side: usize, cell_m: f64, net: &Network, given: &[bool], half_m: &[f
+     }
+ }
+ 
++/// Floors as wide as the author wants them, `much` 0 to 1: rivers from about 10 km² of land on have cut
++/// away the feet of the hills beside them. [`fill`] can't do that: a floor that rises closes the
++/// valleys of the brooks beside it.
++pub fn widen(grid: &Grid, w: &Window, net: &Network, given: &[bool], much: &dyn Fn(usize) -> f64, seed: u64, h: &mut [f64]) {
++    /// Half the width, m, at 1 km² of land, and how it grows. The most, m.
++    const WIDE_M: f64 = 85.0;
++    const GROWS: f64 = 0.42;
++    const MOST_M: f64 = 5_000.0;
++    /// So much of a hill's height is gone right at the river, per metre of that width; less further away.
++    /// Low ground becomes floor and high spurs stay, so its edge follows the hillsides.
++    const CUTS: f64 = 0.3;
++    let (side, cell) = (w.n, w.cell_m());
++    let before = h.to_vec();
++    for c in (0..h.len()).filter(|&c| !given[c] && net.receiver[c] != c as u32) {
++        let area = net.area[c] * 1.0e-6;
++        if area < 5.0 {
++            continue;
++        }
++        // Here wide, there a narrows: with one width everywhere it was a canal.
++        let uneven = 1.0 + 0.8 * roughness(grid.dir[c], w.radius_m, 9_000.0, 4_000.0, salt(seed, 114));
++        let half = much(c) * smoothstep(5.0, 25.0, area) * uneven * WIDE_M * area.powf_det(GROWS);
++        let half = half.min(MOST_M);
++        let reach = (half / cell) as i64;
++        let (x, y) = ((c % side) as i64, (c / side) as i64);
++        for v in (y - reach).max(0)..=(y + reach).min(side as i64 - 1) {
++            for u in (x - reach).max(0)..=(x + reach).min(side as i64 - 1) {
++                let far = ((u - x) as f64).hypot_det((v - y) as f64) * cell;
++                let i = v as usize * side + u as usize;
++                if far <= half && !given[i] {
++                    let (floor, hill) = (before[c] + RISE * far, before[i] - CUTS * (half - far));
++                    // No sharp edge where they meet.
++                    let round = (8.0 - (hill - floor).abs()).max(0.0);
++                    h[i] = h[i].min(floor.max(hill) + round * round / 32.0);
++                }
++            }
++        }
++    }
++}
++
+ /// Where a river runs on across the corner of two cells, the two cells beside that corner come down
+ /// most of the way to its bed. Else a river at an angle to the grid is a row of pits with walls between.
+ pub fn open_corners(grid: &Grid, net: &Network, beds: &[bool], keep: &[bool], h: &mut [f64]) {
+diff --git a/crates/rg-regional/src/ice.rs b/crates/rg-regional/src/ice.rs
+index fac5cb9..3e2320a 100644
+--- a/crates/rg-regional/src/ice.rs
++++ b/crates/rg-regional/src/ice.rs
+@@ -5,6 +5,7 @@
+ //! finds is the ice's surface, and the rock lies below it by the thickness of the ice.
+ 
+ use crate::planet::{Planet, FULL_ICE_M, MELT_RATIO};
++use crate::shape::{from_none, LandShape};
+ use rg_geo::Window;
+ use rg_erosion::glacial::{ice_flux, ice_share, IceShape, Snowfall};
+ use rg_erosion::Network;
+@@ -31,6 +32,9 @@ const FALL_OVER_M: f64 = 5_000.0;
+ /// Ice is at most this much thicker than its valley is deep: small valleys have small glaciers.
+ const OF_VALLEY: f64 = 1.2;
+ 
++/// How much lower the snow line of the ice ages lies where the author wants the most ice, m.
++const LOWER_M: f64 = 500.0;
++
+ /// Glaciers narrower than this to each side dig no trough of their own, m.
+ const LEAST_REACH_M: f64 = 400.0;
+ 
+@@ -58,14 +62,23 @@ pub struct Ground<'a> {
+ ///
+ /// Ground that wore down under ice is the ice's own surface: the same law, only faster. The rock lies
+ /// deeper by the thickness of the ice, which fades to nothing at the divides.
+-pub fn thickness(planet: &Planet, w: &Window, g: &Ground, age: &IceAge) -> Option<Vec<f64>> {
++pub fn thickness(planet: &Planet, w: &Window, g: &Ground, age: &IceAge, shape: &LandShape) -> Option<Vec<f64>> {
+     let n = g.grid.n;
+-    let line: Vec<f64> = par_map(n, |i| age.snow_line_m.sample(g.grid.dir[i]) as f64);
++    if shape.ice <= -100 {
++        return None;
++    }
++    // More of it comes further down, in wider and deeper valleys.
++    let more = shape.ice.max(0) as f64 / 100.0;
++    let (much, wider) = (from_none(shape.ice, 1.5), 1.0 + 0.5 * more);
++    // Where only the author's wish made the valleys of a plain deeper, ice had no more to dig in: those
++    // valleys would all be lakes.
++    let deeper = 1.5 * shape.lowlands.max(0) as f64 / 100.0;
++    let line: Vec<f64> = par_map(n, |i| age.snow_line_m.sample(g.grid.dir[i]) as f64 - LOWER_M * more);
+     if !(0..n).any(|i| !g.sea[i] && g.height_m[i] > line[i]) && g.ice_in_m2.iter().all(|&f| f <= 0.0) {
+         return None;
+     }
+     let radius = planet.input.radius_m;
+-    let shape = IceShape::default();
++    let form = IceShape::default();
+     let apart = |a: usize, b: usize| (g.grid.dir[a] - g.grid.dir[b]).length() * radius;
+     let receiver = &g.net.receiver;
+     let length: Vec<f64> = par_map(n, |i| apart(i, receiver[i] as usize).max(1.0));
+@@ -76,12 +89,12 @@ pub fn thickness(planet: &Planet, w: &Window, g: &Ground, age: &IceAge) -> Optio
+         let all = g.ice_in_m2[i] + cell_m2 * g.rain[i] * share[i].max(0.0);
+         (area[i], share[i]) = (all / g.rain[i], 1.0);
+     }
+-    let ice = ice_flux(&Snowfall { receiver, order: &g.net.stack, length_m: &length, cell_m2: &area, rain: g.rain, share: &share, melt_ratio: MELT_RATIO }, &shape);
++    let ice = ice_flux(&Snowfall { receiver, order: &g.net.stack, length_m: &length, cell_m2: &area, rain: g.rain, share: &share, melt_ratio: MELT_RATIO }, &form);
+     // Across the whole trough, whichever way the ground there drains: only then is the trough smooth.
+     let mut thick = vec![0.0f64; n];
+     let side = g.side;
+     for c in (0..n).filter(|&c| ice[c] > 1.0e6 && !g.sea[c]) {
+-        let (reach, most) = (WIDER * shape.width_m(ice[c]) / 2.0, DEEPER * shape.thickness_m(ice[c]).min(THICKEST_M));
++        let (reach, most) = (wider * WIDER * form.width_m(ice[c]) / 2.0, much * DEEPER * form.thickness_m(ice[c]).min(THICKEST_M));
+         // The flatter its valley, the thicker the ice has to stand to flow.
+         let (mut at, mut far) = (c, 0.0);
+         while far < FALL_OVER_M && receiver[at] as usize != at {
+@@ -94,7 +107,9 @@ pub fn thickness(planet: &Planet, w: &Window, g: &Ground, age: &IceAge) -> Optio
+         // gully left rows of pits on steep slopes.
+         let most = most * smoothstep(1.0, 2.5, reach / w.cell_m().max(LEAST_REACH_M));
+         // Ice fills a valley, it doesn't stand above it.
+-        let most = most.min(OF_VALLEY * crate::floors::walls_m(side, g.height_m, c, reach / w.cell_m()));
++        let walls = crate::floors::walls_m(side, g.height_m, c, reach / w.cell_m());
++        let walls = walls / (1.0 + deeper / (1.0 + (walls / 200.0).powi_det(2)));
++        let most = most.min(much * OF_VALLEY * walls);
+         let r = (reach / w.cell_m()) as i64;
+         let (x, y) = ((c % side) as i64, (c / side) as i64);
+         for v in (y - r).max(0)..=(y + r).min(side as i64 - 1) {
+diff --git a/crates/rg-regional/src/lib.rs b/crates/rg-regional/src/lib.rs
+index 25e5897..9794a89 100644
+--- a/crates/rg-regional/src/lib.rs
++++ b/crates/rg-regional/src/lib.rs
+@@ -14,6 +14,8 @@
+ //! - [`closer`]: a finer window inside one that is baked already.
+ //! - [`floors`]: the flat floors of larger valleys.
+ //! - [`ice`]: what the glaciers of the ice ages did to it.
++//! - [`strata`]: flat-lying hard and soft layers, if the author wants them.
++//! - [`shape`]: what the author wants more or less of.
+ 
+ pub mod bake;
+ pub mod closer;
+@@ -22,6 +24,8 @@ pub mod fabric;
+ pub mod floors;
+ pub mod ice;
+ pub mod planet;
++pub mod shape;
++pub mod strata;
+ pub mod window;
+ 
+ #[cfg(test)]
+@@ -32,3 +36,4 @@ pub use closer::{closer, Coarse};
+ pub use ice::IceAge;
+ pub use planet::{FjordBed, Planet, PlanetInput};
+ pub use rg_geo::Window;
++pub use shape::LandShape;
+diff --git a/crates/rg-regional/src/shape.rs b/crates/rg-regional/src/shape.rs
+new file mode 100644
+index 0000000..2f8f4ba
+--- /dev/null
++++ b/crates/rg-regional/src/shape.rs
+@@ -0,0 +1,67 @@
++//! The author's own wishes for the land that appears on zooming in (`docs/design/terrain-controls.md`):
++//! more or less of what the solve makes anyway. All at 0 is the land as it comes, bit for bit.
++
++use rg_geo::DetMath;
++use serde::{Deserialize, Serialize};
++
++/// Each from -100 to 100 (`steps` and `floors` from 0), 0 = natural. Whole numbers, so that files hold them exactly.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(default)]
++pub struct LandShape {
++    /// How much hard and soft layers of rock differ: even rock, or long ridges and valleys.
++    pub layers: i8,
++    /// How unevenly the ground was pushed up: one even upland, or massifs with basins between and straight valleys along the breaks.
++    pub blocks: i8,
++    /// Flat-lying hard layers, which make cliffs, steps and table mountains. Never below 0.
++    pub steps: i8,
++    /// Gentle, rounded slopes, or steep ones with sharp crests.
++    pub slopes: i8,
++    /// Few side valleys and broad slopes, or land cut up into many.
++    pub valleys: i8,
++    /// Wide, flat floors along the rivers. Never below 0: most valleys have narrow ones already.
++    pub floors: i8,
++    /// How much the glaciers of the ice ages have dug.
++    pub ice: i8,
++    /// Plains without or with valleys and hills.
++    pub lowlands: i8,
++}
++
++impl LandShape {
++    pub fn is_natural(&self) -> bool {
++        *self == Self::default()
++    }
++
++    /// Within the limits, whatever a file says.
++    pub fn sound(self) -> Self {
++        let within = |v: i8| v.clamp(-100, 100);
++        Self {
++            layers: within(self.layers),
++            blocks: within(self.blocks),
++            steps: self.steps.clamp(0, 100),
++            slopes: within(self.slopes),
++            valleys: within(self.valleys),
++            floors: self.floors.clamp(0, 100),
++            ice: within(self.ice),
++            lowlands: within(self.lowlands),
++        }
++    }
++}
++
++/// So many times as much of something: `low` at -100, exactly 1 at 0, `high` at 100, even steps for the
++/// eye in between.
++pub(crate) fn times(v: i8, low: f64, high: f64) -> f64 {
++    match v {
++        0 => 1.0,
++        v if v < 0 => low.powf_det(-v as f64 / 100.0),
++        v => high.powf_det(v as f64 / 100.0),
++    }
++}
++
++/// The same with nothing at all at -100.
++pub(crate) fn from_none(v: i8, high: f64) -> f64 {
++    match v {
++        0 => 1.0,
++        v if v < 0 => 1.0 + v as f64 / 100.0,
++        v => 1.0 + (high - 1.0) * v as f64 / 100.0,
++    }
++}
+diff --git a/crates/rg-regional/src/strata.rs b/crates/rg-regional/src/strata.rs
+new file mode 100644
+index 0000000..ffbfbee
+--- /dev/null
++++ b/crates/rg-regional/src/strata.rs
+@@ -0,0 +1,72 @@
++//! Flat-lying layers of hard and soft rock: canyon walls in steps, table mountains. Only where the
++//! author wants them (`LandShape::steps`); the layers of [`crate::fabric`] stand on their edges.
++
++use crate::evolve::coarser;
++use crate::planet::roughness;
++use crate::shape::LandShape;
++use rg_geo::DetMath;
++use rg_noise::salt;
++use rg_tectonics::grid::Grid;
++use rg_tectonics::util::par_map;
++
++#[derive(Clone)]
++pub struct Strata {
++    /// How hard the rock is every [`EVERY_M`] of height, from -1 (soft) to 1.
++    hard: Vec<f32>,
++    /// How far the layers are lifted at each cell, m: they bend a little.
++    lifted_m: Vec<f64>,
++    much: f64,
++}
++
++const EVERY_M: f64 = 5.0;
++/// The lowest and highest place in the pile, m.
++const FROM_M: f64 = -2_000.0;
++const TO_M: f64 = 12_000.0;
++/// From one kind to the next within so much height, m.
++const EDGE_M: f64 = 12.0;
++/// The layers bend by up to about this much, over so many metres.
++const BENDS_M: f64 = 380.0;
++const BEND_OVER_M: f64 = 90_000.0;
++/// Natural log of how much slower water cuts the hardest layers, and how much faster the softest.
++const CUT: f64 = 1.25;
++
++impl Strata {
++    /// None if there are none.
++    pub fn new(grid: &Grid, radius_m: f64, shape: &LandShape, seed: u64) -> Option<Self> {
++        if shape.steps <= 0 {
++            return None;
++        }
++        // Layer upon layer, hard and soft in turn, each with its own thickness and hardness.
++        let mut hard = Vec::new();
++        let (mut top, mut k, mut before) = (FROM_M, 0u32, -1.0);
++        while hard.len() < ((TO_M - FROM_M) / EVERY_M) as usize {
++            let chance = |s: u32| 0.5 + 0.5 * rg_noise::gradient3(glam::DVec3::new(k as f64 * 7.31 + 0.5, s as f64 * 3.17 + 0.5, 0.5), salt(seed, 111)).clamp(-1.0, 1.0);
++            let is_hard = k.is_multiple_of(2);
++            let thick = if is_hard { 80.0 + 170.0 * chance(0) } else { 170.0 + 420.0 * chance(1) };
++            let how = if is_hard { 0.55 + 0.45 * chance(2) } else { -0.4 - 0.6 * chance(3) };
++            let from = top;
++            top += thick;
++            while FROM_M + hard.len() as f64 * EVERY_M < top {
++                let z = FROM_M + hard.len() as f64 * EVERY_M;
++                let into = ((z - from) / EDGE_M).min(1.0);
++                hard.push((before + (how - before) * into) as f32);
++            }
++            before = how;
++            k += 1;
++        }
++        let lifted_m = par_map(grid.n, |i| BENDS_M * roughness(grid.dir[i], radius_m, BEND_OVER_M, 8_000.0, salt(seed, 112)));
++        Some(Self { hard, lifted_m, much: shape.steps as f64 / 100.0 })
++    }
++
++    /// The same for blocks of `b × b` of its `n × n` cells.
++    pub fn coarser(&self, n: usize, b: usize) -> Self {
++        Self { lifted_m: coarser(n, b, &self.lifted_m, false), ..self.clone() }
++    }
++
++    /// How much faster water cuts what lies open at cell `i`, and how much steeper it can stand.
++    pub fn at(&self, i: usize, height_m: f64) -> (f64, f64) {
++        let k = ((height_m - self.lifted_m[i] - FROM_M) / EVERY_M).max(0.0) as usize;
++        let hard = self.much * self.hard[k.min(self.hard.len() - 1)] as f64;
++        ((-CUT * hard).exp_det(), if hard > 0.0 { 1.0 + 0.5 * hard } else { 1.0 + 0.55 * hard })
++    }
++}
+diff --git a/crates/rg-regional/src/tests.rs b/crates/rg-regional/src/tests.rs
+index f9006c6..132a1c0 100644
+--- a/crates/rg-regional/src/tests.rs
++++ b/crates/rg-regional/src/tests.rs
+@@ -2,7 +2,7 @@
+ 
+ use rg_geo::DetMath;
+ use crate::planet::Crossing;
+-use crate::{bake, closer, Bake, Coarse, BakeParams, FjordBed, IceAge, Planet, PlanetInput, Window};
++use crate::{bake, closer, Bake, Coarse, BakeParams, FjordBed, IceAge, LandShape, Planet, PlanetInput, Window};
+ use glam::DVec3;
+ use rg_erosion::refine_aged::AgedLand;
+ use rg_erosion::{priority_flood_fill, ErosionParams, Network};
+@@ -419,6 +419,7 @@ fn a_large_river_stays_in_a_finer_window() {
+     }
+     let coarse = Coarse {
+         window: of,
++        shape: LandShape::default(),
+         height_m: &height_m,
+         lake_level_m: &vec![f32::NAN; n * n],
+         sea: vec![false; n * n],
+@@ -477,7 +478,7 @@ fn rock_and_uplift_pass_smoothly_from_cell_to_cell() {
+     for (i, j) in (0..COARSE).flat_map(|i| (0..8 * COARSE).map(move |j| (i, j))) {
+         let at = |x: f64| face.uv_to_dir(x / COARSE as f64 * 2.0 - 1.0, (j as f64 + 0.37) / (4 * COARSE) as f64 - 1.0);
+         let read = |d: DVec3| {
+-            let f = crate::fabric::Fabric::at(&p, d, 100.0);
++            let f = crate::fabric::Fabric::at(&p, d, 100.0, &LandShape::default());
+             let mut up = [0.0; 2];
+             p.uplift(d, 0.0, 100.0, &mut up);
+             [f.soft, f.lift, f.head, up[0] * 1.0e4, p.erodibility(d, 0.0, 200.0).0.ln_det()]
+@@ -494,3 +495,111 @@ fn rock_and_uplift_pass_smoothly_from_cell_to_cell() {
+     }
+     assert!(coasts > 20, "only {coasts} places near the coast");
+ }
++
++/// Every trait of the land at both ends, and some together.
++fn shapes() -> Vec<LandShape> {
++    let ends: [fn(&mut LandShape, i8); 8] =
++        [|s, v| s.layers = v, |s, v| s.blocks = v, |s, v| s.steps = v, |s, v| s.slopes = v, |s, v| s.valleys = v, |s, v| s.floors = v, |s, v| s.ice = v, |s, v| s.lowlands = v];
++    let mut all: Vec<LandShape> = Vec::new();
++    for set in ends {
++        for v in [-100, 100] {
++            let mut s = LandShape::default();
++            set(&mut s, v);
++            all.push(s.sound());
++        }
++    }
++    let most = |v| LandShape { layers: v, blocks: v, steps: v, slopes: v, valleys: v, floors: v, ice: v, lowlands: v }.sound();
++    all.extend([most(100), most(-100)]);
++    all.retain(|s| !s.is_natural());
++    all
++}
++
++fn shaped(p: &Planet, w: Window, shape: LandShape) -> Bake {
++    bake(p, &w, &BakeParams { shape, ..Default::default() }, &|_, _| true).unwrap()
++}
++
++/// Whatever the author wants: coasts, lakes, rivers across the edge and heights over a planet cell are the
++/// planet's, and rivers fall.
++#[test]
++fn the_planet_stays_true_in_any_shape() {
++    let world = world();
++    let low = snow_line(300.0);
++    let p = with_ice(&world, Some(IceAge { snow_line_m: &low, fjords: true }));
++    let all = shapes();
++    for w in [coast(), with_lake()] {
++        let (natural, s) = (baked(&p, w), surface(&p, &w));
++        let is_sea = |b: &Bake, i: usize| b.height_m[i] <= 0.0 && !b.lake_level_m[i].is_finite();
++        let relief = s.iter().fold(0.0f32, |a, &v| a.max(v)) as f64;
++        // The lake is in low ground, where only these make a difference.
++        let inland = w.n == with_lake().n && w.centre == with_lake().centre;
++        for &shape in all.iter().filter(|s| !inland || s.lowlands != 0 || s.ice != 0 || s.floors != 0) {
++            let b = shaped(&p, w, shape);
++            assert!(b.height_m.iter().all(|h| h.is_finite()), "{shape:?}");
++            for (i, planets) in s.iter().enumerate() {
++                if w.from_edge(i) == 0 {
++                    assert_eq!(b.height_m[i], *planets, "{shape:?}: edge sample {i}");
++                }
++                assert!(!is_sea(&natural, i) || natural.fjord[i] || is_sea(&b, i), "{shape:?}: land in the planet's sea");
++                assert!(!is_sea(&b, i) || b.fjord[i] || is_sea(&natural, i), "{shape:?}: the coast has moved");
++            }
++            assert_eq!((b.crossings.len(), b.crossings.iter().map(|c| c.at).max()), (natural.crossings.len(), natural.crossings.iter().map(|c| c.at).max()));
++            let fjords = |b: &Bake| b.fjord.iter().filter(|f| **f).count();
++            assert!(shape.slopes != 0 || shape.ice <= 0 || shape.valleys != 0 || fjords(&b) <= fjords(&natural) + 40, "{shape:?}: {} of fjord, {} usually", fjords(&b), fjords(&natural));
++            for by in 0..5 {
++                for bx in 0..5 {
++                    let cells: Vec<usize> = (0..32 * 32).map(|k| (by * 32 + k / 32) * w.n + bx * 32 + k % 32).filter(|&i| s[i] > 0.0 && b.height_m[i] > 0.0).collect();
++                    let off = cells.iter().map(|&i| (b.height_m[i] - s[i]) as f64).sum::<f64>() / cells.len().max(1) as f64;
++                    // As much as natural land for one trait; everything at its most at once a little more.
++                    let most = if shape == all[all.len() - 2] { 0.12 } else { 0.08 };
++                    assert!(cells.len() < 300 || off.abs() < most * relief, "{shape:?}: a block is off by {off:.0} m where the planet reaches {relief:.0} m");
++                }
++            }
++            // Lakes one below the other may differ by some centimeters the wrong way.
++            let water = |k: usize| if b.lake_level_m[k].is_finite() { b.lake_level_m[k] } else { b.height_m[k].max(0.0) };
++            for i in (0..s.len()).filter(|&i| b.from_band(i) && b.height_m[i] > 0.0) {
++                let r = b.receiver[i] as usize;
++                assert!(!b.from_band(r) || water(r) <= water(i) + 0.3, "{shape:?}: climbs from {} to {}", water(i), water(r));
++            }
++        }
++    }
++}
++
++/// Each trait changes what its name says.
++#[test]
++fn each_trait_does_what_it_says() {
++    let world = world();
++    let low = snow_line(300.0);
++    let p = with_ice(&world, Some(IceAge { snow_line_m: &low, fjords: true }));
++    let w = valleys();
++    let slopes = |b: &Bake| {
++        let up = |i: usize| ((b.height_m[i + 1] - b.height_m[i - 1]) as f64).hypot_det((b.height_m[i + w.n] - b.height_m[i - w.n]) as f64) / (2.0 * w.cell_m());
++        let mut all: Vec<f64> = (0..w.n * w.n).filter(|&i| b.from_band(i)).map(up).collect();
++        all.sort_by(f64::total_cmp);
++        all
++    };
++    let middle = |b: &Bake| { let s = slopes(b); s[s.len() / 2] };
++    let steep = |b: &Bake| { let s = slopes(b); s[s.len() * 95 / 100] };
++    let flat = |b: &Bake| slopes(b).iter().filter(|s| **s < 0.01).count();
++    let lakes = |b: &Bake| b.lake_level_m.iter().filter(|l| l.is_finite()).count();
++    let of = |set: &dyn Fn(&mut LandShape, i8), v: i8| {
++        let mut s = LandShape::default();
++        set(&mut s, v);
++        shaped(&p, w, s)
++    };
++    let natural = baked(&p, w);
++    let (gentle, sharp) = (of(&|s, v| s.slopes = v, -100), of(&|s, v| s.slopes = v, 100));
++    assert!(1.3 * middle(&gentle) < middle(&natural) && 1.2 * middle(&natural) < middle(&sharp), "{} {} {}", middle(&gentle), middle(&natural), middle(&sharp));
++    let (few, many) = (of(&|s, v| s.valleys = v, -100), of(&|s, v| s.valleys = v, 100));
++    assert!(middle(&few) < middle(&natural) && middle(&natural) < middle(&many));
++    assert!(flat(&of(&|s, v| s.floors = v, 100)) > flat(&natural) + 300);
++    assert!(steep(&of(&|s, v| s.steps = v, 100)) > 1.1 * steep(&natural));
++    assert_eq!(lakes(&of(&|s, v| s.ice = v, -100)), 0);
++    assert!(lakes(&of(&|s, v| s.ice = v, 100)) > lakes(&natural));
++}
++
++/// Numbers from a file can be anything.
++#[test]
++fn shapes_stay_within_their_limits() {
++    let wild = LandShape { layers: -128, steps: -5, floors: -100, ice: 127, ..Default::default() }.sound();
++    assert_eq!(wild, LandShape { layers: -100, steps: 0, floors: 0, ice: 100, ..Default::default() });
++}
+diff --git a/docs/design/terrain-controls-status.md b/docs/design/terrain-controls-status.md
+new file mode 100644
+index 0000000..c77c778
+--- /dev/null
++++ b/docs/design/terrain-controls-status.md
+@@ -0,0 +1,44 @@
++# Terrain controls: where it stopped (2026-12-31, 09:50 UTC)
++
++The design is in [terrain-controls.md](terrain-controls.md). Work stopped here because Matt asked to slow down. Everything is on the branch `swarm/knobs`, rebased onto `1ef7fba`. **Nothing of it is on `claude/determined-bell-57z80n`, and the branch was not pushed.**
++
++**The last commit has not been compiled.** It holds two small changes in `rg-app` made after trying the panel (below, "Known problems" 1 and 2). The commit before it (`4048790`) compiles and is clean under clippy.
++
++## Done and checked (at `4048790`)
++
++- The solve with eight traits, seven presets, the rough version too (`rg-regional/src/shape.rs`, `bake.rs`, `floors.rs`, `ice.rs`, `fabric.rs`, `strata.rs`, `evolve.rs`, `closer.rs`).
++- World file, close-ups that know their shape, preview, contact sheets (`rg-pipeline/src/close_up.rs`, `file.rs`, `terrain_controls.rs`, `examples/terrain_controls.rs`).
++- The panel and what follows from it (`rg-app/src/ui/terrain_controls.rs`, `land_shape.rs`, hooks in `close_ups.rs`, `detail.rs`, `documents.rs`, `history.rs`, `ui/close_ups.rs`).
++- `cargo test`: `rg-regional` 20 passed, `rg-app` 47 passed. Clippy with `-D warnings` clean for `rg-regional`, `rg-pipeline`, `rg-app`.
++- Natural land is the old land bit for bit: `regional_bake` before and after, pictures, 16-bit heights and statistics, 150 km at 512², at (-43.5, -7.5) and (38, -108) of seed 1.
++- `world_hash --same`: all 209 lines as before. That run was before the rebase.
++- By mouse under Xvfb: the fold opens, the preview shows the land in view and looks like the real close-up, the preset "Canyon country" sets the sliders and the preview follows in about 8 s on a busy machine.
++
++## Not checked
++
++- `rg-pipeline` tests: stopped after 11 had passed, none failed. The three that matter here had not run: `a_rough_version_comes_first` (now with a shape too), `made_from_a_world`, `a_world_keeps_the_shape_of_its_land`.
++- By mouse: dragging a slider, ⌘Z, "Back to natural", save and open, automatic close-ups made again, a kept one marked and made again.
++
++## Known problems
++
++1. **Automatic close-ups were not made again after a change.** `land_shape::follow` waited until `Arc::get_mut` gave the world, which never happens because the clouds hold a `Weak` to it. Changed to `Arc::strong_count(w) == 1`; that this cures it has not been seen yet.
++2. The preview scrolled out of sight at the lower sliders. It now floats beside the panel then (`picture` and `paint` in `ui/terrain_controls.rs`); not compiled, never seen.
++3. Looks, matters of taste: "Ice ages" at 100 leaves a somewhat ragged dark trough beside its lake; "Uplifted blocks" at 100 raised the highest peak at (38, -108) from 5400 to 7400 m while the mean height stayed.
++
++## Left, in order
++
++1. Compile `rg-app`, look at problems 1 and 2 with the mouse, then the rest of "Not checked".
++2. Tests of `rg-pipeline` (over 20 minutes on two busy cores) and `rg-app`, clippy for all three.
++3. Rebase, run `world_hash --same` before and after, land.
++4. For HANDOFF and ROADMAP: the feature, and settings per place as a possible next step (the design says what they need).
++
++## Commands
++
++```
++cargo clippy --release -p rg-regional -p rg-pipeline -p rg-app --all-targets -- -D warnings
++cargo test --release -p rg-pipeline
++RG_CACHE=<dir> cargo run --release -p rg-pipeline --example terrain_controls -- 1 38 -108 150 512 out.png presets
++RG_CACHE=<dir> cargo run --release -p rg-pipeline --example regional_bake -- 1 38 -108 150 512 out
++```
++
++The app by mouse: `Xvfb :92 -screen 0 1600x1000x24`, then `DISPLAY=:92 XDG_RUNTIME_DIR=/tmp HOME=<empty dir> RG_LAT=38 RG_LON=-108 RG_DIST=1.03 realmgenesis <file.rgworld>` (give the file as an argument; `RG_WELCOME` must not be set, not even to 0). Clicks and the wheel through `xdotool` work. Land tab, then the fold below "Detail by itself when I zoom in". The first detail takes minutes: about 2.5 to get ready and 2 for the close-up on a busy machine.
+diff --git a/docs/design/terrain-controls.md b/docs/design/terrain-controls.md
+new file mode 100644
+index 0000000..281b00e
+--- /dev/null
++++ b/docs/design/terrain-controls.md
+@@ -0,0 +1,51 @@
++# Terrain controls (2026-12-31)
++
++Matt: "I do think the Gaea style terrain controllers can really help shape the chaos of real life terrain and help dial down desired features, but it is not a default thing for the user to play with, just an advanced feature." So: plain sliders, folded away, no node graph. This file is kept current; "State" at the end says how far it is.
++
++## What the author gets
++
++Under **Close-ups** in the Land tab, folded: **Advanced: shape of the land**. Presets, some sliders, a small picture of the land in view that follows them, "Back to natural". Each slider is a trait of the land that appears when you zoom in. In its natural place the land is exactly today's, bit for bit.
++
++![Presets at two places](img/regional/terrain-controls-presets.jpg)
++
++| Slider | -100 | 100 | What it changes in the solve |
++|---|---|---|---|
++| Slopes | gentle, rounded | steep, sharp | the steepest wall, soil creep, how water cuts near the crests |
++| Side valleys | few | countless | the land that feeds the smallest stream |
++| Valley floors | (from 0) | wide and flat | `floors::widen`: rivers have cut away the feet of the hills |
++| Rock layers | even rock | long ridges | how much hard and soft layers differ (`fabric.rs`) |
++| Cliffs and ledges | (from 0) | table mountains | flat hard layers by height (`strata.rs`) |
++| Uplifted blocks | one upland | separate mountains | uneven uplift, and breaks along the blocks |
++| Ice ages | never any ice | deep valleys, lakes | thickness and width of the glaciers, a snow line up to 500 m lower |
++| Lowlands | flat | hilly | the relief of plains; mountains stay |
++
++**Tried and dropped:** a slider of its own for faults (hardly visible, now part of the blocks), and narrower valley floors than natural (no visible change: most are narrow already).
++
++**Learned by looking:** wider floors made by filling valleys up drowned the side valleys; cutting the hills' feet away works. Deeper lowland valleys turned into reservoirs where there had been ice, so ice digs less there. More ice drew the sea inland; now ice above "usual" stops 5 m above the sea.
++
++## One set for the whole world
++
++- `rg_regional::LandShape`, whole numbers from -100 to 100 (0 = natural, so files hold it exactly), in `WorldParams::shape`. A new world of the same author keeps it, as it keeps mountains by hand; "New world" starts natural.
++- In the file: header `shape`, only written if it isn't natural. Older files read as natural, older apps ignore it. The schema stays.
++- **Each close-up knows the shape it was made with** (`CloseUp::shape`, optional in its header entry). The finest ones (50 km) take their land from the close-up around them, so they take its shape too, not the world's.
++- Undo: part of the land's history (`Snapshot`), one step per drag.
++
++**Close-ups that exist** when a slider moves: those that came by themselves are made again with the new shape, where the view shows them. The old one stays until the new one arrives, better than the bare planet (`rg-app/src/land_shape.rs::is_stale`). Kept ones stay as they are (they are the author's), and the list offers to make them again.
++
++**Seams.** Two squares meet without a seam because the solver makes nearly the same land in both, and that needs the same settings. One set for the whole world gives that. Only next to a kept one with older settings do two different lands meet; they pass into each other over 3% of the square's size (`rg_geo::layered`), as a close-up passes into the planet.
++
++**Settings per place** (not built) would need: a field on the sphere instead of numbers (strokes with soft edges, as the climate by hand has), read at each sample's direction. Everything a slider changes is already an array over the window (`Rules`, `Rock`, floors, ice), so the solver could take it; squares would still meet, because both read the same field. What is missing is the brush, its place in the file, and the rule that close-ups touched by a stroke are made again.
++
++**What stays true at every setting:** the planet's coast, its lakes and large rivers, and heights averaged over a planet cell. The solve holds these itself (`given`, `agree`, `crossings`). Glaciers may only let the sea in where they do at the natural setting.
++
++## Preview
++
++A square of 100 km around the middle of the view at 224 samples, made on a thread (`land_shape::preview`), again whenever a slider or the view has moved. It has no detail finer than about 450 m, so it shows the kind of land, not the real valleys. It takes about 2.7 s on two cloud cores that nobody else uses (0.6 s of that to read the planet), 7 s on busy ones. Automatic detail waits while it runs.
++
++`cargo run -p rg-pipeline --release --example terrain_controls -- <seed> <lat> <lon> <km> <samples> <out.png> [names | presets | slopes=60,ice=100]` writes contact sheets like the one above.
++
++## State
++
++- Built: the solve with eight traits, seven presets, file, undo, the panel, preview, "make again" for kept close-ups. Not landed yet; what is still unchecked: [terrain-controls-status.md](terrain-controls-status.md).
++- Checked by tests: coasts, lakes, edges, block means (within 8% of the relief, 12% with everything at its most) and falling rivers at both ends of every slider (`rg-regional/src/tests.rs`).
++- Not built: settings per place (above).

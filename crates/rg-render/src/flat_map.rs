@@ -127,7 +127,8 @@ impl FlatMap {
     /// The width at which the whole map is in view.
     fn whole_width(&self, aspect: f64) -> f64 {
         if self.moves() == Moves::Endless {
-            return MapView::default().width_rad;
+            // Once around and no more: lines and names are drawn only once.
+            return TAU;
         }
         let (lo, hi) = self.map.bounds();
         (hi.x - lo.x).max((hi.y - lo.y) * aspect) * (1.0 + ROOM)
@@ -249,7 +250,7 @@ impl FlatMap {
     pub fn zoom(&mut self, factor: f64, at: [f64; 2], aspect: f64) {
         let place = self.on(aspect).ground(at);
         let before = self.width;
-        let widest = if self.moves() == Moves::Endless { TAU * 1.2 } else { self.widest(aspect) };
+        let widest = if self.moves() == Moves::Endless { TAU } else { self.widest(aspect) };
         self.width = (self.width * factor).clamp(NEAREST, widest);
         self.whole = false;
         let off = DVec2::new(at[0] - 0.5, (0.5 - at[1]) / aspect);

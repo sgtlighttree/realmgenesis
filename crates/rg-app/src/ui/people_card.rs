@@ -472,6 +472,12 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
         for l in &card.lines {
             ui.label(l);
         }
+        if thing.kind == Kind::Settlement {
+            app.typhoons.wanted = true;
+            if let Some(words) = app.typhoons.found().and_then(|t| t.near(SettlementId(thing.id).cell_centre()).words()) {
+                ui.label(words);
+            }
+        }
         for (word, things) in card.links.iter().filter(|(_, t)| !t.is_empty()) {
             ui.horizontal_wrapped(|ui| {
                 ui.weak(*word);

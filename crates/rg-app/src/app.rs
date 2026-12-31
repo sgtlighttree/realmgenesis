@@ -265,6 +265,7 @@ pub struct RealmApp {
     #[cfg(not(target_arch = "wasm32"))]
     normals_job: Option<crate::normals::NormalsJob>,
     pub clouds: crate::clouds::Clouds,
+    pub typhoons: crate::typhoons::Typhoons,
     /// Deepest tile level worth drawing: its cells are half a macro cell (finer would only
     /// re-sample the same smooth surface; lighting comes from the gradient texture).
     max_tile_level: u8,
@@ -389,6 +390,7 @@ impl RealmApp {
             #[cfg(not(target_arch = "wasm32"))]
             normals_job: None,
             clouds: Default::default(),
+            typhoons: Default::default(),
             max_tile_level: 4,
             fjords: Vec::new(),
             river_field: None,
@@ -1628,6 +1630,10 @@ impl eframe::App for RealmApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_normals(&rs, ui.ctx());
         self.poll_clouds(&rs, ui.ctx());
+        self.typhoons.poll(self.world.as_ref());
+        if self.typhoons.busy() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
         // Deferred (slow) commands queued last frame run now, after their busy message
         // has been painted once.
         let deferred = std::mem::take(&mut self.deferred);

@@ -11,6 +11,7 @@ mod before;
 mod climate_job;
 mod close_ups;
 mod clouds;
+mod typhoons;
 mod detail;
 mod commands;
 mod console;

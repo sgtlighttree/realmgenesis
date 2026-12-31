@@ -13,6 +13,7 @@
 //! 4. **How much cloud** follows from the climate, from those masses, and from whether the air rises:
 //!    warm air that came to a cold place does. Thin clouds go first where there should be fewer.
 
+use rg_climate::storms::{EVERY_H, Sky, TYPHOON};
 use crate::cloud_ways::{find_lows, Ways, WAY_RES};
 use crate::layers::When;
 use crate::sky_pieces::PIECES;
@@ -505,19 +506,27 @@ fn half_width(km: f64, radius_m: f64) -> f64 {
     (0.5e3 * km / radius_m).clamp(0.12, 0.5)
 }
 
-/// Over warm seas, not at the equator, far from each other.
+/// So many times more typhoons at once than there would be: a sky with none looks dull.
+const LIVELY: u32 = 3;
+
+/// Where storms of that season were as typhoons, at one moment each (`crate::typhoons`), over the
+/// sea and far from each other.
 fn find_typhoons(air: &Climate, seed: u32) -> Vec<Laid> {
-    const PLACES: u32 = 900;
     let kinds: Vec<usize> = (0..PIECES.len()).filter(|&p| PIECES[p].typhoon).collect();
     let mut found: Vec<Laid> = Vec::new();
-    for i in 0..PLACES {
-        let dice = |k: u32| pcg3d(i, k, seed).0 as f64 / u32::MAX as f64;
-        let z = 2.0 * dice(1) - 1.0;
-        let (s, c) = (TAU * dice(2)).sin_cos_det();
-        let at = DVec3::new((1.0 - z * z).sqrt() * c, (1.0 - z * z).sqrt() * s, z);
-        let here = air.at(at);
-        let chance = 0.035 * smoothstep(25.5, 28.0, here.warmth) * smoothstep(0.12, 0.2, z.abs()) * smoothstep(0.5, 0.42, z.abs());
-        if !here.sea || dice(4) >= chance || found.iter().any(|o| o.at.distance(at) < 3.0e6 / air.radius_m) {
+    for (i, storm) in air.sky.storms(seed, LIVELY).iter().enumerate() {
+        let dice = |k: u32| pcg3d(i as u32, k, seed).0 as f64 / u32::MAX as f64;
+        let month = match air.when {
+            When::Year => (12.0 * dice(3)) as u8 % 12,
+            When::Month(m) => m,
+        };
+        let strong: Vec<DVec3> = storm.points.iter().zip(&storm.wind).filter(|(p, w)| **w >= TYPHOON && air.at(**p).sea).map(|(p, _)| *p).collect();
+        // The part of the month that it is a typhoon.
+        if storm.month != month || dice(4) >= strong.len() as f64 * EVERY_H / 730.0 {
+            continue;
+        }
+        let at = strong[(dice(1) * strong.len() as f64) as usize % strong.len()];
+        if found.iter().any(|o| o.at.distance(at) < 3.0e6 / air.radius_m) {
             continue;
         }
         // Each a different one, as long as there are enough.
@@ -549,6 +558,8 @@ pub(crate) struct Climate {
     h: usize,
     air: Vec<Air>,
     pub radius_m: f64,
+    when: When,
+    sky: Sky,
 }
 
 impl Climate {
@@ -582,7 +593,7 @@ impl Climate {
                 Air { wind, warmth, hides: (HIDES * cover * amount).min(1.0), sea: sea(k) }
             })
             .collect();
-        Self { w, h, air, radius_m: world.params.tectonics.radius_m }
+        Self { w, h, air, radius_m: world.params.tectonics.radius_m, when, sky: crate::typhoons::sky(world) }
     }
 
     fn around(&self, d: DVec3) -> [(usize, f64); 4] {
@@ -628,8 +639,9 @@ mod tests {
     #[test]
     fn skies_follow_the_climate() {
         let world = world();
-        let c = clouds(&world, Weather::default(), 128);
-        assert_eq!(c.data, clouds(&world, Weather::default(), 128).data);
+        // One day has its own weather, so several.
+        let days: Vec<Clouds> = (0..5).map(|day| clouds(&world, Weather { day, ..Weather::default() }, 128)).collect();
+        assert_eq!(days[0].data, clouds(&world, Weather::default(), 128).data);
         // The mean over many places, driest and wettest quarter of the warm ones.
         let mut warm: Vec<(f32, f64)> = Vec::new();
         let (mut hidden, mut area) = (0.0, 0.0);
@@ -637,7 +649,7 @@ mod tests {
         for y in 0..h {
             for x in 0..w {
                 let (lat, k) = (lat_of_row(y, h), (y * w + x) as usize);
-                let thick = c.at(dir(lat, lon_of_col(x, w))).0;
+                let thick = days.iter().map(|c| c.at(dir(lat, lon_of_col(x, w))).0).sum::<f64>() / days.len() as f64;
                 hidden += thick * lat.cos_det();
                 area += lat.cos_det();
                 if world.climate.temp_c[k][6] > 20.0 && world.climate_heights.data[k] > 0.0 {
@@ -652,7 +664,7 @@ mod tests {
         let quarter = warm.len() / 4;
         let mean = |part: &[(f32, f64)]| part.iter().map(|p| p.1).sum::<f64>() / part.len() as f64;
         let (dry, wet) = (mean(&warm[..quarter]), mean(&warm[3 * quarter..]));
-        assert!(dry < 0.12 && wet > 0.3, "deserts {dry:.2}, rainy lands {wet:.2}");
+        assert!(dry < 0.12 && wet > 0.25 && wet > 3.0 * dry, "deserts {dry:.2}, rainy lands {wet:.2}");
     }
 
     #[test]

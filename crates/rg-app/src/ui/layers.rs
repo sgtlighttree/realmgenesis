@@ -10,6 +10,7 @@ use crate::commands::Command;
 use egui::{Button, Color32, Rect, RichText};
 use rg_pipeline::flow_lines::{self, FlowLine};
 use rg_pipeline::layers::{MONTHS, When};
+use rg_pipeline::typhoons::{STRENGTHS, stretches};
 use rg_pipeline::Layer;
 use rg_render::{OVERLAYS, OverlayKind};
 
@@ -109,7 +110,7 @@ fn again(app: &RealmApp) -> Command {
 pub fn months(app: &mut RealmApp, ui: &mut egui::Ui) {
     let over = app.layers.over.iter().any(|o| o.layer.when().is_some());
     let clouds = app.clouds.on && app.layer == Layer::Satellite;
-    if app.layer.when().is_none() && !over && !app.layers.winds && !clouds {
+    if app.layer.when().is_none() && !over && !app.layers.winds && !app.typhoons.on && !clouds {
         return;
     }
     ui.add_space(4.0);
@@ -140,6 +141,20 @@ pub fn months(app: &mut RealmApp, ui: &mut egui::Ui) {
 pub fn over(app: &mut RealmApp, ui: &mut egui::Ui) {
     ui.checkbox(&mut app.layers.winds, "Winds").on_hover_text("Lines along the wind near the ground, thicker where it blows harder.");
     ui.checkbox(&mut app.layers.currents, "Sea currents").on_hover_text("Red ones bring warm water, blue ones cold water.");
+    ui.checkbox(&mut app.typhoons.on, "Typhoons").on_hover_text("The ways of the storms, from this planet's own warm seas, rain and winds. All those of three years, or those of one month in fifteen; choose it above the view. Other names for them: hurricanes, cyclones.");
+    if app.typhoons.on {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (_, name, c) in STRENGTHS {
+                ui.label(RichText::new("—").strong().color(Color32::from_rgb(c[0], c[1], c[2])));
+                ui.label(note(name));
+                ui.add_space(4.0);
+            }
+        });
+        if app.typhoons.found().is_some_and(|t| t.drawn(YEAR).next().is_none()) {
+            ui.label(note("This planet has none: its seas are too cold, or it turns too slowly."));
+        }
+    }
     super::ores::switch(app, ui);
     ui.separator();
     let mut changed = false;
@@ -227,6 +242,14 @@ pub fn lines(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64) {
                 };
                 draw(&piece, colour, 0.6);
                 heads(&piece, colour);
+            }
+        }
+    }
+    if let Some(t) = app.typhoons.found().filter(|_| app.typhoons.on) {
+        for s in t.drawn(when) {
+            for (kind, way) in stretches(s) {
+                let [r, g, b] = STRENGTHS[kind].2;
+                canvas.line(way, false, [0.8, 1.1, 1.5, 1.9, 2.3][kind], Color32::from_rgb(r, g, b).gamma_multiply(0.85));
             }
         }
     }
