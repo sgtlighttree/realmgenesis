@@ -6,7 +6,7 @@ use super::marks::{self, Box, Marks};
 use super::page::Page;
 use super::pen::Dice;
 use super::survey::{Survey, step};
-use super::symbols::{Drawing, Kind, Shape, draw};
+use super::symbols::{Kind, Shape};
 use crate::World;
 use glam::DVec2;
 
@@ -19,9 +19,9 @@ pub struct Symbol {
 }
 
 impl Symbol {
-    pub fn draw(&self, seed: u64) -> Drawing {
-        let mut dice = Dice::new(seed, (self.at.x * 16.0) as i64, (self.at.y * 16.0) as i64);
-        draw(self.kind, self.at, self.shape, &mut dice)
+    /// What this one looks like is drawn from these.
+    pub fn dice(&self, seed: u64) -> Dice {
+        Dice::new(seed, (self.at.x * 16.0) as i64, (self.at.y * 16.0) as i64)
     }
 
     pub fn body(&self) -> Box {

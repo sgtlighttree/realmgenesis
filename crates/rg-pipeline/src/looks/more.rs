@@ -47,6 +47,7 @@ impl Look {
                 wall: [252, 248, 236],
                 woods: 0.7,
                 heights: true,
+                own: Vec::new(),
             }),
             town_ink: black,
             letters: Letterings {
@@ -123,6 +124,7 @@ impl Look {
                 wall: [250, 242, 228],
                 woods: 0.7,
                 heights: true,
+                own: Vec::new(),
             }),
             towns: Towns::Drawn,
             town_ink: brown,
@@ -245,6 +247,7 @@ impl Look {
                 wall: [240, 220, 176],
                 woods: 0.6,
                 heights: true,
+                own: Vec::new(),
             }),
             town_ink: pale,
             letters: Letterings {

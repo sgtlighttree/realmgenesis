@@ -7,7 +7,7 @@ use super::look::SymbolStyle;
 use super::out::Out;
 use super::pen::Dice;
 use super::survey::{Cover, cover_of, step};
-use super::symbols::{Drawing, Kind, Shape, draw};
+use super::symbols::{Kind, Shape, draw};
 use super::{Rgba, draw_tree, tree_of};
 use crate::World;
 use crate::alive::LandmarkKind;
@@ -529,6 +529,8 @@ pub fn atlas(style: &SymbolStyle, scale: f64) -> Result<Atlas, String> {
     let mut cells: Vec<(Kind, Vec<OnPicture>)> = Vec::new();
     for (kind, n, sizes) in kinds {
         let mut of = Vec::new();
+        let own = style.stamps(kind);
+        let n = if own.is_empty() { n } else { own.len() };
         for (k, (size, tall, line)) in sizes.into_iter().flat_map(|s| vec![s; n]).enumerate() {
             let shape = Shape { size: size * style.size, height: size * tall * style.size, line };
             // Room for ledges, trunks and the pen.
@@ -539,8 +541,10 @@ pub fn atlas(style: &SymbolStyle, scale: f64) -> Result<Atlas, String> {
                 row = 0.0;
             }
             let foot = corner + DVec2::new(left, up);
-            let drawing: Drawing = draw(kind, foot, shape, &mut Dice::new(0x5EE, k as i64, size as i64));
-            write_drawing(&mut out, &drawing, kind, style);
+            match own.get(k % n) {
+                Some(stamp) => out.stamp(stamp, foot, shape),
+                None => write_drawing(&mut out, &draw(kind, foot, shape, &mut Dice::new(0x5EE, k as i64, size as i64)), kind, style),
+            }
             of.push(OnPicture { size: shape.size, from: corner, to: corner + room, foot });
             corner.x += room.x;
             row = row.max(room.y);
@@ -548,7 +552,7 @@ pub fn atlas(style: &SymbolStyle, scale: f64) -> Result<Atlas, String> {
         cells.push((kind, of));
     }
     let size = DVec2::new(WIDE, corner.y + row);
-    let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:inkscape=\"http://www.inkscape.org/namespaces/inkscape\" width=\"{0}\" height=\"{1}\" viewBox=\"0 0 {0} {1}\">{2}</svg>", size.x, size.y, out.text);
+    let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" xmlns:inkscape=\"http://www.inkscape.org/namespaces/inkscape\" width=\"{0}\" height=\"{1}\" viewBox=\"0 0 {0} {1}\">{2}</svg>", size.x, size.y, out.text);
     let picture = draw_tree(&tree_of(&svg)?, scale as f32)?;
     let pixels = DVec2::new(picture.width as f64, (picture.pixels.len() / 4 / picture.width as usize) as f64);
     let pair = |v: DVec2| v.as_vec2().to_array();

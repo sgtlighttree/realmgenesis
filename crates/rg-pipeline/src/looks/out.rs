@@ -3,6 +3,8 @@
 use super::names::Label;
 use super::pen::{Path, num};
 use super::look::{Line, Rgb};
+use super::stamps::Stamp;
+use super::symbols::Shape;
 use crate::vector::svg_out::{Ids, color, escape};
 use glam::DVec2;
 use std::fmt::Write;
@@ -11,6 +13,8 @@ use std::fmt::Write;
 pub struct Out {
     pub text: String,
     ids: Ids,
+    /// Those that are written already.
+    stamps: Vec<String>,
     count: usize,
 }
 
@@ -82,6 +86,17 @@ impl Out {
         Ok(())
     }
 
+    /// An author's drawing, standing on `at`. It is written once, and then only referred to.
+    pub fn stamp(&mut self, stamp: &Stamp, at: DVec2, shape: Shape) {
+        let id = stamp.id();
+        if !self.stamps.iter().any(|s| s == id) {
+            self.put(format_args!("<defs><g id=\"{id}\">{}</g></defs>\n", stamp.inside()));
+            self.stamps.push(id.into());
+        }
+        let (scale, to) = stamp.fit(at, shape);
+        self.put(format_args!("<use xlink:href=\"#{id}\" transform=\"translate({} {}) scale({scale:.6})\"/>\n", num(to.x), num(to.y)));
+    }
+
     pub fn label(&mut self, l: &Label, halo: Option<(Rgb, f64)>) {
         let font = &l.style.font;
         let mut a = format!("font-family=\"'{}'\" font-size=\"{}\" fill=\"{}\" text-anchor=\"middle\"", font.family, num(l.size), color(l.style.color));
@@ -121,7 +136,7 @@ impl Out {
     }
 }
 
-fn base64(bytes: &[u8]) -> String {
+pub(super) fn base64(bytes: &[u8]) -> String {
     const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len() / 3 * 4 + 4);
     for three in bytes.chunks(3) {

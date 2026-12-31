@@ -5,11 +5,14 @@ use super::{icons, theme};
 use crate::app::RealmApp;
 use crate::commands::Command;
 use crate::my_looks;
-use egui::{pos2, vec2, Color32, Pos2, Rect};
+use egui::{pos2, vec2, Color32, Pos2, Rect, TextureHandle};
 use rg_pipeline::looks::fonts;
 use rg_pipeline::looks::look::{Compass, FrameStyle, Rgb, Towns};
 use rg_pipeline::looks::own::{Letters, Part, Stroke, LONGEST_NAME};
+use rg_pipeline::looks::stamps::{self, Stamp};
+use rg_pipeline::looks::symbols::Kind;
 use rg_pipeline::looks::Look;
+use std::collections::HashMap;
 
 fn ink([r, g, b]: Rgb) -> Color32 {
     Color32::from_rgb(r, g, b)
@@ -22,6 +25,8 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) -> bool {
     let settled = app.my_looks.settled().unwrap_or(&before).clone();
     let mut look = before.clone();
     let (mut done, mut gone, mut step) = (false, false, None);
+    let mut wrong = None;
+    let mut stamps = std::mem::take(&mut app.shell.stamps);
 
     let row = vec2(ui.available_width(), ui.spacing().interact_size.y);
     ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -52,8 +57,15 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) -> bool {
     }
 
     group(ui, "Colors", |ui| colors(ui, &settled, &mut look));
-    group(ui, "Lettering", |ui| lettering(ui, &mut look));
-    group(ui, "Drawings", |ui| drawings(ui, &mut look));
+    group(ui, "Lettering", |ui| lettering(ui, &mut look, &mut wrong));
+    group(ui, "Drawings", |ui| {
+        drawings(ui, &mut look);
+        own_drawings(ui, &mut look, &mut stamps, &mut wrong);
+    });
+    app.shell.stamps = stamps;
+    if let Some(e) = wrong {
+        app.tell(Err(e));
+    }
     group(ui, "Borders and roads", |ui| borders(ui, &mut look));
     group(ui, "Coast and frame", |ui| frame(ui, &mut look));
     ui.add_space(4.0);
@@ -111,22 +123,38 @@ fn percent(ui: &mut egui::Ui, name: &str, tip: &str, share: &mut f64) {
 }
 
 /// What a font is like, for people who don't know it by name.
-fn font_words(family: &str) -> &str {
+fn font_words(family: &str) -> String {
     match family {
-        fonts::ALEGREYA_SANS => "Plain and clear",
-        fonts::FELL => "Old book",
-        fonts::FELL_SC => "Old book, small capitals",
-        fonts::ALMENDRA => "Written by pen",
-        other => other,
+        fonts::ALEGREYA_SANS => "Plain and clear".into(),
+        fonts::FELL => "Old book".into(),
+        fonts::FELL_SC => "Old book, small capitals".into(),
+        fonts::ALMENDRA => "Written by pen".into(),
+        own if fonts::families().contains(&own) => own.into(),
+        other => format!("{other} (not here)"),
     }
 }
 
-fn font(ui: &mut egui::Ui, id: &str, now: Option<&str>) -> Option<&'static str> {
+/// Choose a font, each written in itself.
+fn font(ui: &mut egui::Ui, id: &str, now: Option<&str>, wrong: &mut Option<String>) -> Option<String> {
     let mut chosen = None;
-    egui::ComboBox::from_id_salt(id).width(ui.available_width()).selected_text(now.map_or("Several", font_words)).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(id).width(ui.available_width()).selected_text(now.map_or("Several".into(), font_words)).show_ui(ui, |ui| {
         for family in fonts::families() {
-            if ui.selectable_label(now == Some(family), font_words(family)).on_hover_text(family).clicked() {
-                chosen = Some(family);
+            let words = egui::RichText::new(font_words(family)).font(egui::FontId::new(16.0, super::pens::drawn_with(&fonts::Font::new(family))));
+            if ui.selectable_label(now == Some(family), words).on_hover_text(family).clicked() {
+                chosen = Some(family.to_owned());
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            ui.separator();
+            let tip = "A .ttf or .otf file, or all files of one font. A copy goes to RealmGenesis/fonts in your home folder";
+            if ui.button(format!("{}  A font file of your own…", icons::PLUS)).on_hover_text(tip).clicked()
+                && let Some(files) = rfd::FileDialog::new().add_filter("Fonts", &["ttf", "otf"]).pick_files()
+            {
+                match crate::my_fonts::add(&files, ui.ctx()) {
+                    Ok(family) => chosen = Some(family),
+                    Err(e) => *wrong = Some(e),
+                }
             }
         }
     });
@@ -135,12 +163,12 @@ fn font(ui: &mut egui::Ui, id: &str, now: Option<&str>) -> Option<&'static str> 
 
 const SIZES: std::ops::RangeInclusive<f64> = 0.6..=2.0;
 
-fn lettering(ui: &mut egui::Ui, look: &mut Look) {
+fn lettering(ui: &mut egui::Ui, look: &mut Look, wrong: &mut Option<String>) {
     let families = Letters::ALL.map(|which| look.letters_of(which).font.family.clone());
     let one = families.iter().all(|f| *f == families[0]).then_some(families[0].as_str());
     ui.label("Letters");
-    if let Some(family) = font(ui, "all letters", one) {
-        Letters::ALL.into_iter().for_each(|which| look.set_font(which, family));
+    if let Some(family) = font(ui, "all letters", one, wrong) {
+        Letters::ALL.into_iter().for_each(|which| look.set_font(which, &family));
     }
     Slide::new("Size of all names", SIZES).decimals(2).suffix(" ×").logarithmic().tip("Not the title and the legend. Names that don't fit any more are left out").show(ui, &mut look.names_size);
     egui::CollapsingHeader::new(note("One by one")).id_salt("one by one").show_unindented(ui, |ui| {
@@ -149,8 +177,8 @@ fn lettering(ui: &mut egui::Ui, look: &mut Look) {
                 ui.horizontal(|ui| {
                     let r = ui.allocate_ui_with_layout(vec2(104.0, ui.spacing().interact_size.y), egui::Layout::left_to_right(egui::Align::Center), |ui| ui.strong(which.label()));
                     r.response.on_hover_text("Their letters and their size");
-                    if let Some(family) = font(ui, "font", Some(&look.letters_of(which).font.family)) {
-                        look.set_font(which, family);
+                    if let Some(family) = font(ui, "font", Some(&look.letters_of(which).font.family), wrong) {
+                        look.set_font(which, &family);
                     }
                 });
                 let mut size = look.letters_of(which).size;
@@ -181,6 +209,93 @@ fn drawings(ui: &mut egui::Ui, look: &mut Look) {
         Slide::new("Size of mountains and trees", 0.6..=1.8).decimals(2).suffix(" ×").logarithmic().show(ui, &mut s.size);
         Slide::new("Thickness of the pen", 0.2..=1.5).decimals(2).ends("fine", "bold").show(ui, &mut s.pen);
     }
+}
+
+/// The author's own drawings: a row for each kind of thing that has some.
+fn own_drawings(ui: &mut egui::Ui, look: &mut Look, pictures: &mut HashMap<String, TextureHandle>, wrong: &mut Option<String>) {
+    const SIDE: f32 = 40.0;
+    ui.add_space(4.0);
+    ui.label("Drawn by you").on_hover_text("Your own drawings in place of these. They are kept in the look");
+    let mut add = None;
+    for kind in Kind::ALL {
+        let stamps = look.symbols.as_ref().map_or(Vec::new(), |s| s.stamps(kind).to_vec());
+        if stamps.is_empty() {
+            continue;
+        }
+        ui.push_id(kind.words(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                ui.allocate_ui_with_layout(vec2(88.0, SIDE), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_min_width(88.0);
+                    ui.label(note(kind.words()));
+                });
+                for (k, stamp) in stamps.iter().enumerate() {
+                    let (rect, r) = ui.allocate_exact_size(vec2(SIDE, SIDE), egui::Sense::click());
+                    ui.painter().rect_filled(rect, egui::CornerRadius::same(theme::ROUND), ink(look.land));
+                    if let Some(t) = small_picture(ui, stamp, pictures) {
+                        ui.painter().image(t.id(), rect.shrink(3.0), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+                    }
+                    if r.hovered() {
+                        ui.painter().rect_stroke(rect, egui::CornerRadius::same(theme::ROUND), egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+                    }
+                    if r.on_hover_text(format!("{}. Click to take it out", stamp.name())).clicked() {
+                        look.symbols_to_draw().stamps_mut(kind).remove(k);
+                    }
+                }
+                if stamps.len() < stamps::MOST && ui.add_sized([SIDE, SIDE], egui::Button::new(icons::PLUS)).on_hover_text("More of them: the map takes one after another").clicked() {
+                    add = Some(kind);
+                }
+            });
+        });
+    }
+    let tip = "SVG files from Illustrator, or PNG. One drawing in each file, light from the upper left. Its lower edge is where it stands. White paper of a scan becomes clear";
+    ui.menu_button(format!("{}  Add my own…", icons::PLUS), |ui| {
+        for kind in Kind::ALL {
+            if ui.button(kind.words()).clicked() {
+                add = Some(kind);
+            }
+        }
+    })
+    .response
+    .on_hover_text(tip);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(kind) = add
+        && let Some(files) = rfd::FileDialog::new().set_title(format!("{}: one or more drawings", kind.words())).add_filter("Drawings", &["svg", "png"]).pick_files()
+    {
+        *wrong = add_drawings(look, kind, &files).err();
+    }
+}
+
+/// Put these files into the look, and see that such things are drawn at all.
+pub fn add_drawings(look: &mut Look, kind: Kind, files: &[std::path::PathBuf]) -> Result<(), String> {
+    let new = files.iter().map(|f| Stamp::from_file(f)).collect::<Result<Vec<_>, _>>()?;
+    if matches!(kind, Kind::Town(_) | Kind::Castle) {
+        look.towns = Towns::Drawn;
+    }
+    let style = look.symbols_to_draw();
+    match kind {
+        Kind::Mountain | Kind::Volcano | Kind::Hill => style.heights = true,
+        Kind::Town(_) | Kind::Castle => {}
+        _ if style.woods == 0.0 => style.woods = 0.8,
+        _ => {}
+    }
+    let own = style.stamps_mut(kind);
+    own.extend(new);
+    if own.len() > stamps::MOST {
+        own.truncate(stamps::MOST);
+        return Err(format!("There is room for {} drawings of one kind; the others were left out.", stamps::MOST));
+    }
+    Ok(())
+}
+
+/// Made once for each drawing.
+fn small_picture<'a>(ui: &egui::Ui, stamp: &Stamp, pictures: &'a mut HashMap<String, TextureHandle>) -> Option<&'a TextureHandle> {
+    if !pictures.contains_key(stamp.id()) {
+        let p = stamp.picture(96).ok()?;
+        let image = egui::ColorImage::from_rgba_unmultiplied([p.width as usize; 2], &p.pixels);
+        pictures.insert(stamp.id().into(), ui.ctx().load_texture(stamp.id(), image, egui::TextureOptions::LINEAR));
+    }
+    pictures.get(stamp.id())
 }
 
 fn borders(ui: &mut egui::Ui, look: &mut Look) {

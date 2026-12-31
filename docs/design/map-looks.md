@@ -50,6 +50,16 @@ A copy of any look with its own name, changed under Finished map (`ui/own_look.r
 - **Preview:** a map is `Ground` (coast, rivers, borders: slow), `Layout` (where names and drawings go) and the sheet. `sheet_on` reuses the first two; `Layout::fits` says if it can. A change draws a 1100 px draft at once and the full picture after a pause of 0.7 s. Measured on a busy machine: ground 4-7 s, layout 0.5-1.5 s, sheet about 1 s, draft picture about 1 s, full picture about 3 s.
 - Whoever changes a world in place must call `finished_maps.forget_ground()`, or the next preview uses the old ground.
 
+### Own drawings and fonts (2026-12-31)
+
+Picture: `img/own-drawings.jpg`.
+
+- **Drawings** ("Drawn by you" under Drawings): SVG or PNG files in place of our mountains, trees, towns…, kind by kind, up to 12 of each; kinds without any keep ours. `looks/stamps.rs`. They live in the look (`SymbolStyle.own`), so a look stays one file and kept maps keep them. What comes in is read by `usvg` and written as a plain copy: no scripts, no links to files (tested). An opaque PNG is taken for a scan: its white paper becomes clear. PNGs are cut to what is drawn and to 512 pixels.
+- A drawing stands with the middle of its lower edge on the place and fills the room that ours would have. It keeps its own colors: "Ink" and "Woods" don't change it.
+- In the SVG each is written once and then referred to (`<use>`), so a map with thousands of them is 2 MB. In Illustrator they should arrive as symbols (not tried).
+- **Fonts** (last line of every menu of letters): `.ttf` or `.otf`, copied to `~/RealmGenesis/fonts/` and read at the start (`rg-app/src/my_fonts.rs`). A look only knows the family's name; where the file is missing, the letters are Alegreya Sans and the menu says "(not here)". `looks/fonts.rs` holds the list for the whole program; files are only added, since the numbers of fonts must stay true. egui can draw with a new font only from the next frame on, and stops the program before that: `pens::drawn_with` asks first.
+- **Checked:** a look with eleven drawings of eight kinds and a font from the folder, in the app: the panel, the live map, the finished map; then its SVG, PNG and PDF with `finished_map` (which takes an own look's file now). **Not tried:** the file dialogs themselves (there are none on the cloud machine), Illustrator, the live globe in such a look.
+
 **Checked** in the running app (cloud, software renderer): make a copy of Parchment and of Atlas, change the sea color with the drawn map following, find both looks again after a restart, "Back to the original". The core test compares a recolored map with one drawn from the beginning.
 **Not tried in the running app:** fonts and sizes, drawings on a copy of Atlas, borders, frame, undo and redo, renaming, delete and "Bring back", a kept map with an own look.
 **Clicks that did nothing** in the scripted runs: egui dropped clicks that took over 0.8 s with slow frames. The limit is gone (`ui/theme.rs`); "Change it" and "Draw the map" work.

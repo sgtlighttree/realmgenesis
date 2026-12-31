@@ -2,6 +2,8 @@
 //! change any of it and keep the result.
 
 use super::fonts::{ALEGREYA_SANS, ALMENDRA, FELL, FELL_SC, Font};
+use super::stamps::{Own, Stamp};
+use super::symbols::Kind;
 use serde::{Deserialize, Serialize};
 
 /// sRGB.
@@ -109,6 +111,24 @@ pub struct SymbolStyle {
     /// Mountains and hills are drawn.
     #[serde(default = "yes")]
     pub heights: bool,
+    /// The author's own drawings, in place of ours.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own: Vec<Own>,
+}
+
+impl SymbolStyle {
+    /// The author's own drawings of this kind; none: ours are drawn.
+    pub fn stamps(&self, kind: Kind) -> &[Stamp] {
+        self.own.iter().find(|o| o.kind == kind).map_or(&[], |o| &o.stamps)
+    }
+
+    pub fn stamps_mut(&mut self, kind: Kind) -> &mut Vec<Stamp> {
+        let k = self.own.iter().position(|o| o.kind == kind).unwrap_or_else(|| {
+            self.own.push(Own { kind, stamps: Vec::new() });
+            self.own.len() - 1
+        });
+        &mut self.own[k].stamps
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -318,6 +338,7 @@ impl Look {
                 wall: [246, 236, 206],
                 woods: 0.75,
                 heights: true,
+                own: Vec::new(),
             }),
             towns: Towns::Drawn,
             town_ink: ink,
@@ -387,6 +408,7 @@ impl Look {
                 wall: white,
                 woods: 0.6,
                 heights: true,
+                own: Vec::new(),
             }),
             towns: Towns::Drawn,
             town_ink: black,

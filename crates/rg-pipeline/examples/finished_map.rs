@@ -1,5 +1,5 @@
 //! Draw a finished map (`docs/design/map-looks.md`):
-//! `cargo run -p rg-pipeline --release --example finished_map -- <world.rgworld> <folder> <lat,lon,width_km | world | world:projection> [look | all] [pixels] [title]`
+//! `cargo run -p rg-pipeline --release --example finished_map -- <world.rgworld> <folder> <lat,lon,width_km | world | world:projection> [look | all | own look.json] [pixels] [title]`
 //! A projection by its key (`rg_geo::ProjectionKind::key`), such as `world:winkel-tripel`; `world:goode:0,30` with 30° E in the middle.
 //! `RG_CLOSE_UP=<lat,lon,km>` makes a close-up there first.
 #[path = "common/mod.rs"]
@@ -8,7 +8,7 @@ mod common;
 use rg_geo::{MapProjection, ProjectionKind, Window};
 use rg_pipeline::close_up;
 use rg_pipeline::grid::{Cells, Grid};
-use rg_pipeline::looks::{Extent, Look, MapPlan, export};
+use rg_pipeline::looks::{self, Extent, Look, MapPlan, export};
 use std::sync::Arc;
 
 fn main() -> Result<(), String> {
@@ -56,7 +56,16 @@ fn main() -> Result<(), String> {
         Extent::World => None,
     });
     let grid = grid.map(|(cells, wide)| Grid::fitting(cells, wide));
-    for look in Look::built_in().into_iter().filter(|l| wanted == "all" || l.name.replace(' ', "").eq_ignore_ascii_case(wanted)) {
+    // An own look from its file; its fonts from `RG_FONTS`, a folder.
+    let looks = if wanted.ends_with(".json") {
+        for f in std::env::var("RG_FONTS").iter().flat_map(std::fs::read_dir).flatten().flatten() {
+            looks::fonts::add(&f.file_name().to_string_lossy(), std::fs::read(f.path()).map_err(|e| e.to_string())?)?;
+        }
+        vec![looks::OwnLook::from_text(&std::fs::read_to_string(wanted).map_err(|e| format!("{wanted}: {e}"))?)?.look]
+    } else {
+        Look::built_in().into_iter().filter(|l| wanted == "all" || l.name.replace(' ', "").eq_ignore_ascii_case(wanted)).collect()
+    };
+    for look in looks {
         let t = std::time::Instant::now();
         let name = look.name.to_lowercase().replace(' ', "-");
         let files = export(&world, &MapPlan { projection, grid, ..MapPlan::new(title, extent, look) }, Some(pixels), folder.as_ref(), &name)?;

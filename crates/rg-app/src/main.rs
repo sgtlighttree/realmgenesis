@@ -20,6 +20,7 @@ mod exporting;
 mod files;
 mod finished_maps;
 mod drawn_view;
+mod my_fonts;
 mod my_looks;
 mod my_maps;
 mod sharpness;

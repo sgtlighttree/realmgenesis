@@ -92,8 +92,14 @@ pub fn popup_edge(ui: &egui::Ui) {
     ui.ctx().layer_painter(ui.layer_id()).rect_filled(egui::Rect::from_min_size(r.min, egui::vec2(r.width(), 2.0)), 0.0, ACCENT);
 }
 
-pub fn apply(ctx: &egui::Context) {
+/// Give egui all fonts there are now.
+pub fn take_fonts(ctx: &egui::Context) {
+    crate::my_fonts::told(rg_pipeline::looks::fonts::all().count());
     ctx.set_fonts(fonts());
+}
+
+pub fn apply(ctx: &egui::Context) {
+    take_fonts(ctx);
     // The palette above is dark-only. egui otherwise follows the OS appearance, and in
     // macOS light mode this style never applied (s02: green status text on light grey).
     ctx.set_theme(egui::Theme::Dark);

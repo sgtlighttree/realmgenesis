@@ -19,6 +19,8 @@ pub struct Shell {
     pub pictures: Vec<Option<egui::TextureHandle>>,
     /// The samples of the map looks (`finished_map.rs`).
     pub looks: Vec<Option<egui::TextureHandle>>,
+    /// The author's own drawings as small pictures, by `Stamp::id` (`own_look.rs`).
+    pub stamps: std::collections::HashMap<String, egui::TextureHandle>,
     /// Is the legend open: on the satellite view, whose colours speak for themselves, and on the others?
     pub legend_open: [bool; 2],
     /// What floated over the view in the last frame: names keep clear of it.
@@ -31,6 +33,6 @@ pub struct Shell {
 
 impl Default for Shell {
     fn default() -> Self {
-        Self { tab: Tab::World, welcome: false, developer: false, shortcuts: false, search: Search::default(), measure: None, pictures: Vec::new(), looks: Vec::new(), legend_open: [false, true], over_view: Vec::new(), recent: Vec::new(), copies: Vec::new() }
+        Self { tab: Tab::World, welcome: false, developer: false, shortcuts: false, search: Search::default(), measure: None, pictures: Vec::new(), stamps: Default::default(), looks: Vec::new(), legend_open: [false, true], over_view: Vec::new(), recent: Vec::new(), copies: Vec::new() }
     }
 }

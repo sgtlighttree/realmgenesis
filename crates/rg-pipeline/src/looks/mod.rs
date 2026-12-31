@@ -16,6 +16,7 @@ pub mod pdf;
 mod pen;
 mod place;
 mod sheet;
+pub mod stamps;
 mod survey;
 pub mod symbols;
 mod trace;
@@ -189,6 +190,31 @@ pub fn write(text: &str, plan: &MapPlan, long_side: Option<u32>, dir: &Path, nam
 mod tests {
     use super::*;
     use crate::alive::tests::peopled_world;
+
+    #[test]
+    fn own_drawings_are_on_the_map() {
+        let w = peopled_world();
+        let town = w.alive.as_ref().unwrap().society.settlements[0].dir;
+        let middle_deg = crate::alive::gazetteer::degrees(town).into();
+        let stamp: stamps::Stamp = serde_json::from_str(r##"{"name":"Red","svg":"<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'><defs><linearGradient id='a'><stop stop-color='#f00000'/><stop offset='1' stop-color='#ff0000'/></linearGradient></defs><rect width='9' height='9' fill='url(#a)'/></svg>"}"##).unwrap();
+        let mut look = Look::parchment();
+        for kind in symbols::Kind::ALL {
+            look.symbols_to_draw().stamps_mut(kind).push(stamp.clone());
+        }
+        let plan = MapPlan::new("Own", Extent::Region { middle_deg, width_km: 2500.0 }, look);
+        let text = svg(&w, &plan).unwrap();
+        assert!(text.matches("<use ").count() > 20 && text.matches(&format!("<g id=\"{}\"", stamp.id())).count() == 1);
+        let mut file = Vec::new();
+        png(&text, 700, &mut file).unwrap();
+        let mut r = png::Decoder::new(std::io::Cursor::new(&file)).read_info().unwrap();
+        let mut rgb = vec![0; r.output_buffer_size().unwrap()];
+        r.next_frame(&mut rgb).unwrap();
+        assert!(rgb.chunks_exact(3).filter(|c| c[0] > 200 && c[1] < 40 && c[2] < 40).count() > 200, "they can't be seen");
+        assert!(pdf::Pdf::new(&text, "Own", plan.paper, plan.upright).unwrap().whole().unwrap().starts_with(b"%PDF"));
+        // It is part of the look, and stays the same in a file.
+        let own = OwnLook::copy_of(&plan.look, &[]);
+        assert_eq!(OwnLook::from_text(&own.to_text()).unwrap(), own);
+    }
 
     #[test]
     fn every_look_makes_a_map() {

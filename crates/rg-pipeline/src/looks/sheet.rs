@@ -1,7 +1,7 @@
 //! What makes a page a finished map: title, scale, legend, compass, frame and degrees.
 
 use super::MapPlan;
-use super::draw::{Used, town_mark, write_drawing};
+use super::draw::{Used, town_mark, write_kind};
 use super::look::{Compass, FrameStyle, Lettering, Line, Look, Rgb, Towns};
 use super::marks::{self, Box, Marks};
 use super::names::{Label, Role};
@@ -9,7 +9,7 @@ use super::out::{Out, filled, pen};
 use super::page::Page;
 use super::pen::{Dice, Path, arc, num};
 use super::survey::Survey;
-use super::symbols::{Kind, Shape, draw};
+use super::symbols::{Kind, Shape};
 use crate::vector::svg_out::color;
 use glam::DVec2;
 use rg_geo::DetMath;
@@ -376,8 +376,7 @@ fn legend(plan: &MapPlan, items: &[Item], panel: &Panel, top: f64, out: &mut Out
                         Kind::Town(_) => (12.0, 9.0),
                     };
                     let mut dice = Dice::new(4, k as i64, 0);
-                    let d = draw(*kind, middle + DVec2::new(0.0, h * 0.5), Shape { size: w, height: h, line: style.pen * 0.75 }, &mut dice);
-                    write_drawing(out, &d, *kind, style);
+                    write_kind(out, *kind, middle + DVec2::new(0.0, h * 0.5), Shape { size: w, height: h, line: style.pen * 0.75 }, &mut dice, style);
                 }
                 kind.words()
             }

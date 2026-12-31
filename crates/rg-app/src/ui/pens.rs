@@ -27,7 +27,7 @@ impl Letters {
     }
 
     fn of(l: &Lettering, look: &Look) -> Self {
-        Self { font: FontFamily::Name(family(fonts::index_of(&l.font)).into()), ink: colour(l.color), size: LETTERS * (l.size * look.names_size) as f32, spacing: l.spacing as f32, capitals: Some(l.capitals) }
+        Self { font: drawn_with(&l.font), ink: colour(l.color), size: LETTERS * (l.size * look.names_size) as f32, spacing: l.spacing as f32, capitals: Some(l.capitals) }
     }
 
     pub fn with(&self, ink: Color32) -> Self {
@@ -64,6 +64,12 @@ fn titled(name: &str) -> String {
 /// The name in egui of the font file number `k` that comes with the looks.
 pub fn family(k: usize) -> String {
     format!("look-{k}")
+}
+
+/// The font of a look in egui. A new one can't be used at once.
+pub fn drawn_with(font: &fonts::Font) -> FontFamily {
+    let k = fonts::index_of(font);
+    FontFamily::Name(family(if crate::my_fonts::is_ready(k) { k } else { 0 }).into())
 }
 
 fn colour(c: [u8; 3]) -> Color32 {

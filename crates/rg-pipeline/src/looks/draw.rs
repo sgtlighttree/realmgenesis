@@ -611,6 +611,14 @@ fn nature_names(a: &Alive, plan: &MapPlan, page: &Page, marks: &mut Marks, label
     }
 }
 
+/// A symbol, standing on `at`: one of the author's own drawings if there are any, otherwise ours.
+pub fn write_kind(out: &mut Out, kind: Kind, at: DVec2, shape: Shape, dice: &mut Dice, style: &SymbolStyle) {
+    match style.stamps(kind) {
+        [] => write_drawing(out, &symbol(kind, at, shape, dice), kind, style),
+        own => out.stamp(&own[(dice.unit() * own.len() as f64) as usize % own.len()], at, shape),
+    }
+}
+
 /// The colours of a drawing in this style.
 pub fn write_drawing(out: &mut Out, d: &Drawing, kind: Kind, style: &SymbolStyle) {
     let (body, shade, ink) = match kind {
@@ -631,7 +639,7 @@ pub fn write_drawing(out: &mut Out, d: &Drawing, kind: Kind, style: &SymbolStyle
 
 fn write_symbol(out: &mut Out, s: &Symbol, seed: u64, style: &SymbolStyle) {
     out.text.push_str("<g>\n");
-    write_drawing(out, &s.draw(seed), s.kind, style);
+    write_kind(out, s.kind, s.at, s.shape, &mut s.dice(seed), style);
     out.end();
 }
 
@@ -643,7 +651,7 @@ fn write_town(out: &mut Out, t: &Town, plan: &MapPlan) {
             let kind = if t.seat { Kind::Castle } else { Kind::Town(t.class) };
             let mut dice = Dice::new(3, t.at.x as i64, t.at.y as i64);
             let shape = Shape { size: t.half.x * 2.0, height: t.half.y * 1.9, line: style.pen * 0.72 };
-            write_drawing(out, &symbol(kind, t.at + DVec2::new(0.0, t.half.y * 0.9), shape, &mut dice), kind, style);
+            write_kind(out, kind, t.at + DVec2::new(0.0, t.half.y * 0.9), shape, &mut dice, style);
         }
         _ => out.text.push_str(&town_mark(t.at, t.half.x, t.class, t.seat, look.town_ink)),
     }

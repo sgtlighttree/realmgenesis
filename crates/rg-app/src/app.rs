@@ -351,6 +351,7 @@ fn zoom_floor_m(texel_m: f64, view_points: f64, most: f64, detail_comes: bool) -
 
 impl RealmApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let no_fonts = crate::my_fonts::load();
         ui::theme::apply(&cc.egui_ctx);
         let mut app = Self {
             params: WorldParams::default(),
@@ -461,6 +462,7 @@ impl RealmApp {
                 capacity,
             ));
         }
+        no_fonts.into_iter().for_each(|e| app.log(format!("⚠ {e}")));
         app
     }
 
@@ -1608,6 +1610,7 @@ impl eframe::App for RealmApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let frame_t0 = now_s();
         self.stats.frame_started(frame_t0);
+        crate::my_fonts::frame_starts();
         let Some(rs) = frame.wgpu_render_state().cloned() else {
             ui.label("RealmGenesis needs a GPU (wgpu) renderer.");
             return;

@@ -7,8 +7,9 @@ use super::pen::{Dice, Path, arc, both_ends, running_out, shaky};
 use super::trace::even;
 use glam::DVec2;
 use rg_geo::DetMath;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Kind {
     Mountain,
     Volcano,
@@ -25,6 +26,23 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub const ALL: [Kind; 14] = [
+        Kind::Mountain,
+        Kind::Volcano,
+        Kind::Hill,
+        Kind::Broadleaf,
+        Kind::Conifer,
+        Kind::Jungle,
+        Kind::Swamp,
+        Kind::Dune,
+        Kind::Grass,
+        Kind::Town(0),
+        Kind::Town(1),
+        Kind::Town(2),
+        Kind::Town(3),
+        Kind::Castle,
+    ];
+
     /// What the legend says.
     pub fn words(self) -> &'static str {
         match self {

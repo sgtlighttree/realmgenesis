@@ -278,3 +278,6 @@ Goal set by Matt: natural, Earth-like terrain without an artificial look.
 - **The Mac build of `ba092bd`** (clouds on maps, the review's fixes) is green, run 52927929102, with the app to download.
 - **The preparation for detail starts by itself** four seconds after a world is opened, wherever the view is (`detail::prepare_early`), once per world; "Stop" stops it. Before, it waited for the first zoom.
 - **A map without a title** is called after the state that fills a quarter of the page or more, otherwise the water that fills half (`finished_maps::own_title`); the empty field shows it. Before: always "The Known Lands". Tried in the app, like the "Drift" switch.
+- **Own drawings and fonts in map looks:** "Drawn by you" (SVG or PNG for each kind of symbol, kept in the look) and "A font file of your own…" in the menus of letters (`docs/design/map-looks.md`, "Own drawings and fonts"). The last open item of roadmap step 3.
+- **The Mac build of `8898aae`** is green (rough version first, early preparation, titles).
+- Two agents still at work: terrain controls (`swarm/knobs`), moving a landmass (`swarm/move-land`).
