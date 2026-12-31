@@ -30,7 +30,7 @@ struct Globals {
     // land, 1 areas of one colour each, 2 a picture over land and water.
     over_strength: vec4<f32>,
     over_kind: vec4<f32>,
-    clouds: vec4<f32>,   // x: how much of the clouds is there, 0..1; y: how high above the ground they are drawn, m; z: 1 for a map drawn by hand
+    clouds: vec4<f32>,   // x: how much of the clouds is there, 0..1; y: how high above the ground they are drawn, m; z: 1 for a map drawn by hand; w: 0 if they stand still, else 1 + how far through a round of their drift
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -78,6 +78,8 @@ struct Zones {
 @group(0) @binding(16) var over_c: texture_2d<f32>;
 // Clouds on the cube's faces: how much they hide, and how high they stand (rg_pipeline::clouds).
 @group(0) @binding(17) var cloud_tex: texture_2d_array<f32>;
+// How far they go with the wind within an hour, radians (`cloud_ways.rs`, `axes`).
+@group(0) @binding(20) var drift_tex: texture_2d_array<f32>;
 
 // `DrawnStyle` in paper.rs, where paper.wgsl has the same: a map drawn by hand.
 struct DrawnStyle {
@@ -1389,9 +1391,53 @@ fn shade_ground(colour: vec3<f32>, up: vec3<f32>, ground: GroundAt, rel: vec3<f3
 
 // ---------------------------------------------------------------- clouds
 
-fn clouds_at(d: vec3<f32>) -> vec2<f32> {
+// Clouds that stand still.
+fn clouds_there(d: vec3<f32>) -> vec2<f32> {
     let at = on_cube(d);
     return textureSampleLevel(cloud_tex, grad_smp, face_uv(at.xy, textureDimensions(cloud_tex).x), u32(at.z + 0.5), 0.0).rg;
+}
+
+// Which clouds are at a place. When they drift, those of two places upwind: each go with the wind for
+// a round and fade in and out on the way, half a round apart. Going on for longer would draw them out
+// into threads.
+struct Came {
+    a: vec3<f32>,
+    b: vec3<f32>,
+    share: f32, // of b
+};
+
+// Hours that a round takes.
+const ROUND_H: f32 = 5.0;
+
+fn came_from(d: vec3<f32>) -> Came {
+    if (g.clouds.w < 1.0) {
+        return Came(d, d, 0.0);
+    }
+    let at = on_cube(d);
+    let face = u32(at.z + 0.5);
+    let far = textureSampleLevel(drift_tex, grad_smp, face_uv(at.xy, textureDimensions(drift_tex).x), face, 0.0).rg * ROUND_H;
+    var beside = vec3<f32>(1.0, 0.0, 0.0);
+    if (face < 2u) {
+        beside = vec3<f32>(0.0, 1.0, 0.0);
+    } else if (face < 4u) {
+        beside = vec3<f32>(0.0, 0.0, 1.0);
+    }
+    let first = normalize(cross(beside, d));
+    let way = first * far.x + cross(d, first) * far.y;
+    let a = g.clouds.w - 1.0;
+    let b = fract(a + 0.5);
+    return Came(normalize(d - way * (a - 0.5)), normalize(d - way * (b - 0.5)), 1.0 - abs(2.0 * b - 1.0));
+}
+
+fn clouds_from(c: Came) -> vec2<f32> {
+    if (c.share <= 0.0) {
+        return clouds_there(c.a);
+    }
+    return mix(clouds_there(c.a), clouds_there(c.b), c.share);
+}
+
+fn clouds_at(d: vec3<f32>) -> vec2<f32> {
+    return clouds_from(came_from(d));
 }
 
 // The way to the sun along the ground, for each unit of height.
@@ -1420,34 +1466,19 @@ fn fs_clouds(i: SkyOut) -> @location(0) vec4<f32> {
     // How far inside the edge, in pixels.
     let edge = (shell - length(g.eye.xyz + look * ahead)) / (ahead / g.lod.x);
 
-    let c = clouds_at(up);
+    let came = came_from(up);
+    let c = clouds_from(came);
     if (c.x <= 0.0 || edge <= -0.5) {
         return vec4<f32>(0.0); // a clear sky, or space
     }
-    var thick = c.x;
-    // Finer than the picture: bumps where a cloud is neither thin nor closed.
-    var p = up * (g.params.z / 9000.0);
-    var length_m = 9000.0;
-    var size = 0.26;
-    for (var k = 0; k < 3; k++) {
-        let share = smoothstep(2.0, 5.0, length_m / max(m_per_px, 1.0));
-        if (share > 0.0 && c.x < 1.0) {
-            thick += share * size * bumps(p) * 4.0 * c.x * (1.0 - c.x);
-        }
-        p = TURNED * p * 2.1 + 17.3;
-        length_m /= 2.1;
-        size *= 0.72;
-    }
-    thick = clamp(thick, 0.0, 1.0);
+    let thick = with_bumps(c.x, came, m_per_px);
 
     let sun = normalize(g.sun_dir.xyz);
     let height = dot(up, sun);
     let day = smoothstep(-0.2, 0.2, height);
     // Higher clouds towards the sun throw their shadow on this one.
     let side = sunward(up, sun) * (g.clouds.y / g.params.z);
-    let before = clouds_at(up + side);
-    let steps = thick * (0.45 + c.y) - before.x * (0.45 + before.y);
-    let relief = clamp(0.88 + 0.55 * steps, 0.42, 1.06);
+    let relief = cloud_relief(thick, c.y, clouds_at(up + side));
     let diffuse = clamp((height + 0.25) / 1.25, 0.0, 1.0);
     // Low light is warm.
     let white = mix(vec3<f32>(1.0, 0.91, 0.83), vec3<f32>(0.93, 0.95, 0.98), smoothstep(-0.05, 0.22, height));
@@ -1457,6 +1488,68 @@ fn fs_clouds(i: SkyOut) -> @location(0) vec4<f32> {
     let slant = 1.0 / max(dot(up, view), 0.35);
     let hides = 1.0 - pow(1.0 - 0.97 * thick, slant);
     return vec4<f32>(min(lit, vec3<f32>(1.0)), hides * g.clouds.x * clamp(edge + 0.5, 0.0, 1.0));
+}
+
+fn cloud_relief(thick: f32, height: f32, before: vec2<f32>) -> f32 {
+    let steps = thick * (0.45 + height) - before.x * (0.45 + before.y);
+    return clamp(0.88 + 0.55 * steps, 0.42, 1.06);
+}
+
+// Finer than the picture: bumps where a cloud is neither thin nor closed.
+fn with_bumps(cover: f32, came: Came, m_per_px: f32) -> f32 {
+    var thick = cover;
+    var a = came.a * (g.params.z / 9000.0);
+    var b = came.b * (g.params.z / 9000.0);
+    var length_m = 9000.0;
+    var size = 0.26;
+    for (var k = 0; k < 3; k++) {
+        let share = smoothstep(2.0, 5.0, length_m / max(m_per_px, 1.0));
+        if (share > 0.0 && cover < 1.0) {
+            var bump = bumps(a);
+            if (came.share > 0.0) {
+                bump = mix(bump, bumps(b), came.share);
+            }
+            thick += share * size * bump * 4.0 * cover * (1.0 - cover);
+        }
+        a = TURNED * a * 2.1 + 17.3;
+        b = TURNED * b * 2.1 + 17.3;
+        length_m /= 2.1;
+        size *= 0.72;
+    }
+    return clamp(thick, 0.0, 1.0);
+}
+
+// Clouds on a flat map, seen from straight above everywhere, in the light of maps: from the upper left.
+// Their shadow on the ground is in the same colour: there is nothing to work out twice.
+fn map_clouds(up: vec3<f32>, m_per_px: f32) -> vec4<f32> {
+    let came = came_from(up);
+    let c = clouds_from(came);
+    let east = normalize(vec3<f32>(-up.y, up.x, 0.0) + vec3<f32>(0.0, 1e-6, 0.0));
+    let light = (cross(up, east) - east) * 0.71;
+    // Wide enough to be seen from afar.
+    let side = light * (max(1.6 * g.clouds.y, 1.5 * m_per_px) / g.params.z);
+    let before = clouds_at(up + side);
+    let thick = with_bumps(c.x, came, m_per_px);
+    let lit = vec3<f32>(0.93, 0.95, 0.98) * cloud_relief(thick, c.y, before);
+    let cloud = 0.97 * thick * g.clouds.x;
+    let shadow = 0.4 * before.x * g.clouds.x;
+    let hides = cloud + (1.0 - cloud) * shadow;
+    return vec4<f32>(lit * (cloud / max(hides, 1e-4)), hides);
+}
+
+@fragment
+fn fs_map_clouds(i: MapOut) -> @location(0) vec4<f32> {
+    let width = g.map.z;
+    let lon = g.map.x + i.ndc.x * 0.5 * width;
+    let lat = g.map.y + i.ndc.y * 0.5 * width / g.map.w;
+    let c = map_clouds(vec3<f32>(cos(lat) * cos(lon), cos(lat) * sin(lon), sin(lat)), map_pixel_m());
+    return select(c, vec4<f32>(0.0), abs(lat) > PI * 0.5);
+}
+
+@fragment
+fn fs_flat_clouds(i: FlatOut) -> @location(0) vec4<f32> {
+    let up = normalize(i.up);
+    return map_clouds(up, pixel_m(up));
 }
 
 // ---------------------------------------------------------------- map

@@ -45,6 +45,10 @@ In the app: Show > Clouds, "Another day", and the month above the globe. `RG_CLO
 
 **Export:** `NAME_clouds.png` (`exports-raster.md`), the sky shown in the app.
 
+**On flat maps** (since 2026-12-31, `map_clouds` in `planet.wgsl`, picture: `img/clouds-map.jpg`): the same clouds in the light of maps, from the upper left, with their shadow in the same colour. They fade like on the globe, by how much a map shows from top to bottom. In all projections.
+
+**Drift** (switch under Show > Clouds): each cloud goes with the air that wound it up (`Ways::drift`, 26 km apart on the cube's faces, in the texture `drift_tex`). For five hours of wind and no longer, or the shapes would be drawn out into threads; a second copy, half a round apart, fades in while the first fades out. A round takes 14 seconds. Typhoons turn as a whole. The app draws 30 pictures a second while they drift, so it is off at first. `RG_DRIFT=0.3` holds them for a picture.
+
 ## What was tried
 
 - Noise carried by the wind: see above.
@@ -58,7 +62,7 @@ In the app: Show > Clouds, "Another day", and the month above the globe. `RG_CLO
 ## Not done
 
 - **City lights at night:** dropped (Matt, 2026-12-28): towns before electricity can't be seen from space.
-- Clouds don't move. No clouds on flat maps, nor close to the ground.
+- Clouds drift, but the weather doesn't change: no fronts that pass, no typhoons that travel. None close to the ground.
 - Clouds don't know mountains and coasts, only the climate there. All pieces are from over the sea: no afternoon showers dotted over rainforest.
 - Typhoons don't look for the end of summer; they need warm water only.
 - Polar day and night, dust, fog in valleys.

@@ -118,6 +118,9 @@ pub struct CoastImage {
 pub struct CloudImage {
     pub res: u32,
     pub data: Vec<u8>,
+    /// How far they go within an hour, radians, on faces with `drift_res`.
+    pub drift_res: u32,
+    pub drift: Vec<[f32; 2]>,
 }
 
 /// An equirectangular height image in metres above sea level.
@@ -238,8 +241,11 @@ pub struct RenderStyle {
     pub river_lines: bool,
     /// How strong each overlay is (see [`PlanetRenderer::set_overlays`]), 0 to 1.
     pub overlays: [f32; OVERLAYS],
-    /// Clouds over the globe ([`PlanetRenderer::set_clouds`]), 0 to 1. They fade away on the way down.
+    /// Clouds over the planet ([`PlanetRenderer::set_clouds`]), 0 to 1. They fade away on the way down.
     pub clouds: f32,
+    /// They drift with the wind: how far through a round, 0 to 1 (`clouds_at` in `planet.wgsl`).
+    /// `None`: they stand still.
+    pub drift: Option<f32>,
     /// Pixels of the picture for a point of the screen: pens on [`LayerLook::Drawn`] are as wide on every
     /// screen.
     pub px_per_point: f32,
@@ -262,6 +268,7 @@ impl Default for RenderStyle {
             river_lines: true,
             overlays: [1.0; OVERLAYS],
             clouds: 0.0,
+            drift: None,
             px_per_point: 1.0,
         }
     }
@@ -291,7 +298,8 @@ struct Globals {
     /// Overlays: strength (0 = none) and kind.
     over_strength: [f32; 4],
     over_kind: [f32; 4],
-    /// Clouds: how much of them (x), how high above the ground they are drawn, m (y); 1 for [`LayerLook::Drawn`] (z).
+    /// Clouds: how much of them (x), how high above the ground they are drawn, m (y); 1 for [`LayerLook::Drawn`] (z);
+    /// 0 if they stand still, else 1 and how far through the round of their drift (w).
     clouds: [f32; 4],
 }
 
@@ -332,6 +340,22 @@ struct FlatDraw {
     halves: Vec<bool>,
 }
 
+fn flat_layout(attributes: &[wgpu::VertexAttribute]) -> wgpu::VertexBufferLayout<'_> {
+    wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<FlatVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes }
+}
+
+impl FlatDraw {
+    fn draw(&self, pass: &mut wgpu::RenderPass) {
+        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
+        let (whole, corners) = (6 * BLOCK * BLOCK, (BLOCK + 1) * (BLOCK + 1));
+        for (k, half) in self.halves.iter().enumerate() {
+            let of = if *half { whole..whole + 3 * BLOCK * BLOCK } else { 0..whole };
+            pass.draw_indexed(of, (k as u32 * corners) as i32, 0..1);
+        }
+    }
+}
+
 /// How high clouds are drawn, by the planet's radius: 16 km on the Earth. Higher than real ones, or
 /// their shadows couldn't be seen from orbit.
 const CLOUD_HEIGHT: f64 = 0.0025;
@@ -353,7 +377,8 @@ pub struct PlanetRenderer {
     /// With the globe's depth.
     globe_layout: wgpu::PipelineLayout,
     depth_layout: wgpu::BindGroupLayout,
-    cloud_pipeline: wgpu::RenderPipeline,
+    /// Clouds over the globe, over the plain map, and over maps in other projections.
+    cloud_pipelines: [wgpu::RenderPipeline; 3],
     flat: FlatDraw,
     bgl: wgpu::BindGroupLayout,
     globals: wgpu::Buffer,
@@ -367,6 +392,7 @@ pub struct PlanetRenderer {
     climate: wgpu::Texture,
     zones: wgpu::Buffer,
     clouds: wgpu::Texture,
+    cloud_drift: wgpu::Texture,
     look: LayerLook,
     overlays: [(wgpu::Texture, OverlayKind); OVERLAYS],
     /// How many of them are in use.
@@ -450,6 +476,7 @@ impl PlanetRenderer {
                 tex_entry(16, wgpu::TextureSampleType::Float { filterable: true }),
                 faces_entry(11),
                 faces_entry(17),
+                faces_entry(20),
                 faces_entry(12),
                 wgpu::BindGroupLayoutEntry {
                     binding: 13,
@@ -526,7 +553,10 @@ impl PlanetRenderer {
             immediate_size: 0,
         });
         let tile_pipeline = make_pipeline(device, &shader, &layout, ["vs_tile", ""], &[], &tile_buffers, None);
-        let cloud_pipeline = make_pipeline(device, &shader, &layout, ["vs_sky", "fs_clouds"], &[], &[], Some(wgpu::BlendState::ALPHA_BLENDING));
+        let attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x3];
+        let mesh = [Some(flat_layout(&attributes))];
+        let cloud_pipelines = [(["vs_sky", "fs_clouds"], &[][..]), (["vs_map", "fs_map_clouds"], &[][..]), (["vs_flat", "fs_flat_clouds"], &mesh[..])]
+            .map(|(entries, buffers)| make_pipeline(device, &shader, &layout, entries, &[], buffers, Some(wgpu::BlendState::ALPHA_BLENDING)));
         let flat = FlatDraw {
             vertices: vertex_buffer(device, "flat map", 1),
             indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -550,9 +580,10 @@ impl PlanetRenderer {
             mapped_at_creation: false,
         });
         let clouds = Self::make_face_texture(device, "clouds", wgpu::TextureFormat::Rg8Unorm, 1);
+        let cloud_drift = Self::make_face_texture(device, "drift of the clouds", wgpu::TextureFormat::Rg16Float, 1);
         let close_ups = CloseUps::new(device);
         let overlays = std::array::from_fn(|_| (Self::make_textures(device, 1, 1, 1, 1).0, OverlayKind::Land));
-        let bind_group = Self::make_bind_group(device, &bgl, (&globals, &by_hand), &albedo, &sampler, (&heights, &rises), &gradient, &clamp_sampler, &rivers, &coast, (&climate, &zones), &clouds, &overlays, &close_ups);
+        let bind_group = Self::make_bind_group(device, &bgl, (&globals, &by_hand), &albedo, &sampler, (&heights, &rises), &gradient, &clamp_sampler, &rivers, &coast, (&climate, &zones), (&clouds, &cloud_drift), &overlays, &close_ups);
         let tiles = TileCache::new(device, tile_indices, tile_cells, tile_capacity);
         let river_lines = RiverLines::new(device, &bgl, SAMPLES, false);
         let fjords = RiverLines::new(device, &bgl, SAMPLES, true);
@@ -564,7 +595,7 @@ impl PlanetRenderer {
             layout,
             globe_layout,
             depth_layout,
-            cloud_pipeline,
+            cloud_pipelines,
             flat,
             bgl,
             globals,
@@ -577,6 +608,7 @@ impl PlanetRenderer {
             climate,
             zones,
             clouds,
+            cloud_drift,
             look: LayerLook::Picture,
             overlays,
             overlaid: 0,
@@ -607,7 +639,7 @@ impl PlanetRenderer {
         let on = |b: bool| if b { 1.0 } else { 0.0 };
         let constants = [("LOOK", v.look as f64), ("HAS_CLOSE_UPS", on(v.close_ups)), ("HAS_OVERLAYS", on(v.overlays)), ("XRAY", v.xray as u32 as f64)];
         let attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x3];
-        let mesh = [Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<FlatVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attributes })];
+        let mesh = [Some(flat_layout(&attributes))];
         let (layout, entries, buffers) = match v.of {
             Surface::Globe => (&self.globe_layout, ["vs_sky", "fs_globe"], &[][..]),
             Surface::Map => (&self.layout, ["vs_map", "fs_map"], &[][..]),
@@ -701,7 +733,7 @@ impl PlanetRenderer {
         rivers: &wgpu::Texture,
         coast: &wgpu::Texture,
         (climate, zones): (&wgpu::Texture, &wgpu::Buffer),
-        clouds: &wgpu::Texture,
+        (clouds, drift): (&wgpu::Texture, &wgpu::Texture),
         overlays: &[(wgpu::Texture, OverlayKind); OVERLAYS],
         close_ups: &CloseUps,
     ) -> wgpu::BindGroup {
@@ -741,6 +773,7 @@ impl PlanetRenderer {
                 wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&over[1]) },
                 wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::TextureView(&over[2]) },
                 wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(&faces(clouds)) },
+                wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::TextureView(&faces(drift)) },
             ][..], &close_ups.entries(&close_views)[..]].concat(),
         })
     }
@@ -758,7 +791,7 @@ impl PlanetRenderer {
             &self.rivers,
             &self.coast,
             (&self.climate, &self.zones),
-            &self.clouds,
+            (&self.clouds, &self.cloud_drift),
             &self.overlays,
             &self.close_ups,
         );
@@ -786,6 +819,14 @@ impl PlanetRenderer {
             self.rebind(device);
         }
         write_faces(queue, &self.clouds, n, 2, &img.data);
+        let n = img.drift_res + 1;
+        assert_eq!(img.drift.len(), (6 * n * n) as usize);
+        if self.cloud_drift.width() != n {
+            self.cloud_drift = Self::make_face_texture(device, "drift of the clouds", wgpu::TextureFormat::Rg16Float, img.drift_res);
+            self.rebind(device);
+        }
+        let halves: Vec<[u16; 2]> = img.drift.iter().map(|v| v.map(|x| half::f16::from_f32(x).to_bits())).collect();
+        write_faces(queue, &self.cloud_drift, n, 4, bytemuck::cast_slice(&halves));
     }
 
     /// Replace the river distance field (a 1×1 image of 255 switches rivers off).
@@ -1094,17 +1135,19 @@ impl PlanetRenderer {
                 OverlayKind::LandAndWater => 2.0,
             };
         }
-        let cloudy = match mode {
-            ViewMode::Globe if style.xray == Xray::Off => style.clouds.clamp(0.0, 1.0) * clouds_from(eye.length() / style.radius_m - 1.0) as f32,
-            _ => 0.0,
+        // A map counts as seen from where the globe would show as much from top to bottom.
+        let from = match mode {
+            ViewMode::Globe => eye.length() / style.radius_m - 1.0,
+            ViewMode::Map => map_across / aspect / (2.0 * (0.5 * cam.fov_y).tan()),
         };
+        let cloudy = if style.xray == Xray::Off { style.clouds.clamp(0.0, 1.0) * clouds_from(from) as f32 } else { 0.0 };
         // With an x-ray the globe is a globe again.
         let by_hand = match &self.look {
             LayerLook::Drawn(l) if style.xray == Xray::Off => Some(DrawnStyle::new(l, style.px_per_point)),
             _ => None,
         };
         let g = Globals {
-            clouds: [cloudy, (CLOUD_HEIGHT * style.radius_m) as f32, if by_hand.is_some() { 1.0 } else { 0.0 }, 0.0],
+            clouds: [cloudy, (CLOUD_HEIGHT * style.radius_m) as f32, if by_hand.is_some() { 1.0 } else { 0.0 }, style.drift.filter(|_| cloudy > 0.0).map_or(0.0, |t| 1.0 + t.rem_euclid(1.0))],
             look: [0.0, beside[0], beside[1], beside[2]],
             area_sea,
             area_lake,
@@ -1234,15 +1277,7 @@ impl PlanetRenderer {
                     pass.draw(0..3, 0..1);
                 }
                 Surface::Map => pass.draw(0..3, 0..1),
-                Surface::FlatMesh => {
-                    pass.set_vertex_buffer(0, self.flat.vertices.slice(..));
-                    pass.set_index_buffer(self.flat.indices.slice(..), wgpu::IndexFormat::Uint16);
-                    let (whole, corners) = (6 * BLOCK * BLOCK, (BLOCK + 1) * (BLOCK + 1));
-                    for (k, half) in self.flat.halves.iter().enumerate() {
-                        let of = if *half { whole..whole + 3 * BLOCK * BLOCK } else { 0..whole };
-                        pass.draw_indexed(of, (k as u32 * corners) as i32, 0..1);
-                    }
-                }
+                Surface::FlatMesh => self.flat.draw(&mut pass),
             }
             if lines_on > 0.0 {
                 self.river_lines.draw(&mut pass);
@@ -1253,8 +1288,16 @@ impl PlanetRenderer {
             // Over the rivers that run where the water is now.
             self.fjords.draw(&mut pass);
             if cloudy > 0.0 {
-                pass.set_pipeline(&self.cloud_pipeline);
-                pass.draw(0..3, 0..1);
+                match version.of {
+                    Surface::Globe | Surface::Map => {
+                        pass.set_pipeline(&self.cloud_pipelines[(version.of == Surface::Map) as usize]);
+                        pass.draw(0..3, 0..1);
+                    }
+                    Surface::FlatMesh => {
+                        pass.set_pipeline(&self.cloud_pipelines[2]);
+                        self.flat.draw(&mut pass);
+                    }
+                }
             }
         }
         self.paper.draw(&mut enc, &t.resolve_view, timed(1, false, true));

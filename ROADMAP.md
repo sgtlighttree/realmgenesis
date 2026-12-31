@@ -64,7 +64,7 @@ None of these blocks anything. Each makes the land more correct.
 
 - GeoJSON import.
 - Rocks, ores and what the land could feed (begun 2026-12-26, `rocks-and-ores.md`), from the plates, ages and climate we have (World Orogen shows how useful that is; its code is GPL, so ideas only).
-- **Clouds: built** (`docs/design/clouds.md`). Open: moving ones, clouds on flat maps.
+- **Clouds: built** (`docs/design/clouds.md`), on the globe and flat maps, and they drift. Open: weather that changes from day to day, typhoon tracks.
 - Harbours that prefer fjords; two oceans with nearly the same name; notes on armies.
 - Sea floor speed at Ultra.
 - Web and phone: kept compiling, not designed for (s03). The phone was slow in s01; not measured since.

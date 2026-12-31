@@ -89,12 +89,13 @@ fn shown(app: &mut RealmApp, ui: &mut egui::Ui) {
         ui.checkbox(&mut app.display.legend, "Legend").on_hover_text("What the colors mean, bottom left.");
         ui.checkbox(&mut app.style.graticule, "Latitude and longitude");
         ui.separator();
-        ui.checkbox(&mut app.clouds.on, "Clouds").on_hover_text("The weather of one day, from this planet's own winds, warmth and rain. Over the globe on the layer Satellite; they fade away as you come closer.");
+        ui.checkbox(&mut app.clouds.on, "Clouds").on_hover_text("The weather of one day, from this planet's own winds, warmth and rain. On the layer Satellite; they fade away as you come closer.");
         if app.clouds.on {
             ui.horizontal(|ui| {
                 if ui.button("Another day").on_hover_text("Other weather. Choose the month above the globe.").clicked() {
                     app.clouds.day += 1;
                 }
+                ui.checkbox(&mut app.clouds.moving, "Drift").on_hover_text("They go with the wind, 20 minutes in a second. The app keeps drawing, which costs power.");
             });
         }
         ui.separator();

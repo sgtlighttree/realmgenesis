@@ -477,7 +477,7 @@ impl RealmApp {
     /// `RG_KIND=<Earthlike, Islands, …>` starts with a kind of world from the first screen;
     /// `RG_QUIT=1` quits once the world is there, as ⌘Q does; `RG_SHOT` then shows the question. With
     /// `RG_QUIT=wait` somebody else quits it;
-    /// `RG_CLOUDS=<month, 1-12>` shows clouds;
+    /// `RG_CLOUDS=<month, 1-12>` shows clouds, `RG_DRIFT=<0..1>` so far through their drift;
     /// `RG_BUSY=1` measures (`RG_MEASURE`) while a close-up is in the making;
     /// `RG_CLOSE_UP=<lat>,<lon>,<km>` makes a close-up there first;
     /// `RG_SELECT=<lat>,<lon>` opens the card of the state there.
@@ -633,6 +633,7 @@ impl RealmApp {
                 }
             if let Some(month) = var("RG_CLOUDS") {
                 self.clouds.on = true;
+                self.clouds.held = var("RG_DRIFT").and_then(|t| t.parse().ok());
                 if let Some(m) = month.parse::<u8>().ok().filter(|m| (1..=12).contains(m)) {
                     self.layers.when = rg_pipeline::layers::When::Month(m - 1);
                 }
@@ -1272,6 +1273,10 @@ impl RealmApp {
         if self.clouds.busy() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
+        // They were drifting in the last picture. 30 pictures a second are enough for clouds.
+        if self.style.drift.is_some() && self.clouds.held.is_none() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        }
     }
 
     /// The layer's picture. If the people changed, call `ui::people::rebuild` first.
@@ -1396,6 +1401,7 @@ impl RealmApp {
         self.style.overlays.iter_mut().zip(shown).for_each(|(s, o)| *s = o.strength);
         // Over the planet as a photo; over a map of something they would be in the way.
         self.style.clouds = if self.layer == Layer::Satellite && self.clouds.ready() { 1.0 } else { 0.0 };
+        self.style.drift = self.clouds.drift(now_s()).filter(|_| self.style.clouds > 0.0);
         self.style.sea_floor = if shows_floor { self.display.sea_floor } else { 0.0 };
         let mut exag = self.display.effective_exaggeration(self.camera.distance_m, radius);
         if self.style.clouds > 0.0 {

@@ -22,6 +22,10 @@ struct Of {
 pub struct Clouds {
     /// The switch in the menu "Show".
     pub on: bool,
+    /// They drift with the wind.
+    pub moving: bool,
+    /// For pictures made by a script: held at one point of their drift.
+    pub held: Option<f32>,
     /// Another number, other weather.
     pub day: u32,
     /// The climate of the world last seen, so that editing its people doesn't make new clouds.
@@ -39,6 +43,13 @@ impl Clouds {
     /// Are there any to draw?
     pub fn ready(&self) -> bool {
         self.on && self.shown.is_some()
+    }
+
+    /// How far through the round of their drift they are (`RenderStyle::drift`).
+    pub fn drift(&self, now_s: f64) -> Option<f32> {
+        /// Five hours of wind in so many seconds.
+        const ROUND_S: f64 = 14.0;
+        self.held.or((self.on && self.moving).then_some((now_s / ROUND_S).fract() as f32))
     }
 
     pub fn weather(&self, when: When) -> Weather {
@@ -73,7 +84,7 @@ impl Clouds {
             let work = move || {
                 rg_geo::lower_priority();
                 let c = clouds(&world, of.weather, RES);
-                let _ = tx.send(CloudImage { res: c.res, data: c.data });
+                let _ = tx.send(CloudImage { res: c.res, data: c.data, drift_res: c.drift_res, drift: c.drift });
             };
             #[cfg(not(target_arch = "wasm32"))]
             if std::thread::Builder::new().name("clouds".into()).spawn(work).is_err() {

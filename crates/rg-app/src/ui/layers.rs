@@ -108,7 +108,7 @@ fn again(app: &RealmApp) -> Command {
 /// Under the bar: the year or a month, if anything shown has months.
 pub fn months(app: &mut RealmApp, ui: &mut egui::Ui) {
     let over = app.layers.over.iter().any(|o| o.layer.when().is_some());
-    let clouds = app.clouds.on && app.layer == Layer::Satellite && app.view == rg_render::ViewMode::Globe;
+    let clouds = app.clouds.on && app.layer == Layer::Satellite;
     if app.layer.when().is_none() && !over && !app.layers.winds && !clouds {
         return;
     }

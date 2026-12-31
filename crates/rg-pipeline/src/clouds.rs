@@ -13,7 +13,7 @@
 //! 4. **How much cloud** follows from the climate, from those masses, and from whether the air rises:
 //!    warm air that came to a cold place does. Thin clouds go first where there should be fewer.
 
-use crate::cloud_ways::{find_lows, Ways};
+use crate::cloud_ways::{find_lows, Ways, WAY_RES};
 use crate::layers::When;
 use crate::sky_pieces::PIECES;
 use crate::World;
@@ -31,6 +31,10 @@ use std::sync::OnceLock;
 pub struct Clouds {
     pub res: u32,
     pub data: Vec<u8>,
+    /// How far they move within an hour, radians, `(drift_res + 1)²` samples a face
+    /// ([`Ways::drift`]).
+    pub drift_res: u32,
+    pub drift: Vec<[f32; 2]>,
 }
 
 /// Which weather: another `day`, other clouds. `amount` 1 is what the climate gives.
@@ -68,7 +72,7 @@ pub fn clouds(world: &World, weather: Weather, res: u32) -> Clouds {
         let high = 0.12 + 0.88 * smoothstep(0.3, 0.95, wide) * lerp(0.55, 1.0, smoothstep(8.0, 24.0, air.at(d).warmth));
         [thick, high].map(|x| (x.clamp(0.0, 1.0) * 255.0).round() as u8)
     });
-    Clouds { res, data: samples.into_iter().flatten().collect() }
+    Clouds { res, data: samples.into_iter().flatten().collect(), drift_res: WAY_RES as u32, drift: ways.drift(&still, air.radius_m) }
 }
 
 const WIDE_M: f64 = 60e3;

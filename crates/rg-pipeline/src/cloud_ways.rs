@@ -63,6 +63,8 @@ pub fn find_lows(air: &Climate, seed: u32) -> Vec<Low> {
 /// Where the air of each place was `HOURS` ago.
 pub struct Ways {
     from: Vec<[DVec3; 2]>,
+    /// How the air moves now, radians per second, at `WAY_RES`.
+    flow: Vec<DVec3>,
 }
 
 impl Ways {
@@ -89,7 +91,29 @@ impl Ways {
             }
             out
         });
-        Self { from }
+        Self { from, flow }
+    }
+
+    /// How far the clouds move within an hour, radians, at `WAY_RES` on each face: along [`axes`].
+    /// Typhoons turn as a whole, for their photo would be wound up.
+    pub fn drift(&self, typhoons: &[(DVec3, f64)], radius_m: f64) -> Vec<[f32; 2]> {
+        /// The wind of a typhoon, m/s, at a fifth of its photo's width from the middle.
+        const TYPHOON_MS: f64 = 14.0;
+        let n = WAY_RES + 1;
+        par_map(self.flow.len(), |i| {
+            let uv = |k: usize| k as f64 / WAY_RES as f64 * 2.0 - 1.0;
+            let face = CubeFace::ALL[i / (n * n)];
+            let d = face.uv_to_dir(uv(i % n), uv(i / n % n));
+            let mut v = self.flow[i];
+            for &(at, half) in typhoons {
+                let far = at.distance(d) / half;
+                if far < 1.0 {
+                    let turns = TYPHOON_MS / radius_m / (0.4 * half) * at.z.signum() * smoothstep(1.0, 0.4, far);
+                    v += at.cross(d) * turns;
+                }
+            }
+            axes(face, d).map(|a| (v.dot(a) * 3600.0) as f32)
+        })
     }
 
     /// A few hours ago, and a day ago.
@@ -114,6 +138,18 @@ impl Ways {
         }
         sum.map(|d| d.normalize())
     }
+}
+
+/// Two directions along the ground at a place on a face, the same ones as in `planet.wgsl` (`drift_at`).
+/// They change evenly all over a face; east and north turn around at the poles.
+fn axes(face: CubeFace, d: DVec3) -> [DVec3; 2] {
+    let beside = match face {
+        CubeFace::PosX | CubeFace::NegX => DVec3::Y,
+        CubeFace::PosY | CubeFace::NegY => DVec3::Z,
+        CubeFace::PosZ | CubeFace::NegZ => DVec3::X,
+    };
+    let first = beside.cross(d).normalize();
+    [first, d.cross(first)]
 }
 
 /// The shares of four samples in a row for a place between the middle two.
