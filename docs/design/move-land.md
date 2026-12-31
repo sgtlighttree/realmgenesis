@@ -25,7 +25,7 @@ Move { land: Region, from: DVec3, to: DVec3, turn_deg: f64, size: f64 }
 - `land`: the landmass **and the sea around it**, up to halfway to other land and at most 400 km out. A yes/no per cell of a 78 km grid, stored as run lengths (a few kB). The cut runs through water, so a coast that differs a little at a finer preset is never cut.
 - **Which land moves is decided for whole landmasses:** one that lies mostly inside `land` moves, others stay. Islands near the coast come along because the sea around it does. An island that is nearer to other land stays.
 - `from` / `to`: its middle before and after. `turn_deg` clockwise about its middle. `size` 0.5-2.
-- The way there is a rotation of the globe times a stereographic scaling. That keeps shapes true at any size and never wraps around the planet, even for a supercontinent. Seen from its middle a large continent gains a little less than `size` at its edges.
+- The way there is a rotation of the globe (north stays north unless `turn_deg` says otherwise) and then a stereographic scaling. That keeps shapes true at any size and never wraps around the planet, even for a supercontinent. Seen from its middle a large continent gains a little less than `size` at its edges.
 
 **Nothing else is rewritten.** Strokes made before the move stay stored where they were drawn; `ByHand::placed` says where they are now. Switch the move off and everything is back. That answers the review.
 

@@ -6,12 +6,14 @@
 //! and for the preview while drawing.
 
 pub mod lake;
+pub mod landmass;
 pub mod line;
 pub mod relief;
 pub mod river;
 pub mod rough;
 
 use glam::DVec3;
+pub use landmass::Move;
 pub use line::Line;
 use serde::{Deserialize, Serialize};
 
@@ -44,6 +46,9 @@ pub enum Shape {
     Relief(Relief),
     River(River),
     Lake(Lake),
+    /// A landmass taken elsewhere. It stands in the same list, because what was drawn on that land
+    /// before goes along.
+    Move(Move),
 }
 
 impl Shape {
@@ -52,6 +57,7 @@ impl Shape {
             Shape::Relief(r) => &r.path,
             Shape::River(r) => &r.path,
             Shape::Lake(l) => &l.path,
+            Shape::Move(m) => std::slice::from_ref(&m.to),
         }
     }
 }
@@ -145,6 +151,7 @@ impl Edit {
             Shape::Relief(r) => r,
             Shape::River(_) if path.len() < 2 => return Err("A river needs at least two points.".into()),
             Shape::River(_) => return Ok(()),
+            Shape::Move(m) => return m.check(),
             Shape::Lake(l) => {
                 if !(NARROWEST_LAKE_KM..=WIDEST_LAKE_KM).contains(&l.width_km) {
                     return Err(format!("The width of a lake has to be between {NARROWEST_LAKE_KM} and {WIDEST_LAKE_KM} km."));

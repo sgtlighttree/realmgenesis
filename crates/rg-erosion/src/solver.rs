@@ -841,9 +841,13 @@ pub fn erode_climate_with_progress(
     let mut drawn_lakes = Vec::new();
     let (mut drawn_rivers, mut springs): (Vec<Vec<glam::DVec3>>, Vec<u32>) = Default::default();
     if let Some((tp, plates)) = plates.filter(|_| ages && (pin.is_none() || imported.is_some())) {
-        let (mut hist, _) = crate::transient::history(tp, &grid, tectonic, plates, &ocean, &p.ages);
-        let natural = (!tp.by_hand.is_empty()).then(|| hist.clone());
-        let raised = crate::by_hand::Raised::new(&grid, &tp.by_hand, tp.seed, radius_m, &ocean, pin.as_deref(), p.ages.craton_k, &mut hist);
+        let mut hist = match &tectonic.moved {
+            Some(m) => crate::moved::moved_history(tp, &grid, tectonic, m, plates, &p.ages),
+            None => crate::transient::history(tp, &grid, tectonic, plates, &ocean, &p.ages).0,
+        };
+        let drawn = tp.by_hand.placed(tp.seed);
+        let natural = (!drawn.is_empty()).then(|| hist.clone());
+        let raised = crate::by_hand::Raised::new(&grid, &drawn, tp.seed, radius_m, &ocean, pin.as_deref(), p.ages.craton_k, &mut hist);
         // Evaporation in the unit of `runoff`: 1 = the land's mean runoff.
         let sum = |f: &CubeField<f32>| f.data.iter().map(|&v| v as f64).sum::<f64>();
         let net_evap: Option<Vec<f64>> = match (lakes, runoff) {
@@ -867,7 +871,7 @@ pub fn erode_climate_with_progress(
                 let sea: Vec<bool> = (0..n).map(|i| ocean[i] || nature[i] <= 0.0).collect();
                 let before = solve(&nature, &sea, &natural, given, None, solves - 2)?;
                 let held: Vec<bool> = (0..n).map(|i| given.is_some_and(|g| g.holds(i))).collect();
-                drawn_rivers = raised.lay_rivers(&grid, &tp.by_hand, tp.seed, radius_m, &ocean, &held, &before);
+                drawn_rivers = raised.lay_rivers(&grid, &drawn, tp.seed, radius_m, &ocean, &held, &before);
                 springs = raised.rivers.iter().filter_map(|r| r.first().copied()).collect();
                 drawn_lakes.clone_from(&raised.lakes);
                 let crate::by_hand::Reach { free, sinks } = raised.reach(&grid, &sea, &before);
@@ -1204,7 +1208,7 @@ pub fn erode_climate_with_progress(
             inland_sea_m: f32s(&t.inland_sea_m),
             bare_m: f32s(&t.bare_m),
             rivers: drawn_rivers,
-            lakes: plates.map(|(tp, _)| tp.by_hand.lakes(tp.seed).cloned().collect()).unwrap_or_default(),
+            lakes: plates.map(|(tp, _)| tp.by_hand.placed(tp.seed).lakes(tp.seed).cloned().collect()).unwrap_or_default(),
             ocean,
         }
     });

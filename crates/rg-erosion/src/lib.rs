@@ -58,6 +58,7 @@ pub mod glacial;
 pub mod hypsometry;
 pub mod lakes;
 mod jitter;
+pub mod moved;
 pub mod refine;
 pub mod refine_aged;
 mod solver;

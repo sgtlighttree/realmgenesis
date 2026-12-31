@@ -226,12 +226,15 @@ pub struct Stroke {
     pub seed: Option<u64>,
     /// Switched off in the edit list: kept (non-destructive) but not applied.
     pub enabled: bool,
+    /// The last landmass move (`by_hand::Move`) there was when it was painted, by its number: the
+    /// stroke lies where that move had taken the land. None = painted before any.
+    pub after: Option<u32>,
 }
 
 impl Stroke {
     /// A stroke that applies on every seed (tests, old files).
     pub fn new(path: Vec<DVec3>, radius_km: f64, op: StrokeOp) -> Self {
-        Self { path, radius_km, op, seed: None, enabled: true }
+        Self { path, radius_km, op, seed: None, enabled: true, after: None }
     }
 
     /// Does this stroke apply to a world with `seed`?
@@ -700,6 +703,22 @@ pub struct Imported {
 /// side if that's less.
 const FEATHER_KM: f64 = 150.0;
 
+/// The layer that decides at a place: the topmost that covers it, where a heightmap covers only with
+/// its land; failing that, the topmost heightmap (its sea floor).
+fn deciding(layers: &[&Arc<RasterMask>], d: DVec3, radius_m: f64) -> Option<usize> {
+    let covers = |m: &&Arc<RasterMask>| match m.coverage(d, radius_m) {
+        Some(v) => m.elevation.is_none() || v > 0.5,
+        None => false,
+    };
+    layers.iter().rposition(covers).or_else(|| layers.iter().rposition(|m| m.pixel(d, radius_m).is_some()))
+}
+
+/// Does an imported map with heights decide what is at `d`? Such ground can't be moved by hand.
+pub fn on_height_map(c: &Conditioning, d: DVec3, radius_m: f64) -> bool {
+    let layers: Vec<&Arc<RasterMask>> = c.masks.iter().filter(|m| m.enabled).collect();
+    deciding(&layers, d, radius_m).is_some_and(|k| layers[k].elevation.is_some())
+}
+
 /// Heights and pin weights from the enabled heightmap layers, or `None` if there are none.
 /// Layer order as for coasts: only the topmost layer covering a node decides, so a later
 /// coastline layer over a heightmap takes the heights away there.
@@ -712,13 +731,7 @@ pub fn imported_heights(grid: &Grid, p: &Params) -> Option<Imported> {
     let spacing_m = grid.spacing_rad() * r;
     let per_node: Vec<(f32, f32, f32, f32, f32, bool, usize)> = par_map(grid.n, |a| {
         let d = grid.dir[a];
-        // As in `land_cover`: the topmost layer that covers here, where a heightmap covers
-        // only with its land; failing that, the topmost heightmap (its sea floor).
-        let covers = |m: &&&Arc<RasterMask>| match m.coverage(d, r) {
-            Some(v) => m.elevation.is_none() || v > 0.5,
-            None => false,
-        };
-        let Some(k) = layers.iter().rposition(|m| covers(&m)).or_else(|| layers.iter().rposition(|m| m.pixel(d, r).is_some())) else {
+        let Some(k) = deciding(&layers, d, r) else {
             return (f32::NAN, 0.0, 0.0, DEFAULT_TOLERANCE, f32::NAN, false, usize::MAX);
         };
         let m = layers[k];

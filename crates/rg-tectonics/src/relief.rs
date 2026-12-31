@@ -22,7 +22,7 @@ use rg_geo::DetMath;
 use crate::Params;
 use crate::crust::Crust;
 use crate::grid::Grid;
-use crate::plates::{Kind, PlateModel};
+use crate::plates::{BoundaryNode, Kind, PlateModel};
 use crate::seafloor;
 use glam::DVec3;
 use crate::util::*;
@@ -136,6 +136,13 @@ fn trench_m(dist: f64, s: f64, fade: f64) -> f64 {
 }
 
 pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Composed {
+    compose_floor(grid, p, crust, crust, pm, &pm.bnodes)
+}
+
+/// [`compose`] with only some of the plate borders. `seas`: the crust whose sea floor sets the ages and
+/// depths; where that has a continent and `crust` doesn't, the floor is made after the same measure,
+/// so it joins the sea around it (`moved`).
+pub fn compose_floor(grid: &Grid, p: &Params, crust: &Crust, seas: &Crust, pm: &PlateModel, borders: &[BoundaryNode]) -> Composed {
     let n = grid.n;
     let r = p.radius_m;
     let mscale = p.mountain_scale as f64;
@@ -148,7 +155,7 @@ pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Compo
     let mut arc_of = vec![0u16; n];
     let mut arc_trench = Vec::new();
     let (mut cc, mut sub, mut rift) = (Vec::new(), Vec::new(), Vec::new());
-    for b in &pm.bnodes {
+    for b in borders {
         let a = b.node as usize;
         strength[a] = b.strength;
         sub_plate[a] = b.sub_plate;
@@ -205,12 +212,20 @@ pub fn compose(grid: &Grid, p: &Params, crust: &Crust, pm: &PlateModel) -> Compo
     // 1. Raw age, from the ridges and their spreading rates.
     let floor = pm.ridges.floor(grid, p);
     // 2. Calibrate to Earth's area–age distribution (see `earth_seafloor_age`).
-    let age = earth_seafloor_age(grid, &crust.cont, &floor.raw_age);
+    let mut age = earth_seafloor_age(grid, &seas.cont, &floor.raw_age);
+    if (0..n).any(|a| seas.cont[a] && !crust.cont[a]) {
+        let mut known: Vec<usize> = (0..n).filter(|&a| !seas.cont[a]).collect();
+        known.sort_by(|&x, &y| floor.raw_age[x].total_cmp(&floor.raw_age[y]).then(x.cmp(&y)));
+        for a in (0..n).filter(|&a| seas.cont[a] && !crust.cont[a]) {
+            let k = known.partition_point(|&b| floor.raw_age[b] < floor.raw_age[a]);
+            age[a] = known.get(k).or(known.last()).map_or(age[a], |&b| age[b]);
+        }
+    }
     // 3. Depth: GDH1 subsidence, minus the isostatic lift of the sediment pile.
     // 4. Residual depth (mantle dynamic topography): the swell noise standardised to
     //    DYNAMIC_TOPO_STD_M over the ocean. 5. Oceanic plateaus (LIPs) on the top
     //    PLATEAU_AREA of an independent noise field.
-    let ocean_nodes: Vec<usize> = (0..n).filter(|&a| !crust.cont[a]).collect();
+    let ocean_nodes: Vec<usize> = (0..n).filter(|&a| !seas.cont[a]).collect();
     let swell_v: Vec<f64> = ocean_nodes.iter().map(|&a| grid.lookup(&swell, a) as f64).collect();
     let (sw_mean, sw_sd) = mean_sd(&swell_v);
     // Oceanic plateaus: the top of a noise field, ragged at the edge and uneven on top.
@@ -533,24 +548,9 @@ const FILLED_M: f32 = 150.0;
 /// would leave a moat around the filled sea.
 const SHORE_KM: f32 = 125.0;
 
-/// Shift by the sea level and rebuild the sea floor near coasts.
-///
-/// Before the sea-level solve nobody knows where the coast is, so `compose` only sketches
-/// the ocean. Now we know: shelves and slopes are measured from the real coastline. Shelves
-/// are wide on passive margins and narrow on active ones; islands on oceanic crust get only
-/// a small apron. Land is untouched, and submerged nodes stay submerged, so the land fraction
-/// found by the sea-level solve is preserved exactly.
-///
-/// **Strict** (R3.1b): the land/sea split is the mask's (`crust.land`). Land nodes are lifted
-/// to ≥ 1 m; sea nodes are pushed to ≤ −1 m ([`raise_sea_floor`] keeps an arc or hotspot crest
-/// a shallow bank rather than a flat sheet). With `islands`, tectonic islands on oceanic crust may stand above sea level
-/// farther than `islands_guard_km` from the drawn coast.
-/// **Heightmap layers** (s07, `imported`): inside a layer the import replaces the composed
-/// land height, blended by the pin weight (the feather at a patch edge), and bypasses the
-/// soft peak limit; the map's sea floor, when it has one, blends with the bathymetry above
-/// the same way. The strict coast signs still hold.
-pub fn finish(grid: &Grid, p: &Params, crust: &Crust, c: &Composed, offset: f32, strict: bool, imported: Option<&crate::mask::Imported>) -> Vec<f32> {
-    let n = grid.n;
+/// Heights over the sea level, m: positive is land. Where coasts are drawn (`strict`), the drawing
+/// decides what is.
+pub fn shore(grid: &Grid, p: &Params, crust: &Crust, c: &Composed, offset: f32, strict: bool) -> Vec<f32> {
     let r = p.radius_m;
     let cond = &p.conditioning;
     let guard_m = (cond.islands_guard_km * 1000.0) as f32;
@@ -568,8 +568,7 @@ pub fn finish(grid: &Grid, p: &Params, crust: &Crust, c: &Composed, offset: f32,
             && crust.coast_m.as_ref().is_some_and(|cm| cm[a] < -guard_m)
             && !erased(a)
     };
-    let h0: Vec<f32> = c
-        .parts
+    c.parts
         .iter()
         .enumerate()
         .map(|(a, p)| {
@@ -584,7 +583,28 @@ pub fn finish(grid: &Grid, p: &Params, crust: &Crust, c: &Composed, offset: f32,
                 h.min(-1.0)
             }
         })
-        .collect();
+        .collect()
+}
+
+/// Rebuild the sea floor near coasts. `h0`: see [`shore`].
+///
+/// Before the sea-level solve nobody knows where the coast is, so `compose` only sketches
+/// the ocean. Now we know: shelves and slopes are measured from the real coastline. Shelves
+/// are wide on passive margins and narrow on active ones; islands on oceanic crust get only
+/// a small apron. Land is untouched, and submerged nodes stay submerged, so the land fraction
+/// found by the sea-level solve is preserved exactly.
+///
+/// **Strict** (R3.1b): the land/sea split is the mask's (`crust.land`). Land nodes are lifted
+/// to ≥ 1 m; sea nodes are pushed to ≤ −1 m ([`raise_sea_floor`] keeps an arc or hotspot crest
+/// a shallow bank rather than a flat sheet). With `islands`, tectonic islands on oceanic crust may stand above sea level
+/// farther than `islands_guard_km` from the drawn coast.
+/// **Heightmap layers** (s07, `imported`): inside a layer the import replaces the composed
+/// land height, blended by the pin weight (the feather at a patch edge), and bypasses the
+/// soft peak limit; the map's sea floor, when it has one, blends with the bathymetry above
+/// the same way. The strict coast signs still hold.
+pub fn finish(grid: &Grid, p: &Params, crust: &Crust, c: &Composed, h0: &[f32], strict: bool, imported: Option<&crate::mask::Imported>) -> Vec<f32> {
+    let n = grid.n;
+    let r = p.radius_m;
     let mut coast: Vec<u32> = Vec::new();
     for a in 0..n {
         if h0[a] > 0.0 && grid.neighbors(a).iter().any(|&b| h0[b as usize] <= 0.0) {

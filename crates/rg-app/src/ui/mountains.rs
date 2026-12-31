@@ -160,7 +160,7 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
         let water = t.by_hand.on(seed).filter_map(|e| match &e.shape {
             Shape::River(r) => Some((e.id, flows(w, r).then_some(0.0))),
             Shape::Lake(l) => Some((e.id, depth_of(w, l))),
-            Shape::Relief(_) => None,
+            Shape::Relief(_) | Shape::Move(_) => None,
         });
         m.came_out = (Arc::downgrade(w), reached(w).into_iter().chain(water).collect());
     }
@@ -199,11 +199,13 @@ fn list(ui: &mut egui::Ui, m: &mut Mountains, edits: &mut ByHand, in_world: Opti
                 format!("River · {} km", thousands(10.0 * (long * radius_m / 1e4).round()))
             }
             Shape::Lake(l) => format!("Lake · {} km", thousands(l.width_km)),
+            Shape::Move(_) => "Moved land".into(),
         };
         let tip = match e.shape {
             Shape::Relief(_) => "Change its height and width",
             Shape::River(_) => "Show its line",
             Shape::Lake(_) => "Change its width and depth",
+            Shape::Move(_) => "Move it on",
         };
         let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
         ui.allocate_ui_with_layout(size, egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -236,6 +238,7 @@ fn says(shape: &Shape, in_world: bool, stands: Option<f64>) -> Option<String> {
     }
     let r = match shape {
         Shape::Relief(r) => r,
+        Shape::Move(_) => return None,
         Shape::River(_) => return stands.is_none().then(|| "Not all of this river is there: it has to run over land, can't cross a map you brought, and a lake has only one way out.".into()),
         Shape::Lake(l) => {
             return match stands {

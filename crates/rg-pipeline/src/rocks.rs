@@ -118,6 +118,8 @@ pub struct Rocks<'a> {
     grid: Grid,
     radius_km: f64,
     seed: u64,
+    /// Where the ground of a place was made: land the author moved keeps its rocks.
+    made_at: Box<dyn Fn(DVec3) -> DVec3 + Send + Sync>,
     /// How deep the land is cut into the stack of layers, in the units of [`LAYERS`].
     cut: CubeField<f32>,
     /// How much a place belongs to a mountain belt of today, and to an old, worn one, 0..1.
@@ -151,7 +153,9 @@ impl<'a> Rocks<'a> {
         let grid = society_grid();
         let seed = world.params.tectonics.seed;
         let radius_km = world.params.tectonics.radius_m / 1000.0;
+        let made_at = world.params.tectonics.by_hand.origins(seed);
         let n = grid.n;
+        let home: Vec<DVec3> = grid.dir.iter().map(|&d| made_at(d)).collect();
         let rad = |km: f64| (km / radius_km) as f32;
         let nodes = |keep: &(dyn Fn(usize) -> bool + Sync)| -> Vec<u32> { (0..n as u32).filter(|&a| keep(a as usize)).collect() };
 
@@ -204,13 +208,13 @@ impl<'a> Rocks<'a> {
         let young_belt = par_map(n, |a| (1.0 - smoothstep(BELT_KM[0], BELT_KM[1], across[a])) * smoothstep(300.0, 1300.0, relief[a]));
         let old_belt = par_map(n, |a| {
             let inland = if continent[a] { km(&near_edge, a) } else { 0.0 };
-            let there = smoothstep(OLD_BELT_FROM[0] + 0.03, OLD_BELT_FROM[1] - 0.04, old_belts(seed, grid.dir[a]));
+            let there = smoothstep(OLD_BELT_FROM[0] + 0.03, OLD_BELT_FROM[1] - 0.04, old_belts(seed, home[a]));
             there * smoothstep(0.0, 250.0, inland) * (0.55 + 0.45 * smoothstep(80.0, 500.0, relief[a]))
         });
 
         // Domes and basins, in spreads of the noise over the land.
         let s_domes = salt(seed, STREAM_DOMES);
-        let domes: Vec<f64> = par_map(n, |a| fbm(grid.dir[a], s_domes, 3.0, 4, 0.55));
+        let domes: Vec<f64> = par_map(n, |a| fbm(home[a], s_domes, 3.0, 4, 0.55));
         let land: Vec<usize> = (0..n).filter(|&a| height[a] > 0.0).collect();
         let middle = land.iter().map(|&a| domes[a]).sum::<f64>() / land.len().max(1) as f64;
         let spread = (land.iter().map(|&a| (domes[a] - middle).powi_det(2)).sum::<f64>() / land.len().max(1) as f64).sqrt().max(1e-9);
@@ -221,7 +225,7 @@ impl<'a> Rocks<'a> {
         });
 
         let s_lava = salt(seed, STREAM_LAVA);
-        let lava_noise: Vec<f64> = par_map(n, |a| fbm(grid.dir[a], s_lava, 2.6, 4, 0.5));
+        let lava_noise: Vec<f64> = par_map(n, |a| fbm(home[a], s_lava, 2.6, 4, 0.5));
         // Lava plains are rare: the top fiftieth of the land has them.
         let from = {
             let mut v: Vec<f64> = land.iter().filter(|&&a| continent[a]).map(|&a| lava_noise[a]).collect();
@@ -277,6 +281,7 @@ impl<'a> Rocks<'a> {
         Rocks {
             radius_km,
             seed,
+            made_at: Box::new(made_at),
             cut: field(&cut),
             young_belt: field(&smooth(&grid, &young_belt, 1)),
             old_belt: field(&old_belt),
@@ -317,7 +322,7 @@ impl<'a> Rocks<'a> {
         if belt > 0.05 {
             // Kilometres across the belt: from the border of the plates, or from the middle line of an
             // old one. The noise bends the ribs and lets them end.
-            let across = if young >= old { self.across_km.sample(d) as f64 } else { 1500.0 * old_belts(self.seed, d) };
+            let across = if young >= old { self.across_km.sample(d) as f64 } else { 1500.0 * old_belts(self.seed, (self.made_at)(d)) };
             let bent = across / RIB_KM + 1.6 * fbm(d, detail.wrapping_add(2), 9.0, 3, 0.5);
             let rib = (std::f64::consts::TAU * bent).cos_det();
             // Hot rock that never reached the surface, bared since: long bodies in the core.

@@ -432,6 +432,9 @@ pub fn conditioning_header(c: &Conditioning) -> Value {
             if !s.enabled {
                 j["enabled"] = json!(false);
             }
+            if let Some(id) = s.after {
+                j["after_move"] = json!(id);
+            }
             j
         })
         .collect();
@@ -577,6 +580,7 @@ pub fn conditioning_from_file(v: &Value, f: &WorldFile) -> Result<Conditioning, 
                         op,
                         seed: s["seed"].as_u64(),
                         enabled: s["enabled"].as_bool().unwrap_or(true),
+                        after: s["after_move"].as_u64().and_then(|id| u32::try_from(id).ok()),
                     })
                 })
                 .collect()

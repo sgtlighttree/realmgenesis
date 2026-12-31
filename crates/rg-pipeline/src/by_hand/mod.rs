@@ -8,6 +8,7 @@ use rg_erosion::RiverSegment;
 use rg_tectonics::by_hand::rough::Rough;
 use rg_tectonics::by_hand::{Line, lake};
 pub use rg_tectonics::by_hand::{Age, ByHand, Edit, HIGHEST_M, NARROWEST_KM, DEEPEST_LAKE_M, Lake, NARROWEST_LAKE_KM, Relief, ReliefKind, River, Shape, WIDEST_KM, WIDEST_LAKE_KM};
+pub use rg_tectonics::by_hand::landmass::{self, Move};
 use rg_tectonics::grid::Grid;
 use rg_tectonics::util::{par_map, par_map_heavy};
 use std::collections::BTreeMap;
@@ -18,7 +19,10 @@ use std::collections::BTreeMap;
 /// doesn't have yet: ground without one it already has is known only after generating.
 pub fn preview(world: &World, wanted: &ByHand) -> Vec<(u32, f32)> {
     let t = &world.params.tectonics;
-    let new = ByHand { edits: wanted.edits.iter().filter(|e| !t.by_hand.edits.contains(e)).cloned().collect() };
+    // Where they lie once every move is made, also one that isn't in the world yet.
+    let fresh: Vec<u32> = wanted.edits.iter().filter(|e| !t.by_hand.edits.contains(e)).map(|e| e.id).collect();
+    let mut new = wanted.placed(t.seed);
+    new.edits.retain(|e| fresh.contains(&e.id));
     if !new.any_on(t.seed) {
         return Vec::new();
     }
@@ -65,7 +69,7 @@ pub fn covers(world: &World, lakes: &[&Lake]) -> Vec<u32> {
     rows.concat()
 }
 
-/// How deep the water of a drawn lake is in its middle; None if it isn't there.
+/// How deep the water of a drawn lake (where it lies now, see `ByHand::placed`) is in its middle; None if it isn't there.
 pub fn depth_of(world: &World, lake: &Lake) -> Option<f64> {
     let line = Line::new(&lake.path, world.params.tectonics.radius_m, 10_000.0);
     let depth = &world.hydrology.as_ref()?.lake_depth_m;
@@ -118,7 +122,8 @@ pub fn flows(world: &World, river: &River) -> bool {
 /// what they asked for.
 pub fn reached(world: &World) -> Vec<(u32, Option<f64>)> {
     let t = &world.params.tectonics;
-    if !t.by_hand.any_on(t.seed) {
+    let drawn = t.by_hand.placed(t.seed);
+    if !drawn.any_on(t.seed) {
         return Vec::new();
     }
     let height = &world.tectonics.height_m;
@@ -126,19 +131,21 @@ pub fn reached(world: &World) -> Vec<(u32, Option<f64>)> {
     let grid = Grid::new(if canon > 0 { canon.min(height.res) } else { height.res });
     // The average of a cell; of the land in it, at a coast.
     let (mut sum, mut count) = (vec![0.0f64; grid.n], vec![0.0f64; grid.n]);
-    let rough = Rough::new(&t.by_hand, t.seed, t.radius_m, false);
+    let rough = Rough::new(&drawn, t.seed, t.radius_m, false);
     for (k, d) in samples_near(height, &rough, t.radius_m).into_iter().filter(|s| height.data[s.0] > 0.0) {
         let a = grid.nearest_node(d);
         sum[a] += height.data[k] as f64;
         count[a] += 1.0;
     }
     let ocean = par_map(grid.n, |a| height.sample(grid.dir[a]) <= 0.0);
-    let depth = world.hydrology.as_ref().filter(|_| t.by_hand.lakes(t.seed).next().is_some()).map(|hy| &hy.lake_depth_m);
+    let depth = world.hydrology.as_ref().filter(|_| drawn.lakes(t.seed).next().is_some()).map(|hy| &hy.lake_depth_m);
     let lake: Vec<bool> = (0..grid.n).map(|a| depth.is_some_and(|d| d.sample(grid.dir[a]) > 1.0)).collect();
     let h: Vec<f64> = (0..grid.n).map(|a| if count[a] > 0.0 { sum[a] / count[a] } else { 0.0 }).collect();
-    rg_erosion::by_hand::reached(&grid, &t.by_hand, t.seed, t.radius_m, &ocean, None, &h, &lake)
+    rg_erosion::by_hand::reached(&grid, &drawn, t.seed, t.radius_m, &ocean, None, &h, &lake)
 }
 
+#[cfg(test)]
+mod move_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

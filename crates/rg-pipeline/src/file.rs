@@ -270,6 +270,8 @@ pub fn from_file(f: &WorldFile) -> Result<World, String> {
         map_lake: None,
         map_downstream: None,
         untouched_m: None,
+        moved: None,
+        not_moved: Vec::new(),
     };
     let ch = &h["climate"];
     let (cw, chh) = (num(ch, "width")? as u32, num(ch, "height")? as u32);

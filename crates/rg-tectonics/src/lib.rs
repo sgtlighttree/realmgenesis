@@ -27,6 +27,7 @@ pub mod grid;
 pub mod map_rivers;
 pub mod mask;
 pub mod plates;
+pub mod moved;
 mod relief;
 mod rng;
 pub mod seafloor;
@@ -154,6 +155,11 @@ pub struct TectonicSnapshot {
     /// The heights without the author's mountains and basins (`by_hand`), if there are any. Same
     /// lifetime.
     pub untouched_m: Option<CubeField<f32>>,
+    /// The world before the author moved landmasses (`by_hand::Move`), if any were. Same lifetime;
+    /// not made for finer presets.
+    pub moved: Option<std::sync::Arc<moved::Moved>>,
+    /// Moves that couldn't be made, by number. Not saved with a world.
+    pub not_moved: Vec<(u32, moved::Refused)>,
 }
 
 /// Area-weighted fraction of a height field above 0 (cube-sphere cells near face corners are
@@ -192,7 +198,7 @@ pub struct Normal<'a> {
 
 impl<'a> Normal<'a> {
     pub fn of(snap: &'a TectonicSnapshot, plates: &'a plates::PlateModel) -> Self {
-        Self { height_m: snap.untouched_m.as_ref().unwrap_or(&snap.height_m), filled_seas: &plates.filled_seas, ridges: &plates.ridges, hotspots: &plates.hotspots }
+        Self { height_m: snap.moved.as_ref().map_or_else(|| snap.untouched_m.as_ref().unwrap_or(&snap.height_m), |m| &m.height_m), filled_seas: &plates.filled_seas, ridges: &plates.ridges, hotspots: &plates.hotspots }
     }
 }
 
@@ -203,6 +209,13 @@ pub fn generate_finer(p: &TectonicsParams, normal: Normal) -> TectonicSnapshot {
 
 fn build(p: &TectonicsParams, normal: Option<Normal>) -> (TectonicSnapshot, plates::PlateModel, fit::FitStats) {
     let p = &TectonicsParams { res: p.res.max(8), ..p.clone() };
+    // Coasts painted on land that had moved shape it before it moves.
+    let before = p.conditioning.strokes.iter().any(|s| s.after.is_some()).then(|| {
+        let mut before = p.clone();
+        before.conditioning.strokes = p.conditioning.strokes.iter().filter_map(|s| p.by_hand.before_moves(s, p.seed)).collect();
+        before
+    });
+    let p = before.as_ref().unwrap_or(p);
     let grid = grid::Grid::new(p.res);
     let tm = std::time::Instant::now();
     let lap = |what: &str| if std::env::var_os("RG_TIMING").is_some() { eprintln!("  {what}: {} ms", tm.elapsed().as_millis()) };
@@ -258,11 +271,32 @@ fn build(p: &TectonicsParams, normal: Option<Normal>) -> (TectonicSnapshot, plat
     };
     // Heightmap layers (s07): imported heights and their pin weights.
     let imported = if strict { mask::imported_heights(&grid, p) } else { None };
-    let height_node = relief::finish(&grid, p, &crust, &composed, offset, strict, imported.as_ref());
+    let mut shore = relief::shore(&grid, p, &crust, &composed, offset, strict);
+    // Landmasses move before their shelves are made. The sea level stays.
+    let land = shore.iter().map(|h| *h > 0.0).collect();
+    let steps = moved::Steps::plan(&grid, &p.by_hand, p.seed, p.radius_m, land, imported.as_ref().map(|im| &im.pin[..]));
+    let mut marks = moved::Marks::of(&pm);
+    let not_moved = steps.as_ref().map(|s| s.refused.clone()).unwrap_or_default();
+    let moved = steps.filter(|s| !s.steps.is_empty()).and_then(|steps| {
+        let field = |h: Vec<f32>| CubeField { res: p.res, data: grid.sample_node.iter().map(|&a| h[a as usize]).collect() };
+        // Erosion reads the history of the crust from where the land was.
+        let was = normal.is_none().then(|| {
+            let was = CubeField { res: p.res, data: grid.sample_node.iter().map(|&a| crust.cont[a as usize] as u8).collect() };
+            (field(relief::finish(&grid, p, &crust, &composed, &shore, strict, imported.as_ref())), was)
+        });
+        let (left, borders) = steps.floor_crust(&grid, p.radius_m, &crust, &pm);
+        let floor = relief::compose_floor(&grid, p, &left, &crust, &pm, &borders);
+        let floor_m = floor.parts.iter().map(|q| q[3] - offset).collect();
+        steps.apply(&grid, p.radius_m, &(floor, floor_m), moved::Ground { crust: &mut crust, composed: &mut composed, marks: &mut marks, height_m: &mut shore });
+        was.map(|(height_m, crust)| std::sync::Arc::new(moved::Moved { height_m, crust, touched: field(steps.touched(&grid, p.radius_m)), steps }))
+    });
+    lap("moved land");
+    let height_node = relief::finish(&grid, p, &crust, &composed, &shore, strict, imported.as_ref());
     // Mountains by hand come after the sea level, so that it doesn't move because of them.
-    let untouched = p.by_hand.any_on(p.seed).then(|| height_node.clone());
+    let drawn = p.by_hand.placed(p.seed);
+    let untouched = drawn.any_on(p.seed).then(|| height_node.clone());
     let height_node = match &untouched {
-        Some(h) => by_hand::rough::add_relief(&p.by_hand, p.seed, p.radius_m, strict, &grid.dir, h, imported.as_ref().map(|im| &im.pin[..])),
+        Some(h) => by_hand::rough::add_relief(&drawn, p.seed, p.radius_m, strict, &grid.dir, h, imported.as_ref().map(|im| &im.pin[..])),
         None => height_node,
     };
     let achieved = grid.fraction(|a| height_node[a] > 0.0) as f32;
@@ -288,18 +322,20 @@ fn build(p: &TectonicsParams, normal: Option<Normal>) -> (TectonicSnapshot, plat
         map_lake: imported.as_ref().filter(|im| im.lake.contains(&true)).map(|_| CubeField::new(p.res)),
         map_downstream: imported.as_ref().and_then(|im| im.downstream.as_ref()).map(|_| CubeField::new(p.res)),
         untouched_m: untouched.as_ref().map(|h| CubeField { res: p.res, data: grid.sample_node.iter().map(|&a| h[a as usize]).collect() }),
+        moved,
+        not_moved,
     };
     for (s, &node) in grid.sample_node.iter().enumerate() {
         let a = node as usize;
         snap.height_m.data[s] = height_node[a];
-        snap.plate_id.data[s] = pm.plate_of[a];
+        snap.plate_id.data[s] = marks.plate_of[a];
         snap.crust.data[s] = crust.cont[a] as u8;
-        snap.boundary.data[s] = pm.boundary[a];
+        snap.boundary.data[s] = marks.boundary[a];
         if let Some(f) = snap.margin.as_mut() {
-            f.data[s] = pm.margin[a];
+            f.data[s] = marks.margin[a];
         }
         if let Some(f) = snap.convergence_mm_yr.as_mut() {
-            f.data[s] = pm.convergence[a];
+            f.data[s] = marks.convergence[a];
         }
         if let Some(f) = snap.land_cover.as_mut() {
             f.data[s] = if height_node[a] > 0.0 { 1.0 } else { 0.0 };

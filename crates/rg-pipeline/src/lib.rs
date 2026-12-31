@@ -265,6 +265,7 @@ pub fn generate_with_progress(params: &WorldParams, on: &dyn Fn(Progress) -> boo
     } else {
         None
     };
+    tectonics.moved = None; // only erosion needs it
     let erosion_ms = t1.elapsed().as_secs_f64() * 1000.0;
 
     if !stage(Stage::Climate) {
@@ -327,8 +328,27 @@ fn erode_canonical(params: &WorldParams, tectonics: &TectonicSnapshot, plates: &
     // Mountains by hand: rivers get the rain of the planet without them. One range changes rain and
     // the planet's average, and with them rivers on every continent.
     let ground = tectonics.untouched_m.as_ref().unwrap_or(&tectonics.height_m);
-    let (heights0, climate0, _) = run_climate(params, &params.climate_by_hand.for_land(), ground);
-    let wb = water_balance(&params.planet, &climate0, ground);
+    let of = |ground: &CubeField<f32>| {
+        let (heights, climate, _) = run_climate(params, &params.climate_by_hand.for_land(), ground);
+        let wb = water_balance(&params.planet, &climate, ground);
+        let ice_line = ice_age_line(params, &heights, &climate, params.tectonics.res);
+        (wb, ice_line)
+    };
+    // Moved land gets the climate of its new place, every other landmass that of the planet before
+    // the move: so nothing changes there.
+    let (wb, ice_line) = match &tectonics.moved {
+        None => of(ground),
+        Some(m) => {
+            let ((mut wb, mut ice_line), (new, new_line)) = (of(&m.height_m), of(ground));
+            for (was, now) in [(&mut wb.runoff_mm, &new.runoff_mm), (&mut wb.precip_mm, &new.precip_mm), (&mut wb.pet_mm, &new.pet_mm)].into_iter().chain(ice_line.as_mut().zip(new_line.as_ref())) {
+                let samples: Vec<_> = was.iter_samples().map(|(k, _, _, _, d)| (k, d)).collect();
+                for (k, _) in samples.into_iter().filter(|(_, d)| m.touched.sample(*d) > 0.5) {
+                    was.data[k] = now.data[k];
+                }
+            }
+            (wb, ice_line)
+        }
+    };
     let mean = wb.mean_land_runoff_mm.max(1.0) as f32;
     let runoff = CubeField { res: wb.runoff_mm.res, data: wb.runoff_mm.data.iter().map(|v| v / mean).collect() };
     // Lakes and closed basins from the water balance: open-water net evaporation ≈ PET − P.
@@ -337,7 +357,6 @@ fn erode_canonical(params: &WorldParams, tectonics: &TectonicSnapshot, plates: &
     if !stage(Stage::Erosion) {
         return None;
     }
-    let ice_line = ice_age_line(params, &heights0, &climate0, params.tectonics.res);
     let on_step = |step, steps| on(Progress { stage: Stage::Erosion, step, steps });
     let r = rg_erosion::erode_climate_with_progress(tectonics, params.tectonics.radius_m, &ep, Some(&runoff), lakes, Some((&params.tectonics, plates)), ice_line.as_ref(), &on_step)?;
     let lakes = lakes.is_some().then_some((wb.runoff_mm, net_evap));
