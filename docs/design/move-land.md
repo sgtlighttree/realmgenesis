@@ -1,6 +1,6 @@
 # Move, turn and resize a landmass
 
-Status: **in the app** (2026-12-31): Land tab, "Whole landmasses". Picture: `img/move-land.jpg` (world 1, left before, right after; the top two are the planet, then a continent that left, then the same one 80% as large where it ran into another). Follows section 6 of `terrain-by-hand.md`, and answers the review that put it off ("it resamples crust, history and plates, and it rewrites strokes for good, so its `enabled` switch can't undo it").
+Status: **in the app** (2026-12-31): Land tab, "Whole landmasses". Picture: `img/move-land.jpg` (world 1; the top two are the planet before and after, then, left before and right after, a continent that left, then the same one 80% as large where it ran into another). Follows section 6 of `terrain-by-hand.md`, and answers the review that put it off ("it resamples crust, history and plates, and it rewrites strokes for good, so its `enabled` switch can't undo it").
 
 **Goal:** in the Land tab, click a landmass, drag it elsewhere, turn it, make it 50-200% as large; "Apply changes" builds the world. Nothing that looks like a scar where it was or where it lands.
 
@@ -64,9 +64,19 @@ Erosion takes the climate of the unmoved world on every landmass that the move d
 - Switched off, deleted, undone: the land goes back, and so does what was drawn on it before.
 - **A move that finds nothing** (an earlier one was switched off, so its land isn't there) is left out of the world, and the list says so. The reason isn't saved with a world: after opening it, the list is silent until it is made again.
 
-## 8. Measured (world 1, Normal)
+## 8. Measured (world 1, Normal; `cargo run -p rg-pipeline --release --example move_land`)
 
-A continent of 7.3 million km² moved over an ocean, and one of 37 million km² onto another: on landmasses that weren't touched, 58 and 94 of 130,000 cells changed, by 1 m at most. No pits. About as long to make as without. A world without a move is the same bit for bit (`world_hash -- --same`).
+How much changed on landmasses that weren't touched:
+
+| Move | Cells changed | Most |
+| --- | --- | --- |
+| 7.3 million km² over an ocean, 200% as large, turned 60°, onto the south of another continent | 78 of 122,000 | 46 m |
+| 37 million km² onto another continent, 80% as large, ending at a narrow strait from a third | 11,880 of 130,000 | 1,646 m in one cell, 99 of 100 cells under 51 m |
+| The first one at 130%, at Fine (640) | 588 of 694,000 | 455 m |
+
+The second row is the land across the strait. Its crust and its climate are the same as before to the last bit, but land rises as its rivers wear it down, and that reaches about 100 km (`flexure_km`), so over a narrow strait. Rivers near a divide then change sides. With `rebound` = 0, 18 cells change, by 4 m at most. This is how two real neighbors would behave, so it stays. If a continent must not change at all: solve the old world first and hold the others to it, as ranges by hand do (`Transient::keep`); that costs a second erosion run, 40 s at Normal.
+
+No new pits. About as long to make as without a move. A world without a move is the same bit for bit (`world_hash -- --same`).
 
 ## 9. Open
 
