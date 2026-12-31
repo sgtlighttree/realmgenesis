@@ -1,6 +1,6 @@
 # Move, turn and resize a landmass
 
-Status: **being built** (2026-12-31, branch `swarm/move-land`). Follows section 6 of `terrain-by-hand.md`, and answers the review that put it off ("it resamples crust, history and plates, and it rewrites strokes for good, so its `enabled` switch can't undo it").
+Status: **in the app** (2026-12-31): Land tab, "Whole landmasses". Picture: `img/move-land.jpg` (world 1, left before, right after; the top two are the planet, then a continent that left, then the same one 80% as large where it ran into another). Follows section 6 of `terrain-by-hand.md`, and answers the review that put it off ("it resamples crust, history and plates, and it rewrites strokes for good, so its `enabled` switch can't undo it").
 
 **Goal:** in the Land tab, click a landmass, drag it elsewhere, turn it, make it 50-200% as large; "Apply changes" builds the world. Nothing that looks like a scar where it was or where it lands.
 
@@ -37,7 +37,7 @@ Move { land: Region, from: DVec3, to: DVec3, turn_deg: f64, size: f64 }
 
 ## 4. Where it lands
 
-- **On sea:** its own coast, shelf and trench come along; from 200 to 500 km out they fade into the sea floor that is there.
+- **On sea:** its own coast, shelf, trench and shallow inner seas come along; from 200 to 500 km out they fade into the sea floor that is there.
 - **On other land:** the two become one landmass. Where they overlap, each place is a mix of both histories by how deep it lies inside each one, so that ranges run out instead of ending at a line; then rivers carve it as one. No new range rises at the seam (that would be a story the author didn't ask for; a range can be drawn).
 - **Imported maps:** land from a map can't be moved this way (the map itself can, under Coasts), and nothing can land on it. The app says so and the edit is left out.
 
@@ -53,8 +53,23 @@ Erosion takes the climate of the unmoved world on every landmass that the move d
 | lifting and setting down of crust and heights | `rg-tectonics/src/moved.rs`, called in `lib.rs::build` |
 | the same for the uplift history | `rg-erosion/src/moved.rs`, called in `solver.rs` |
 | climate old and new | `rg-pipeline/src/lib.rs::erode_canonical` |
-| window | `rg-app/src/ui/landmass.rs` |
+| window: picking, dragging, sketch, list | `rg-app/src/ui/move_land.rs` (the tool is `mountains::Tool::Move`, so that all tools stay one at a time) |
+| before/after pictures and numbers | `cargo run -p rg-pipeline --release --example move_land -- 1 moves.json out.png` |
 
-## 7. Progress
+## 7. In the window
 
-- [ ] core, [ ] tests, [ ] example `move_land`, [ ] window
+- **Dragging:** the place that was gripped stays under the mouse, and north stays north. Near the poles (beyond 70°) and where that can't be, the globe carries the land over and it turns with it, or it would spin. A drag that begins on the sea turns the planet.
+- **The sketch** is the shown world's land, cut out and drawn in its new place; its old one is painted as sea. It has no new coast or rivers yet.
+- **Dragging land that was moved before** changes that same move. If something was drawn on it since, or another move took it on, a new move is made, because the later edits lie where the first one had put it.
+- Switched off, deleted, undone: the land goes back, and so does what was drawn on it before.
+- **A move that finds nothing** (an earlier one was switched off, so its land isn't there) is left out of the world, and the list says so. The reason isn't saved with a world: after opening it, the list is silent until it is made again.
+
+## 8. Measured (world 1, Normal)
+
+A continent of 7.3 million km² moved over an ocean, and one of 37 million km² onto another: on landmasses that weren't touched, 58 and 94 of 130,000 cells changed, by 1 m at most. No pits. About as long to make as without. A world without a move is the same bit for bit (`world_hash -- --same`).
+
+## 9. Open
+
+- Painting new land where moved land used to be: refused with a message. It would need the sea floor of the *moved* world as its ground.
+- No handles on the planet for turning and size yet, only the sliders.
+- Climate strokes don't go along. Whether they should is a matter of taste.

@@ -26,6 +26,8 @@ const POLAR: f64 = 0.94;
 #[derive(Default)]
 pub struct Moving {
     picked: Option<Picked>,
+    /// The world it was picked on.
+    on: Weak<World>,
     held: Option<Held>,
     /// This drag began beside any land: it turns the planet.
     beside: bool,
@@ -159,12 +161,18 @@ fn list(app: &mut RealmApp, ui: &mut egui::Ui) {
     }
 }
 
-/// An undo can change the landmass in hand, or take its move away.
+/// An undo can change the landmass in hand, or take its move away. One that nothing was done with yet
+/// belongs to the world it was clicked on.
 fn follow(app: &mut RealmApp) {
     let t = &app.params.tectonics;
     let moving = &mut app.mountains.moving;
     let Some(p) = &mut moving.picked else { return };
-    let Some(id) = p.id else { return };
+    let Some(id) = p.id else {
+        if !app.world.as_ref().is_some_and(|w| moving.on.ptr_eq(&Arc::downgrade(w))) {
+            (moving.picked, moving.held) = (None, None);
+        }
+        return;
+    };
     match t.by_hand.edits.iter().find(|e| e.id == id && e.applies(t.seed)).map(|e| &e.shape) {
         Some(Shape::Move(m)) => {
             if p.now != *m {
@@ -283,6 +291,7 @@ pub fn paint(app: &mut RealmApp, dragging: bool, released: bool, clicked: bool, 
         }
         app.mountains.moving.held = (!clicked).then(|| Held { place, before: picked.now.clone() });
         app.mountains.moving.picked = Some(picked);
+        app.mountains.moving.on = Arc::downgrade(&world);
     }
     let (Some(held), Some(p)) = (&app.mountains.moving.held, &app.mountains.moving.picked) else { return true };
     let mut m = p.now.clone();
