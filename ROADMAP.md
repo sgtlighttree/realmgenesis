@@ -36,7 +36,7 @@ Who can do what, with sources: `docs/research/2026-12-25-other-map-creators.md`.
 Where they stand (2026-12-26):
 
 1. **Everyday things: done.** Search, measuring, scale bar, autosave.
-2. **Mountains and rivers by hand: built.** Mountains, plateaus, lowlands, rivers, lakes; ⌘Z; it survives "Generate" (`terrain-by-hand.md`). **Open:** move, turn or resize a landmass.
+2. **Mountains and rivers by hand: built.** Mountains, plateaus, lowlands, rivers, lakes; ⌘Z; it survives "Generate" (`terrain-by-hand.md`). Move, turn or resize a whole landmass (`move-land.md`).
 3. **Map looks: built.** Seven (parchment, atlas, ink, storybook, watercolor, sea chart, midnight), live and as finished maps, and one's own colors; symbols follow the real terrain and climate, and one's own fonts and drawings (SVG, PNG) can take their place (`map-looks.md`).
 4. **A finished map: done.** Names moved, sized, bent, hidden; free text; title, frame, compass, scale, legend; PNG, PDF, SVG; maps stay with the world.
 5. **Projections: done.** Ten, on screen and in exports (`projections.md`). **Open:** the d20 is slow at middle zoom.

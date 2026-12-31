@@ -285,3 +285,6 @@ Goal set by Matt: natural, Earth-like terrain without an artificial look.
 - The plain grid shows once around and no more: lines and names were cut at 180° while the picture went on.
 - The test `skies_follow_the_climate` measured one sky; its limit for rainy lands (0.30) held by luck of that day (0.28 over five days, with or without typhoons). It takes five days now and asks for three times the cover of deserts.
 - The container restarted at 09:19 UTC; nothing was lost. Matt at 09:45 UTC: slow down. Terrain controls are parked, see `docs/design/parked/`.
+- **Move land** landed (`fee2e24`, `docs/design/move-land.md`): click a landmass, drag it, turn it, 50 to 200 % of its size, "Apply changes". On top of the typhoons the tests of `rg-tectonics` and `rg-app` pass; the full `rg-pipeline` suite is still due (CI runs it). Known: land across a narrow strait from the new place can change a little.
+- **Questions for Matt:** should painted climate move along with the land; should mountains rise where moved continents collide; should the size change heights too; is "Whole landmasses" a good heading; "Uplifted blocks" at full raises a peak from 5,400 to 7,400 m: cap it?
+- The Mac job of `1ef7fba` found no free runner (GitHub); `compare` was red only for that.
