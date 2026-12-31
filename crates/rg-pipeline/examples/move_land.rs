@@ -113,6 +113,14 @@ fn report(before: &World, after: &World) {
     if !off.is_empty() {
         println!("on {} cells of land that stayed: {} changed, 99th percentile {:.1} m, most {:.0} m", off.len(), off.iter().filter(|d| **d > 0.01).count(), off[off.len() * 99 / 100], off[off.len() - 1]);
     }
+    // Where, if anywhere.
+    for p in (1..km2.len()).filter(|&p| same[p]) {
+        let off: Vec<(f32, usize)> = (0..grid.n).filter(|&a| piece[a] as usize == p && (is[a] - was[a]).abs() > 1.0).map(|a| ((is[a] - was[a]).abs(), a)).collect();
+        if let Some((most, a)) = off.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0)) {
+            let d = grid.dir[a];
+            println!("  {} cells over 1 m on a landmass of {:.2} million km², most {most:.0} m at {:.1}, {:.1}", off.len(), km2[p] / 1e6, d.z.asin().to_degrees(), d.y.atan2(d.x).to_degrees());
+        }
+    }
     let sea: Vec<f32> = (0..grid.n).filter(|&a| was[a] <= 0.0 && is[a] <= 0.0).map(|a| (is[a] - was[a]).abs()).collect();
     println!("sea floor: {:.1}% of the cells changed by more than 50 m", 100.0 * sea.iter().filter(|d| **d > 50.0).count() as f64 / sea.len() as f64);
     for (name, w, h) in [("before", before, &was), ("after", after, &is)] {
