@@ -3,6 +3,7 @@
 
 use crate::app::RealmApp;
 use rg_geo::{MapProjection, ProjectionKind};
+use rg_pipeline::alive::rg_names::Kind;
 use rg_pipeline::grid::{Cells, Grid};
 use rg_pipeline::looks::by_hand::{Change, Name, NameId};
 use rg_pipeline::looks::{self, ByHand, Extent, Ground, Layout, Look, MapPlan, Paper, Sheet};
@@ -15,6 +16,8 @@ use std::sync::Arc;
 const SHOWN: u32 = 2600;
 /// The same while its look is being changed: quick, and drawn again in full after a pause.
 const DRAFT: u32 = 1100;
+/// In so many places each way it is asked whose land it is, for a title.
+const ASKED: usize = 24;
 
 /// What the next map shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -319,6 +322,38 @@ pub fn one_side(kind: ProjectionKind) -> bool {
     matches!(kind, ProjectionKind::Orthographic | ProjectionKind::AzimuthalEqualArea | ProjectionKind::ConformalConic)
 }
 
+/// For a map that got none: a state that takes up a good part of it, otherwise the water that fills half.
+fn own_title(app: &RealmApp, extent: Extent) -> String {
+    let Extent::Region { middle_deg: [lat, lon], width_km } = extent else { return "The World".into() };
+    let found = app.world.as_ref().and_then(|world| {
+        let w = &app.finished_maps.wishes;
+        let page = w.paper.size(w.upright);
+        // A point every so many km, across and down.
+        let (step_km, down) = (width_km / ASKED as f64, ((ASKED as f64 * page.y / page.x) as usize).max(1));
+        let long = ASKED.max(down);
+        let window = rg_geo::Window::new(lat, lon, long as f64 * step_km * 1000.0, long, world.params.tectonics.radius_m);
+        let (left, top) = ((long - ASKED) / 2, (long - down) / 2);
+        let places = (0..ASKED * down).map(|i| window.dir((left + i % ASKED) as f64, (top + i / ASKED) as f64));
+        let (people, land) = (world.alive.as_ref()?, app.terrain.as_ref()?);
+        let (mut states, mut waters) = (Vec::new(), Vec::new());
+        for d in places {
+            let on_land = land.macro_height(d) > 0.0;
+            states.push(people.state_at(d).filter(|_| on_land).and_then(|s| people.name(Kind::State, s.id.0)).map(|n| n.text.clone()));
+            waters.push(people.water_at(d).filter(|_| !on_land).and_then(|w| Some(w.what.title(&people.name(w.what.kind(), w.id)?.text))));
+        }
+        largest(states, 0.25).or_else(|| largest(waters, 0.5))
+    });
+    found.unwrap_or("The Known Lands".into())
+}
+
+/// The one that is there most often, if that is at least so large a part of all.
+fn largest(all: Vec<Option<String>>, part: f64) -> Option<String> {
+    let least = part * all.len() as f64;
+    let mut count = std::collections::BTreeMap::new();
+    all.into_iter().flatten().for_each(|name| *count.entry(name).or_insert(0) += 1);
+    count.into_iter().max_by_key(|x| x.1).filter(|x| x.1 as f64 >= least).map(|x| x.0)
+}
+
 /// The map as it is asked for now. `None`: the view shows too much for one flat map.
 pub fn plan(app: &RealmApp) -> Option<MapPlan> {
     let w = &app.finished_maps.wishes;
@@ -334,11 +369,10 @@ pub fn plan(app: &RealmApp) -> Option<MapPlan> {
         }
     };
     let title = match w.title.trim() {
-        "" if w.shows == Shows::World => "The World",
-        "" => "The Known Lands",
-        t => t,
+        "" => own_title(app, extent),
+        t => t.into(),
     };
-    let mut plan = MapPlan::new(title, extent, look);
+    let mut plan = MapPlan::new(&title, extent, look);
     plan.names = w.names.clone();
     (plan.paper, plan.upright, plan.compass, plan.scale, plan.legend) = (w.paper, w.upright, w.compass, w.scale, w.legend);
     match extent {
@@ -484,4 +518,17 @@ pub fn poll(app: &mut RealmApp, ctx: &egui::Context) {
         if quiet { String::new() } else { "The map is drawn. It isn't saved yet.".into() }
     });
     app.tell(told);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_map_is_called_after_what_fills_much_of_it() {
+        let title = |names: &str| largest(names.split(' ').map(|n| (n != "-").then(|| n.to_string())).collect(), 0.3);
+        assert_eq!(title("a b b - c b"), Some("b".into()));
+        assert_eq!(title("a b - c d -"), None);
+        assert_eq!(title("- - -"), None);
+    }
 }

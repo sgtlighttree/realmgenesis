@@ -51,8 +51,9 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
     }
     kept(app, ui);
     looks(app, ui);
+    let hint = plan(app).map_or("Title of the map".into(), |p| p.title);
     let w = &mut app.finished_maps.wishes;
-    ui.add(egui::TextEdit::singleline(&mut w.title).hint_text("Title of the map").desired_width(f32::INFINITY));
+    ui.add(egui::TextEdit::singleline(&mut w.title).hint_text(hint).desired_width(f32::INFINITY)).on_hover_text("Title of the map. Left empty, it is named after what it shows most of.");
     let mut choices = vec![(Shows::View, "This view", "What you see now, as wide and as high"), (Shows::World, "Whole world", "")];
     if let Shows::Place { .. } = w.shows {
         choices.insert(0, (w.shows, "Its place", "The map keeps showing the same place, wherever you look"));

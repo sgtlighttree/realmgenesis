@@ -19,6 +19,8 @@ const NEAR_KM: f64 = 700.0;
 pub const BARE_KM: f64 = 200.0;
 /// From here on the preparation starts: the user may be on the way down.
 const PREPARE_KM: f64 = 1600.0;
+/// A world that is there for so long gets it anyway, s: it takes a while for an opened one.
+const SETTLED_S: f64 = 4.0;
 /// A view may show so many times as much as the square it gets, from north to south. Its samples are
 /// then about as far apart as a pixel, and few squares fill the view.
 const FILLS: f64 = 0.75;
@@ -48,6 +50,8 @@ pub struct Detail {
     declined: Option<View>,
     /// The view that needs no more, with so many close-ups in the world. Finding that out takes a while.
     enough: Option<(View, usize)>,
+    /// When this world was first seen here. `INFINITY`: the preparation was started for it.
+    came: Option<f64>,
     /// The one that is coming in, and when it came.
     new: Option<(u32, f64)>,
 }
@@ -57,7 +61,7 @@ impl Default for Detail {
         // Pictures made by a script have to come out the same each time.
         let scripted = ["RG_SHOT", "RG_CLOSE_UP"].iter().any(|v| std::env::var_os(v).is_some());
         let on = std::env::var("RG_DETAIL").map_or(!scripted, |v| v != "0");
-        Self { on, view: None, declined: None, enough: None, new: None }
+        Self { on, view: None, declined: None, enough: None, came: None, new: None }
     }
 }
 
@@ -98,7 +102,7 @@ impl Detail {
 
     /// Another world is shown.
     pub fn forget(&mut self) {
-        (self.view, self.declined, self.enough, self.new) = (None, None, None, None);
+        (self.view, self.declined, self.enough, self.came, self.new) = (None, None, None, None, None);
     }
 
     /// Not here, not now.
@@ -290,6 +294,28 @@ fn occupied(app: &RealmApp) -> bool {
     app.generating() || app.exporting() || app.people_job.is_some() || app.climate_jobs.running() || app.finished_maps.drawn.is_some() || app.finished_maps.drawing() || app.close_up_tool.placing || app.coasts.brush.is_some() || app.mountains.tool.is_some() || app.climate.tool.is_some()
 }
 
+/// Wherever the view is: so nobody waits for the preparation on the way down. Once for each world.
+fn prepare_early(app: &mut RealmApp, ctx: &egui::Context) {
+    let Some(world) = &app.world else { return };
+    if app.close_ups.is_prepared() || !app.close_ups.detail.comes_to(world) || app.measure_first {
+        return;
+    }
+    let now = now_s();
+    let since = now - *app.close_ups.detail.came.get_or_insert(now);
+    if since < 0.0 {
+        return; // it was started, and stopped
+    }
+    if since < SETTLED_S {
+        return ctx.request_repaint_after(std::time::Duration::from_secs_f64(SETTLED_S - since));
+    }
+    if app.close_ups.busy() || occupied(app) || ctx.input(|i| i.pointer.any_down()) {
+        return;
+    }
+    app.close_ups.detail.came = Some(f64::INFINITY);
+    close_ups::launch(app, None, true);
+    ctx.request_repaint();
+}
+
 /// Start what the view needs once it rests, and give up what it no longer shows. Call once a frame.
 pub fn follow(app: &mut RealmApp, ctx: &egui::Context) {
     let now = now_s();
@@ -302,6 +328,7 @@ pub fn follow(app: &mut RealmApp, ctx: &egui::Context) {
     if !detail.on || app.generating() || app.close_ups.passing_place().is_some_and(left) {
         app.close_ups.drop_passing();
     }
+    prepare_early(app, ctx);
     let detail = &mut app.close_ups.detail;
     let Some((v, since)) = detail.view.filter(|_| detail.on && !cfg!(target_arch = "wasm32")) else { return };
     // A little to the side is still the same place.
