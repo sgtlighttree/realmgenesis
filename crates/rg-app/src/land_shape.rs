@@ -74,7 +74,7 @@ pub fn follow(app: &mut RealmApp, ctx: &egui::Context, still: bool) {
         // the old ones stay: better than the bare planet.
         app.close_ups.drop_passing();
         // Not while a thread reads the world: that would copy all of it.
-        if app.world.as_mut().is_some_and(|w| Arc::get_mut(w).is_some()) {
+        if app.world.as_ref().is_some_and(|w| Arc::strong_count(w) == 1) {
             take(app);
             app.close_ups.detail.look_again();
         } else {

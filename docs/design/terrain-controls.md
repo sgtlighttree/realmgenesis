@@ -46,6 +46,6 @@ A square of 100 km around the middle of the view at 224 samples, made on a threa
 
 ## State
 
-- Built: the solve with eight traits, seven presets, file, undo, the panel, preview, "make again" for kept close-ups.
+- Built: the solve with eight traits, seven presets, file, undo, the panel, preview, "make again" for kept close-ups. Not landed yet; what is still unchecked: [terrain-controls-status.md](terrain-controls-status.md).
 - Checked by tests: coasts, lakes, edges, block means (within 8% of the relief, 12% with everything at its most) and falling rivers at both ends of every slider (`rg-regional/src/tests.rs`).
 - Not built: settings per place (above).

@@ -74,6 +74,22 @@ fn picture(app: &mut RealmApp, ui: &mut egui::Ui) {
     let wait = land_shape::preview(app, ui.ctx());
     let side = ui.available_width().min(280.0);
     let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::hover());
+    let hint = format!("The {:.0} km in the middle of the view, roughly. The real thing has finer detail.", land_shape::PREVIEW_KM);
+    response.on_hover_text(hint);
+    let panel = ui.clip_rect();
+    if panel.intersect(rect).height() > 0.6 * side {
+        return paint(app, ui, rect, wait);
+    }
+    // Scrolled away: the lower sliders need it as much, so it goes beside the panel, below the tools.
+    let at = egui::pos2(panel.right() + 12.0, panel.top() + 28.0);
+    egui::Area::new(egui::Id::new("land-shape-preview")).fixed_pos(at).interactable(false).show(ui.ctx(), |ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::hover());
+        paint(app, ui, rect, wait);
+        ui.painter().rect_stroke(rect, theme::ROUND_FLOAT, egui::Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Outside);
+    });
+}
+
+fn paint(app: &RealmApp, ui: &mut egui::Ui, rect: egui::Rect, wait: Wait) {
     ui.painter().rect_filled(rect, theme::ROUND_FLOAT, theme::BG);
     let preview = &app.close_ups.preview;
     let there = preview.picture.as_ref().filter(|_| !matches!(wait, Wait::Sea));
@@ -88,15 +104,13 @@ fn picture(app: &mut RealmApp, ui: &mut egui::Ui) {
         _ => "",
     };
     if !text.is_empty() && there.is_none() {
-        let line = ui.painter().layout(text.into(), egui::FontId::proportional(12.0), theme::MUTED, side - 30.0);
+        let line = ui.painter().layout(text.into(), egui::FontId::proportional(12.0), theme::MUTED, rect.width() - 30.0);
         ui.painter().galley(rect.center() - 0.5 * line.size(), line, theme::MUTED);
     }
     if preview.busy() {
         let at = egui::Rect::from_center_size(rect.right_top() + egui::vec2(-14.0, 14.0), egui::Vec2::splat(14.0));
         ui.put(at, egui::Spinner::new().size(14.0).color(theme::ACCENT));
     }
-    let hint = format!("The {:.0} km in the middle of the view, roughly. The real thing has finer detail.", land_shape::PREVIEW_KM);
-    response.on_hover_text(hint);
 }
 
 #[cfg(test)]
