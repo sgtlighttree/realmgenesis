@@ -21,7 +21,7 @@ pub fn tree(climate: Climate, dice: &mut Dice) -> (u32, [f32; 3], [u8; 4]) {
 }
 
 /// `r`, 0 to 1, chooses among the kinds.
-fn tree_of(climate: Climate, r: f64, dice: &mut Dice) -> (u32, [f32; 3], [u8; 4]) {
+pub(crate) fn tree_of(climate: Climate, r: f64, dice: &mut Dice) -> (u32, [f32; 3], [u8; 4]) {
     use Climate::*;
     let (model, tint) = match climate {
         Cold if r < 0.72 => (id::FIR, [58, 92, 66]),

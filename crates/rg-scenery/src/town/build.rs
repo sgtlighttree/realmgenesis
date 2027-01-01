@@ -556,8 +556,12 @@ impl<'a> Works<'a> {
         let style = self.site.style;
         let people = self.site.people;
         let holy = if style == Style::Flat { id::TEMPLE } else { id::CHURCH };
-        if people > 400 && matches!(style, Style::Gabled | Style::Hipped | Style::Flat) {
-            let scale = (0.55 + (people as f64 / 90_000.0).sqrt()).min(1.55);
+        // Peoples of huts and longhouses have a great hall instead.
+        let (holy, scale) = match style {
+            Style::Huts | Style::Longhouses => (id::LONGHOUSE, (1.3 + people as f64 / 8000.0).min(1.9)),
+            _ => (holy, (0.55 + (people as f64 / 90_000.0).sqrt()).min(1.55)),
+        };
+        if people > 250 {
             // Beside the square, its front towards it.
             'out: for back in [4.0, 10.0, 18.0, 30.0] {
                 for k in 0..24 {
@@ -975,13 +979,13 @@ impl<'a> Works<'a> {
     }
 
     pub fn tree(&mut self, p: DVec2, scale: f64) {
-        let climate = match self.land.climate(self.frame.dir(p)) {
-            // People plant and water what wouldn't grow there by itself.
-            Climate::Desert if self.dice.chance(0.8) => Climate::Hot,
-            Climate::Desert | Climate::Bare => Climate::DrySummer,
-            c => c,
+        let (model, size, tint) = match self.land.climate(self.frame.dir(p)) {
+            // People plant and water what wouldn't grow there by itself: in deserts palms (the last of
+            // the hot lands' trees).
+            Climate::Desert if self.dice.chance(0.75) => woods::tree_of(Climate::Hot, 0.9, &mut self.dice),
+            Climate::Desert | Climate::Bare => woods::tree(Climate::DrySummer, &mut self.dice),
+            c => woods::tree(c, &mut self.dice),
         };
-        let (model, size, tint) = woods::tree(climate, &mut self.dice);
         let turn = self.dice.between(0.0, TAU);
         self.put(model, p, turn, size.map(|s| s as f64 * scale), tint);
     }
