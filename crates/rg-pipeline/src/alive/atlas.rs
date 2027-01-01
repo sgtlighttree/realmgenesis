@@ -270,7 +270,7 @@ pub fn armies(a: &Alive) -> MapLayer {
 pub fn places(a: &Alive, notes: &Notes) -> MapLayer {
     let point = |p: &Place| {
         let mut f = Feature::new(p.what.title(&text(a, p.what.kind(), p.id)), Shape::Point { at: p.at, size: 1.0, square: false });
-        f.props = vec![("kind".into(), json!(p.what)), ("area_km2".into(), json!(p.area_km2.round()))];
+        f.props = vec![("id".into(), json!(p.id)), ("kind".into(), json!(p.what)), ("area_km2".into(), json!(p.area_km2.round()))];
         if p.what == What::Mountains {
             f.props.push(("summit_m".into(), json!(p.summit_m.round())));
         }

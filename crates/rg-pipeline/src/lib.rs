@@ -18,6 +18,7 @@ pub mod export_raster;
 pub mod file;
 pub mod fjords;
 pub mod flow_lines;
+pub mod geojson_in;
 pub mod grid;
 pub mod import;
 pub mod layers;
