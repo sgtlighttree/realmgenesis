@@ -1,80 +1,93 @@
-//! The models, built in code. (Two to begin with; the numbers are only there to be drawn.)
+//! The models, built in code: a few dozen houses, trees and the like.
+//!
+//! - Metres, standing on z = 0. Houses front south (-y), onto the street; x runs along it.
+//! - Parts with alpha take the piece's tint: roofs of houses (walls of the flat-roofed ones), leaves
+//!   of trees. Models are found by name through the constants in [`id`], in the order of [`models`].
 
-use crate::{Corner, Model};
-use glam::Vec3;
+mod builder;
+mod buildings;
+mod trees;
 
-/// In the order of [`crate::Piece::model`].
+pub use builder::Builder;
+
+use crate::Model;
+use glam::Vec2;
+
+/// Numbers of the models ([`crate::Piece::model`]).
+pub mod id {
+    macro_rules! number {
+        ($($name:ident),* $(,)?) => { number!(@ 0u32; $($name,)*); };
+        (@ $n:expr; $name:ident, $($rest:ident,)*) => { pub const $name: u32 = $n; number!(@ $n + 1; $($rest,)*); };
+        (@ $n:expr;) => { /// How many there are.
+            pub const COUNT: u32 = $n; };
+    }
+    // In the order of `kit::models`.
+    number!(
+        COTTAGE, HOUSE, HOUSE_HIP, HOUSE_L, TOWN_HOUSE, TOWN_HOUSE_WIDE, FLAT_HOUSE, FLAT_HOUSE_TALL, ROUND_HUT, LONGHOUSE,
+        TOWER, KEEP, CHURCH, TEMPLE, MARKET_HALL, WINDMILL, WATERMILL, BARN, GRANARY, WELL, WALL, GATE, WALL_TOWER,
+        BRIDGE, PIER, BOAT, FENCE, HEDGE, HAYSTACK, STALL,
+        FIR, PINE, ROUND_TREE, TALL_TREE, PALM, ACACIA, CYPRESS, DEAD_TREE, BUSH, CACTUS, REEDS, ROCK,
+        FAR_HOUSES, FAR_FLAT_HOUSES, FAR_TREES, FAR_FIRS, FAR_DRY_TREES,
+    );
+}
+
+/// In the order of [`crate::Piece::model`] and [`id`].
 pub fn models() -> Vec<Model> {
-    let mut house = Builder::new("House");
-    house.block(Vec3::new(-4.0, -3.0, 0.0), Vec3::new(4.0, 3.0, 4.0), [226, 214, 190, 0]);
-    let (a, b, c, d) = (Vec3::new(-4.3, -3.4, 4.0), Vec3::new(4.3, -3.4, 4.0), Vec3::new(4.3, 3.4, 4.0), Vec3::new(-4.3, 3.4, 4.0));
-    let (e, f) = (Vec3::new(-4.3, 0.0, 7.2), Vec3::new(4.3, 0.0, 7.2));
-    let roof = [150, 82, 58, 200];
-    house.face(&[a, b, f, e], roof);
-    house.face(&[c, d, e, f], roof);
-    house.face(&[b, c, f], roof);
-    house.face(&[d, a, e], roof);
-    let mut tree = Builder::new("Fir");
-    tree.cone(Vec3::new(0.0, 0.0, 1.0), 2.2, 8.0, 6, [58, 92, 58, 200]);
-    vec![house.0, tree.0]
+    let mut all = buildings::near();
+    all.extend(trees::near());
+    all.extend(buildings::far());
+    all.extend(trees::far());
+    all
 }
 
-/// Puts a model together from flat faces.
-pub struct Builder(pub Model);
-
-impl Builder {
-    pub fn new(name: &'static str) -> Self {
-        Self(Model { name, corners: Vec::new(), indices: Vec::new() })
-    }
-
-    /// A flat face, its corners counter-clockwise seen from outside.
-    pub fn face(&mut self, points: &[Vec3], color: [u8; 4]) {
-        let normal = (points[1] - points[0]).cross(points[2] - points[0]).normalize().to_array();
-        let first = self.0.corners.len() as u32;
-        self.0.corners.extend(points.iter().map(|p| Corner { at: p.to_array(), normal, color }));
-        self.0.indices.extend((1..points.len() as u32 - 1).flat_map(|k| [first, first + k, first + k + 1]));
-    }
-
-    /// Without its floor: nobody sees it.
-    pub fn block(&mut self, lo: Vec3, hi: Vec3, color: [u8; 4]) {
-        let p = |x: bool, y: bool, z: bool| Vec3::new(if x { hi.x } else { lo.x }, if y { hi.y } else { lo.y }, if z { hi.z } else { lo.z });
-        self.face(&[p(false, false, false), p(true, false, false), p(true, false, true), p(false, false, true)], color);
-        self.face(&[p(true, false, false), p(true, true, false), p(true, true, true), p(true, false, true)], color);
-        self.face(&[p(true, true, false), p(false, true, false), p(false, true, true), p(true, true, true)], color);
-        self.face(&[p(false, true, false), p(false, false, false), p(false, false, true), p(false, true, true)], color);
-        self.face(&[p(false, false, true), p(true, false, true), p(true, true, true), p(false, true, true)], color);
-    }
-
-    pub fn cone(&mut self, foot: Vec3, radius: f32, height: f32, sides: u32, color: [u8; 4]) {
-        let rim = |k: u32| {
-            let (s, c) = libm_sin_cos(k as f32 / sides as f32 * std::f32::consts::TAU);
-            foot + Vec3::new(c * radius, s * radius, 0.0)
-        };
-        for k in 0..sides {
-            self.face(&[rim(k), rim(k + 1), foot + Vec3::Z * height], color);
-        }
-    }
-}
-
-fn libm_sin_cos(a: f32) -> (f32, f32) {
-    use rg_geo::DetMath;
-    let (s, c) = (a as f64).sin_cos_det();
-    (s as f32, c as f32)
+/// Half the width and depth of every model, around its origin.
+pub fn footprints() -> Vec<Vec2> {
+    models()
+        .iter()
+        .map(|m| m.corners.iter().fold(Vec2::ZERO, |h, c| h.max(Vec2::new(c.at[0].abs(), c.at[1].abs()))))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::Vec3;
 
     #[test]
     fn models_are_sound() {
-        for m in models() {
-            assert!(!m.indices.is_empty() && m.indices.len() % 3 == 0 && m.indices.iter().all(|&i| (i as usize) < m.corners.len()), "{}", m.name);
-            // Normals point away from the middle, so faces are the right way round.
-            let middle = m.corners.iter().map(|c| Vec3::from(c.at)).sum::<Vec3>() / m.corners.len() as f32;
-            let outside = m.corners.iter().filter(|c| (Vec3::from(c.at) - middle).dot(c.normal.into()) > 0.0).count();
-            assert!(outside * 10 > m.corners.len() * 8, "{}: {outside} of {}", m.name, m.corners.len());
-            assert!(m.corners.iter().all(|c| c.at[2] >= -3.0), "{} is under the ground", m.name);
+        let all = models();
+        assert_eq!(all.len(), id::COUNT as usize);
+        for m in &all {
+            assert!(!m.indices.is_empty() && m.indices.len().is_multiple_of(3), "{}", m.name);
+            assert!(m.indices.iter().all(|&i| (i as usize) < m.corners.len()), "{}", m.name);
+            assert!(m.indices.len() / 3 <= 210, "{}: {} triangles", m.name, m.indices.len() / 3);
+            for c in &m.corners {
+                assert!((Vec3::from(c.normal).length() - 1.0).abs() < 1e-3, "{}: {:?}", m.name, c.normal);
+                assert!(c.at[2] >= -6.1 && c.at.iter().all(|v| v.is_finite()), "{}", m.name);
+            }
+            // Flat faces, wound the way their normal says.
+            for t in m.indices.chunks(3) {
+                let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(m.corners[t[k] as usize].at));
+                assert!((b - a).cross(c - a).dot(m.corners[t[0] as usize].normal.into()) > 0.0, "{}", m.name);
+            }
+        }
+    }
+
+    #[test]
+    fn trees_are_light() {
+        for m in &models()[id::FIR as usize..=id::ROCK as usize] {
+            assert!(m.indices.len() / 3 <= 44, "{}: {} triangles", m.name, m.indices.len() / 3);
+        }
+    }
+
+    #[test]
+    fn names_and_numbers_agree() {
+        let all = models();
+        for (n, name) in [
+            (id::COTTAGE, "Cottage"), (id::KEEP, "Keep"), (id::WALL, "Wall"), (id::STALL, "Stall"), (id::FIR, "Fir"),
+            (id::ROCK, "Rock"), (id::FAR_HOUSES, "Far houses"), (id::FAR_DRY_TREES, "Far dry trees"),
+        ] {
+            assert_eq!(all[n as usize].name, name);
         }
     }
 }
