@@ -24,15 +24,15 @@ pub fn tree(climate: Climate, dice: &mut Dice) -> (u32, [f32; 3], [u8; 4]) {
 pub(crate) fn tree_of(climate: Climate, r: f64, dice: &mut Dice) -> (u32, [f32; 3], [u8; 4]) {
     use Climate::*;
     let (model, tint) = match climate {
-        Cold if r < 0.72 => (id::FIR, [58, 92, 66]),
-        Cold if r < 0.9 => (id::PINE, [70, 104, 68]),
+        Cold if r < 0.72 => (id::FIR, [88, 122, 80]),
+        Cold if r < 0.9 => (id::PINE, [98, 130, 82]),
         Cold => (id::TALL_TREE, [138, 156, 82]),
         Mild if r < 0.52 => (id::ROUND_TREE, [104, 136, 62]),
         Mild if r < 0.84 => (id::TALL_TREE, [88, 124, 58]),
-        Mild if r < 0.94 => (id::FIR, [62, 98, 62]),
+        Mild if r < 0.94 => (id::FIR, [90, 124, 76]),
         Mild => (id::BUSH, [112, 138, 70]),
         DrySummer if r < 0.3 => (id::CYPRESS, [66, 96, 58]),
-        DrySummer if r < 0.55 => (id::PINE, [90, 118, 62]),
+        DrySummer if r < 0.55 => (id::PINE, [104, 130, 72]),
         DrySummer if r < 0.85 => (id::ROUND_TREE, [136, 148, 92]),
         DrySummer => (id::BUSH, [132, 138, 82]),
         Hot if r < 0.5 => (id::TALL_TREE, [62, 116, 54]),
@@ -56,8 +56,8 @@ pub(crate) fn tree_of(climate: Climate, r: f64, dice: &mut Dice) -> (u32, [f32; 
 fn clump(climate: Climate, dice: &mut Dice) -> (u32, [u8; 4]) {
     use Climate::*;
     let (model, tint) = match climate {
-        Cold => (id::FAR_FIRS, [60, 94, 64]),
-        Mild if dice.chance(0.15) => (id::FAR_FIRS, [64, 98, 62]),
+        Cold => (id::FAR_FIRS, [90, 124, 78]),
+        Mild if dice.chance(0.15) => (id::FAR_FIRS, [92, 126, 74]),
         Mild => (id::FAR_TREES, [96, 130, 60]),
         DrySummer => (id::FAR_TREES, [122, 138, 80]),
         Hot => (id::FAR_TREES, [70, 122, 54]),

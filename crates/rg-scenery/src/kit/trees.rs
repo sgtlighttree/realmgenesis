@@ -5,7 +5,7 @@ use crate::Model;
 
 const BARK: Color = [104, 80, 60, 0];
 const LEAF: Color = [104, 136, 66, 170];
-const DARK_LEAF: Color = [56, 92, 62, 170];
+const DARK_LEAF: Color = [72, 106, 72, 170];
 const DRY_LEAF: Color = [136, 142, 78, 170];
 
 fn model(name: &'static str, make: impl FnOnce(&mut Builder)) -> Model {
