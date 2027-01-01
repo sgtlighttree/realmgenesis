@@ -61,8 +61,8 @@ impl Town {
     pub fn new(site: &Site, land: &dyn Land) -> Town {
         let people = site.people.max(20) as f64;
         // People to a hectare: from 45 in a village to 150 at 16,000 and 250 in the greatest cities,
-        // where houses are higher and fuller. Above 600 hectares (2.8 km across; the walls of Paris
-        // held 440 in 1300, those of Rome 1,400) a city gets fuller, not larger.
+        // where houses are higher and fuller. Above 600 hectares (2.8 km across) a city gets fuller,
+        // not larger, so that it still fits a view. These are chosen for looks, not measured.
         let size = (people / 300.0).ln_det() / 4.0;
         let dense = 45.0 + 105.0 * size.clamp(0.0, 1.0) + 100.0 * (size - 1.0).clamp(0.0, 0.8) / 0.8;
         let mut area = (people / dense).min(600.0) * 1e4;
@@ -109,6 +109,11 @@ impl<'a> Works<'a> {
             ground,
         };
         let market = w.market();
+        if w.ground.wet(market) {
+            // Nowhere dry to begin: no town.
+            w.close = vec![-3.0; w.ground.height.len()];
+            return w;
+        }
         w.main_roads(market, area);
         w.market_square();
         if site.walls {
@@ -263,7 +268,8 @@ impl<'a> Works<'a> {
         let mut order: Vec<usize> = (0..cost.len()).filter(dry).collect();
         order.sort_by(|a, b| cost[*a].total_cmp(&cost[*b]));
         let cells = (area / (self.ground.cell * self.ground.cell)) as usize;
-        let rim = cost[order[cells.min(order.len() - 1)]].max(1.0);
+        // On a mountainside nothing may be even enough: then only the market is town.
+        let rim = order.get(cells).or(order.last()).map_or(1.0, |&k| cost[k].max(1.0));
         self.close = cost.iter().map(|c| (1.0 - c / rim).max(-3.0)).collect();
         self.middle = market;
     }
@@ -1153,7 +1159,7 @@ impl<'a> Works<'a> {
     pub fn avenues(&mut self) {
         let salt = salt(self.site.seed, 0x70e5);
         for line in self.road_ways() {
-            for k in (2..line.len() - 1).step_by(3) {
+            for k in (2..line.len().saturating_sub(1)).step_by(3) {
                 let along = (line[k + 1] - line[k]).normalize_or(DVec2::X);
                 let c = self.closeness(line[k]);
                 if c > -0.02 || soft(line[k], 260.0, salt) < 0.05 {

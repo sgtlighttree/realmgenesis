@@ -161,3 +161,53 @@ fn villages_follow_the_people_and_stand_dry() {
     let town = Town::new(&many[0], &land);
     assert!(town.reach_m < 1100.0, "{}", town.reach_m);
 }
+
+/// Ground that nobody would build on: an islet, a steep mountain, only water.
+struct Odd(Frame, u8);
+
+impl Land for Odd {
+    fn height_m(&self, d: DVec3) -> f64 {
+        let p = self.0.at(d);
+        if self.1 == 1 { 2500.0 - 0.8 * p.length() } else { (60.0 - p.length()).max(0.0) * 0.1 }
+    }
+    fn water(&self, d: DVec3) -> bool {
+        self.1 == 2 || self.1 == 0 && self.0.at(d).length() > 60.0
+    }
+    fn woods(&self, _: DVec3) -> f32 {
+        0.5
+    }
+    fn climate(&self, _: DVec3) -> Climate {
+        Climate::Bare
+    }
+}
+
+#[test]
+fn towns_in_impossible_places_do_no_harm() {
+    let middle = DVec3::new(0.0, 0.0, 1.0);
+    for kind in 0..3 {
+        let land = Odd(Frame::new(middle, RADIUS), kind);
+        for people in [0, 50, 20_000] {
+            let site = Site { middle, radius_m: RADIUS, seed: 1, people, style: Style::Gabled, roads: if people == 50 { vec![] } else { vec![0.0, 3.0] }, walls: true, capital: true };
+            let town = Town::new(&site, &land);
+            assert!(town.stands.iter().all(|s| s.at.is_finite() && s.turn.is_finite() && s.size.iter().all(|v| v.is_finite())));
+        }
+    }
+}
+
+#[test]
+fn the_greatest_city_keeps_to_the_limits() {
+    let middle = DVec3::new(-0.4, 0.5, 0.3).normalize();
+    let land = Ground(Frame::new(middle, RADIUS));
+    let site = Site { middle, radius_m: RADIUS, seed: 3, people: 900_000, style: Style::Gabled, roads: vec![0.3, 2.0, 4.4], walls: true, capital: true };
+    let town = Town::new(&site, &land);
+    for (detail, most) in [(Detail::Near, MOST_NEAR), (Detail::Far, MOST_FAR)] {
+        let mut largest = 0;
+        for tile in town.tiles(LEVEL) {
+            let mut part = rg_scenery::Scene::default();
+            town.add_to(tile, detail, &mut part);
+            largest = largest.max(part.pieces.len());
+        }
+        println!("{detail:?}: {largest} pieces on the fullest tile, {} m across", town.size_m * 2.0);
+        assert!(largest <= most, "{largest}");
+    }
+}
