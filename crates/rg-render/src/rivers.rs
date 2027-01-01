@@ -309,14 +309,16 @@ impl RiverLines {
     /// Replace all lines. The first and last point of each line are guides: they aren't drawn,
     /// they only say which way the river goes on.
     pub fn set(&mut self, device: &wgpu::Device, lines: &[Vec<RiverPoint>], radius_m: f64) {
-        let mut by_group: BTreeMap<(usize, usize), Vec<&Vec<RiverPoint>>> = BTreeMap::new();
+        // Sand comes first, in groups of its own: it lies under the water of all rivers.
+        let mut by_group: BTreeMap<(bool, usize, usize), Vec<&Vec<RiverPoint>>> = BTreeMap::new();
         for line in lines.iter().filter(|l| l.len() >= 4) {
             let smaller = line[1].close.map_or(0, |_| cell_of(line[1].dir, CLOSE_GROUP_LEVEL));
-            by_group.entry((cell_of(line[1].dir, GROUP_LEVEL), smaller)).or_default().push(line);
+            let is_water = line[1].close.is_none_or(|c| !c.sand);
+            by_group.entry((is_water, cell_of(line[1].dir, GROUP_LEVEL), smaller)).or_default().push(line);
         }
         let mut points: Vec<GpuPoint> = Vec::new();
         self.groups.clear();
-        for ((slot, _), mut lines) in by_group {
+        for ((_, slot, _), mut lines) in by_group {
             let seen = |l: &[RiverPoint]| l.iter().map(|p| p.close.map_or(f32::INFINITY, |c| c.seen_m)).fold(0.0, f32::max);
             lines.sort_by(|a, b| seen(b).total_cmp(&seen(a)));
             let origin = group_centre(slot) * radius_m;

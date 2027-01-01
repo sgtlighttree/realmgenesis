@@ -378,16 +378,17 @@ pub fn near() -> Vec<Model> {
     ]
 }
 
-/// Parts of a town from far away: 34 × 24 m of roofs along the edges of a block.
+/// Parts of a town from far away: a block of 36 × 30 m, with houses around its yards. No two roofs beside
+/// each other are as dark or as high, or ridges run the same way for long: then it would look like stripes.
 pub fn far() -> Vec<Model> {
     vec![
         model("Far houses", |b| {
             let wall = shade(PLASTER, 0.97);
-            for (x0, x1, ridge) in [(-17.0, -8.4, 10.0), (-8.2, 0.6, 9.0), (0.8, 8.2, 10.8), (8.4, 17.0, 9.4)] {
-                b.gabled(w(x0, -12.0), w(x1, -3.5), ridge - 4.0, ridge, true, wall, shade(ROOF, 0.9 + 0.02 * (ridge - 5.0)));
-            }
-            for (x0, x1, ridge) in [(-17.0, -6.5, 9.2), (-6.2, 3.0, 8.0), (4.0, 17.0, 9.8)] {
-                b.gabled(w(x0, 4.0), w(x1, 12.0), ridge - 4.0, ridge, true, wall, shade(ROOF, 0.9 + 0.02 * (ridge - 5.0)));
+            for (x0, y0, x1, y1, ridge, along_x, light) in [
+                (-18.0, -15.0, -9.5, -6.5, 10.0, true, 0.84), (-9.5, -15.0, -3.5, -4.0, 9.2, false, 1.08), (-3.0, -14.5, 6.5, -6.5, 10.8, true, 0.94), (7.0, -15.0, 13.0, -5.0, 9.0, false, 1.14),
+                (-17.5, 2.0, -10.0, 15.0, 9.4, false, 1.02), (-9.5, 7.0, 0.5, 15.0, 8.4, true, 0.88), (1.5, 3.5, 7.5, 14.5, 10.2, false, 1.1), (8.0, 6.5, 18.0, 15.0, 9.0, true, 0.8),
+            ] {
+                b.gabled(w(x0, y0), w(x1, y1), ridge - 4.0, ridge, along_x, wall, shade(ROOF, light));
             }
         }),
         model("Far flat houses", |b| {

@@ -1157,7 +1157,7 @@ impl<'a> Works<'a> {
     fn earth(&mut self, at: DVec2, step: f64) {
         let p = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(a, b)| at + DVec2::new(a, b) * step);
         let c = p.map(|p| (self.closeness(p) + 0.03).clamp(0.0, 0.3) / 0.3);
-        if c.iter().all(|c| *c <= 0.0) || p.iter().any(|p| self.ground.wet(*p)) {
+        if c.iter().all(|c| *c <= 0.0) {
             return;
         }
         let base = if self.site.style == Style::Flat { [208, 184, 142] } else { YARD };
@@ -1167,8 +1167,39 @@ impl<'a> Works<'a> {
             let mix = |i: usize| (base[i] as f64 * (0.97 + 0.05 * soft(p[k], 60.0, 9)) * (1.0 - trodden) + DIRT[i] as f64 * trodden) as u8;
             [mix(0), mix(1), mix(2), (c[k] * 225.0) as u8]
         });
-        self.lie([p[0], p[1], p[2]], 0.05, [color[0], color[1], color[2]], true);
-        self.lie([p[0], p[2], p[3]], 0.05, [color[0], color[2], color[3]], true);
+        // Only the small ones are near water.
+        let is_wet = p.map(|p| step < 24.0 && self.land.water(self.frame.dir(p)));
+        for t in [[0, 1, 2], [0, 2, 3]] {
+            if t.iter().all(|k| !is_wet[*k]) {
+                self.lie(t.map(|k| p[k]), 0.05, t.map(|k| color[k]), true);
+            } else {
+                self.earth_to_shore(t.map(|k| (p[k], color[k], is_wet[k])));
+            }
+        }
+    }
+
+    /// What is dry of a triangle with corners in the water.
+    fn earth_to_shore(&mut self, t: [(DVec2, [u8; 4], bool); 3]) {
+        let mut dry = Vec::with_capacity(4);
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            if !a.2 {
+                dry.push((a.0, a.1));
+            }
+            if a.2 != b.2 {
+                // The shore between them, by halving.
+                let (mut land, mut sea) = if a.2 { (b.0, a.0) } else { (a.0, b.0) };
+                for _ in 0..5 {
+                    let middle = 0.5 * (land + sea);
+                    if self.land.water(self.frame.dir(middle)) { sea = middle } else { land = middle }
+                }
+                dry.push((land, if a.2 { b.1 } else { a.1 }));
+            }
+        }
+        for k in 2..dry.len() {
+            let corners = [dry[0], dry[k - 1], dry[k]];
+            self.lie(corners.map(|c| c.0), 0.05, corners.map(|c| c.1), true);
+        }
     }
 
     /// Trees along the roads outside, here and there in rows.
