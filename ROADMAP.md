@@ -64,7 +64,7 @@ None of these blocks anything. Each makes the land more correct.
 
 ## Later: small things
 
-- **GeoJSON import: built** (`docs/design/geojson-import.md`): land, lakes, rivers, towns, states, landmarks and names, from our own export, QGIS or Azgaar. Open: a try with real files; towns and states of the world beside those of the file.
+- **GeoJSON import: built** (`docs/design/geojson-import.md`): land, lakes, rivers, towns, states, landmarks and names, from our own export, QGIS or Azgaar. Tried with our own export. Open: a try with files of QGIS and Azgaar; towns and states of the world beside those of the file.
 - Rocks, ores and what the land could feed (begun 2026-12-26, `rocks-and-ores.md`), from the plates, ages and climate we have (World Orogen shows how useful that is; its code is GPL, so ideas only).
 - **Clouds: built** (`docs/design/clouds.md`), on the globe and flat maps, and they drift. **Typhoon tracks: built** (`typhoons.md`). Open: weather that changes from day to day.
 - Harbours that prefer fjords; two oceans with nearly the same name; notes on armies.

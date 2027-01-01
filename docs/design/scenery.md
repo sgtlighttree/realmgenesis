@@ -121,15 +121,14 @@ Draws and triangles are without the shadows, which cost up to as many again. **T
 - **On by default**, with a switch under Show ("Towns and woods in 3D"). `RG_SCENERY=0` leaves it out. What stands where comes from `rg_pipeline::scenery`.
 - **The map's own ink fades** on the way down (`map_ink`, from 7 to 3 km from the eye): lines of roads, sea routes and borders, names and arms of states and provinces. Names of towns, rivers and landmarks stay.
 - For pictures: `RG_DOWN=<m>,<tilt>` takes the view down once the ground of `RG_CLOSE_UP` is there.
-- **Seen running** (2027-01-01, `img/scenery.jpg`): world-1, by wheel from the planet down to Nirahao, capital of 320,000, tilted with the right button. The ground takes three steps (squares of 300, 150 and 50 km, 35, 25 and 17 s in the container); the town then came tile by tile in about 15 s.
+- **Seen running** (2027-01-01, `img/scenery.jpg`, `img/scenery-river.jpg`, `img/scenery-forest.jpg`): world-1, by wheel from the planet down to Nirahao, capital of 320,000, tilted with the right button. The ground takes three steps (squares of 300, 150 and 50 km, 35, 25 and 17 s in the container); the town then came tile by tile in about 15 s.
 - There the view may come as near as 300 m to its target (`FLOOR_M`).
 - No scenery on the web: there are no threads.
 
 ## Left to do
 
 - **Speed on a real graphics card**: never measured.
-- From above at 2.5 to 7 km the merged rows of houses look like grains of rice. Larger blocks with yards, or near detail further out in towns (they have far fewer triangles than woods).
 - Towns by a river mostly stand some kilometers from the river as it is drawn ("What the world knows").
 - Shadows on other houses, on slopes, and under trees at noon (a dark disc).
-- A tile that arrives late appears at once. It could rise within half a second, which needs a clock and repainting.
+- Merged blocks stand in until a tile's houses are there; then those appear at once.
 - Near tiles of 20,000 pieces draw everything; pieces behind the eye within a tile are only dropped by the GPU.
