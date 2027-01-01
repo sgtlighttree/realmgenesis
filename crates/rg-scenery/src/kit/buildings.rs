@@ -352,6 +352,29 @@ pub fn near() -> Vec<Model> {
             }
             b.gable_roof(w(-1.6, -1.1), w(1.6, 1.1), 2.2, 3.0, 0.2, true, [232, 220, 196, 220], [232, 220, 196, 220]);
         }),
+        model("Crag", |b| {
+            // A rock with a flat top 9 m up, for a castle; about 78 m across at its foot.
+            const SIDES: u32 = 13;
+            let ring = |k: u32, r: f32, z: f32, lump: f32| {
+                use rg_geo::DetMath;
+                let k = k % SIDES;
+                let (s, c) = (k as f64 / SIDES as f64 * std::f64::consts::TAU).sin_cos_det();
+                let r = r * (1.0 + lump * ((k * 5 % 7) as f32 / 3.0 - 1.0));
+                v(c as f32 * r, s as f32 * r, z + 2.0 * lump * ((k * 3 % 5) as f32 - 2.0))
+            };
+            let (rock, grass) = ([140, 134, 122, 0], [128, 138, 88, 0]);
+            for k in 0..SIDES {
+                let rows = [(38.0, -5.5, 0.03), (36.0, 3.0, 0.06), (33.5, 9.0, 0.0)];
+                for (n, w) in rows.windows(2).enumerate() {
+                    let at = |k, (r, z, l): (f32, f32, f32)| ring(k, r, z, l);
+                    let c = if n == 0 { shade([122, 126, 92, 0], 0.94 + 0.03 * (k % 4) as f32) } else { shade(rock, 0.9 + 0.06 * (k * 5 % 4) as f32) };
+                    b.face(&[at(k, w[0]), at(k + 1, w[0]), at(k + 1, w[1])], c);
+                    b.face(&[at(k, w[0]), at(k + 1, w[1]), at(k, w[1])], shade(c, 1.05));
+                }
+            }
+            let top: Vec<Vec3> = (0..SIDES).map(|k| ring(k, 33.5, 9.0, 0.0)).collect();
+            b.face(&top, grass);
+        }),
     ]
 }
 

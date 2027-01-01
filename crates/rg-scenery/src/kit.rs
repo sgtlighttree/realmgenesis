@@ -25,7 +25,7 @@ pub mod id {
     number!(
         COTTAGE, HOUSE, HOUSE_HIP, HOUSE_L, TOWN_HOUSE, TOWN_HOUSE_WIDE, FLAT_HOUSE, FLAT_HOUSE_TALL, ROUND_HUT, LONGHOUSE,
         TOWER, KEEP, CHURCH, TEMPLE, MARKET_HALL, WINDMILL, WATERMILL, BARN, GRANARY, WELL, WALL, GATE, WALL_TOWER,
-        BRIDGE, PIER, BOAT, FENCE, HEDGE, HAYSTACK, STALL,
+        BRIDGE, PIER, BOAT, FENCE, HEDGE, HAYSTACK, STALL, CRAG,
         FIR, PINE, ROUND_TREE, TALL_TREE, PALM, ACACIA, CYPRESS, DEAD_TREE, BUSH, CACTUS, REEDS, ROCK,
         FAR_HOUSES, FAR_FLAT_HOUSES, FAR_TREES, FAR_FIRS, FAR_DRY_TREES,
     );
@@ -84,7 +84,7 @@ mod tests {
     fn names_and_numbers_agree() {
         let all = models();
         for (n, name) in [
-            (id::COTTAGE, "Cottage"), (id::KEEP, "Keep"), (id::WALL, "Wall"), (id::STALL, "Stall"), (id::FIR, "Fir"),
+            (id::COTTAGE, "Cottage"), (id::KEEP, "Keep"), (id::WALL, "Wall"), (id::CRAG, "Crag"), (id::FIR, "Fir"),
             (id::ROCK, "Rock"), (id::FAR_HOUSES, "Far houses"), (id::FAR_DRY_TREES, "Far dry trees"),
         ] {
             assert_eq!(all[n as usize].name, name);

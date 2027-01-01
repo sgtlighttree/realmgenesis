@@ -4,22 +4,10 @@
 
 mod draw;
 
-use draw::{draw, tinted, Tri};
-use glam::{DVec2, DVec3, Mat4, Vec3};
+use draw::{add_scenes, draw, stand, tinted, Tri};
+use glam::{DVec2, DVec3, Vec3};
 use rg_scenery::land::soft;
-use rg_scenery::town::tile_at;
-use rg_scenery::{kit, scene, Climate, Detail, Frame, Land, Model, Piece, Site, Style, Town, LEVEL};
-
-fn stand(tris: &mut Vec<Tri>, model: &Model, p: &Piece) {
-    let turn = Mat4::from_rotation_z(p.turn);
-    let size = Vec3::from(p.size);
-    for t in model.indices.chunks(3) {
-        let c = [0, 1, 2].map(|k| model.corners[t[k] as usize]);
-        let at = c.map(|c| turn.transform_point3(Vec3::from(c.at) * size) + Vec3::new(p.at[0], p.at[1], p.ground_m));
-        let normal = turn.transform_vector3(Vec3::from(c[0].normal) / size).normalize();
-        tris.push(Tri { at, normal, color: tinted(c[0].color, p.tint), alpha: 1.0, lift: 0.0 });
-    }
-}
+use rg_scenery::{kit, Climate, Detail, Frame, Land, Piece, Site, Style, Town};
 
 /// Flat ground in squares of 20 m (the renderer drops triangles that reach behind the camera).
 fn flat(tris: &mut Vec<Tri>, middle: Vec3, half: i32, color: Vec3) {
@@ -118,39 +106,7 @@ fn world(land: &Ground, towns: &[&Town], detail: Detail, reach: f64) -> Vec<Tri>
             tris.push(Tri { at, normal, color, alpha: 1.0, lift: 0.0 });
         }
     }
-    let models = kit::models();
-    let k = (reach / 500.0).ceil() as i32;
-    let mut tiles: Vec<_> = (-k..=k).flat_map(|y| (-k..=k).map(move |x| DVec2::new(x as f64, y as f64) * 500.0)).map(|p| tile_at(land.frame.dir(p), LEVEL)).collect();
-    tiles.sort();
-    tiles.dedup();
-    let mut covers = Vec::new();
-    for tile in tiles {
-        let scene = scene(tile, RADIUS, detail, land, towns);
-        let from = Frame::of_tile(tile, RADIUS);
-        let turn = from.east.dot(land.frame.north).atan2(from.east.dot(land.frame.east)) as f32;
-        let here = |at: [f32; 2]| land.frame.at(from.dir(DVec2::new(at[0] as f64, at[1] as f64))).as_vec2();
-        println!("{tile:?}: {} pieces, {} triangles, {} of covers", scene.pieces.len(), scene.pieces.iter().map(|p| models[p.model as usize].indices.len() / 3).sum::<usize>(), scene.covers.len() / 3);
-        for p in &scene.pieces {
-            let at = here(p.at);
-            if at.abs().max_element() < reach as f32 {
-                stand(&mut tris, &models[p.model as usize], &Piece { at: at.to_array(), turn: p.turn + turn, ..*p });
-            }
-        }
-        for c in scene.covers.chunks(3) {
-            let at = [0, 1, 2].map(|k| here(c[k].at).extend(c[k].ground_m + 0.05));
-            if at[0].truncate().abs().max_element() < reach as f32 {
-                let normal = (at[1] - at[0]).cross(at[2] - at[0]).normalize();
-                let alpha = c.iter().map(|c| c.color[3] as f32).sum::<f32>() / 765.0;
-                covers.push(Tri { at, normal, color: tinted([c[0].color[0], c[0].color[1], c[0].color[2], 0], [0; 4]), alpha, lift: 1.0 + c[0].above_m * 20.0 });
-            }
-        }
-    }
-    covers.sort_by(|a, b| a.lift.total_cmp(&b.lift));
-    // The ground first, then what lies on it, then what stands.
-    let ground = (8 * n * n) as usize;
-    let stands = tris.split_off(ground);
-    tris.extend(covers);
-    tris.extend(stands);
+    add_scenes(&mut tris, land.frame, detail, land, towns, reach);
     tris
 }
 
@@ -179,11 +135,15 @@ fn main() {
             let houses = t.stands.iter().filter(|s| s.near && s.model <= kit::id::LONGHOUSE).count();
             println!("{name}: {} people, {houses} houses, {} things, {} on the ground, {time:?}", site.people, t.stands.len(), t.lies.len());
         }
-        draw(&tris, 1600, 1000, view.0, view.1, view.2, view.3).save(&format!("{folder}/{name}.png"));
+        // Two of them look at the castle, wherever the town put it.
+        let keep = town.iter().flat_map(|t| &t.stands).find(|s| s.model == kit::id::KEEP && ["castle", "keep"].contains(&name));
+        let middle = keep.map_or(view.0, |k| k.at.extend(k.ground).as_vec3());
+        draw(&tris, 1600, 1000, middle, view.1, view.2, view.3).save(&format!("{folder}/{name}.png"));
     };
     picture("town", &land, &site, Detail::Near, 1900.0, (at(0.0, 0.0), 2300.0, 48.0, -20.0));
     picture("close", &land, &site, Detail::Near, 1300.0, (at(60.0, -130.0), 800.0, 32.0, -35.0));
     picture("far", &land, &site, Detail::Far, 1900.0, (at(0.0, 0.0), 2300.0, 48.0, -20.0));
+    picture("keep", &land, &site, Detail::Near, 1100.0, (at(430.0, 230.0), 420.0, 27.0, 25.0));
     let village = Site { people: 380, walls: false, capital: false, seed: 3, roads: vec![1.1, 4.0], ..site.clone() };
     let inland = Ground { frame, climate: Climate::Cold, coast: false, woods: 0.6, hills: 50.0, ..land };
     picture("village", &inland, &village, Detail::Near, 1000.0, (at(0.0, 0.0), 850.0, 38.0, 20.0));
@@ -193,6 +153,10 @@ fn main() {
     let south = Ground { frame, climate: Climate::DrySummer, woods: 0.25, hills: 45.0, ..land };
     let port = Site { people: 30_000, style: Style::Hipped, seed: 5, ..site.clone() };
     picture("city", &south, &port, Detail::Near, 2600.0, (at(0.0, 60.0), 3300.0, 50.0, -30.0));
+    let great = Site { people: 400_000, seed: 21, ..port.clone() };
+    picture("capital", &Ground { frame, climate: Climate::Mild, ..south }, &Site { style: Style::Gabled, ..great.clone() }, Detail::Near, 3200.0, (at(0.0, 0.0), 4300.0, 48.0, -25.0));
+    picture("castle", &Ground { frame, climate: Climate::Mild, ..south }, &Site { style: Style::Gabled, ..great.clone() }, Detail::Near, 1700.0, (at(0.0, 0.0), 420.0, 24.0, -25.0));
+    picture("capital-near", &Ground { frame, climate: Climate::Mild, ..south }, &Site { style: Style::Gabled, ..great }, Detail::Near, 1700.0, (at(0.0, 0.0), 1500.0, 38.0, -25.0));
     let nobody = Site { people: 0, ..site.clone() };
     let oaks = Ground { frame, climate: Climate::Mild, woods: 0.5, ..inland };
     picture("woods", &oaks, &nobody, Detail::Near, 1000.0, (at(0.0, 0.0), 800.0, 35.0, 20.0));

@@ -1,6 +1,8 @@
 //! A small software renderer: triangles with a z-buffer, a sun with shadows and soft light from the sky.
 
-use glam::{Mat4, Vec2, Vec3, Vec4};
+use glam::{DVec2, Mat4, Vec2, Vec3, Vec4};
+use rg_scenery::town::tile_at;
+use rg_scenery::{kit, scene, Detail, Frame, Land, Model, Piece, Town, LEVEL};
 
 pub struct Tri {
     pub at: [Vec3; 3],
@@ -144,4 +146,53 @@ impl Picture {
         png.write_header().and_then(|mut w| w.write_image_data(&bytes)).expect("writing the picture");
         println!("{path}");
     }
+}
+
+/// A model where its piece says.
+pub fn stand(tris: &mut Vec<Tri>, model: &Model, p: &Piece) {
+    let turn = Mat4::from_rotation_z(p.turn);
+    let size = Vec3::from(p.size);
+    for t in model.indices.chunks(3) {
+        let c = [0, 1, 2].map(|k| model.corners[t[k] as usize]);
+        let at = c.map(|c| turn.transform_point3(Vec3::from(c.at) * size) + Vec3::new(p.at[0], p.at[1], p.ground_m));
+        let normal = turn.transform_vector3(Vec3::from(c[0].normal) / size).normalize();
+        tris.push(Tri { at, normal, color: tinted(c[0].color, p.tint), alpha: 1.0, lift: 0.0 });
+    }
+}
+
+/// The scenes of all tiles up to `reach` m around the middle of `view`, in its metres. `tris` holds
+/// the ground; what lies on it comes next, and last what stands.
+pub fn add_scenes(tris: &mut Vec<Tri>, view: Frame, detail: Detail, land: &dyn Land, towns: &[&Town], reach: f64) {
+    let models = kit::models();
+    let k = (reach / 500.0).ceil() as i32;
+    let mut tiles: Vec<_> = (-k..=k).flat_map(|y| (-k..=k).map(move |x| DVec2::new(x as f64, y as f64) * 500.0)).map(|p| tile_at(view.dir(p), LEVEL)).collect();
+    tiles.sort();
+    tiles.dedup();
+    let (mut covers, mut stands) = (Vec::new(), Vec::new());
+    for tile in tiles {
+        let start = std::time::Instant::now();
+        let scene = scene(tile, view.radius_m, detail, land, towns);
+        let from = Frame::of_tile(tile, view.radius_m);
+        let turn = from.east.dot(view.north).atan2(from.east.dot(view.east)) as f32;
+        let here = |at: [f32; 2]| view.at(from.dir(DVec2::new(at[0] as f64, at[1] as f64))).as_vec2();
+        let triangles = scene.pieces.iter().map(|p| models[p.model as usize].indices.len() / 3).sum::<usize>();
+        println!("{tile:?}: {} pieces, {triangles} triangles, {} of covers, {:?}", scene.pieces.len(), scene.covers.len() / 3, start.elapsed());
+        for p in &scene.pieces {
+            let at = here(p.at);
+            if at.abs().max_element() < reach as f32 {
+                stand(&mut stands, &models[p.model as usize], &Piece { at: at.to_array(), turn: p.turn + turn, ..*p });
+            }
+        }
+        for c in scene.covers.chunks(3) {
+            let at = [0, 1, 2].map(|k| here(c[k].at).extend(c[k].ground_m + 0.05));
+            if at[0].truncate().abs().max_element() < reach as f32 {
+                let normal = (at[1] - at[0]).cross(at[2] - at[0]).normalize();
+                let alpha = c.iter().map(|c| c.color[3] as f32).sum::<f32>() / 765.0;
+                covers.push(Tri { at, normal, color: tinted([c[0].color[0], c[0].color[1], c[0].color[2], 0], [0; 4]), alpha, lift: 1.0 + c[0].above_m * 20.0 });
+            }
+        }
+    }
+    covers.sort_by(|a, b| a.lift.total_cmp(&b.lift));
+    tris.extend(covers);
+    tris.extend(stands);
 }

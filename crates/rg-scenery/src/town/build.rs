@@ -43,6 +43,8 @@ pub(super) struct Works<'a> {
     /// Where the walls stand, counter-clockwise.
     wall: Vec<DVec2>,
     square: f64,
+    /// Of the market.
+    middle: DVec2,
 }
 
 /// The turn that makes a model's front (-y) look this way.
@@ -58,11 +60,14 @@ fn heading(a: f64) -> DVec2 {
 impl Town {
     pub fn new(site: &Site, land: &dyn Land) -> Town {
         let people = site.people.max(20) as f64;
-        // People to a hectare: from 45 in a village to 150 in a big town.
-        let dense = (45.0 + 105.0 * ((people / 300.0).ln_det() / 4.0).clamp(0.0, 1.0)).min(150.0);
-        let mut area = people / dense * 1e4;
+        // People to a hectare: from 45 in a village to 150 at 16,000 and 250 in the greatest cities,
+        // where houses are higher and fuller. Above 600 hectares (2.8 km across; the walls of Paris
+        // held 440 in 1300, those of Rome 1,400) a city gets fuller, not larger.
+        let size = (people / 300.0).ln_det() / 4.0;
+        let dense = 45.0 + 105.0 * size.clamp(0.0, 1.0) + 100.0 * (size - 1.0).clamp(0.0, 0.8) / 0.8;
+        let mut area = (people / dense).min(600.0) * 1e4;
         // How many houses fit depends on slopes and water: try, and take more or less ground.
-        let want = people / 4.3;
+        let want = (people / 4.3).min(area * 34e-4);
         let mut tries = 0;
         loop {
             let w = Works::plan(site, land, area);
@@ -99,6 +104,7 @@ impl<'a> Works<'a> {
             streets: Vec::new(),
             branched: 0,
             wall: Vec::new(),
+            middle: DVec2::ZERO,
             square: (7.0 + 0.035 * radius + (site.people as f64).sqrt() * 0.03).min(34.0),
             ground,
         };
@@ -109,9 +115,13 @@ impl<'a> Works<'a> {
             w.walls();
         }
         w.great_buildings();
+        w.boulevard();
+        w.small_squares();
         w.side_streets();
-        w.fill_in();
-        w.side_streets();
+        for _ in 0..3 {
+            w.fill_in();
+            w.side_streets();
+        }
         w.harbor();
         w.mills();
         w.houses();
@@ -244,7 +254,7 @@ impl<'a> Works<'a> {
                     }
                 }
             }
-            self.add_street(line, if village { 2.2 } else { 3.3 }, true);
+            self.add_street(line, if village { 2.2 } else if self.site.people > 20_000 { 4.6 } else { 3.3 }, true);
         }
         let easy: Vec<bool> = road.iter().map(Option::is_some).collect();
         let (cost, _) = self.ground.travel(start, &easy, seed);
@@ -254,13 +264,11 @@ impl<'a> Works<'a> {
         let cells = (area / (self.ground.cell * self.ground.cell)) as usize;
         let rim = cost[order[cells.min(order.len() - 1)]].max(1.0);
         self.close = cost.iter().map(|c| (1.0 - c / rim).max(-3.0)).collect();
-        // The market is the middle of everything from here on.
-        self.wall = vec![market];
+        self.middle = market;
     }
 
     fn market_square(&mut self) {
-        let market = self.wall[0];
-        self.wall.clear();
+        let market = self.middle;
         let paving = if self.site.people < 1200 { DIRT } else { PAVED };
         let s = self.square;
         let turn = self.dice.between(0.0, FRAC_PI_2);
@@ -307,16 +315,15 @@ impl<'a> Works<'a> {
         }
     }
 
-    /// The walls follow the town's shape, drawn a little tighter than its rim so that some houses
-    /// along the roads stay outside.
-    fn walls(&mut self) {
-        let market = self.streets[self.streets.len() - 1].line.iter().sum::<DVec2>() / self.streets[self.streets.len() - 1].line.len() as f64;
+    /// A closed line around the market where the town has this closeness, kept off the water.
+    fn ring(&self, level: f64) -> Vec<DVec2> {
+        let market = self.middle;
         const N: usize = 96;
         let mut r: Vec<f64> = (0..N)
             .map(|k| {
                 let d = heading(k as f64 / N as f64 * TAU);
                 let mut r = self.square + 20.0;
-                while self.closeness(market + d * r) > 0.1 && !self.ground.wet(market + d * (r + 14.0)) && r < self.radius * 1.8 {
+                while self.closeness(market + d * r) > level && !self.ground.wet(market + d * (r + 14.0)) && r < self.radius * 1.8 {
                     r += 4.0;
                 }
                 r
@@ -338,6 +345,45 @@ impl<'a> Works<'a> {
         }
         let mut ring: Vec<DVec2> = r.iter().enumerate().map(|(k, r)| market + heading(k as f64 / N as f64 * TAU) * *r).collect();
         ring.push(ring[0]);
+        ring
+    }
+
+    /// Large towns have outgrown an older wall: a wide street with trees runs where it stood.
+    fn boulevard(&mut self) {
+        if self.site.people < 14_000 {
+            return;
+        }
+        let mut line = even(&self.ring(0.52), 4.0);
+        smooth_line(&mut line, 20);
+        // In parts, where it isn't held up by a church or the river.
+        let mut part: Vec<DVec2> = Vec::new();
+        let mut parts = Vec::new();
+        for (k, &p) in line.iter().enumerate() {
+            if self.ground.wet(p) || !self.taken.no_plot(&Plot { at: p, x: DVec2::X, half: DVec2::splat(8.0) }) {
+                parts.push(std::mem::take(&mut part));
+            } else {
+                part.push(p);
+            }
+            if k % 3 == 0 && !self.ground.wet(p) {
+                let along = (line[(k + 1) % line.len()] - p).normalize_or(DVec2::X);
+                for side in [-1.0, 1.0] {
+                    let at = p + along.perp() * side * 4.4;
+                    if self.taken.open(at, 1.5) {
+                        self.tree(at, 0.62);
+                    }
+                }
+            }
+        }
+        parts.push(part);
+        for part in parts.into_iter().filter(|p| p.len() > 12) {
+            self.add_street(part, 6.0, true);
+        }
+    }
+
+    /// The walls follow the town's shape, drawn a little tighter than its rim so that some houses
+    /// along the roads stay outside.
+    fn walls(&mut self) {
+        let ring = self.ring(0.1);
         let mut ring = even(&ring, 46.0);
         ring.pop();
         // Gates where main roads cross.
@@ -400,6 +446,63 @@ impl<'a> Works<'a> {
         self.wall = ring;
     }
 
+    /// Large towns have a square in each quarter: at a main street, its own church beside it.
+    fn small_squares(&mut self) {
+        let mut taken: Vec<DVec2> = Vec::new();
+        let most = (self.site.people / 6000).min(16) as usize;
+        for _ in 0..900 {
+            if taken.len() >= most {
+                break;
+            }
+            let mains: Vec<usize> = (0..self.streets.len()).filter(|&k| self.streets[k].main).collect();
+            if mains.is_empty() {
+                break;
+            }
+            let street = self.dice.pick(&mains);
+            let line = &self.streets[street].line;
+            let k = (self.dice.roll() * line.len() as f64) as usize;
+            let (k, next) = (k.min(line.len() - 2), (k + 1).min(line.len() - 1));
+            let (p, along) = (line[k], (line[next] - line[k]).normalize_or(DVec2::X));
+            let c = self.closeness(p);
+            let side = if self.dice.chance(0.5) { 1.0 } else { -1.0 };
+            let half = DVec2::new(self.dice.between(13.0, 21.0), self.dice.between(9.0, 14.0));
+            let plot = Plot { at: p + along.perp() * side * (half.y + 3.0), x: along, half };
+            let apart = taken.iter().chain([&self.middle]).all(|q| q.distance(p) > 260.0);
+            if !(0.12..0.8).contains(&c) || !apart || !self.inside_walls(p) || !self.buildable(&plot, 0.14) || !self.taken.no_plot(&Plot { half: half + 6.0, ..plot }) {
+                continue;
+            }
+            let c = plot.corners();
+            let mut ring = even(&[c[0], c[1], c[2], c[3], c[0]], 4.0);
+            smooth_line(&mut ring, 2);
+            for w in ring.windows(2) {
+                let color = vary(PAVED, 0.02, &mut self.dice);
+                self.lie([plot.at, w[0], w[1]], 0.3, [color; 3], true);
+            }
+            for (x, y) in (-2..=2).flat_map(|y| (-3..=3).map(move |x| (x, y))) {
+                let q = along * x as f64 / 3.5 * half.x + along.perp() * y as f64 / 2.5 * half.y;
+                self.taken.dot(Dot { at: plot.at + q, r: 4.0, street: u32::MAX });
+            }
+            self.add_street(ring, 1.5, false);
+            self.put(id::WELL, plot.at, 0.0, [1.4; 3], [150, 96, 66, 255]);
+            if self.site.people > 2500 {
+                let holy = if self.site.style == Style::Flat { id::TEMPLE } else { id::CHURCH };
+                let out = along.perp() * side;
+                for scale in [0.68, 0.55] {
+                    let deep = self.foot[holy as usize].y as f64 * scale;
+                    if self.great(holy, plot.at + out * (half.y + deep + 5.0), facing(-out), scale) {
+                        break;
+                    }
+                }
+            }
+            for k in 0..3 {
+                let at = plot.at + along * (k as f64 * 4.4 - 11.0) - along.perp() * 4.0;
+                let tint = self.dice.pick(&[[190, 74, 60, 255], [214, 178, 92, 255], [86, 120, 150, 255]]);
+                self.put(id::STALL, at, facing(along.perp()), [1.0; 3], tint);
+            }
+            taken.push(p);
+        }
+    }
+
     fn inside_walls(&self, p: DVec2) -> bool {
         self.wall.is_empty()
             || (0..self.wall.len()).fold(false, |odd, k| {
@@ -408,26 +511,52 @@ impl<'a> Works<'a> {
             })
     }
 
+    /// The roof of a great building: the best the town has.
     fn roof(&mut self) -> [u8; 4] {
         let c = match self.site.style {
-            Style::Gabled => self.dice.pick(&[[172, 86, 56], [158, 78, 54], [186, 104, 66], [142, 92, 66], [124, 96, 82]]),
-            Style::Hipped => self.dice.pick(&[[196, 116, 76], [206, 132, 88], [182, 102, 68]]),
-            Style::Flat => self.dice.pick(&[[226, 200, 158], [236, 222, 196], [212, 176, 132], [222, 188, 148]]),
-            Style::Huts => self.dice.pick(&[[186, 158, 98], [168, 142, 90], [198, 172, 112]]),
-            Style::Longhouses => self.dice.pick(&[[134, 126, 84], [150, 128, 88], [120, 108, 78]]),
+            Style::Gabled => [112, 104, 108],
+            Style::Hipped => [176, 96, 64],
+            Style::Flat => [236, 222, 196],
+            Style::Huts => [186, 158, 98],
+            Style::Longhouses => [120, 108, 78],
         };
-        vary(c, 0.09, &mut self.dice)
+        vary(c, 0.05, &mut self.dice)
+    }
+
+    /// A house's. Each quarter has its own tiles, with some others among them.
+    fn roof_at(&mut self, p: DVec2) -> [u8; 4] {
+        const RED: &[[u8; 3]] = &[[178, 84, 56], [164, 78, 54], [188, 98, 64]];
+        const ORANGE: &[[u8; 3]] = &[[202, 118, 72], [192, 108, 70], [208, 130, 84]];
+        const BROWN: &[[u8; 3]] = &[[142, 92, 66], [128, 84, 64], [152, 106, 78]];
+        const SLATE: &[[u8; 3]] = &[[108, 106, 112], [122, 112, 110], [98, 98, 108]];
+        const OCHRE: &[[u8; 3]] = &[[216, 152, 98], [204, 142, 96]];
+        const WHITE: &[[u8; 3]] = &[[240, 230, 210], [232, 220, 198]];
+        const SAND: &[[u8; 3]] = &[[226, 200, 158], [218, 188, 146]];
+        const CLAY: &[[u8; 3]] = &[[206, 162, 122], [212, 176, 132]];
+        const THATCH: &[[u8; 3]] = &[[186, 158, 98], [168, 142, 90], [198, 172, 112]];
+        const MOSS: &[[u8; 3]] = &[[130, 128, 82], [150, 130, 88], [118, 108, 78]];
+        let quarters: &[&[[u8; 3]]] = match self.site.style {
+            Style::Gabled => &[SLATE, BROWN, RED, RED, ORANGE],
+            Style::Hipped => &[RED, ORANGE, ORANGE, OCHRE],
+            Style::Flat => &[CLAY, SAND, SAND, WHITE],
+            Style::Huts => &[THATCH],
+            Style::Longhouses => &[MOSS, THATCH, BROWN],
+        };
+        let salt = salt(self.site.seed, 0x70e4);
+        let at = 0.5 + 0.75 * soft(p, 340.0, salt) + 0.2 * soft(p, 90.0, salt ^ 1) + if self.dice.chance(0.2) { self.dice.between(-0.5, 0.5) } else { 0.0 };
+        let quarter = quarters[((at * quarters.len() as f64).max(0.0) as usize).min(quarters.len() - 1)];
+        let c = self.dice.pick(quarter);
+        vary(c, 0.08, &mut self.dice)
     }
 
     /// Keep and churches take their places before the side streets do.
     fn great_buildings(&mut self) {
-        let market = self.streets[self.streets.len() - 1].line.clone();
-        let middle = market.iter().sum::<DVec2>() / market.len() as f64;
+        let middle = self.middle;
         let style = self.site.style;
         let people = self.site.people;
         let holy = if style == Style::Flat { id::TEMPLE } else { id::CHURCH };
         if people > 400 && matches!(style, Style::Gabled | Style::Hipped | Style::Flat) {
-            let scale = (0.5 + people as f64 / 16_000.0).clamp(0.55, 1.15);
+            let scale = (0.55 + (people as f64 / 90_000.0).sqrt()).min(1.55);
             // Beside the square, its front towards it.
             'out: for back in [4.0, 10.0, 18.0, 30.0] {
                 for k in 0..24 {
@@ -436,17 +565,6 @@ impl<'a> Works<'a> {
                     let at = middle + d * (self.square * 1.1 + deep + back);
                     if self.great(holy, at, facing(-d), scale) {
                         break 'out;
-                    }
-                }
-            }
-            for _ in 0..(people / 7000).min(8) {
-                for _ in 0..60 {
-                    let p = middle + heading(self.dice.between(0.0, TAU)) * self.radius * self.dice.between(0.3, 0.9);
-                    let lonely = self.stands.iter().filter(|s| s.model == holy).all(|s| s.at.distance(p) > 230.0);
-                    let turn = self.dice.between(0.0, TAU);
-                    let scale = self.dice.between(0.5, 0.68);
-                    if lonely && self.closeness(p) > 0.2 && self.inside_walls(p) && self.great(holy, p, turn, scale) {
-                        break;
                     }
                 }
             }
@@ -459,20 +577,56 @@ impl<'a> Works<'a> {
                 .map(|p| (self.ground.height(p) - 14.0 * self.ground.slope(p) + 4.0 * soft(p, 200.0, 77), p))
                 .collect();
             spots.sort_by(|a, b| b.0.total_cmp(&a.0));
-            let scale = (0.85 + people as f64 / 90_000.0).min(1.35);
             for (_, p) in spots {
-                if self.great(id::KEEP, p, facing((middle - p).normalize_or(DVec2::Y)), scale) {
-                    for k in 0..3 {
-                        let d = (p - middle).normalize_or(DVec2::X);
-                        let at = p + d * 2.0 + d.perp() * (k as f64 - 1.0) * 34.0 * scale;
-                        if k != 1 {
-                            self.great(id::TOWER, at, 0.0, scale * 0.9);
-                        }
-                    }
+                if self.castle(p, (middle - p).normalize_or(DVec2::Y)) {
                     break;
                 }
             }
         }
+    }
+
+    /// A keep with its own ring of walls on a crag, the gate towards the market.
+    fn castle(&mut self, at: DVec2, look: DVec2) -> bool {
+        let scale = (0.8 + (self.site.people as f64 / 120_000.0).sqrt()).min(1.5);
+        let rock = self.foot[id::CRAG as usize].x as f64 * scale;
+        let ground = Plot { at, x: look, half: DVec2::splat(rock) };
+        if !self.taken.free(&ground, 3.0) || !self.buildable(&ground, 0.3) {
+            return false;
+        }
+        self.taken.plot(ground);
+        // The crag's top is 9 m above its foot; what stands on it is lifted by that.
+        let top = self.ground_at(at) + 9.0 * scale;
+        let tint = self.roof();
+        let turn = facing(look);
+        self.put(id::CRAG, at, turn, [scale; 3], [150, 146, 132, 255]).far = true;
+        let keep = at - look * 7.0 * scale;
+        let mut raised = vec![(id::KEEP, keep, turn, [scale; 3])];
+        const SIDES: usize = 9;
+        let ring: Vec<DVec2> = (0..SIDES).map(|k| at + look.rotate(heading((k as f64 + 0.5) * TAU / SIDES as f64)) * 29.5 * scale).collect();
+        for k in 0..SIDES {
+            let (a, b) = (ring[k], ring[(k + 1) % SIDES]);
+            let along = (b - a).normalize();
+            let wall = along.y.atan2_det(along.x);
+            raised.push((id::WALL_TOWER, a, wall, [0.9 * scale, 0.9 * scale, scale]));
+            if k == SIDES - 1 {
+                raised.push((id::GATE, a.midpoint(b), wall, [0.95 * scale, scale, scale]));
+            } else {
+                raised.push((id::WALL, a.midpoint(b), wall, [a.distance(b), 1.0, scale]));
+            }
+        }
+        raised.push((id::TOWER, at + look.perp() * 17.0 * scale + look * 6.0 * scale, turn, [scale * 0.9; 3]));
+        raised.push((id::LONGHOUSE, at - look.perp() * 17.0 * scale + look * 5.0 * scale, turn + FRAC_PI_2, [0.8 * scale; 3]));
+        for (model, at, turn, size) in raised {
+            let s = self.put(model, at, turn, size, tint);
+            (s.ground, s.far) = (top, true);
+        }
+        // A way up from the nearest street.
+        let gate = at + look * (rock + 1.0);
+        let street = self.taken.dots_near(gate, 300.0).min_by(|a, b| a.at.distance_squared(gate).total_cmp(&b.at.distance_squared(gate))).copied();
+        if let Some(d) = street.filter(|d| d.at.distance(gate) > 8.0) {
+            self.add_street(even(&[at + look * 0.86 * rock, gate, d.at], 4.0), 2.6, true);
+        }
+        true
     }
 
     fn great(&mut self, model: u32, at: DVec2, turn: f64, scale: f64) -> bool {
@@ -490,7 +644,7 @@ impl<'a> Works<'a> {
     fn side_streets(&mut self) {
         let small = self.site.people < 700;
         let mut next = self.branched;
-        while next < self.streets.len() && self.streets.len() < 2500 {
+        while next < self.streets.len() && self.streets.len() < 20_000 {
             let (line, half) = (self.streets[next].line.clone(), self.streets[next].half);
             next += 1;
             for side in [1.0, -1.0] {
@@ -674,7 +828,7 @@ impl<'a> Works<'a> {
                     let turn = (-out).y.atan2_det((-out).x);
                     let house = Plot { at: at - out * 1.0, x: -out, half: DVec2::new(4.2, 3.6) };
                     if self.taken.free(&house, 1.0) && self.buildable(&house, 0.3) {
-                        let tint = self.roof();
+                        let tint = self.roof_at(at);
                         self.put(id::WATERMILL, at, turn, [1.0; 3], tint).far = true;
                         self.taken.plot(house);
                         water += 1;
@@ -761,8 +915,10 @@ impl<'a> Works<'a> {
         if !self.taken.free(&p, margin) || !self.buildable(&p, 0.24) {
             return false;
         }
-        let tint = self.roof();
-        let high = scale * self.dice.between(0.94, 1.12);
+        let tint = self.roof_at(at);
+        // Higher where the town is large and the place is in the middle.
+        let tall = 1.0 + 0.28 * ((self.site.people as f64 / 20_000.0).min(1.0) * self.closeness(at).clamp(0.0, 1.0));
+        let high = scale * self.dice.between(0.9, 1.14) * tall;
         self.put(model, at, turn, [scale, scale, high], tint);
         self.taken.plot(p);
         true
@@ -802,12 +958,12 @@ impl<'a> Works<'a> {
         let step = 8.5;
         let n = (self.radius * 1.8 / step) as i32;
         for (x, y) in (-n..=n).flat_map(|y| (-n..=n).map(move |x| (x, y))) {
-            let p = (DVec2::new(x as f64, y as f64) + DVec2::new(self.dice.between(-0.4, 0.4), self.dice.between(-0.4, 0.4))) * step;
+            let p = (DVec2::new(x as f64, y as f64) + DVec2::new(self.dice.between(-0.5, 0.5), self.dice.between(-0.5, 0.5))) * step;
             let c = self.closeness(p);
             if c < 0.0 || self.ground.wet(p) {
                 continue;
             }
-            if c > 0.3 && self.dice.chance(0.1 + 0.7 * c) && self.taken.dots_near(p, 34.0).next().is_some() {
+            if c > 0.3 && self.dice.chance(0.05 + 0.6 * c) && self.taken.dots_near(p, 30.0).next().is_some() {
                 // In line with the houses around.
                 let near = self.taken.nearest_plot(p).map_or(0.0, |x| x.y.atan2_det(x.x));
                 let model = match self.site.style {
@@ -944,7 +1100,8 @@ impl<'a> Works<'a> {
         }
         let base = if self.site.style == Style::Flat { [208, 184, 142] } else { YARD };
         let color = [0, 1, 2, 3].map(|k| {
-            let trodden = 0.6 * c[k] * self.closeness(p[k]).clamp(0.0, 1.0);
+            let busy = (self.site.people as f64 / 8000.0).clamp(0.6, 1.0);
+            let trodden = busy * c[k] * (1.3 * self.closeness(p[k])).clamp(0.0, 1.0);
             let mix = |i: usize| (base[i] as f64 * (0.97 + 0.05 * soft(p[k], 60.0, 9)) * (1.0 - trodden) + DIRT[i] as f64 * trodden) as u8;
             [mix(0), mix(1), mix(2), (c[k] * 225.0) as u8]
         });
