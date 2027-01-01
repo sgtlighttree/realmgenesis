@@ -116,7 +116,7 @@ Draws and triangles are without the shadows, which cost up to as many again. **T
 
 ## In the app (`rg-app/src/scenery.rs`)
 
-- A thread makes the tiles in view, the nearest first, once the eye is nearer than 13 km: near detail up to 2.5 km, far detail from 2.1 km on. It holds the world only while it makes a tile, so edits of the world needn't copy it. After an edit the old tiles stay until the new ones are there.
+- A thread makes the tiles in view, the nearest first, once the eye is nearer than 13 km: first far detail for all of them, which is there at once, then near detail up to 2.5 km. **A tile with more than 160,000 triangles shows its houses and trees less far** (`near_end`, down to 1.2 km: dense woods 1.6 km, a large town 2 km), and far detail begins at 0.72 of that. It holds the world only while it makes a tile, so edits of the world needn't copy it. After an edit the old tiles stay until the new ones are there.
 - **Only where the ground is fine** (`fine_at`: inside a close-up with samples at most 110 m apart). Elsewhere the mesh lies metres above or below the real heights, and houses would float.
 - **On by default**, with a switch under Show ("Towns and woods in 3D"). `RG_SCENERY=0` leaves it out. What stands where comes from `rg_pipeline::scenery`.
 - **The map's own ink fades** on the way down (`map_ink`, from 7 to 3 km from the eye): lines of roads, sea routes and borders, names and arms of states and provinces. Names of towns, rivers and landmarks stay.

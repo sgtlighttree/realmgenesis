@@ -165,7 +165,8 @@ pub fn main_button(ui: &mut Ui, text: &str, width: f32, on: bool) -> Response {
     let ink = if on { theme::ON_ACCENT } else { theme::MUTED };
     let fill = if on { theme::ACCENT } else { theme::SURFACE };
     let b = egui::Button::new(RichText::new(text).font(theme::strong(14.0)).color(ink)).fill(fill).min_size(egui::vec2(width, 34.0));
-    ui.add_enabled(on, b)
+    // The text goes where the layout has its things: in the middle, also in a window that has them on the left.
+    ui.allocate_ui_with_layout(egui::vec2(width, 34.0), egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| ui.add_enabled(on, b)).inner
 }
 
 /// A button over the whole width, with a line that says what comes out.

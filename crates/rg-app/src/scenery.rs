@@ -19,8 +19,9 @@ const NEAR_M: f32 = 2_500.0;
 /// more triangles than this has less than that, down to `NEAR_LEAST_M`.
 const NEAR_TRIANGLES: f32 = 160_000.0;
 const NEAR_LEAST_M: f32 = 1_200.0;
-/// Merged blocks begin at this share of it: both show for a while, one fading in while the other fades out.
-const FAR_FROM: f32 = 0.84;
+/// Merged blocks begin at this share of it. They are there in full before the houses start to fade, or the
+/// bare ground would show through both.
+const FAR_FROM: f32 = 0.72;
 const FAR_M: f32 = 13_000.0;
 /// Tiles are dropped only when they are so many times as far away, or a step back would cost them.
 const KEEP: f64 = 1.4;
