@@ -16,6 +16,7 @@ pub struct Slide<'a> {
     decimals: usize,
     logarithmic: bool,
     zero: Option<&'a str>,
+    snap: f64,
 }
 
 /// What happened to a slider in this frame.
@@ -28,7 +29,7 @@ pub struct Change {
 
 impl<'a> Slide<'a> {
     pub fn new(name: &'a str, range: RangeInclusive<f64>) -> Self {
-        Self { name, range, ends: None, tip: "", suffix: "", decimals: 0, logarithmic: false, zero: None }
+        Self { name, range, ends: None, tip: "", suffix: "", decimals: 0, logarithmic: false, zero: None, snap: 0.0 }
     }
 
     /// Words for the left and the right end: "dry", "wet".
@@ -60,6 +61,12 @@ impl<'a> Slide<'a> {
     /// A word to show in place of 0.
     pub fn zero(mut self, word: &'a str) -> Self {
         self.zero = Some(word);
+        self
+    }
+
+    /// So close to 0 the mouse gets exactly 0. Typed numbers stay as they are.
+    pub fn snap(mut self, within: f64) -> Self {
+        self.snap = within;
         self
     }
 
@@ -99,6 +106,9 @@ impl<'a> Slide<'a> {
                 slider = slider.integer();
             }
             let r = ui.add(slider);
+            if r.interact_pointer_pos().is_some() && value.abs() < self.snap {
+                *value = 0.0;
+            }
             see(&if self.tip.is_empty() { r } else { r.on_hover_text(self.tip) });
             if let Some((low, high)) = self.ends {
                 ui.horizontal(|ui| {

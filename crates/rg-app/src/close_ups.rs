@@ -2,12 +2,13 @@
 //! renderer, and how near the camera may get.
 
 use crate::app::{now_s, RealmApp};
+use crate::land_shape::is_stale_among;
 use crate::shown::Shown;
 use crate::worldgen::{Job, Poll};
 use glam::DVec3;
 use rg_pipeline::close_up::{self, CloseUp, Preparation};
 use rg_pipeline::alive::Alive;
-use rg_pipeline::{Layer, Stage, World};
+use rg_pipeline::{LandShape, Layer, Stage, World};
 use rg_geo::Window;
 use rg_pipeline::river_lines::mesh_height;
 use rg_terrain::TileGenerator;
@@ -118,6 +119,13 @@ impl CloseUps {
         self.prepared.is_some()
     }
 
+    /// The world has another shape of the land now. Those to look at are made again one by one, and until
+    /// then the old ones stay. Under a kept one no new one would come, though, and the finest ones would
+    /// take their land from the old one: those go now.
+    pub fn drop_covered(&mut self, world: &World) {
+        self.waiting.extend(covered(&world.close_ups, world.params.shape).into_iter().map(|id| Arc::new(Change::Remove(id))));
+    }
+
     /// Give up the job, if nobody asked for it. Its thread ends at its next step.
     pub fn drop_passing(&mut self) {
         if self.passing && let Some(job) = self.job.take() {
@@ -137,6 +145,7 @@ impl CloseUps {
     /// The climate or the ground has changed, and with it the colours.
     pub fn repaint(&mut self) {
         self.painted.clear();
+        self.preview.out_of_date();
     }
 
     /// Colours of a close-up of this world. `people`: as they are drawn.
@@ -260,11 +269,18 @@ fn drop_orphans(close_ups: &mut Vec<Arc<CloseUp>>, new: Option<&Window>) {
     close_ups.retain(|c| !is_orphan(&all, new, &c.window));
 }
 
+/// Those to look at that have another shape than `now` and lie under or beside a kept one.
+fn covered(all: &[Arc<CloseUp>], now: LandShape) -> Vec<u32> {
+    let gone = |c: &CloseUp| !c.kept && is_stale_among(all, now, c) && all.iter().any(|k| k.kept && close_up::touch(&k.window, &c.window));
+    all.iter().filter(|c| gone(c)).map(|c| c.id).collect()
+}
+
 /// Put one into the world. Those that are only to look at make room: where it lies, and the oldest
 /// when there are too many. Returns whether there was room.
 fn put_in(close_ups: &mut Vec<Arc<CloseUp>>, new: Arc<CloseUp>) -> bool {
-    // Those with another shape of the land go from beside it, too: they don't fit together.
-    let other_land = |c: &CloseUp| c.shape != new.shape && !close_up::is_finest(&new.window) && close_up::touch(&c.window, &new.window);
+    // Those with another shape of the land go from beside it, too: they don't fit together. (The finest
+    // ones go with the one that they lie in.)
+    let other_land = |c: &CloseUp| c.shape != new.shape && !close_up::is_finest(&new.window) && !close_up::is_finest(&c.window) && close_up::touch(&c.window, &new.window);
     // A coarser one stays below a finer one. A kept one goes only for itself, made again.
     close_ups.retain(|c| if c.kept { !(new.kept && c.window == new.window) } else { !takes_room(&new.window, &c.window) && !other_land(c) });
     let most = if new.kept { usize::MAX } else { PASSING - 1 };
@@ -496,5 +512,29 @@ mod tests {
             put_in(&mut all, Arc::new(empty(id, 10.0 * id as f64, true)));
         }
         assert_eq!(ids(&all), [0, 5, 6, 7, 8, 9, 10, 11]);
+    }
+
+    /// Else the finest ones take their land from one that is out of date, and are so at once, and are
+    /// made again without end.
+    #[test]
+    fn with_a_new_shape_no_old_land_stays_under_a_kept_one() {
+        let steep = LandShape { slopes: 50, ..Default::default() };
+        let at = |id, km, kept, shape| Arc::new(CloseUp { window: window(0.0, 0.0, km, 6_371_000.0), shape, ..empty(id, 0.0, kept) });
+        let mut all = Vec::new();
+        for c in [at(0, 150.0, false, LandShape::default()), at(1, 600.0, true, LandShape::default()), at(2, 50.0, false, LandShape::default())] {
+            put_in(&mut all, c);
+        }
+        assert_eq!(all.len(), 3, "sizes so different lie over each other");
+        assert!(covered(&all, LandShape::default()).is_empty());
+        for id in covered(&all, steep) {
+            Change::Remove(id).apply(&mut all);
+        }
+        assert_eq!(all.iter().map(|c| c.id).collect::<Vec<_>>(), [1]);
+        // The next finest one has the land of the kept one, and stays.
+        put_in(&mut all, at(3, 50.0, false, LandShape::default()));
+        assert!(!is_stale_among(&all, steep, &all[1]) && covered(&all, steep).is_empty());
+        // One beside the kept one, of the new shape, leaves it alone.
+        put_in(&mut all, Arc::new(CloseUp { shape: steep, ..empty(4, 3.0, false) }));
+        assert_eq!(all.iter().map(|c| c.id).collect::<Vec<_>>(), [1, 3, 4]);
     }
 }

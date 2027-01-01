@@ -36,7 +36,7 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
     let changed = if app.params.shape.is_natural() { "" } else { " · changed" };
     let title = format!("Advanced: shape of the land{changed}");
     egui::CollapsingHeader::new(note(title)).id_salt("land-shape").show_unindented(ui, |ui| {
-        ui.label(note("For the land that is worked out when you zoom in. The middle of each slider is natural. Coasts, large rivers and how high the country lies stay as they are."));
+        ui.label(note("For the land that is worked out when you zoom in. Every slider starts at natural. Coasts, large rivers and how high the country lies stay as they are."));
         picture(app, ui);
         ui.horizontal_wrapped(|ui| {
             for p in &PRESETS[1..] {
@@ -50,11 +50,7 @@ pub fn section(app: &mut RealmApp, ui: &mut egui::Ui) {
             let value = (c.of)(&mut app.params.shape);
             let mut v = *value as f64;
             let low = if c.less { -100.0 } else { 0.0 };
-            let change = Slide::new(c.name, low..=100.0).ends(c.ends.0, c.ends.1).tip(c.tip).zero("natural").show(ui, &mut v);
-            if change.changed {
-                if c.less && !change.done && v.abs() < SNAPS {
-                    v = 0.0;
-                }
+            if Slide::new(c.name, low..=100.0).ends(c.ends.0, c.ends.1).tip(c.tip).zero("natural").snap(SNAPS).show(ui, &mut v).changed {
                 *value = v.round() as i8;
             }
         }
@@ -82,7 +78,7 @@ fn picture(app: &mut RealmApp, ui: &mut egui::Ui) {
     }
     // Scrolled away: the lower sliders need it as much, so it goes beside the panel, below the tools.
     let at = egui::pos2(panel.right() + 12.0, panel.top() + 28.0);
-    egui::Area::new(egui::Id::new("land-shape-preview")).fixed_pos(at).interactable(false).show(ui.ctx(), |ui| {
+    egui::Area::new(egui::Id::unique("land-shape-preview")).fixed_pos(at).interactable(false).show(ui.ctx(), |ui| {
         let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::hover());
         paint(app, ui, rect, wait);
         ui.painter().rect_stroke(rect, theme::ROUND_FLOAT, egui::Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Outside);

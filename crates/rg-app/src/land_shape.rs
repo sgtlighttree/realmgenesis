@@ -37,16 +37,25 @@ impl Preview {
     pub fn busy(&self) -> bool {
         self.job.is_some()
     }
+
+    /// The climate or the ground has changed.
+    pub fn out_of_date(&mut self) {
+        self.made = None;
+    }
 }
 
 /// Whether a close-up was made with another shape than it would get now. The finest ones have the
 /// shape of the one around them, and are out of date with it.
 pub fn is_stale(world: &World, c: &CloseUp) -> bool {
-    let holder = close_up::holder(world.close_ups.iter().map(|c| &c.window), &c.window).map(|k| &world.close_ups[k]);
+    is_stale_among(&world.close_ups, world.params.shape, c)
+}
+
+pub fn is_stale_among(all: &[Arc<CloseUp>], now: LandShape, c: &CloseUp) -> bool {
+    let holder = close_up::holder(all.iter().map(|c| &c.window), &c.window).map(|k| &all[k]);
     match holder {
         Some(h) if h.kept => c.shape != h.shape,
-        Some(h) => c.shape != h.shape || h.shape != world.params.shape,
-        None => c.shape != world.params.shape,
+        Some(h) => c.shape != h.shape || h.shape != now,
+        None => c.shape != now,
     }
 }
 
@@ -60,25 +69,52 @@ pub fn take(app: &mut RealmApp) {
     let shape = of_shown(app).shape;
     if waits(app) {
         app.world_mut(|w| w.params.shape = shape);
+        if let Some(world) = &app.world {
+            app.close_ups.drop_covered(world);
+        }
+        app.close_ups.detail.look_again();
     }
 }
 
 /// Once a frame, after the panels: `still` = the hand has let go.
 pub fn follow(app: &mut RealmApp, ctx: &egui::Context, still: bool) {
-    // Nobody looks at the preview any more.
-    if !std::mem::take(&mut app.close_ups.preview.asked) {
+    poll(app, ctx);
+    // Nobody looks at the preview any more. The land's history is worth finishing: it takes long, and
+    // close-ups need it too.
+    if !std::mem::take(&mut app.close_ups.preview.asked) && app.close_ups.is_prepared() {
         app.close_ups.preview.job = None;
     }
     if still && waits(app) {
         // Those that came by themselves are made again (`detail.rs`), one after the other. Until then
         // the old ones stay: better than the bare planet.
-        app.close_ups.drop_passing();
+        // The land's history is the same for every shape.
+        if app.close_ups.passing_place().is_some() {
+            app.close_ups.drop_passing();
+        }
         // Not while a thread reads the world: that would copy all of it.
         if app.world.as_ref().is_some_and(|w| Arc::strong_count(w) == 1) {
             take(app);
-            app.close_ups.detail.look_again();
         } else {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+}
+
+/// Whether the picture in the making is done.
+fn poll(app: &mut RealmApp, ctx: &egui::Context) {
+    let p = &mut app.close_ups.preview;
+    if let Some((job, shape, place)) = &mut p.job {
+        match job.poll().1 {
+            Poll::Working => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+            Poll::Done(made) => {
+                let image = egui::ColorImage::from_rgba_unmultiplied([PREVIEW_N, PREVIEW_N], &made.rgba);
+                p.made = Some((*shape, *place));
+                p.picture = Some(ctx.load_texture("land-shape", image, egui::TextureOptions::LINEAR));
+                p.job = None;
+                app.close_ups.prepared = Some(made.prepared);
+            }
+            // Not again and again the same.
+            Poll::Cancelled | Poll::Failed(_) => (p.made, p.job) = (Some((*shape, *place)), None),
         }
     }
 }
@@ -97,21 +133,6 @@ pub enum Wait {
 pub fn preview(app: &mut RealmApp, ctx: &egui::Context) -> Wait {
     app.close_ups.preview.asked = true;
     let Some(world) = app.world.clone() else { return Wait::Nothing };
-    let p = &mut app.close_ups.preview;
-    if let Some((job, shape, place)) = &mut p.job {
-        match job.poll().1 {
-            Poll::Working => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
-            Poll::Done(made) => {
-                let image = egui::ColorImage::from_rgba_unmultiplied([PREVIEW_N, PREVIEW_N], &made.rgba);
-                p.made = Some((*shape, *place));
-                p.picture = Some(ctx.load_texture("land-shape", image, egui::TextureOptions::LINEAR));
-                p.job = None;
-                app.close_ups.prepared = Some(made.prepared);
-            }
-            // Not again and again the same.
-            Poll::Cancelled | Poll::Failed(_) => (p.made, p.job) = (Some((*shape, *place)), None),
-        }
-    }
     let wait = if app.close_ups.is_prepared() { Wait::Nothing } else { Wait::History };
     if app.close_ups.preview.busy() {
         return wait;

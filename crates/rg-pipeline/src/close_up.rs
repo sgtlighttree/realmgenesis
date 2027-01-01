@@ -473,13 +473,12 @@ pub fn make(world: &World, prepared: &Preparation, window: Window, on: &dyn Fn(P
 /// valleys, without the small ones. The finest close-ups come without one.
 pub fn make_with_first(world: &World, prepared: &Preparation, window: Window, on: &dyn Fn(Progress) -> bool, first: Option<&dyn Fn(CloseUp)>) -> Option<CloseUp> {
     assert!(window.n == SAMPLES && window.radius_m == world.params.tectonics.radius_m, "not a window for a close-up of this world");
-    bake(world, prepared, window, world.params.shape, on, first)
+    bake(world, prepared, window, world.params.shape, parent(world, &window), on, first)
 }
 
 /// One to try a shape of the land out on: with any number of samples, never a part of the world.
 pub fn preview(world: &World, prepared: &Preparation, window: Window, shape: LandShape, on: &dyn Fn(Progress) -> bool) -> Option<CloseUp> {
-    let bare = World { close_ups: Vec::new(), ..World::clone(world) };
-    bake(&bare, prepared, window, shape, on, None)
+    bake(world, prepared, window, shape, None, on, None)
 }
 
 /// The size of the finest ones, km. They need one of the others around them ([`parent`]).
@@ -528,14 +527,15 @@ fn inside(planet: &Planet, of: &CloseUp, window: Window, on: &dyn Fn(u32, u32) -
     rg_regional::closer(planet, &coarse, &window, on)
 }
 
-/// [`make`] at any number of samples. A finest one has the shape of the one around it.
-fn bake(world: &World, prepared: &Preparation, window: Window, shape: LandShape, on: &dyn Fn(Progress) -> bool, first: Option<&dyn Fn(CloseUp)>) -> Option<CloseUp> {
+/// [`make`] at any number of samples. `of`: the one around it, if it is a finest one. It has the shape
+/// of that.
+fn bake(world: &World, prepared: &Preparation, window: Window, shape: LandShape, of: Option<&CloseUp>, on: &dyn Fn(Progress) -> bool, first: Option<&dyn Fn(CloseUp)>) -> Option<CloseUp> {
     let hydrology = world.hydrology.as_ref()?;
     let erosion = erosion_params(&world.params);
     let planet = Planet::new(planet_input(world, hydrology, &prepared.history, prepared.ice_line_m.as_ref(), &erosion));
     let on = |step, steps| on(Progress { stage: Stage::CloseUp, step, steps });
     let id = world.close_ups.iter().map(|c| c.id + 1).max().unwrap_or(0);
-    if let Some(of) = parent(world, &window) {
+    if let Some(of) = of {
         return Some(CloseUp { shape: of.shape, ..CloseUp::new(id, inside(&planet, of, window, &on)?) });
     }
     // (The finest ones have deltas and bends from the one around them.)
@@ -2022,11 +2022,11 @@ pub(crate) mod tests {
         let window = Window { centre: highest, size_m: 140_000.0, n: 256, radius_m: w.params.tectonics.radius_m };
         for shape in [LandShape::default(), LandShape { slopes: 80, steps: 60, floors: 80, ..Default::default() }] {
             let first = std::cell::RefCell::new(None);
-            let c = bake(&w, &ready, window, shape, &|_| true, Some(&|c| drop(first.replace(Some(c))))).unwrap();
+            let c = bake(&w, &ready, window, shape, None, &|_| true, Some(&|c| drop(first.replace(Some(c))))).unwrap();
             let first: CloseUp = first.take().expect("a rough version comes first");
             let high = |c: &CloseUp| c.height_m.iter().map(|&h| h.max(0.0) as f64).sum::<f64>() / c.height_m.len() as f64;
             assert!((first.id, first.window, first.shape) == (c.id, c.window, shape) && first.height_m != c.height_m && (high(&first) / high(&c) - 1.0).abs() < 0.1, "{} and {} m", high(&first), high(&c));
-            assert!(c.height_m == bake(&w, &ready, window, shape, &|_| true, None).unwrap().height_m, "the rough version changes the end");
+            assert!(c.height_m == bake(&w, &ready, window, shape, None, &|_| true, None).unwrap().height_m, "the rough version changes the end");
         }
     }
 
@@ -2040,8 +2040,8 @@ pub(crate) mod tests {
         let (k, _, _, _, d) = w.tectonics.height_m.iter_samples().filter(|s| w.tectonics.height_m.data[s.0] > 300.0).max_by(|a, b| w.tectonics.height_m.data[a.0].total_cmp(&w.tectonics.height_m.data[b.0])).unwrap();
         assert!(w.tectonics.height_m.data[k] > 300.0);
         let window = Window { centre: d, size_m: 600_000.0, n: 256, radius_m: w.params.tectonics.radius_m };
-        assert!(bake(&w, &ready, window, natural, &|p| p.step < 1, None).is_none(), "it can't be stopped");
-        let c = bake(&w, &ready, window, natural, &|_| true, None).unwrap();
+        assert!(bake(&w, &ready, window, natural, None, &|p| p.step < 1, None).is_none(), "it can't be stopped");
+        let c = bake(&w, &ready, window, natural, None, &|_| true, None).unwrap();
         assert!(c.height_m.iter().all(|h| h.is_finite()));
         // A river ends at the edge and doesn't run along it.
         for line in c.rivers() {
@@ -2057,9 +2057,9 @@ pub(crate) mod tests {
         assert!(can_hold(&c.window, &near) && !can_hold(&near, &c.window));
         let mut with = w.clone();
         with.close_ups = vec![Arc::new(c.clone())];
-        let f = bake(&with, &ready, near, natural, &|_| true, None).unwrap();
+        let f = bake(&with, &ready, near, natural, parent(&with, &near), &|_| true, None).unwrap();
         // It has the shape of the land around it, whatever is set now.
-        let again = bake(&with, &ready, near, LandShape { slopes: -100, ..natural }, &|_| true, None).unwrap();
+        let again = bake(&with, &ready, near, LandShape { slopes: -100, ..natural }, parent(&with, &near), &|_| true, None).unwrap();
         assert!(again.shape.is_natural() && f.height_m == again.height_m, "not the same each time");
         let coarse = |i: usize| c.window.place(near.dir((i % 256) as f64, (i / 256) as f64)).map(|(x, y)| y.round() as usize * 256 + x.round() as usize).unwrap();
         let off = (0..256 * 256).map(|i| (f.top_m(i) - c.top_m(coarse(i))) as f64).sum::<f64>() / 65536.0;
@@ -2079,7 +2079,7 @@ pub(crate) mod tests {
         assert!(w.history.is_some());
         let mut loaded = w.clone();
         loaded.history = None;
-        let again = bake(&loaded, &prepare(&loaded, &|_| true).unwrap(), window, natural, &|_| true, None).unwrap();
+        let again = bake(&loaded, &prepare(&loaded, &|_| true).unwrap(), window, natural, None, &|_| true, None).unwrap();
         assert!(c.height_m == again.height_m && c.receiver == again.receiver, "another land after loading");
     }
 }
