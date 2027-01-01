@@ -3330,6 +3330,7 @@ dependencies = [
  "rg-geo",
  "rg-noise",
  "rg-pipeline",
+ "rg-scenery",
  "rg-terrain",
  "wgpu",
 ]

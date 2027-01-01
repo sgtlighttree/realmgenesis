@@ -9,6 +9,7 @@ use crate::close_ups::{CloseUpColours, CloseUpImage, CloseUps};
 use crate::flat_map::{block_indices, FlatMap, FlatVertex, BLOCK};
 use crate::paper::{DrawnLook, DrawnStyle, Paper};
 use crate::rivers::{handover, vertex_buffer, LineMode, LineView, RiverLines, RiverPoint};
+use crate::scenery::SceneryRenderer;
 use crate::terrain::{TileCache, TileInstance, TileVertex};
 use crate::timer::{FrameTime, GpuTimer};
 use crate::EarthCamera;
@@ -412,6 +413,8 @@ pub struct PlanetRenderer {
     close_ups: CloseUps,
     /// Their rivers.
     close_rivers: RiverLines,
+    /// Towns and woods in 3D, on the globe only.
+    pub scenery: SceneryRenderer,
     /// Split threshold (projected cell size, px) used by selection; geomorphing must use
     /// the same scale so a tile equals its parent exactly where the parent would be drawn.
     pub max_cell_px: f64,
@@ -588,6 +591,7 @@ impl PlanetRenderer {
         let river_lines = RiverLines::new(device, &bgl, SAMPLES, false);
         let fjords = RiverLines::new(device, &bgl, SAMPLES, true);
         let close_rivers = RiverLines::new(device, &bgl, SAMPLES, false);
+        let scenery = SceneryRenderer::new(device, &bgl, SAMPLES);
         let mut r = Self {
             tile_pipeline,
             surfaces: HashMap::new(),
@@ -622,6 +626,7 @@ impl PlanetRenderer {
             fjords,
             close_ups,
             close_rivers,
+            scenery,
             // The light is worked out per pixel, so the shape alone counts. (6 until 2026-12-28.)
             max_cell_px: 12.0,
             targets: None,
@@ -1183,10 +1188,11 @@ impl PlanetRenderer {
         };
         let tiles = if mode == ViewMode::Globe { self.tiles.chosen() } else { Vec::new() };
         let drawn = Drawn { globals: g, by_hand, version, map: map.clone(), tiles };
-        if self.drawn.as_ref() == Some(&drawn) && (mode == ViewMode::Map || !self.tiles.changed()) {
+        if self.drawn.as_ref() == Some(&drawn) && (mode == ViewMode::Map || !self.tiles.changed() && !self.scenery.changed) {
             return;
         }
         self.drawn = Some(drawn);
+        self.scenery.changed = false;
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
         if let Some(style_of) = &by_hand {
             queue.write_buffer(&self.by_hand, 0, bytemuck::bytes_of(style_of));
@@ -1201,6 +1207,8 @@ impl PlanetRenderer {
         if field_rows > 1 {
             self.close_rivers.prepare(device, queue, &view);
         }
+        // Not on maps drawn by hand, whose alpha means something else, nor under an x-ray.
+        let has_scenery = mode == ViewMode::Globe && by_hand.is_none() && style.xray == Xray::Off && self.scenery.prepare(device, queue, &view, s);
         if mode == ViewMode::Map && grid.is_none() {
             let mesh = crate::flat_map::mesh(&on, t.size[0] as f64);
             let bytes: &[u8] = bytemuck::cast_slice(&mesh.vertices);
@@ -1249,10 +1257,10 @@ impl PlanetRenderer {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &t.msaa,
                     depth_slice: None,
-                    resolve_target: Some(self.paper.flat().unwrap_or(&t.resolve_view)),
+                    resolve_target: (!has_scenery).then(|| self.paper.flat().unwrap_or(&t.resolve_view)),
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(clear),
-                        store: wgpu::StoreOp::Discard,
+                        store: if has_scenery { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard },
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -1264,7 +1272,7 @@ impl PlanetRenderer {
                     },
                     stencil_ops: None,
                 }),
-                timestamp_writes: timed(1, true, by_hand.is_none()),
+                timestamp_writes: timed(1, true, by_hand.is_none() && !has_scenery),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1299,6 +1307,28 @@ impl PlanetRenderer {
                     }
                 }
             }
+        }
+        // A pass of its own: it goes on with the depth that the shader of the globe has just read.
+        if has_scenery {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("scenery"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.msaa,
+                    depth_slice: None,
+                    resolve_target: Some(&t.resolve_view),
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &t.depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: timed(1, false, true),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            self.scenery.draw(&mut pass);
         }
         self.paper.draw(&mut enc, &t.resolve_view, timed(1, false, true));
         if let (Some(slot), Some(timer)) = (slot, &self.timer) {
