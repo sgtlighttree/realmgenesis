@@ -91,14 +91,19 @@ columns of Azgaar's files) and our own export of a small world with people (seed
 
 - its land as a mask differs on 0.1% of the planet;
 - back in the same world: all 2,409 towns in their cells with their people, all names of towns,
-  states and nature. A few bridges may differ, because the roads are built again around towns that
-  come back a meter off (positions in the file have 5 decimals).
+  states and nature, all landmarks of the terrain (volcanoes, springs, waterfalls, passes), and
+  99.8% of the land cells under the same state;
+- **18 of 64 bridges and ferries are lost.** The world finds them on its main roads, which are built
+  again when the people are settled, and the import only gives a name to one that is there already.
+  Why the roads differ isn't looked into. Towns come back up to half a meter off (5 decimals).
 
-Not checked: the panel on a screen, a real file from Azgaar's program or QGIS, a file of 100 MB, and
-"Generate" with the land, lakes and rivers of a file.
+Not checked: the panel, the drop and the single undo in the running app (they compile; only the rule
+which entries belong together has a test), a real file from Azgaar's program or QGIS, a file of
+100 MB, and "Generate" with the land, lakes and rivers of a file.
 
 ## Open
 
+- Bridges and ferries (above): bring them in by hand, without a second one where the world has it.
 - Land as a part of the world, with the rest of the coasts kept. Now it is the whole planet.
 - States of Azgaar's cells: join the cells of a state, and take its name from elsewhere.
 - Cultures, religions and provinces have paint by hand, but need a hearth, a holy city or a seat.

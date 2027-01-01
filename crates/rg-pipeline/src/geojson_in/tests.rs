@@ -195,11 +195,6 @@ fn our_export_comes_back() {
             assert_eq!(b.name(kind, n.id as u32).map(|n| &n.text), Some(&n.name.text));
         }
     }
-    // Bridges and ferries follow the roads, and a road can go another way around a town that now
-    // stands 1 m further.
-    let kept = a.sights().filter(|l| b.landmark(l.key()).is_some_and(|n| b.landmark_title(n) == a.landmark_title(l))).count();
-    println!("landmarks: {kept} of {}", a.sights().count());
-    assert!(kept as f64 > 0.95 * a.sights().count() as f64, "{kept}");
     for q in &a.nature {
         let title = |a: &alive::Alive| q.what.title(&a.name(q.what.kind(), q.id).unwrap().text);
         assert_eq!(title(a), title(&b));
@@ -213,7 +208,23 @@ fn our_export_comes_back() {
         }
     }
     println!("cells of other states: {same:?}");
+    // Landmarks that come from the terrain are all there. Those at roads and harbors are found again,
+    // so they can be elsewhere: (gone, under another name, all) for each kind.
+    let mut kinds: std::collections::BTreeMap<LandmarkKind, [usize; 3]> = Default::default();
+    for l in a.sights() {
+        let n = kinds.entry(l.kind).or_default();
+        n[2] += 1;
+        match b.landmark(l.key()) {
+            None => n[0] += 1,
+            Some(m) => n[1] += usize::from(b.landmark_title(m) != a.landmark_title(l)),
+        }
+    }
+    println!("landmarks: {kinds:?}");
     assert!(same[1] as f64 > 0.97 * (same[0] + same[1]) as f64, "{same:?}");
+    use LandmarkKind::*;
+    for (kind, [gone, other, _]) in kinds {
+        assert!(other == 0 && (gone == 0 || [Pass, Bridge, Ferry, Lighthouse].contains(&kind)), "{kind:?}: {gone} {other}");
+    }
 }
 
 /// The land of our export is the same land, as a mask.
