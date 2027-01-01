@@ -1,0 +1,145 @@
+//! What must hold for every town and every tile.
+#![allow(clippy::disallowed_methods)] // Only checks; nothing here is part of a world.
+
+use glam::{DVec2, DVec3};
+use rg_scenery::land::soft;
+use rg_scenery::town::tile_at;
+use rg_scenery::{kit, scene, Climate, Detail, Frame, Land, Site, Style, Town, LEVEL, MOST_FAR, MOST_NEAR};
+
+const RADIUS: f64 = 6.371e6;
+
+/// Hills with a river through them and a sea in the east.
+struct Ground(Frame);
+
+impl Ground {
+    fn dry(&self, p: DVec2) -> f64 {
+        ((p.x + 90.0 + 0.3 * p.y).abs() - 20.0).min(480.0 - p.x + 80.0 * soft(p, 400.0, 3))
+    }
+}
+
+impl Land for Ground {
+    fn height_m(&self, d: DVec3) -> f64 {
+        let p = self.0.at(d);
+        if self.dry(p) < 0.0 { 0.0 } else { 3.0 + 30.0 * (1.0 + soft(p, 700.0, 1)) }
+    }
+    fn water(&self, d: DVec3) -> bool {
+        self.dry(self.0.at(d)) < 0.0
+    }
+    fn woods(&self, d: DVec3) -> f32 {
+        if self.0.at(d).y > 0.0 { 1.0 } else { 0.1 }
+    }
+    fn climate(&self, _: DVec3) -> Climate {
+        Climate::Mild
+    }
+}
+
+fn towns() -> Vec<(Ground, Town)> {
+    let middle = DVec3::new(-0.4, 0.5, 0.3).normalize();
+    [(120, Style::Huts), (900, Style::Longhouses), (4000, Style::Flat), (9000, Style::Gabled), (40_000, Style::Hipped)]
+        .into_iter()
+        .map(|(people, style)| {
+            let land = Ground(Frame::new(middle, RADIUS));
+            let big = people > 2000;
+            let site = Site { middle, radius_m: RADIUS, seed: people as u64, people, style, roads: vec![0.3, 2.0, 4.4], walls: big, capital: big };
+            let town = Town::new(&site, &land);
+            (land, town)
+        })
+        .collect()
+}
+
+fn corners(s: &rg_scenery::town::Stands, half: DVec2) -> ([DVec2; 4], DVec2) {
+    let x = DVec2::new(s.turn.cos(), s.turn.sin());
+    let (a, b) = (x * half.x * s.size[0] as f64, x.perp() * half.y * s.size[1] as f64);
+    ([s.at - a - b, s.at + a - b, s.at + a + b, s.at - a + b], x)
+}
+
+#[test]
+fn houses_stand_dry_and_apart() {
+    let feet = kit::footprints();
+    for (land, town) in towns() {
+        let houses: Vec<_> = town.stands.iter().filter(|s| s.near && s.model <= kit::id::LONGHOUSE).map(|s| corners(s, feet[s.model as usize].as_dvec2())).collect();
+        assert!(houses.len() > 10, "{} houses", houses.len());
+        for (k, (c, x)) in houses.iter().enumerate() {
+            assert!(c.iter().all(|p| !land.water(town.frame.dir(*p))), "a house in the water");
+            for (o, y) in &houses[..k] {
+                if c[0].distance(o[0]) > 60.0 {
+                    continue;
+                }
+                // Apart along one of the four axes, give or take a hand's breadth.
+                let apart = [*x, x.perp(), *y, y.perp()].into_iter().any(|axis| {
+                    let span = |q: &[DVec2; 4]| q.iter().fold((f64::MAX, f64::MIN), |(l, h), p| (l.min(p.dot(axis)), h.max(p.dot(axis))));
+                    let (a, b) = (span(c), span(o));
+                    a.1 < b.0 + 0.25 || b.1 < a.0 + 0.25
+                });
+                assert!(apart, "two houses in one place: {c:?} {o:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_town_has_enough_room_for_its_people() {
+    for (people, (_, town)) in [120, 900, 4000, 9000, 40_000].into_iter().zip(towns()) {
+        let houses = town.stands.iter().filter(|s| s.near && s.model <= kit::id::LONGHOUSE).count();
+        let each = people as f64 / houses as f64;
+        println!("{people} people, {houses} houses, {each:.1} in each");
+        assert!((2.0..12.0).contains(&each), "{each:.1} people to a house");
+    }
+}
+
+#[test]
+fn every_piece_is_on_exactly_one_tile() {
+    for (land, town) in towns() {
+        let tiles = town.tiles(LEVEL);
+        for detail in [Detail::Near, Detail::Far] {
+            let (mut pieces, mut covers) = (0, 0);
+            for &tile in &tiles {
+                let mut part = rg_scenery::Scene::default();
+                town.add_to(tile, detail, &mut part);
+                let frame = Frame::of_tile(tile, RADIUS);
+                for p in &part.pieces {
+                    let d = frame.dir(DVec2::new(p.at[0] as f64, p.at[1] as f64));
+                    assert!((land.height_m(d) as f32 - p.ground_m).abs() < 40.0);
+                }
+                pieces += part.pieces.len();
+                covers += part.covers.len() / 3;
+            }
+            let near = detail == Detail::Near;
+            assert_eq!(pieces, town.stands.iter().filter(|s| if near { s.near } else { s.far }).count());
+            assert_eq!(covers, town.lies.iter().filter(|l| near || l.far).count());
+        }
+    }
+}
+
+#[test]
+fn scenes_are_the_same_every_time_and_within_limits() {
+    for ((land, town), (_, again)) in towns().into_iter().zip(towns()) {
+        for tile in town.tiles(LEVEL).into_iter().step_by(2) {
+            for (detail, most) in [(Detail::Near, MOST_NEAR), (Detail::Far, MOST_FAR)] {
+                let one = scene(tile, RADIUS, detail, &land, &[&town]);
+                assert_eq!(one, scene(tile, RADIUS, detail, &land, &[&again]));
+                assert!(one.pieces.len() <= most, "{} pieces", one.pieces.len());
+                assert!(one.pieces.is_sorted_by_key(|p| p.model) && one.pieces.iter().all(|p| p.model < kit::id::COUNT));
+                for c in one.covers.chunks(3) {
+                    let p = [0, 1, 2].map(|k| glam::Vec2::from(c[k].at));
+                    assert!((p[1] - p[0]).perp_dot(p[2] - p[0]) >= -0.5, "a cover that looks down");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn woods_stand_dry_and_follow_the_cover() {
+    let middle = DVec3::new(0.1, -0.5, 0.8).normalize();
+    let land = Ground(Frame::new(middle, RADIUS));
+    let count = |p: DVec2| {
+        let tile = tile_at(land.0.dir(p), LEVEL);
+        let frame = Frame::of_tile(tile, RADIUS);
+        let s = scene(tile, RADIUS, Detail::Near, &land, &[]);
+        assert!(s.pieces.iter().all(|p| !land.water(frame.dir(DVec2::new(p.at[0] as f64, p.at[1] as f64) * 0.9999999))));
+        s.pieces.len()
+    };
+    let (wood, open) = (count(DVec2::new(-3000.0, 4000.0)), count(DVec2::new(-3000.0, -4000.0)));
+    assert!(wood > 12_000 && open < 2500, "{wood} trees in the wood, {open} in the open");
+}

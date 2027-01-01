@@ -5,8 +5,13 @@
 
 pub mod frame;
 pub mod kit;
+pub mod land;
+pub mod town;
+pub mod woods;
 
 pub use frame::Frame;
+pub use land::{Climate, Land};
+pub use town::{Site, Style, Town};
 
 use bytemuck::{Pod, Zeroable};
 
@@ -76,4 +81,23 @@ pub const LEVEL: u8 = 13;
 pub enum Detail {
     Near,
     Far,
+}
+
+/// Limits for the pieces on a tile.
+pub const MOST_NEAR: usize = 20_000;
+pub const MOST_FAR: usize = 2_000;
+
+/// Everything on one tile: towns with their fields, and the trees around them. `towns` may hold
+/// more than touch the tile. It knows nothing of the planet but what `land` says.
+pub fn scene(tile: rg_geo::TileId, radius_m: f64, detail: Detail, land: &dyn Land, towns: &[&Town]) -> Scene {
+    let mut all = Scene::default();
+    for town in towns {
+        town.add_to(tile, detail, &mut all);
+    }
+    let most = if detail == Detail::Near { MOST_NEAR } else { MOST_FAR };
+    let free = most.saturating_sub(all.pieces.len());
+    all.pieces.extend(woods::trees(tile, radius_m, detail, land, &|d| towns.iter().any(|t| t.keeps(d)), free));
+    all.pieces.truncate(most);
+    all.pieces.sort_by_key(|p| p.model);
+    all
 }
