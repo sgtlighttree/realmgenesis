@@ -161,11 +161,11 @@ fn main() {
     if ["all", "kit"].contains(&what.as_str()) {
         sheet(&folder);
     }
+    let at = |x: f32, y: f32| Vec3::new(x, y, 12.0);
     let middle = DVec3::new(0.62, 0.21, 0.71).normalize();
     let frame = Frame::new(middle, RADIUS);
     let land = Ground { frame, climate: Climate::Mild, hills: 34.0, river: true, coast: true, woods: 0.45 };
     let site = Site { middle, radius_m: RADIUS, seed: 7, people: 9000, style: Style::Gabled, roads: vec![0.5, 1.7, 3.6, 4.9, 5.7], walls: true, capital: true };
-    let at = |x: f32, y: f32| Vec3::new(x, y, 12.0);
     let picture = |name: &str, land: &Ground, site: &Site, detail: Detail, reach: f64, view: (Vec3, f32, f32, f32)| {
         if what != "all" && what != name {
             return;
@@ -194,5 +194,7 @@ fn main() {
     let port = Site { people: 30_000, style: Style::Hipped, seed: 5, ..site.clone() };
     picture("city", &south, &port, Detail::Near, 2600.0, (at(0.0, 60.0), 3300.0, 50.0, -30.0));
     let nobody = Site { people: 0, ..site.clone() };
-    picture("woods", &inland, &nobody, Detail::Near, 1000.0, (at(0.0, 0.0), 800.0, 35.0, 20.0));
+    let oaks = Ground { frame, climate: Climate::Mild, woods: 0.5, ..inland };
+    picture("woods", &oaks, &nobody, Detail::Near, 1000.0, (at(0.0, 0.0), 800.0, 35.0, 20.0));
+    picture("woods-far", &oaks, &nobody, Detail::Far, 3000.0, (at(0.0, 0.0), 4000.0, 48.0, 20.0));
 }

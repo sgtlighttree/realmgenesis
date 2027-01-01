@@ -93,32 +93,33 @@ pub fn near() -> Vec<Model> {
     ]
 }
 
-/// Woods from far away: one clump covers about 34 m.
+/// Woods from far away: one clump covers about 60 m. A picture from 10 km up holds dozens of tiles
+/// full of them, so a crown has only 4 or 5 faces.
 pub fn far() -> Vec<Model> {
     // (east, north, size) on a loose spiral, so that clumps turned at random never line up.
-    let spots: Vec<(f32, f32, f32)> = (0..12u32)
+    let spots: Vec<(f32, f32, f32)> = (0..14u32)
         .map(|k| {
             use rg_geo::DetMath;
             let (s, c) = (k as f64 * 2.39996 + 0.4).sin_cos_det();
-            let r = 15.5 * ((k as f32 + 0.35) / 12.0).sqrt();
-            (c as f32 * r, s as f32 * r, 1.0 + 0.22 * ((k * 7 % 5) as f32 - 2.0) / 2.0)
+            let r = 28.0 * ((k as f32 + 0.35) / 14.0).sqrt();
+            (c as f32 * r, s as f32 * r, 1.0 + 0.2 * ((k * 7 % 5) as f32 - 2.0) / 2.0)
         })
         .collect();
     vec![
         model("Far trees", |b| {
-            for &(x, y, s) in &spots {
-                b.blob(v(x, y, 4.4 * s), v(5.3 * s, 5.0 * s, 5.0 * s), 5, false, shade(LEAF, 0.86 + 0.22 * s * (s - 0.4)));
+            for (k, &(x, y, s)) in spots.iter().enumerate() {
+                // Blunt: a skirt is left out, the ground or the next crown hides the gap.
+                b.cone(v(x, y, 2.0), 8.6 * s, 8.5 * s, 5, shade(LEAF, 0.84 + 0.07 * (k % 4) as f32));
             }
         }),
         model("Far firs", |b| {
-            for &(x, y, s) in &spots {
-                b.cone(v(x, y, 0.0), 4.4 * s, 9.5 * s, 5, shade(DARK_LEAF, 0.86));
-                b.cone(v(x, y, 5.2 * s), 2.9 * s, 8.0 * s, 5, shade(DARK_LEAF, 1.06));
+            for (k, &(x, y, s)) in spots.iter().enumerate() {
+                b.cone(v(x, y, 0.0), 6.4 * s, 14.5 * s, 4, shade(DARK_LEAF, 0.84 + 0.07 * (k % 4) as f32));
             }
         }),
         model("Far dry trees", |b| {
             for &(x, y, s) in spots.iter().step_by(2) {
-                b.blob(v(x, y, 4.6 * s), v(4.4 * s, 4.0 * s, 1.5 * s), 6, false, DRY_LEAF);
+                b.cone(v(x, y, 2.5), 6.0 * s, 3.4 * s, 5, DRY_LEAF);
             }
         }),
     ]

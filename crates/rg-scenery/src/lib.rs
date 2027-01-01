@@ -96,7 +96,9 @@ pub fn scene(tile: rg_geo::TileId, radius_m: f64, detail: Detail, land: &dyn Lan
     }
     let most = if detail == Detail::Near { MOST_NEAR } else { MOST_FAR };
     let free = most.saturating_sub(all.pieces.len());
-    all.pieces.extend(woods::trees(tile, radius_m, detail, land, &|d| towns.iter().any(|t| t.keeps(d)), free));
+    let taken = |d| towns.iter().any(|t| t.keeps(d));
+    all.pieces.extend(woods::trees(tile, radius_m, detail, land, &taken, free));
+    all.covers.extend(woods::floor(tile, radius_m, land, &taken));
     all.pieces.truncate(most);
     all.pieces.sort_by_key(|p| p.model);
     all
