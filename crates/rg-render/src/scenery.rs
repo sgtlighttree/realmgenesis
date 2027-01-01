@@ -276,6 +276,14 @@ impl SceneryRenderer {
         self.changed = true;
     }
 
+    /// Change between how many metres from the eye a tile shows, if it is there.
+    pub fn set_shown(&mut self, id: TileId, detail: Detail, shown_m: Range<f32>) {
+        if let Some(tile) = self.tiles.get_mut(&(id, detail)) {
+            self.changed |= tile.shown != shown_m;
+            tile.shown = shown_m;
+        }
+    }
+
     pub fn remove(&mut self, id: TileId, detail: Detail) {
         self.changed |= self.tiles.remove(&(id, detail)).is_some();
     }
