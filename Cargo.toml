@@ -12,6 +12,7 @@ publish = false
 rg-geo = { path = "crates/rg-geo" }
 rg-noise = { path = "crates/rg-noise" }
 rg-render = { path = "crates/rg-render" }
+rg-scenery = { path = "crates/rg-scenery" }
 # `libm`: the same result on every computer (rg-geo/src/det.rs)
 glam = { version = "0.34", features = ["bytemuck", "serde", "libm"] }
 libm = "=0.2.16" # exactly this one: another version could change every world

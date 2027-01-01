@@ -3348,6 +3348,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rg-scenery"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "png",
+ "rg-geo",
+ "rg-noise",
+]
+
+[[package]]
 name = "rg-settle"
 version = "0.1.0"
 dependencies = [
