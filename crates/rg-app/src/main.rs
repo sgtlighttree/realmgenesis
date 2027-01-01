@@ -24,6 +24,7 @@ mod drawn_view;
 mod my_fonts;
 mod my_looks;
 mod my_maps;
+mod scenery;
 mod sharpness;
 mod shown;
 mod history;

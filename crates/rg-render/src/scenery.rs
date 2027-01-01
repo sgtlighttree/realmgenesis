@@ -40,6 +40,11 @@ struct Place {
     shadow: [f32; 4],
 }
 
+/// Pieces smaller than this don't show, and have no shadow below the second. scenery.wgsl has the same
+/// numbers, for each piece; here whole runs are left out.
+const SMALLEST_PX: f32 = 0.8;
+const SMALLEST_SHADOW_PX: f32 = 2.0;
+
 /// Uniform buffers are bound in steps of this many bytes.
 const STEP: u64 = 256;
 
@@ -52,8 +57,8 @@ struct Part {
 struct Tile {
     frame: Frame,
     pieces: Option<wgpu::Buffer>,
-    /// Which model each range of instances is.
-    runs: Vec<(u32, Range<u32>)>,
+    /// Which model each range of instances is, and how far the largest of them reaches, m.
+    runs: Vec<(u32, Range<u32>, f32)>,
     covers: Option<wgpu::Buffer>,
     cover_corners: u32,
     /// A ball around everything on it: its middle as if the ground were at sea level, m.
@@ -67,9 +72,9 @@ struct Tile {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SceneryCount {
     pub tiles: usize,
+    /// Without those of the shadows, like the triangles.
     pub draws: usize,
     pub pieces: usize,
-    /// Without those of the shadows.
     pub triangles: usize,
 }
 
@@ -89,7 +94,8 @@ pub struct SceneryRenderer {
     reaches: Vec<f32>,
     tiles: HashMap<(TileId, Detail), Tile>,
     /// What the next picture shows, near tiles first: those hide the most.
-    draws: Vec<(TileId, Detail)>,
+    /// With each, how many pixels a metre on it is at most.
+    draws: Vec<((TileId, Detail), f32)>,
     /// Tiles have come or gone since the last picture.
     pub(crate) changed: bool,
     count: SceneryCount,
@@ -227,12 +233,13 @@ impl SceneryRenderer {
         // Each model has to be one run; a model that isn't in the kit is left out.
         let mut pieces: Vec<Piece> = scene.pieces.iter().filter(|p| (p.model as usize) < self.kit.len()).copied().collect();
         pieces.sort_by_key(|p| p.model);
-        let mut runs: Vec<(u32, Range<u32>)> = Vec::new();
+        let size = |p: &Piece| self.reaches[p.model as usize] * p.size.into_iter().fold(0.0, f32::max);
+        let mut runs: Vec<(u32, Range<u32>, f32)> = Vec::new();
         for (k, p) in pieces.iter().enumerate() {
             let k = k as u32;
             match runs.last_mut() {
-                Some((model, run)) if *model == p.model => run.end = k + 1,
-                _ => runs.push((p.model, k..k + 1)),
+                Some((model, run, most)) if *model == p.model => (run.end, *most) = (k + 1, most.max(size(p))),
+                _ => runs.push((p.model, k..k + 1, size(p))),
             }
         }
         // Covers don't write their depth: the upper ones have to come later.
@@ -247,7 +254,7 @@ impl SceneryRenderer {
             grounds = [grounds[0].min(ground), grounds[1].max(ground)];
         };
         for p in &pieces {
-            include(p.at, p.ground_m, self.reaches[p.model as usize] * p.size.into_iter().fold(0.0, f32::max));
+            include(p.at, p.ground_m, size(p));
         }
         for c in covers.iter().flatten() {
             include(c.at, c.ground_m, c.above_m);
@@ -300,7 +307,7 @@ impl SceneryRenderer {
             return false;
         }
         let planes = frustum_planes(&view.view_proj);
-        let mut seen: Vec<(f64, (TileId, Detail))> = Vec::new();
+        let mut seen: Vec<(f64, (TileId, Detail), f32)> = Vec::new();
         for (key, t) in &self.tiles {
             if t.runs.is_empty() && t.covers.is_none() {
                 continue;
@@ -314,12 +321,12 @@ impl SceneryRenderer {
             let in_reach = far - radius < t.shown.end as f64 && far + radius > t.shown.start as f64;
             let in_view = planes.iter().all(|p| p.truncate().dot(rel) + p.w >= -radius * p.truncate().length());
             if in_reach && in_view && !occluded_by_horizon(centre, radius, view.eye, r) {
-                seen.push((far, *key));
+                seen.push((far, *key, (view.px_per_rad / (far - radius).max(1.0)) as f32));
             }
         }
         seen.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1 .0.cmp(&b.1 .0)));
         let mut places = vec![0u8; seen.len() * STEP as usize];
-        for ((_, key), bytes) in seen.iter().zip(places.chunks_mut(STEP as usize)) {
+        for ((_, key, px_per_m), bytes) in seen.iter().zip(places.chunks_mut(STEP as usize)) {
             let t = &self.tiles[key];
             let f = &t.frame;
             let axis = |d: DVec3, w: f32| d.as_vec3().extend(w).to_array();
@@ -337,9 +344,10 @@ impl SceneryRenderer {
             };
             bytes[..std::mem::size_of::<Place>()].copy_from_slice(bytemuck::bytes_of(&place));
             self.count.tiles += 1;
-            self.count.draws += 2 * t.runs.len() + t.covers.is_some() as usize;
+            self.count.draws += t.covers.is_some() as usize;
             self.count.triangles += t.cover_corners as usize / 3;
-            for (model, run) in &t.runs {
+            for (model, run, _) in t.runs.iter().filter(|r| 2.0 * r.2 * px_per_m > SMALLEST_PX) {
+                self.count.draws += 1;
                 self.count.pieces += run.len();
                 self.count.triangles += run.len() * self.kit[*model as usize].indices.len() / 3;
             }
@@ -349,15 +357,15 @@ impl SceneryRenderer {
             self.bind_group = place_bindings(device, &self.place_layout, &self.places);
         }
         queue.write_buffer(&self.places, 0, &places);
-        self.draws = seen.into_iter().map(|s| s.1).collect();
+        self.draws = seen.into_iter().map(|s| (s.1, s.2)).collect();
         !self.draws.is_empty()
     }
 
     /// Record the draws. The planet's bind group must be set as group 0.
     pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass) {
-        let tiles = || self.draws.iter().enumerate().map(|(k, key)| (k as u32 * STEP as u32, &self.tiles[key]));
+        let tiles = || self.draws.iter().enumerate().map(|(k, (key, px_per_m))| (k as u32 * STEP as u32, &self.tiles[key], *px_per_m));
         pass.set_pipeline(&self.covers);
-        for (offset, t) in tiles() {
+        for (offset, t, _) in tiles() {
             if let Some(covers) = &t.covers {
                 pass.set_bind_group(1, &self.bind_group, &[offset]);
                 pass.set_vertex_buffer(0, covers.slice(..));
@@ -366,13 +374,13 @@ impl SceneryRenderer {
         }
         pass.set_vertex_buffer(0, self.corners.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        for pipeline in [&self.shadows, &self.pieces] {
+        for (pipeline, from_px) in [(&self.shadows, SMALLEST_SHADOW_PX), (&self.pieces, SMALLEST_PX)] {
             pass.set_pipeline(pipeline);
-            for (offset, t) in tiles() {
+            for (offset, t, px_per_m) in tiles() {
                 let Some(pieces) = &t.pieces else { continue };
                 pass.set_bind_group(1, &self.bind_group, &[offset]);
                 pass.set_vertex_buffer(1, pieces.slice(..));
-                for (model, run) in &t.runs {
+                for (model, run, _) in t.runs.iter().filter(|r| 2.0 * r.2 * px_per_m > from_px) {
                     let part = &self.kit[*model as usize];
                     pass.draw_indexed(part.indices.clone(), part.first_corner, run.clone());
                 }

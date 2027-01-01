@@ -267,6 +267,7 @@ pub struct RealmApp {
     normals_job: Option<crate::normals::NormalsJob>,
     pub clouds: crate::clouds::Clouds,
     pub typhoons: crate::typhoons::Typhoons,
+    pub scenery: crate::scenery::Scenery,
     /// Deepest tile level worth drawing: its cells are half a macro cell (finer would only
     /// re-sample the same smooth surface; lighting comes from the gradient texture).
     max_tile_level: u8,
@@ -393,6 +394,7 @@ impl RealmApp {
             normals_job: None,
             clouds: Default::default(),
             typhoons: Default::default(),
+            scenery: Default::default(),
             max_tile_level: 4,
             fjords: Vec::new(),
             river_field: None,
@@ -484,6 +486,7 @@ impl RealmApp {
     /// `RG_QUIT=1` quits once the world is there, as ⌘Q does; `RG_SHOT` then shows the question. With
     /// `RG_QUIT=wait` somebody else quits it;
     /// `RG_CLOUDS=<month, 1-12>` shows clouds, `RG_DRIFT=<0..1>` so far through their drift;
+    /// `RG_SCENERY=1` shows towns and woods in 3D, `RG_DOWN=<m>,<tilt>` goes so near once `RG_CLOSE_UP` is there;
     /// `RG_BUSY=1` measures (`RG_MEASURE`) while a close-up is in the making;
     /// `RG_CLOSE_UP=<lat>,<lon>,<km>` makes a close-up there first;
     /// `RG_SELECT=<lat>,<lon>` opens the card of the state there.
@@ -1447,6 +1450,13 @@ impl RealmApp {
             let texel_m = self.world.as_ref().map_or(self.surface_texel_m, |w| crate::close_ups::texel_m(w, target, self.surface_texel_m));
             let detail_comes = self.world.as_ref().is_some_and(|w| self.close_ups.detail.comes_to(w));
             let floor_m = zoom_floor_m(texel_m, points, self.display.max_px_per_texel, detail_comes) / (2.0 * (0.5 * self.camera.fov_y).tan());
+            // Among houses and trees there is something to see nearer still.
+            let on_foot = self.scenery.on && self.view == ViewMode::Globe && self.world.as_ref().is_some_and(|w| crate::scenery::fine_at(w, target));
+            let floor_m = if on_foot { floor_m.min(crate::scenery::FLOOR_M) } else { floor_m };
+            if on_foot && let Some((distance_m, tilt)) = self.scenery.down.take() {
+                (self.camera.distance_m, self.camera.tilt) = (distance_m, tilt);
+                self.settling = true;
+            }
             // It can jump up when a close-up is removed: then the view backs off over a few frames.
             let rising = self.zoom_floor_m > 0.0 && floor_m > 1.2 * self.zoom_floor_m;
             self.zoom_floor_m = if rising { 1.2 * self.zoom_floor_m } else { floor_m };
@@ -1503,6 +1513,9 @@ impl RealmApp {
         } else {
             self.streaming = false;
         }
+        let cam = (self.view == ViewMode::Globe).then_some(&self.camera);
+        self.scenery.follow(self.world.as_ref(), self.terrain.as_ref(), cam, self.view_aspect, &rs.device, &mut r.scenery);
+        self.streaming |= self.scenery.busy();
         if let (Some(world), Some((id, share))) = (&self.world, self.close_ups.detail.fading(now)) {
             if let Some(k) = world.close_ups.iter().position(|c| c.id == id) {
                 r.fade_close_up(&rs.queue, k, share);

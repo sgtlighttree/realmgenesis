@@ -85,3 +85,47 @@ Pictures: `cargo run --release -p rg-scenery --example tabletop -- <folder> [kit
 Checked by tests (`tests/towns.rs`): the same every time; each piece on one tile; houses dry and apart; no crash on an islet, a mountainside or open water; a city of 900,000 has about 5,900 pieces (near) and 984 (far) on its fullest tile. Densities and sizes are chosen for looks, not taken from a source.
 
 **Left:** lanes from village to village; fields on the far side of wide rivers only reach as far as the raster; streets in the smallest hamlets; reeds, cacti and bridges for side streets are hardly used; a near tile of closed wood has 300,000-400,000 triangles, so only a few may be near at once.
+
+## Drawing (`rg-render/src/scenery.rs`, `scenery.wgsl`; 2027-01-01)
+
+`PlanetRenderer::scenery` holds tiles: `insert(device, tile, detail, frame, &scene, from..to)`, `remove`, `clear`, `has`, `resident`, `count`. A tile shows between two distances from the eye and fades at both ends, so that near and far detail take over from each other without a jump. Only on the globe, not on maps drawn by hand and not under an x-ray.
+
+- **Its own pass, after the planet's.** The ground is colored from its depth afterwards (`raster-renderer.md`), so the depth can only be written again once that is done. Without scenery in view there is no such pass, and nothing costs more than before.
+- **Order:** covers, shadows, pieces. Covers are sorted by `above_m`, pulled towards the eye (4 m and 6 pixels' worth) and write no depth; pieces aren't pulled, they reach into the ground. So a street never lies over a house.
+- **Places** are worked out from small numbers only (`stands_at`): the tile's middle minus the eye in f64 on the CPU, the rest in f32, exact to about a millimetre.
+- **Light:** sun, sky from above and a little from below, as a share of what flat ground gets, and then `shade_ground`, so air, haze and the look of the photo are the ground's own. Covers are lit as the slope they lie on.
+- **Shadows:** each model pressed flat onto the ground away from the sun. They go into the picture's alpha with "the darkest counts", then the colors are multiplied with it: shadows that overlap are as dark as one. They fall on the ground, not on other houses, and lie level: on a steep slope they are a little off.
+- **Fading** goes through the four samples of a pixel (alpha to coverage), so nothing has to be sorted. What is smaller than about a pixel isn't drawn, shadows from two pixels on.
+- **Culling:** by tile, with the frustum, the horizon and the distance. One indexed instanced draw for each model on a tile, twice (shadow and piece).
+
+Tested on the GPU (`tests/scenery_gpu.rs`): a house is where its place is in the picture, seen from above, tilted and nearly level; a field of 400 m on hills has no holes at 3,600 places.
+
+**Numbers** (lavapipe, a software renderer on the processor of a shared container, 1200 × 800 with 4 samples, reading the picture back included; no graphics card has drawn it yet). A walled town of 9,000 on hills between woods, near detail up to 2.5 km:
+
+| Eye to middle, tilt | Tiles | Pieces | Triangles | Draws | ms | ms without scenery |
+|---|---|---|---|---|---|---|
+| 0.5 km, 62° | 64 | 85,000 | 3.3 million | 275 | 1,272 | 394 |
+| 1 km, 55° | 35 | 78,000 | 2.8 million | 191 | 1,132 | 308 |
+| 3 km, 50° | 58 | 64,000 | 2.5 million | 265 | 1,267 | 334 |
+| 8 km, 40° | 103 | 19,500 | 1.4 million | 342 | 1,549 | 294 |
+| 1.5 km, from above | 22 | 66,000 | 2.3 million | 171 | 905 | 204 |
+
+With the two first models (10 to 20 triangles), 18,700 pieces at 3 km were 140,000 triangles and took 408 ms instead of 264.
+
+Draws and triangles are without the shadows, which cost up to as many again. **That is over the limit of 2 million triangles.** With near detail up to 3.8 km it was 4.5 million, so `NEAR_M` in the app is 2.5 km. A near tile of closed wood has 300,000 to 400,000 triangles, and a tilted view has about five to eight tiles within 2.5 km: 2 to 3 million, and the shadows again. **A guess for an M1, not measured:** 1.5 km in closed woods (two to four tiles, about a million), 2.5 km around towns in open land. Better than one distance for all: let a tile's own triangle count decide how far it stays near, since `insert` takes the distances for each tile. Measure on the M1 first (the window Performance).
+
+## In the app (`rg-app/src/scenery.rs`)
+
+- A thread makes the tiles in view, the nearest first, once the eye is nearer than 13 km: near detail up to 2.5 km, far detail from 2.1 km on. It holds the world only while it makes a tile, so edits of the world needn't copy it. After an edit the old tiles stay until the new ones are there.
+- **Only where the ground is fine** (`fine_at`: inside a close-up with samples at most 110 m apart). Elsewhere the mesh lies metres above or below the real heights, and houses would float.
+- Off until the world says what stands where: `Maker` only throws trees and a few houses about. The switch is under Performance, or `RG_SCENERY=1`. To connect the world, fill in `Maker::new` and `Maker::scene` and move the switch to the menu Show.
+- For pictures: `RG_DOWN=<m>,<tilt>` takes the view down once the ground of `RG_CLOSE_UP` is there.
+- **Not seen running yet** (2027-01-01): both tries in the container, on a saved world and on a new one, ended with "There was no room left for the close-up", so there was no fine ground to stand on. Compiled and unit-tested only: the thread, the tiles coming and going, and the way down to 300 m.
+- There the view may come as near as 300 m to its target (`FLOOR_M`).
+- No scenery on the web: there are no threads.
+
+## Left to do
+
+- Shadows on other houses, on slopes, and under trees at noon (a dark disc).
+- A tile that arrives late appears at once. It could rise within half a second, which needs a clock and repainting.
+- Near tiles of 20,000 pieces draw everything; pieces behind the eye within a tile are only dropped by the GPU.

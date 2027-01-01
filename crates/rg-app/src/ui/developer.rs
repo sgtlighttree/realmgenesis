@@ -79,6 +79,7 @@ fn contents(app: &mut RealmApp, ui: &mut egui::Ui) {
             ui.checkbox(&mut app.display.light, "Light and shadow");
             ui.checkbox(&mut app.style.river_lines, "Rivers up close");
             ui.checkbox(&mut app.people.shown, "People");
+            ui.checkbox(&mut app.scenery.on, "Towns and woods in 3D");
         });
         ui.add_enabled_ui(app.world.is_some() && !app.generating(), |ui| {
             if ui.button("Measure this view").on_hover_text("Draws it again and again, without one thing after another and with other layers. The app stands still for some seconds.").clicked() {

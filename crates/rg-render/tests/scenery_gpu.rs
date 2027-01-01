@@ -7,7 +7,8 @@
 use glam::{DVec2, DVec3};
 use rg_geo::{CubeFace, CubeField, TileId, Window};
 use rg_render::*;
-use rg_scenery::{Cover, Detail, Frame, Piece, Scene};
+use rg_scenery::kit::id;
+use rg_scenery::{Climate, Cover, Detail, Frame, Land, Piece, Scene, Site, Style, Town};
 use rg_terrain::{Patch, TerrainSampler, TileGenerator, TILE_CELLS};
 use std::sync::Arc;
 
@@ -155,10 +156,6 @@ impl Globe {
     }
 }
 
-fn model(name: &str) -> u32 {
-    rg_scenery::kit::models().iter().position(|m| m.name == name).unwrap_or(0) as u32
-}
-
 /// Squares 30 m wide that follow the ground.
 fn cover(g: &Globe, f: &Frame, from: DVec2, to: DVec2, above_m: f32, color: [u8; 4], out: &mut Vec<Cover>) {
     let steps = ((to - from) / 30.0).ceil().max(DVec2::ONE);
@@ -172,55 +169,23 @@ fn cover(g: &Globe, f: &Frame, from: DVec2, to: DVec2, above_m: f32, color: [u8;
     }
 }
 
-fn random(k: u32, seed: u32) -> [f64; 3] {
-    let (a, b, c) = rg_noise::pcg3d(k, seed, 77);
-    [a, b, c].map(|v| v as f64 / u32::MAX as f64)
-}
+/// The hills with a wood here and there.
+struct Hills(TerrainSampler);
 
-/// Streets in a grid with houses along them within `town_m` of the town's middle, and trees everywhere else.
-fn town(g: &Globe, id: TileId, middle: DVec3, town_m: f64, trees: u32) -> Scene {
-    let f = Frame::of_tile(id, R);
-    let (house, tree) = (model("House"), model("Fir"));
-    let centre = f.at(middle);
-    let seed = id.x.wrapping_mul(7919) ^ id.y;
-    let mut s = Scene::default();
-    let mine = |p: DVec2| tile_at(f.dir(p)) == id;
-    for k in -40i32..40 {
-        for l in -40i32..40 {
-            // A block of 60 by 36 m.
-            let corner = centre + DVec2::new(k as f64 * 60.0, l as f64 * 36.0);
-            if !mine(corner) || corner.distance(centre) > town_m {
-                continue;
-            }
-            cover(g, &f, corner, corner + DVec2::new(60.0, 5.0), 0.1, [168, 152, 124, 255], &mut s.covers);
-            cover(g, &f, corner, corner + DVec2::new(5.0, 36.0), 0.1, [168, 152, 124, 255], &mut s.covers);
-            for h in 0..10u32 {
-                let [a, b, c] = random(h + 100 * (k + 40) as u32 + 10_000 * (l + 40) as u32, seed);
-                let p = corner + DVec2::new(11.0 + 11.0 * (h % 5) as f64, if h < 5 { 10.0 } else { 31.0 });
-                let warm = (c * 50.0) as u8;
-                s.pieces.push(Piece {
-                    at: p.as_vec2().to_array(),
-                    ground_m: g.ground(&f, p),
-                    turn: (0.5 * std::f64::consts::PI + 0.12 * (a - 0.5)) as f32,
-                    size: [0.9 + 0.3 * a as f32, 1.0, 0.8 + 0.7 * b as f32],
-                    model: house,
-                    tint: [150 + warm / 2, 78 + warm / 2, 56, 255],
-                });
-            }
-        }
+impl Land for Hills {
+    fn height_m(&self, d: DVec3) -> f64 {
+        self.0.macro_height(d)
     }
-    for k in 0..trees {
-        let [a, b, c] = random(k, seed ^ 0xBEEF);
-        let p = DVec2::new(a - 0.5, b - 0.5) * 1700.0;
-        let wood = (p.x / 170.0 + id.x as f64).sin() + (p.y / 130.0 + id.y as f64).cos() > 0.2;
-        if !mine(p) || p.distance(centre) < town_m + 60.0 || !wood {
-            continue;
-        }
-        let light = (c * 30.0) as u8;
-        s.pieces.push(Piece { at: p.as_vec2().to_array(), ground_m: g.ground(&f, p), turn: 6.0 * c as f32, size: [0.8 + 0.5 * c as f32; 3], model: tree, tint: [52 + light, 84 + light, 48, 255] });
+    fn water(&self, _: DVec3) -> bool {
+        false
     }
-    s.pieces.sort_by_key(|p| p.model);
-    s
+    fn woods(&self, d: DVec3) -> f32 {
+        let p = Frame::new(place(), R).at(d);
+        (0.35 + 0.6 * (p.x / 480.0).sin() * (p.y / 390.0 + p.x / 900.0).cos()).clamp(0.0, 1.0) as f32
+    }
+    fn climate(&self, _: DVec3) -> Climate {
+        Climate::Mild
+    }
 }
 
 #[test]
@@ -234,7 +199,7 @@ fn stands_where_it_should_and_lies_without_holes() {
     // A tower 60 m high, off the tile's middle.
     let at = DVec2::new(230.0, -310.0);
     let d = f.dir(at);
-    let piece = Piece { at: at.as_vec2().to_array(), ground_m: g.ground(&f, at), turn: 0.3, size: [3.0, 3.0, 8.0], model: 0, tint: [255, 0, 0, 255] };
+    let piece = Piece { at: at.as_vec2().to_array(), ground_m: g.ground(&f, at), turn: 0.3, size: [3.0, 3.0, 8.0], model: id::HOUSE, tint: [255, 0, 0, 255] };
     for (km, tilt, heading) in [(0.6, 0.0, 0.0), (1.5, 50.0, 200.0), (3.0, 70.0, 40.0)] {
         let cam = camera(&g, d, km, tilt, heading);
         g.r.scenery.clear();
@@ -289,14 +254,21 @@ fn a_town_and_its_woods() {
         eprintln!("skipped: no GPU adapter");
         return;
     };
-    let middle = tile_at(place());
-    let centre = Frame::of_tile(middle, R).dir(DVec2::new(100.0, 50.0));
+    let land = Hills(g.generator.sampler.clone());
+    let centre = place();
+    let site = Site { middle: centre, radius_m: R, seed: 7, people: 9000, style: Style::Gabled, roads: vec![0.5, 1.7, 3.6, 4.9, 5.7], walls: true, capital: true };
+    let town = Town::new(&site, &land);
     let mut scenes = Vec::new();
-    for id in neighbours(middle, 2) {
-        let s = town(&g, id, centre, 420.0, 5200);
-        g.r.scenery.insert(&g.device, id, Detail::Near, Frame::of_tile(id, R), &s, 0.0..9000.0);
-        scenes.push((id, s));
+    for id in neighbours(tile_at(centre), 7) {
+        let far_tile = (Frame::of_tile(id, R).up - centre).length() * R > 4000.0;
+        for (detail, shown) in [(Detail::Near, 0.0..2500.0), (Detail::Far, 2100.0..13_000.0)] {
+            if detail == Detail::Far || !far_tile {
+                scenes.push((id, detail, rg_scenery::scene(id, R, detail, &land, &[&town]), shown));
+            }
+        }
     }
+    let show = |g: &mut Globe| scenes.iter().for_each(|(id, detail, s, shown)| g.r.scenery.insert(&g.device, *id, *detail, Frame::of_tile(*id, R), s, shown.clone()));
+    show(&mut g);
     for (name, km, tilt, heading) in [("town_500m", 0.5, 62.0, 20.0), ("town_1km", 1.0, 55.0, 330.0), ("town_3km", 3.0, 50.0, 0.0), ("town_8km", 8.0, 40.0, 0.0), ("town_above", 1.5, 0.0, 0.0)] {
         let cam = camera(&g, centre, km, tilt, heading);
         g.render(&cam, name);
@@ -314,8 +286,6 @@ fn a_town_and_its_woods() {
         let bare = time(&mut g, "bare");
         eprintln!("{name}: {with:.0} ms a frame with the reading back, {bare:.0} ms without scenery; {count:?}");
         assert!(count.pieces > 0);
-        for (id, s) in &scenes {
-            g.r.scenery.insert(&g.device, *id, Detail::Near, Frame::of_tile(*id, R), s, 0.0..9000.0);
-        }
+        show(&mut g);
     }
 }

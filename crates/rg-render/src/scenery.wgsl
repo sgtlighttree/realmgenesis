@@ -29,6 +29,7 @@ struct PieceOut {
     @location(1) @interpolate(flat) normal: vec3<f32>,
     @location(2) @interpolate(flat) color: vec3<f32>,
     @location(3) @interpolate(flat) seen: f32,
+    @location(4) open: f32, // less light near the ground, between the houses
 };
 
 struct CoverIn {
@@ -91,6 +92,7 @@ fn vs_piece(v: PieceIn) -> PieceOut {
     let flat_at = turned_by(v.corner.xy * v.size.xy, v.turned);
     o.rel = stands_at(v.at + flat_at, v.ground_m, v.corner.z * v.size.z);
     o.clip = g.view_proj * vec4<f32>(o.rel, 1.0);
+    o.open = mix(0.74, 1.0, smoothstep(-1.0, 5.0, v.corner.z * v.size.z));
     let n = v.normal / max(v.size, vec3<f32>(0.01));
     let n_flat = turned_by(n.xy, v.turned);
     o.normal = normalize(place.east.xyz * n_flat.x + place.north.xyz * n_flat.y + place.up.xyz * n.z);
@@ -117,7 +119,7 @@ fn fs_piece(i: PieceOut) -> @location(0) vec4<f32> {
     // throws back. By what flat ground has, which `shade_ground` gives it, with the air before it.
     let level = 0.62 + max(dot(up, sun), 0.0);
     let own = 0.45 + 0.17 * dot(i.normal, up) + max(dot(i.normal, sun), 0.0);
-    let lit = shade_ground(i.color * (own / level), up, flat_ground(up), i.rel, 0.0);
+    let lit = shade_ground(i.color * (i.open * own / level), up, flat_ground(up), i.rel, 0.0);
     return vec4<f32>(lit, i.seen);
 }
 

@@ -3180,6 +3180,7 @@ dependencies = [
  "rg-noise",
  "rg-pipeline",
  "rg-render",
+ "rg-scenery",
  "rg-terrain",
  "rg-world",
  "wasm-bindgen",
