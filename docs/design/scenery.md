@@ -46,9 +46,9 @@ Matt: "ultra deep zoom showing cities and roads and forests in 3D, in simple low
 2. Each arriving road takes the easiest way to it (Dijkstra: slopes, soft noise, water 7 times as dear); later roads join earlier ones.
 3. What is quickest to reach from the market, along roads twice as fast, is the town: so it stretches along its roads and hardly over its river. `close` is 1 in the middle, 0 at the rim.
 4. Walls where `close` is 0.1, off the water, gates at the main roads. From 14,000 people a wide street with trees where an older wall stood (0.52).
-5. Church or temple at the market; for a capital (or a walled town over 6,000) a castle on its crag, on high ground inside; a square for every 6,000 people with a well and its own church.
+5. Church or temple at the market (a great hall for peoples of huts and longhouses); for a capital (or a walled town over 6,000) a castle on its crag, on high ground inside; a square for every 6,000 people with a well and its own church.
 6. Side streets branch off (blocks 46-78 m), lean to the lie of the land, end at others; what is still empty gets streets from the nearest one.
-7. Piers, quays and boats where there are 130 m of water; water mills where there is land across; windmills on rises outside.
+7. One harbor where deep water (130 m wide) is nearest to the market, at most 18 piers, with quays and boats; water mills where there is land across; windmills on rises outside.
 8. Houses along both sides of all streets, main streets first: wall to wall where `close` > 0.42, with gardens further out; then small ones in the yards, and trees. Kinds by `Style`, roofs by quarter.
 9. `town/fields.rs`: patches about 165 m wide, ploughed across the slope in strips of 13-30 m, hedges or trees between them, farms; fewer where there are woods.
 
@@ -58,6 +58,8 @@ Woods (`woods.rs`): 130 x 130 places on a tile (9 m), shifted rows, each moved a
 
 Villages (`town/villages.rs`): `village(square, radius_m, seed, style, rural, land, taken)` gives each square of level 12 (2.4 km) at most one, from the people on a square kilometre outside the towns: 60-450 of them, on the best of a dozen spots (even, dry, water near), with roads towards its three nearest neighbours. It is an ordinary `Site`. 25 squares: 20 ms to find, 60 ms each to lay out. Call it for the squares around the view and lay out only those that are near. Main roads fade out at the edge of a plan, where the map's own line goes on; between villages there is no road yet.
 
-Pictures: `cargo run --release -p rg-scenery --example tabletop -- <folder> [kit|town|close|far|keep|village|desert|city|capital|capital-near|capital-far|castle|harbor|mill|woods|woods-far|country]`, without a GPU, 2 seconds each.
+Pictures: `cargo run --release -p rg-scenery --example tabletop -- <folder> [kit|town|close|far|keep|village|desert|city|capital|capital-near|capital-far|castle|capital-harbor|huts|north|desert-near|harbor|mill|woods|woods-far|country]`, without a GPU, 2 seconds each.
+
+Checked by tests (`tests/towns.rs`): the same every time; each piece on one tile; houses dry and apart; no crash on an islet, a mountainside or open water; a city of 900,000 has about 5,900 pieces (near) and 984 (far) on its fullest tile. Densities and sizes are chosen for looks, not taken from a source.
 
 **Left:** lanes from village to village; fields on the far side of wide rivers only reach as far as the raster; streets in the smallest hamlets; reeds, cacti and bridges for side streets are hardly used; a near tile of closed wood has 300,000-400,000 triangles, so only a few may be near at once.

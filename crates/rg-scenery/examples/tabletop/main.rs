@@ -137,7 +137,7 @@ fn main() {
             println!("{name}: {} people, {houses} houses, {} things, {} on the ground, {time:?}", site.people, t.stands.len(), t.lies.len());
         }
         // Some look at the castle, a pier or a mill, wherever the town put it.
-        let keep = town.iter().flat_map(|t| &t.stands).find(|s| s.model == kit::id::KEEP && ["castle", "keep"].contains(&name) || s.model == kit::id::PIER && name == "harbor" || s.model == kit::id::WATERMILL && name == "mill");
+        let keep = town.iter().flat_map(|t| &t.stands).find(|s| s.model == kit::id::KEEP && ["castle", "keep"].contains(&name) || s.model == kit::id::PIER && name.ends_with("harbor") || s.model == kit::id::WATERMILL && name == "mill");
         let middle = keep.map_or(view.0, |k| k.at.extend(k.ground).as_vec3());
         draw(&tris, 1600, 1000, middle, view.1, view.2, view.3).save(&format!("{folder}/{name}.png"));
     };
@@ -157,6 +157,7 @@ fn main() {
     let great = Site { people: 400_000, seed: 21, ..port.clone() };
     picture("capital", &Ground { frame, climate: Climate::Mild, ..south }, &Site { style: Style::Gabled, ..great.clone() }, Detail::Near, 3200.0, (at(0.0, 0.0), 4300.0, 48.0, -25.0));
     picture("capital-far", &Ground { frame, climate: Climate::Mild, ..south }, &Site { style: Style::Gabled, ..great.clone() }, Detail::Far, 3200.0, (at(0.0, 0.0), 4300.0, 48.0, -25.0));
+    picture("capital-harbor", &Ground { frame, climate: Climate::Mild, ..south }, &Site { style: Style::Gabled, ..great.clone() }, Detail::Near, 3200.0, (at(0.0, 0.0), 800.0, 26.0, 20.0));
     picture("castle", &Ground { frame, climate: Climate::Mild, ..south }, &Site { style: Style::Gabled, ..great.clone() }, Detail::Near, 1700.0, (at(0.0, 0.0), 420.0, 24.0, -25.0));
     picture("capital-near", &Ground { frame, climate: Climate::Mild, ..south }, &Site { style: Style::Gabled, ..great }, Detail::Near, 1700.0, (at(0.0, 0.0), 1500.0, 38.0, -25.0));
     let savanna = Ground { climate: Climate::Savanna, ..desert };

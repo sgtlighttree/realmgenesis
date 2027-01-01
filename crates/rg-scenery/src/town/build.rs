@@ -756,8 +756,9 @@ impl<'a> Works<'a> {
 
     /// Piers and boats where the town meets wide water.
     fn harbor(&mut self) {
-        let mut piers: Vec<DVec2> = Vec::new();
-        let most = 2 + self.site.people as usize / 3500;
+        let (mut piers, mut lanes): (Vec<DVec2>, Vec<DVec2>) = (Vec::new(), Vec::new());
+        let most = (2 + self.site.people as usize / 3500).min(18);
+        let great = self.site.people > 40_000;
         let mut shore: Vec<(f64, usize, DVec2)> = Vec::new();
         for k in 0..self.ground.height.len() {
             let p = self.ground.at(k);
@@ -771,6 +772,11 @@ impl<'a> Works<'a> {
             }
         }
         shore.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        // One harbor, where the shore is nearest to the market, not piers along the whole coast.
+        if let Some(&(_, k, _)) = shore.first() {
+            let heart = self.ground.at(k);
+            shore.sort_by(|a, b| self.ground.at(a.1).distance_squared(heart).total_cmp(&self.ground.at(b.1).distance_squared(heart)).then(a.1.cmp(&b.1)));
+        }
         for (_, k, out) in shore {
             let p = self.ground.at(k);
             if piers.len() >= most {
@@ -786,7 +792,17 @@ impl<'a> Works<'a> {
             }
             let sea = self.ground_at(edge + out * 12.0);
             let turn = facing(-out);
-            let pieces = self.dice.pick(&[3, 4, 5]);
+            let pieces = if great { self.dice.pick(&[5, 6, 7]) } else { self.dice.pick(&[3, 4, 5]) };
+            // At a river's mouth, clear of the piers there and with room for ships to pass.
+            let way: Vec<DVec2> = (0..=pieces + 6).map(|i| edge + out * (10.0 * i as f64 + 2.0)).collect();
+            let tip = way[pieces];
+            if [-45.0, 45.0].iter().any(|r| !self.land.water(self.frame.dir(tip + out.perp() * *r))) {
+                continue;
+            }
+            if way.iter().any(|q| !self.land.water(self.frame.dir(*q)) || lanes.iter().any(|l| l.distance(*q) < 20.0)) {
+                continue;
+            }
+            lanes.extend(&way[..pieces + 2]);
             self.quay(edge, out);
             for i in 0..pieces {
                 let at = edge + out * (10.0 * i as f64 - 1.0);
