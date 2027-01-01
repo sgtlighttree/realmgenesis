@@ -135,8 +135,8 @@ fn main() {
             let houses = t.stands.iter().filter(|s| s.near && s.model <= kit::id::LONGHOUSE).count();
             println!("{name}: {} people, {houses} houses, {} things, {} on the ground, {time:?}", site.people, t.stands.len(), t.lies.len());
         }
-        // Two of them look at the castle, wherever the town put it.
-        let keep = town.iter().flat_map(|t| &t.stands).find(|s| s.model == kit::id::KEEP && ["castle", "keep"].contains(&name));
+        // Some look at the castle, a pier or a mill, wherever the town put it.
+        let keep = town.iter().flat_map(|t| &t.stands).find(|s| s.model == kit::id::KEEP && ["castle", "keep"].contains(&name) || s.model == kit::id::PIER && name == "harbor" || s.model == kit::id::WATERMILL && name == "mill");
         let middle = keep.map_or(view.0, |k| k.at.extend(k.ground).as_vec3());
         draw(&tris, 1600, 1000, middle, view.1, view.2, view.3).save(&format!("{folder}/{name}.png"));
     };
@@ -155,8 +155,11 @@ fn main() {
     picture("city", &south, &port, Detail::Near, 2600.0, (at(0.0, 60.0), 3300.0, 50.0, -30.0));
     let great = Site { people: 400_000, seed: 21, ..port.clone() };
     picture("capital", &Ground { frame, climate: Climate::Mild, ..south }, &Site { style: Style::Gabled, ..great.clone() }, Detail::Near, 3200.0, (at(0.0, 0.0), 4300.0, 48.0, -25.0));
+    picture("capital-far", &Ground { frame, climate: Climate::Mild, ..south }, &Site { style: Style::Gabled, ..great.clone() }, Detail::Far, 3200.0, (at(0.0, 0.0), 4300.0, 48.0, -25.0));
     picture("castle", &Ground { frame, climate: Climate::Mild, ..south }, &Site { style: Style::Gabled, ..great.clone() }, Detail::Near, 1700.0, (at(0.0, 0.0), 420.0, 24.0, -25.0));
     picture("capital-near", &Ground { frame, climate: Climate::Mild, ..south }, &Site { style: Style::Gabled, ..great }, Detail::Near, 1700.0, (at(0.0, 0.0), 1500.0, 38.0, -25.0));
+    picture("harbor", &south, &port, Detail::Near, 1700.0, (at(0.0, 0.0), 420.0, 24.0, 20.0));
+    picture("mill", &south, &port, Detail::Near, 1700.0, (at(0.0, 0.0), 200.0, 28.0, -40.0));
     let nobody = Site { people: 0, ..site.clone() };
     let oaks = Ground { frame, climate: Climate::Mild, woods: 0.5, ..inland };
     picture("woods", &oaks, &nobody, Detail::Near, 1000.0, (at(0.0, 0.0), 800.0, 35.0, 20.0));

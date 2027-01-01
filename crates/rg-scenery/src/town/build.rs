@@ -133,6 +133,7 @@ impl<'a> Works<'a> {
     fn finish(mut self) -> Town {
         self.far_blocks();
         self.pave();
+        self.avenues();
         let kept = fields::lay(&mut self);
         Town {
             frame: self.frame,
@@ -776,8 +777,9 @@ impl<'a> Works<'a> {
             let sea = self.ground_at(edge + out * 12.0);
             let turn = facing(-out);
             let pieces = self.dice.pick(&[3, 4, 5]);
+            self.quay(edge, out);
             for i in 0..pieces {
-                let at = edge + out * (10.0 * i as f64 + 2.0);
+                let at = edge + out * (10.0 * i as f64 - 1.0);
                 let s = self.put(id::PIER, at, turn, [1.3, 1.0, 1.0], [255; 4]);
                 s.ground = sea;
                 s.far = true;
@@ -807,6 +809,37 @@ impl<'a> Works<'a> {
                 let s = self.put(id::BOAT, at, turn, [1.5; 3], [236, 224, 198, 255]);
                 s.ground = ground;
                 s.far = true;
+            }
+        }
+    }
+
+    /// Paving along the shore at a pier, a storehouse behind it, and goods.
+    fn quay(&mut self, edge: DVec2, out: DVec2) {
+        let along = out.perp();
+        let turn = facing(out);
+        for side in [-1.0, 1.0] {
+            let at = edge - out * 13.0 + along * side * self.dice.between(9.0, 14.0);
+            let plot = self.plot(id::BARN, at, turn, 1.0);
+            if self.taken.free(&plot, 0.5) && self.buildable(&plot, 0.25) {
+                let tint = self.roof_at(at);
+                self.put(id::BARN, at, turn, [1.0, 1.0, 1.15], tint).far = true;
+                self.taken.plot(plot);
+                break;
+            }
+        }
+        for k in -4..4 {
+            let p = [(k, -8.0), (k + 1, -8.0), (k + 1, 1.0), (k, 1.0)].map(|(x, y)| edge + along * x as f64 * 5.0 + out * y);
+            if p.iter().all(|q| !self.land.water(self.frame.dir(*q - out * 1.5))) {
+                let color = vary(PAVED, 0.03, &mut self.dice);
+                self.lie([p[0], p[1], p[2]], 0.26, [color; 3], true);
+                self.lie([p[0], p[2], p[3]], 0.26, [color; 3], true);
+            }
+        }
+        for k in 0..3 {
+            let at = edge - out * 4.0 + along * (k as f64 * 6.0 - 15.0);
+            if self.dice.chance(0.6) && !self.land.water(self.frame.dir(at)) && self.taken.open(at, 1.5) {
+                let tint = self.dice.pick(&[[170, 140, 100, 255], [226, 214, 190, 255], [150, 90, 70, 255]]);
+                self.put(id::STALL, at, turn, [1.0, 1.0, 0.9], tint);
             }
         }
     }
@@ -1107,6 +1140,26 @@ impl<'a> Works<'a> {
         });
         self.lie([p[0], p[1], p[2]], 0.05, [color[0], color[1], color[2]], true);
         self.lie([p[0], p[2], p[3]], 0.05, [color[0], color[2], color[3]], true);
+    }
+
+    /// Trees along the roads outside, here and there in rows.
+    pub fn avenues(&mut self) {
+        let salt = salt(self.site.seed, 0x70e5);
+        for line in self.road_ways() {
+            for k in (2..line.len() - 1).step_by(3) {
+                let along = (line[k + 1] - line[k]).normalize_or(DVec2::X);
+                let c = self.closeness(line[k]);
+                if c > -0.02 || soft(line[k], 260.0, salt) < 0.05 {
+                    continue;
+                }
+                for side in [-1.0, 1.0] {
+                    let p = line[k] + along.perp() * side * 6.5;
+                    if self.taken.open(p, 1.6) && !self.ground.wet(p) && self.dice.chance(0.85) {
+                        self.tree(p, 0.85);
+                    }
+                }
+            }
+        }
     }
 
     pub fn near_road(&self, p: DVec2, r: f64) -> bool {

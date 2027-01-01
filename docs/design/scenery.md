@@ -33,3 +33,29 @@ Matt: "ultra deep zoom showing cities and roads and forests in 3D, in simple low
 ## Stages
 
 1. Contract (here). 2. In parallel: models and arrangement with an example that draws them into a PNG; drawing on the globe with the two models that exist. 3. Together in the app. 4. Woods and fields everywhere, not only around towns. 5. Later: shadows, snow on roofs by month, lit windows at night, ships in harbors; export of a town as glTF for Blender.
+
+## Models (`kit.rs`, `kit/`)
+
+48, built from flat faces by `kit::Builder`; numbers in `kit::id`, in the order of `kit::models()`. Houses front south (-y) onto their street and have 30-52 triangles; trees 12-42; the keep (126) and the temple (156) are the heaviest. Walls of houses go 1.5 m into the ground, those of towns 6 m, so slopes show no gaps. Alpha takes the tint: roofs (walls of the flat-roofed), leaves, awnings, sails. `WALL`, `FENCE` and `HEDGE` are 1 m long and made to be stretched along x. `CRAG` is a rock with a flat top 9 m up; what stands on it has its `ground_m` raised.
+
+## Arrangement
+
+`scene(tile, radius_m, detail, land, towns)` is all that the app calls for a tile: the towns' parts, then trees wherever `Town::keeps` says no. `land: &dyn Land` answers by direction: height, water (rivers too), woods 0..1, `Climate`. `Town::new(&site, land)` is worked out once (0.1 s for 9,000 people, 0.5 s for 400,000, with a simple invented ground) and kept as long as the site and the ground stay. Order in it (`town/build.rs`):
+
+1. A raster of the ground (7-14 m). The market goes to dry, even ground near the middle.
+2. Each arriving road takes the easiest way to it (Dijkstra: slopes, soft noise, water 7 times as dear); later roads join earlier ones.
+3. What is quickest to reach from the market, along roads twice as fast, is the town: so it stretches along its roads and hardly over its river. `close` is 1 in the middle, 0 at the rim.
+4. Walls where `close` is 0.1, off the water, gates at the main roads. From 14,000 people a wide street with trees where an older wall stood (0.52).
+5. Church or temple at the market; for a capital (or a walled town over 6,000) a castle on its crag, on high ground inside; a square for every 6,000 people with a well and its own church.
+6. Side streets branch off (blocks 46-78 m), lean to the lie of the land, end at others; what is still empty gets streets from the nearest one.
+7. Piers, quays and boats where there are 130 m of water; water mills where there is land across; windmills on rises outside.
+8. Houses along both sides of all streets, main streets first: wall to wall where `close` > 0.42, with gardens further out; then small ones in the yards, and trees. Kinds by `Style`, roofs by quarter.
+9. `town/fields.rs`: patches about 165 m wide, ploughed across the slope in strips of 13-30 m, hedges or trees between them, farms; fewer where there are woods.
+
+Size: 45 people to a hectare in a village, 150 from 16,000 on, up to 250; above 600 ha a city only gets fuller. Houses come out at about 4.3 people each (greater cities: 29-41 houses to a hectare); if the first try is off by more than a fifth, it takes more or less ground and starts again (at most 4 tries).
+
+Woods (`woods.rs`): 130 x 130 places on a tile (9 m), shifted rows, each moved a little within its cell: even but without a pattern, and no tile needs its neighbour. Clearings are noise in space. Kinds keep together a little; where it is dense, crowns are larger. A darker floor (48 m squares) makes it a wood instead of trees on a lawn; it is the same for `Far`. Far clumps are 53 m apart with 4-5 triangles to a crown: 25,000 triangles for a tile full of them.
+
+Pictures: `cargo run --release -p rg-scenery --example tabletop -- <folder> [kit|town|close|far|keep|village|desert|city|capital|capital-near|capital-far|castle|harbor|mill|woods|woods-far]`, without a GPU, 2 seconds each.
+
+**Left:** hamlets and farms away from the towns (from `rural_per_km2`); fields on the far side of wide rivers only reach as far as the raster; streets in the smallest hamlets; reeds, cacti and bridges for side streets are hardly used; a near tile of closed wood has 300,000-400,000 triangles, so only a few may be near at once.
