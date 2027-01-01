@@ -118,14 +118,18 @@ Draws and triangles are without the shadows, which cost up to as many again. **T
 
 - A thread makes the tiles in view, the nearest first, once the eye is nearer than 13 km: near detail up to 2.5 km, far detail from 2.1 km on. It holds the world only while it makes a tile, so edits of the world needn't copy it. After an edit the old tiles stay until the new ones are there.
 - **Only where the ground is fine** (`fine_at`: inside a close-up with samples at most 110 m apart). Elsewhere the mesh lies metres above or below the real heights, and houses would float.
-- Off until the world says what stands where: `Maker` only throws trees and a few houses about. The switch is under Performance, or `RG_SCENERY=1`. To connect the world, fill in `Maker::new` and `Maker::scene` and move the switch to the menu Show.
+- **On by default**, with a switch under Show ("Towns and woods in 3D"). `RG_SCENERY=0` leaves it out. What stands where comes from `rg_pipeline::scenery`.
+- **The map's own ink fades** on the way down (`map_ink`, from 7 to 3 km from the eye): lines of roads, sea routes and borders, names and arms of states and provinces. Names of towns, rivers and landmarks stay.
 - For pictures: `RG_DOWN=<m>,<tilt>` takes the view down once the ground of `RG_CLOSE_UP` is there.
-- **Not seen running yet** (2027-01-01): both tries in the container, on a saved world and on a new one, ended with "There was no room left for the close-up", so there was no fine ground to stand on. Compiled and unit-tested only: the thread, the tiles coming and going, and the way down to 300 m.
+- **Seen running** (2027-01-01, `img/scenery.jpg`): world-1, by wheel from the planet down to Nirahao, capital of 320,000, tilted with the right button. The ground takes three steps (squares of 300, 150 and 50 km, 35, 25 and 17 s in the container); the town then came tile by tile in about 15 s.
 - There the view may come as near as 300 m to its target (`FLOOR_M`).
 - No scenery on the web: there are no threads.
 
 ## Left to do
 
+- **Speed on a real graphics card**: never measured.
+- From above at 2.5 to 7 km the merged rows of houses look like grains of rice. Larger blocks with yards, or near detail further out in towns (they have far fewer triangles than woods).
+- Towns by a river mostly stand some kilometers from the river as it is drawn ("What the world knows").
 - Shadows on other houses, on slopes, and under trees at noon (a dark disc).
 - A tile that arrives late appears at once. It could rise within half a second, which needs a clock and repainting.
 - Near tiles of 20,000 pieces draw everything; pieces behind the eye within a tile are only dropped by the GPU.

@@ -45,11 +45,11 @@ Where they stand (2026-12-26):
 
 **Then, the feature to perfect (Matt, 2026-12-26): detailed terrain on zooming in.** Close-ups have it (150-600 m cells), but one must ask for each, and there are at most 8. Steps: (1) measure frames per second and the time for one on the M1; (compared with real elevation data and rock structure built in on 2026-12-26: `docs/design/regional-bakes.md`, "Sameness"; the planet itself, 31 km cells, still has none); (2) **done:** when the user zooms in and rests, the view is worked out by itself, only to look at until kept (`docs/design/close-ups.md`); (3) finer than 150 m by going one level deeper inside a close-up; (4) plains and young plateaus less even, the soft frame at the edges gone.
 
-**Then deeper: towns, roads and woods in 3D (Matt, 2027-01-01).** Zoom in until simple low-poly houses, walls, streets, fields and trees stand on the ground, arranged by the world itself from a few dozen models (`docs/design/scenery.md`). Begun 2027-01-01.
+**Then deeper: towns, roads and woods in 3D (Matt, 2027-01-01).** Zoom in until simple low-poly houses, walls, streets, fields and trees stand on the ground, arranged by the world itself from a few dozen models (`docs/design/scenery.md`, `docs/design/img/scenery.jpg`). **The first version is in the app** (2027-01-01). Open: speed on the M1, towns that stand beside their rivers, lanes between villages, snow, ships, lit windows at night, a town as a file for Blender.
 
 **Beside it: agents as co-authors, stages 2-5** (`agent-api.md` §6). 2: old maps laid on the planet, facts with their source. 3: changes, on a copy, one step = one undo. 4: with step 2 above. 5: beside the open app. Starts when Matt has answered.
 
-**On purpose not:** battle maps, city and house plans, a stock of thousands of stamps (Inkarnate and Dungeondraft do that), battle and economy simulators, a node graph as in Gaea.
+**On purpose not:** battle maps, city and house plans to draw on (the 3D towns are there to look at), a stock of thousands of stamps (Inkarnate and Dungeondraft do that), battle and economy simulators, a node graph as in Gaea.
 
 ## Later: terrain
 
@@ -64,7 +64,7 @@ None of these blocks anything. Each makes the land more correct.
 
 ## Later: small things
 
-- GeoJSON import.
+- **GeoJSON import: built** (`docs/design/geojson-import.md`): land, lakes, rivers, towns, states, landmarks and names, from our own export, QGIS or Azgaar. Open: a try with real files; towns and states of the world beside those of the file.
 - Rocks, ores and what the land could feed (begun 2026-12-26, `rocks-and-ores.md`), from the plates, ages and climate we have (World Orogen shows how useful that is; its code is GPL, so ideas only).
 - **Clouds: built** (`docs/design/clouds.md`), on the globe and flat maps, and they drift. **Typhoon tracks: built** (`typhoons.md`). Open: weather that changes from day to day.
 - Harbours that prefer fjords; two oceans with nearly the same name; notes on armies.

@@ -641,21 +641,24 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         Kind::Religion => &v.marks.religions,
         _ => &v.marks.states,
     };
+    let map_ink = if app.view == ViewMode::Globe { app.scenery.map_ink(&app.camera) } else { 1.0 };
+    let mut lines = painter.clone();
+    lines.multiply_opacity(map_ink);
     if v.roads || v.trade {
-        v.marks.ways.draw(&painter, &screen, v.trade, centre, horizon);
+        v.marks.ways.draw(&lines, &screen, v.trade, centre, horizon);
     }
     let provinces = v.provinces && kind == Kind::State && v.km_per_pt <= labels::PROVINCE_KM;
     if provinces {
         for b in v.marks.provinces.borders.iter().filter(|b| !b.frontier && b.course.is_within(horizon, centre)) {
             for run in b.course.runs(&screen) {
-                pens.province_border.draw(&painter, &run);
+                pens.province_border.draw(&lines, &run);
             }
         }
     }
     if v.borders {
         let near = || areas.borders.iter().filter(|b| b.course.is_within(horizon, centre));
         for b in near() {
-            draw_border(&painter, &screen, b, b.stance.filter(|s| *s == Stance::War).map(stance_ink));
+            draw_border(&lines, &screen, b, b.stance.filter(|s| *s == Stance::War).map(stance_ink));
         }
         // The selected one's on top, in another colour.
         let selected = v.selected.filter(|t| t.kind == kind).map(|t| t.id);
@@ -740,9 +743,10 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
         nature::draw_seas(&mut names, &screen, &v.marks.nature);
     }
     let chosen = v.selected.filter(|t| t.kind == Kind::State).map(|t| StateId(t.id));
-    for s in areas.names.iter().filter(|_| v.names) {
+    for s in areas.names.iter().filter(|_| v.names && map_ink > 0.0) {
         let thing = Thing { kind, id: s.id };
         let Some((p, room, strength)) = screen.place(thing, s.at, s.room_km) else { continue };
+        let strength = strength * map_ink;
         let Some(size) = labels::area_size(room as f64, labels::ON_SCREEN) else { continue };
         let up = Vec2::new(0.0, size as f32 * 1.3);
         let places: Vec<_> = labels::lines(room as f64, size).map(|k| (p + up * k as f32, Align2::CENTER_CENTER)).collect();
@@ -784,14 +788,14 @@ pub fn draw(app: &mut RealmApp, ui: &egui::Ui, rect: Rect, aspect: f64, covered:
             names.put(&label, f32::INFINITY, &beside(Rect::from_center_size(*p, Vec2::splat(l.look.size as f32 + 3.0))));
         }
     }
-    for p in v.marks.provinces.names.iter().filter(|_| provinces && v.names) {
+    for p in v.marks.provinces.names.iter().filter(|_| provinces && v.names && map_ink > 0.0) {
         let thing = Thing { kind: Kind::Region, id: p.id };
         let room = (p.room_km / v.km_per_pt) as f32;
         let (Some(at), Some(size)) = (screen.at(p.at), labels::province_size(room as f64)) else { continue };
         let up = Vec2::new(0.0, size as f32 * 1.3);
         let places: Vec<_> = labels::lines(room as f64, size).map(|k| (at + up * k as f32, Align2::CENTER_CENTER)).collect();
         let size = size as f32;
-        names.put(&Label { thing, text: &p.name, size, letters: &pens.province, strength: screen.strength(p.at) }, room * 3.4, &places);
+        names.put(&Label { thing, text: &p.name, size, letters: &pens.province, strength: map_ink * screen.strength(p.at) }, room * 3.4, &places);
     }
     if v.nature {
         nature::draw_rest(&mut names, &screen, &v.marks.nature, v.km_per_pt);

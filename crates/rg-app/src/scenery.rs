@@ -52,7 +52,7 @@ pub struct Scenery {
 impl Default for Scenery {
     fn default() -> Self {
         let down = std::env::var("RG_DOWN").ok().and_then(|v| v.split_once(',').and_then(|(m, tilt)| Some((m.parse().ok()?, tilt.parse::<f64>().ok()?.to_radians()))));
-        Self { on: std::env::var("RG_SCENERY").is_ok_and(|v| v != "0"), down, worker: None, current: HashSet::new(), settled: true }
+        Self { on: std::env::var("RG_SCENERY").map_or(true, |v| v != "0"), down, worker: None, current: HashSet::new(), settled: true }
     }
 }
 
@@ -184,6 +184,13 @@ impl Scenery {
     /// It is still coming.
     pub fn busy(&self) -> bool {
         !self.settled
+    }
+
+    /// How strongly the map's own lines and large names show, 0..1. Among real streets, the line of a road
+    /// or the name of a whole state is only in the way.
+    pub fn map_ink(&self, cam: &EarthCamera) -> f32 {
+        let [gone, full] = [3_000.0, 7_000.0];
+        if !self.on || self.current.is_empty() { 1.0 } else { ((cam.distance_m - gone) / (full - gone)).clamp(0.0, 1.0) as f32 }
     }
 
     /// Once per frame, before the planet is drawn. `cam`: none if the globe isn't shown.
