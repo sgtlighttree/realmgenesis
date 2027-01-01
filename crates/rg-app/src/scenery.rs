@@ -3,8 +3,9 @@
 //! away again is dropped. Nothing here is stored.
 
 use glam::DVec3;
-use rg_geo::{CubeFace, TileId};
+use rg_geo::TileId;
 use rg_pipeline::World;
+use rg_pipeline::scenery::tile_at;
 use rg_render::{EarthCamera, SceneryRenderer};
 use rg_scenery::{Detail, Frame, Scene, LEVEL};
 use rg_terrain::TerrainSampler;
@@ -112,7 +113,7 @@ impl Worker {
 
 /// Holds the world only while it makes a tile: whoever changes the world would have to copy it.
 fn work(desk: &Desk, world: &Weak<World>, terrain: &TerrainSampler, done: &Sender<(Key, Scene)>) {
-    let Some(maker) = world.upgrade().map(|w| Maker::new(&w)) else { return };
+    let Some(maker) = world.upgrade().map(|w| rg_pipeline::scenery::Scenery::new(&w)) else { return };
     loop {
         let key = {
             let Ok(todo) = desk.todo.lock() else { return };
@@ -130,14 +131,6 @@ fn work(desk: &Desk, world: &Weak<World>, terrain: &TerrainSampler, done: &Sende
             return;
         }
     }
-}
-
-/// The scenery tile at a place.
-fn tile_at(d: DVec3) -> TileId {
-    let (face, u, v) = CubeFace::from_dir(d);
-    let n = (1u32 << LEVEL) as f64;
-    let at = |x: f64| (0.5 * (x + 1.0) * n).clamp(0.0, n - 1.0) as u32;
-    TileId { face, level: LEVEL, x: at(u), y: at(v) }
 }
 
 /// Is the ground there fine enough to stand on?
@@ -243,39 +236,10 @@ impl Scenery {
     }
 }
 
-/// What stands on a tile. For now trees and a few houses thrown about, until the world itself says.
-struct Maker;
-
-impl Maker {
-    fn new(_world: &World) -> Self {
-        Self
-    }
-
-    fn scene(&self, _world: &World, terrain: &TerrainSampler, tile: TileId, detail: Detail) -> Scene {
-        let frame = Frame::of_tile(tile, terrain.radius_m);
-        let side = 1.3 * std::f64::consts::FRAC_PI_2 * terrain.radius_m / (1u32 << LEVEL) as f64;
-        use rg_scenery::kit::id::{FIR, HOUSE, ROUND_TREE};
-        let mut scene = Scene::default();
-        for k in 0..if detail == Detail::Near { 4000 } else { 400 } {
-            let (a, b, c) = rg_noise::pcg3d(k, tile.x, tile.y);
-            let [a, b, c] = [a, b, c].map(|v| v as f64 / u32::MAX as f64);
-            let at = (glam::DVec2::new(a, b) - 0.5) * side;
-            let dir = frame.dir(at);
-            let ground = terrain.macro_height(dir);
-            if tile_at(dir) != tile || ground <= 0.0 {
-                continue;
-            }
-            let model = if c < 0.05 { HOUSE } else if c < 0.5 { FIR } else { ROUND_TREE };
-            scene.pieces.push(rg_scenery::Piece { at: at.as_vec2().to_array(), ground_m: ground as f32, turn: 100.0 * c as f32, size: [1.0; 3], model, tint: if model == HOUSE { [168, 92, 64, 255] } else { [62, 96, 56, 255] } });
-        }
-        scene.pieces.sort_by_key(|p| p.model);
-        scene
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rg_geo::CubeFace;
 
     #[test]
     fn nothing_from_afar_and_all_tiles_near() {

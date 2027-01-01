@@ -89,6 +89,7 @@ fn shown(app: &mut RealmApp, ui: &mut egui::Ui) {
         ui.checkbox(&mut app.display.legend, "Legend").on_hover_text("What the colors mean, bottom left.");
         ui.checkbox(&mut app.style.graticule, "Latitude and longitude");
         ui.separator();
+        ui.add_enabled(!cfg!(target_arch = "wasm32"), egui::Checkbox::new(&mut app.scenery.on, "Towns and woods in 3D")).on_hover_text("On the globe, when you are down to a few kilometers: houses, streets, fields and trees, as this world's people, rivers and climate have them.");
         ui.checkbox(&mut app.clouds.on, "Clouds").on_hover_text("The weather of one day, from this planet's own winds, warmth and rain. On the layer Satellite; they fade away as you come closer.");
         if app.clouds.on {
             ui.horizontal(|ui| {
