@@ -105,7 +105,8 @@ fn paint(app: &RealmApp, ui: &mut egui::Ui, rect: egui::Rect, wait: Wait) {
     }
     if preview.busy() {
         let at = egui::Rect::from_center_size(rect.right_top() + egui::vec2(-14.0, 14.0), egui::Vec2::splat(14.0));
-        ui.put(at, egui::Spinner::new().size(14.0).color(theme::ACCENT));
+        // Painted, not put: that would move what comes after it up to here.
+        egui::Spinner::new().color(theme::ACCENT).paint_at(ui, at);
     }
 }
 
