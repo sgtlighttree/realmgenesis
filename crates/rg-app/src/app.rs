@@ -257,6 +257,7 @@ pub struct RealmApp {
     pub climate_jobs: crate::climate_job::ClimateJobs,
     pub layers: crate::ui::layers::Layers,
     pub ores: crate::ui::ores::Ores,
+    pub geojson: crate::ui::geojson_in::GeoJsonIn,
     /// Borders, towns and names over the planet.
     pub people: crate::ui::people::PeopleView,
     /// Where the legend was drawn in the last frame.
@@ -384,6 +385,7 @@ impl RealmApp {
             climate_jobs: Default::default(),
             layers: Default::default(),
             ores: Default::default(),
+            geojson: Default::default(),
             people: Default::default(),
             legend_rect: None,
             world_history: Vec::new(),

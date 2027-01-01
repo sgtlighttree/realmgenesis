@@ -201,11 +201,15 @@ pub fn coasts_section(app: &mut RealmApp, ui: &mut egui::Ui) {
         #[cfg(not(target_arch = "wasm32"))]
         if ui
             .button("Bring my own map…")
-            .on_hover_text("A map of coasts or of heights: a .png or .jpg (land lighter or darker than the sea, or opaque land on a transparent sea; grayscale is fine) or an .svg (every filled shape is land). You can also drop the file on the window.")
+            .on_hover_text("A map of coasts or of heights: a .png or .jpg (land lighter or darker than the sea, or opaque land on a transparent sea; grayscale is fine) or an .svg (every filled shape is land). A .geojson can also bring rivers, towns, states and names. You can also drop the file on the window.")
             .clicked()
-            && let Some(path) = rfd::FileDialog::new().add_filter("Coastline map", &["png", "jpg", "jpeg", "svg"]).pick_file()
+            && let Some(path) = rfd::FileDialog::new().add_filter("Coastline map", &["png", "jpg", "jpeg", "svg", "geojson", "json"]).pick_file()
         {
-            import_file(c, st, &path, centre);
+            if super::geojson_in::is_mine(&path) {
+                app.geojson.open(vec![path]);
+            } else {
+                import_file(c, st, &path, centre);
+            }
         }
         if !st.debug_drops.is_empty() && std::env::var("RG_DROP_BUTTON").is_ok() {
             ui.ctx().request_repaint();
@@ -890,6 +894,13 @@ fn apply_snapshot(app: &mut RealmApp, snap: Snapshot) {
     app.coasts.sync_from_mask(&app.params.tectonics.conditioning);
 }
 
+/// A coast came in with other things (`people_edits::bring_in`): show its layer.
+pub fn show_last_layer(app: &mut RealmApp) {
+    app.coasts.sel = usize::MAX; // `sync_from_mask` takes the last one
+    app.coasts.sync_from_mask(&app.params.tectonics.conditioning);
+    app.coasts.placing = false;
+}
+
 /// After the whole params were replaced (restoring an older world): sync the panel.
 pub fn after_params_replaced(app: &mut RealmApp) {
     app.coasts.sync_from_mask(&app.params.tectonics.conditioning);
@@ -1001,7 +1012,7 @@ pub fn handle_drops(app: &mut RealmApp, ui: &egui::Ui, rect: egui::Rect) {
         ui.painter().text(
             r.center(),
             egui::Align2::CENTER_CENTER,
-            "Drop a .png, .jpg or .svg to import a coastline, or a world to open it",
+            "Drop a .png, .jpg, .svg or .geojson to import a map, or a world to open it",
             egui::FontId::proportional(15.0),
             super::theme::TEXT,
         );
@@ -1015,6 +1026,10 @@ pub fn handle_drops(app: &mut RealmApp, ui: &egui::Ui, rect: egui::Rect) {
     if !app.coasts.debug_drops.is_empty() && std::env::var("RG_DROP_BUTTON").is_err() {
         ui.ctx().request_repaint();
         paths.extend(next_debug_drop(&mut app.coasts));
+    }
+    let (features, paths): (Vec<std::path::PathBuf>, Vec<_>) = paths.into_iter().partition(|p| super::geojson_in::is_mine(p));
+    if !features.is_empty() {
+        app.geojson.open(features);
     }
     for path in paths {
         let centre = view_centre_deg(app);

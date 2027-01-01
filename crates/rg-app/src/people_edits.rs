@@ -15,6 +15,7 @@ use rg_pipeline::alive::{self, AliveEdits, ArmyOf, BorderEdit, HandBorder, Landm
 use rg_pipeline::alive::rg_arms::Arms;
 use rg_pipeline::alive::rg_names::{Kind, Preset};
 use rg_pipeline::alive::rg_routes::RoadClass;
+use rg_pipeline::geojson_in::{self, Choice, Found, Report};
 use std::sync::Arc;
 
 const MAX_ENTRIES: usize = 60;
@@ -182,7 +183,12 @@ impl PeopleHistory {
     }
 
     fn remember(&mut self, before: State) {
-        self.newest = crate::history::next_edit();
+        self.remember_at(crate::history::next_edit(), before);
+    }
+
+    /// `at`: the number of this edit. If a coast edit has the same one, both are one step.
+    fn remember_at(&mut self, at: u64, before: State) {
+        self.newest = at;
         self.undo.push((self.newest, before));
         self.redo.clear();
         if self.undo.len() > MAX_ENTRIES {
@@ -212,9 +218,19 @@ fn next_redo(people: Option<u64>, coasts: Option<u64>) -> Option<bool> {
     }
 }
 
+/// Is the next step one of both kinds, made together by [`bring_in`]?
+fn is_double(people: Option<u64>, coasts: Option<u64>) -> bool {
+    people.is_some() && people == coasts
+}
+
 /// ⌘Z or ⇧⌘Z.
 pub fn step(app: &mut RealmApp, redo: bool) {
-    match next_step(app, redo) {
+    let (people, coasts) = (&app.people_history, &app.coasts.history);
+    let double = if redo { is_double(people.redo_at(), coasts.redo_at()) } else { is_double(people.undo_at(), coasts.undo_at()) };
+    if double && !app.generating() {
+        crate::ui::coasts::history_step(app, redo);
+    }
+    match if double { Some(true) } else { next_step(app, redo) } {
         Some(false) => crate::ui::coasts::history_step(app, redo),
         Some(true) if app.generating() => app.log("A world is being generated; try again once that's done."),
         Some(true) => {
@@ -348,6 +364,47 @@ fn edit_army(w: &mut World, e: ArmyEdit) -> Result<(), String> {
     Ok(())
 }
 
+/// Everything that was chosen from a GeoJSON file, as one step for undo: it can change the ground
+/// and the people. The error is a sentence for the user.
+pub fn bring_in(app: &mut RealmApp, found: &Found, choice: Choice) -> Result<Report, String> {
+    if app.generating() {
+        return Err("A world is being generated. Try again once that's done.".into());
+    }
+    if busy(app) {
+        return Err(app.status.clone());
+    }
+    let Some(w) = app.world.clone() else { return Err("Make or open a world first.".into()) };
+    let mut new = app.params.clone();
+    let report = geojson_in::bring_in(found, choice, &mut new, Some(&w))?;
+    let before = app.people_history.state(&w, &app.params.alive.edits);
+    let coasts = &mut app.coasts.history;
+    let mut at = None;
+    if report.ground {
+        coasts.checkpoint(&app.params.tectonics.conditioning, &app.coasts.file_name);
+        at = coasts.undo_at();
+    }
+    let people = new.alive.edits != app.params.alive.edits;
+    if people {
+        app.people_history.remember_at(at.unwrap_or_else(crate::history::next_edit), before);
+        if !report.ground {
+            coasts.end_redo();
+        }
+    }
+    let layers = |p: &rg_pipeline::WorldParams| p.tectonics.conditioning.masks.len();
+    let land = layers(&new) > layers(&app.params);
+    app.params = new;
+    app.finished_maps.forget_ground();
+    if land {
+        crate::ui::coasts::show_last_layer(app);
+    }
+    if report.ground {
+        app.push(Command::Regenerate);
+    } else if people {
+        app.push(Command::UpdatePeople);
+    }
+    Ok(report)
+}
+
 /// Landmarks need nobody to be settled again.
 pub fn edit_landmark(app: &mut RealmApp, e: LandmarkEdit) {
     if app.generating() {
@@ -458,6 +515,8 @@ mod tests {
         assert_eq!(next_redo(Some(2), Some(3)), Some(true));
         assert_eq!(next_redo(None, Some(3)), Some(false));
         assert_eq!((next_undo(None, None), next_redo(None, None)), (None, None));
+        // Made together: taken back together.
+        assert!(is_double(Some(4), Some(4)) && !is_double(Some(4), Some(3)) && !is_double(None, None));
     }
 
     fn hand(id: u64) -> alive::HandName {

@@ -15,6 +15,7 @@ pub mod move_land;
 mod finished_map;
 mod own_look;
 pub mod game;
+pub mod geojson_in;
 pub mod ores;
 pub mod icons;
 pub mod measure;
@@ -72,6 +73,7 @@ pub fn draw(app: &mut RealmApp, ui: &mut egui::Ui, rs: &egui_wgpu::RenderState) 
     }
     top_bar::shortcuts_window(app, ui);
     developer::window(app, ui);
+    geojson_in::window(app, ui);
 }
 
 fn shortcuts(app: &mut RealmApp, ui: &mut egui::Ui) {
