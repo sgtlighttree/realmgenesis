@@ -1077,10 +1077,13 @@ impl<'a> Works<'a> {
                     wet.push((a, b));
                     continue;
                 }
+                // Main roads fade at the edge of the plan, where the map's own line goes on.
+                let edge = self.ground.half * 0.95;
+                let fade = |p: DVec2| ((edge - p.abs().max_element()) / 90.0).clamp(0.0, 1.0);
                 let color = |p: DVec2, w: &Self| {
                     let c = if town { w.closeness(p).clamp(0.0, 0.25) * 4.0 } else { 0.0 };
                     let mix = |k: usize| (DIRT[k] as f64 + (PAVED[k] as f64 - DIRT[k] as f64) * c) as u8;
-                    [mix(0), mix(1), mix(2), 255]
+                    [mix(0), mix(1), mix(2), (255.0 * fade(p)) as u8]
                 };
                 let (ca, cb) = (color(a, self), color(b, self));
                 let (p, q, r, t) = (a - side(w[0]), b - side(w[1]), b + side(w[1]), a + side(w[0]));

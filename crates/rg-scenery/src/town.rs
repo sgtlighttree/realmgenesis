@@ -8,6 +8,9 @@
 mod build;
 mod fields;
 mod plan;
+mod villages;
+
+pub use villages::{village, VILLAGE_LEVEL};
 
 use crate::{Cover, Detail, Frame, Piece, Scene};
 use glam::{DVec2, DVec3};

@@ -7,6 +7,7 @@ mod draw;
 use draw::{add_scenes, draw, stand, tinted, Tri};
 use glam::{DVec2, DVec3, Vec3};
 use rg_scenery::land::soft;
+use rg_scenery::town::{self, tile_at, VILLAGE_LEVEL};
 use rg_scenery::{kit, Climate, Detail, Frame, Land, Piece, Site, Style, Town};
 
 /// Flat ground in squares of 20 m (the renderer drops triangles that reach behind the camera).
@@ -164,4 +165,18 @@ fn main() {
     let oaks = Ground { frame, climate: Climate::Mild, woods: 0.5, ..inland };
     picture("woods", &oaks, &nobody, Detail::Near, 1000.0, (at(0.0, 0.0), 800.0, 35.0, 20.0));
     picture("woods-far", &oaks, &nobody, Detail::Far, 3000.0, (at(0.0, 0.0), 4000.0, 48.0, 20.0));
+    if ["all", "country"].contains(&what.as_str()) {
+        let land = Ground { woods: 0.35, ..oaks };
+        let (k, side) = (2, 2400.0);
+        let mut squares: Vec<_> = (-k..=k).flat_map(|y| (-k..=k).map(move |x| DVec2::new(x as f64, y as f64) * side * 0.9)).map(|p| tile_at(frame.dir(p), VILLAGE_LEVEL)).collect();
+        squares.sort();
+        squares.dedup();
+        let start = std::time::Instant::now();
+        let sites: Vec<Site> = squares.iter().filter_map(|t| town::village(*t, RADIUS, 9, Style::Gabled, &|_| 45.0, &land, &|_| false)).collect();
+        println!("{} squares, {} villages: {:?}", squares.len(), sites.len(), start.elapsed());
+        let towns: Vec<Town> = sites.iter().map(|s| Town::new(s, &land)).collect();
+        println!("laid out: {:?}", start.elapsed());
+        let tris = world(&land, &towns.iter().collect::<Vec<_>>(), Detail::Near, 3600.0);
+        draw(&tris, 1600, 1000, at(0.0, 0.0), 4600.0, 38.0, 15.0).save(&format!("{folder}/country.png"));
+    }
 }

@@ -3,7 +3,7 @@
 
 use glam::{DVec2, DVec3};
 use rg_scenery::land::soft;
-use rg_scenery::town::tile_at;
+use rg_scenery::town::{tile_at, village, VILLAGE_LEVEL};
 use rg_scenery::{kit, scene, Climate, Detail, Frame, Land, Site, Style, Town, LEVEL, MOST_FAR, MOST_NEAR};
 
 const RADIUS: f64 = 6.371e6;
@@ -142,4 +142,22 @@ fn woods_stand_dry_and_follow_the_cover() {
     };
     let (wood, open) = (count(DVec2::new(-3000.0, 4000.0)), count(DVec2::new(-3000.0, -4000.0)));
     assert!(wood > 12_000 && open < 2500, "{wood} trees in the wood, {open} in the open");
+}
+
+#[test]
+fn villages_follow_the_people_and_stand_dry() {
+    let land = Ground(Frame::new(DVec3::new(0.3, 0.6, -0.5).normalize(), RADIUS));
+    let all = |rural: f64| -> Vec<Site> {
+        (0..36)
+            .map(|k| tile_at(land.0.dir(DVec2::new((k % 6) as f64 * 2500.0 - 15_000.0, (k / 6) as f64 * 2500.0)), VILLAGE_LEVEL))
+            .filter_map(|t| village(t, RADIUS, 4, Style::Gabled, &|_| rural, &land, &|_| false))
+            .collect()
+    };
+    let (none, few, many) = (all(0.0).len(), all(10.0), all(60.0));
+    assert!(none == 0 && few.len() > 3 && many.len() > few.len() + 5, "{none}, {}, {}", few.len(), many.len());
+    for v in &many {
+        assert!(!land.water(v.middle) && (60..=450).contains(&v.people) && !v.roads.is_empty(), "{v:?}");
+    }
+    let town = Town::new(&many[0], &land);
+    assert!(town.reach_m < 1100.0, "{}", town.reach_m);
 }
