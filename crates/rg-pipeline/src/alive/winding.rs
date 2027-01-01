@@ -499,7 +499,7 @@ fn stretch(line: &[DVec3], from: DVec3, to: DVec3, forwards: bool) -> Option<Vec
 }
 
 /// Bend the roads. Towns, bridges and passes stay where they are.
-fn roads(seed: u64, routes: &mut Routes) {
+pub(crate) fn roads(seed: u64, routes: &mut Routes) {
     let towns = routes.knots.iter().filter(|k| k.town.is_some()).map(|k| k.at);
     let still = towns.chain(routes.crossings.iter().map(|c| c.at)).chain(routes.passes.iter().map(|p| p.at)).collect();
     let bends = Bends::new(seed, still);

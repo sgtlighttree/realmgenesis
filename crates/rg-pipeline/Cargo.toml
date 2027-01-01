@@ -18,6 +18,7 @@ rg-names = { path = "../rg-names" }
 rg-arms = { path = "../rg-arms" }
 rg-realms = { path = "../rg-realms" }
 rg-routes = { path = "../rg-routes" }
+rg-scenery = { path = "../rg-scenery" }
 
 rg-world = { path = "../rg-world" }
 serde = { version = "1", features = ["derive"] }

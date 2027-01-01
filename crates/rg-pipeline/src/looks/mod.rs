@@ -17,7 +17,7 @@ mod pen;
 mod place;
 mod sheet;
 pub mod stamps;
-mod survey;
+pub(crate) mod survey;
 pub mod symbols;
 mod trace;
 

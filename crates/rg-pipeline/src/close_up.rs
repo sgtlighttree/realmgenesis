@@ -665,12 +665,17 @@ pub enum Kind {
     Sand,
 }
 
+/// How wide a river with so much land behind it is.
+pub(crate) fn river_width_m(area_km2: f32) -> f32 {
+    1.5 * area_km2.sqrt()
+}
+
 impl RiverPoint {
     pub(crate) fn new(dir: DVec3, height_m: f32, area_km2: f32) -> Self {
         // Widths of real rivers: about 50 m with 1,000 km² of land, 1.5 km with a million. Rivers with
         // an area A lie about its root apart; 25 pixels between them look right.
         let root_km = area_km2.sqrt();
-        Self { dir, height_m, area_km2, width_m: 1.5 * root_km, seen_m: 1000.0 / 25.0 * root_km, rgb: [0; 3], kind: Kind::River }
+        Self { dir, height_m, area_km2, width_m: river_width_m(area_km2), seen_m: 1000.0 / 25.0 * root_km, rgb: [0; 3], kind: Kind::River }
     }
 }
 

@@ -28,6 +28,7 @@ pub mod regional;
 pub mod river_lines;
 pub mod rocks;
 pub mod masks;
+pub mod scenery;
 mod meanders;
 mod deltas;
 mod palette;

@@ -30,6 +30,28 @@ Matt: "ultra deep zoom showing cities and roads and forests in 3D, in simple low
 - **Deterministic:** the same world and tile give the same bytes (`DetMath`, `pcg3d`). A piece belongs to the tile its middle is on, so neighbours neither repeat nor miss any.
 - Limits for a tile in view: 20,000 pieces near, 2,000 far; a model at most about 200 triangles, trees 30. In all at most 2 million triangles in a frame on an M1.
 
+## What the world knows (`rg-pipeline/src/scenery.rs`)
+
+`Scenery::new(&world)` once for a world: again after Generate, a change to the people or a new close-up. Then `scenery.scene(&world, &sampler, tile, detail)` for each tile, from any thread; `sampler` is `close_up::display_sampler`. Towns are built when a tile first needs them, and kept.
+
+| What | From |
+|---|---|
+| Ground | `display_sampler`, 33 × 33 heights for each tile |
+| Water | Seas and lakes as shown (the coast of the planet, water of close-ups). Rivers and fjords as lines, where they are drawn: the planet's (`river_lines::Courses`), in close-ups their own. Width of a river: 1.5 m × √(km² behind it), as in close-ups |
+| Woods | `looks::survey::cover_of` (warmth and rain at the height of the place, so there is a tree line), none in desert and tundra (Köppen BW, E) and on slopes over about 40°. The share becomes woods and clearings through noise with waves of 1.4 km |
+| Fields cut out of woods | `rural_per_km2`; at 70 to the km² nearly all is tilled (a judgment, not a source) |
+| Town | True population; style from the climate at its culture's hearth and its way of life, so a culture builds alike; keep = seat of a state; walls from 4,000 to 12,000 people on, by chance, for seats from 1,000, only from Classical to Early modern times, never for nomads |
+| Villages | `town::village` with `rural_per_km2`, one square of level 12 at a time, kept (600 squares); none near towns and within 260 m of a road of the world |
+| Roads | As drawn (`alive::bend_roads`), corners rounded over 250 m. Ribbons: 6.5 m main road, 4 m side road, 2 m path. They end where the town's own begin (`Built::edge_m`) |
+| Bridges | Where a drawn road meets a drawn river. The kind comes from the nearest `Crossing` of that road within 40 km; over 250 m wide there is never a bridge. At fords and ferries the road stops at the banks |
+
+**Known gaps**
+- The world puts its towns on a coarse map (cells of 31 km): river towns stand 4 to 16 km from the river as it is drawn, so most have no river in their scenery.
+- Snow is known (`Climate::snow`, share of the months below 0°) but not shown.
+- Farmland outside the fields of towns and villages is only open ground, and villages aren't joined to the roads of the world.
+- Close-ups: their water, rivers and heights are read, but it was only tried in worlds without one.
+- The first tile near a very large town waits for it to be built.
+
 ## Stages
 
 1. Contract (here). 2. In parallel: models and arrangement with an example that draws them into a PNG; drawing on the globe with the two models that exist. 3. Together in the app. 4. Woods and fields everywhere, not only around towns. 5. Later: shadows, snow on roofs by month, lit windows at night, ships in harbors; export of a town as glTF for Blender.

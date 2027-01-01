@@ -3283,6 +3283,7 @@ dependencies = [
  "rg-realms",
  "rg-regional",
  "rg-routes",
+ "rg-scenery",
  "rg-settle",
  "rg-tectonics",
  "rg-terrain",
