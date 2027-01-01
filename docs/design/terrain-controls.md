@@ -46,6 +46,6 @@ A square of 100 km around the middle of the view at 224 samples, made on a threa
 
 ## State
 
-- Built: the solve with eight traits, seven presets, file, undo, the panel, preview, "make again" for kept close-ups (landed 2027-01-01). Not tried by mouse: making a kept one again, saving and opening with another shape (the file has a test).
+- Built: the solve with eight traits, seven presets, file, undo, the panel, preview, "make again" for kept close-ups (landed 2027-01-01). Everything in the panel tried by mouse in the app, making a kept one again and saving too.
 - Checked by tests: coasts, lakes, edges, block means (within 8% of the relief, 12% with everything at its most) and falling rivers at both ends of every slider (`rg-regional/src/tests.rs`).
 - Not built: settings per place (above).
