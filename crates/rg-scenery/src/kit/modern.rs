@@ -256,11 +256,10 @@ fn terraces(b: &mut Builder) {
     skin(b, &foot, -1.5, &foot, 0.3, shade(WHITE, 0.8));
     lid(b, &foot, 0.3, GARDEN);
     for k in 0..6 {
-        let (here, next) = (at(k as f32), at(k as f32 + 1.0));
+        let next = at(k as f32 + 1.0);
         let z = 0.3 + 5.0 * k as f32;
         let wall = inner(&next, 0.84);
         skin(b, &wall, z - 0.1, &wall, z + 3.9, if k % 2 == 0 { GLASS } else { SKY });
-        let _ = here;
         terrace(b, &next, &wall, z + 5.0, 1.2);
     }
     b.cone(v(at(6.0)[0].x * 0.2, 0.0, 30.0), 3.2, 4.5, 6, [74, 134, 82, 0]);

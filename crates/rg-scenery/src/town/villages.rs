@@ -40,7 +40,7 @@ pub fn village(square: TileId, radius_m: f64, seed: u64, style: Style, rural: &d
 /// The same without its roads, for those who lay the roads between the villages themselves.
 pub fn village_site(square: TileId, radius_m: f64, seed: u64, style: Style, rural: &dyn Fn(DVec3) -> f64, land: &dyn Land, taken: &dyn Fn(DVec3) -> bool) -> Option<Site> {
     let (middle, people, seed) = place(square, radius_m, seed, rural, land, taken)?;
-    Some(Site { middle, radius_m, seed, people, style, roads: Vec::new(), walls: false, capital: false })
+    Some(Site { middle, radius_m, seed, people, style, roads: Vec::new(), walls: false, capital: false, share: super::usual_share(style) })
 }
 
 fn own_seed(square: TileId) -> u64 {
