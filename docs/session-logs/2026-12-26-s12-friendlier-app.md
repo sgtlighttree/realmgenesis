@@ -301,3 +301,10 @@ Goal set by Matt: natural, Earth-like terrain without an artificial look.
 - **Three towns looked at in the app** (capital on a plain, on a river bend, in northern woods; `docs/design/img/scenery*.jpg`). Fixed on the way: sandbanks were painted over some rivers, on the map too (lines are drawn in groups of 39 km; sand now comes before all water); stepped shores of towns; stripy far blocks; haze where houses and blocks swap; firs much darker than the woods of the photo.
 - **Triangle budget:** a tile's own count says how far its full detail shows (1.2 to 2.5 km). Speed on a real graphics card is still unknown: Matt's M1 decides.
 - **GeoJSON import tried by mouse** with five files of an own export: coasts, lakes, 2,344 towns and 70 states came back with their names, in one step.
+
+## Tree cities, modern and future cities (2027-01-02)
+
+- **Matt sent pictures of his own world** (tree city with one giant tree, harbors, terraces, glass domes) and asked for treehouses, well apart, with rooms like bulbs in the trunks; later a slider for how many live in trees, then presets for modern and futuristic cities. All in: `docs/design/scenery.md`, "Ways of building", `docs/design/img/scenery-styles.jpg`. Two agents drew the trees, a third the harbors, a fourth works on lanes between villages and snow (branch `lanes` in the container only).
+- **Save for Blender:** tried with two towns in Blender 5.3.1 (Cycles).
+- **Seen in the app:** the tree city Bekhagakvad (6.156/126.0) by day and by night, before its great tree got its full crown.
+- Matt found the river's shore jagged: that was the test renderer (`tabletop`), whose ground had cells of 14 m. It cuts them along the shore now.

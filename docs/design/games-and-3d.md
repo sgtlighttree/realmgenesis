@@ -76,7 +76,7 @@ Godot has no terrain of its own. [Terrain3D](https://terrain3d.readthedocs.io/en
 
 ### Mesh
 
-`Engine::Mesh` writes one `.glb` with our own small writer (`export_game/glb.rs`, glTF 2.0): Y up, south is +Z, meters. At most 513 × 513 points, with pictures of up to 4097; separate meshes for sea and lakes. Checked with Khronos' [glTF validator](https://github.com/KhronosGroup/glTF-Validator) (no errors, no warnings) and by looking at it in Godot; not in Blender. The mesh's normals point straight up and the picture of the normals carries the whole slope, so that the light shows every point of the pictures.
+`Engine::Mesh` writes one `.glb` with our own small writer (`export_game/glb.rs`, glTF 2.0): Y up, south is +Z, meters. At most 513 × 513 points, with pictures of up to 4097; separate meshes for sea and lakes. Checked with Khronos' [glTF validator](https://github.com/KhronosGroup/glTF-Validator) (no errors, no warnings) and by looking at it in Godot; not in Blender (a single town, `scenery.md`, was). The mesh's normals point straight up and the picture of the normals carries the whole slope, so that the light shows every point of the pictures.
 
 ## The planet as a picture (built: see `clouds.md`; this was the plan)
 

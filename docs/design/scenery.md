@@ -127,6 +127,24 @@ Draws and triangles are without the shadows, which cost up to as many again. **T
 - There the view may come as near as 300 m to its target (`FLOOR_M`).
 - No scenery on the web: there are no threads.
 
+## Ways of building that the user chooses (2027-01-02, `img/scenery-styles.jpg`)
+
+"Houses" on a town's or a state's card (`Command::SetBuildings`, `alive/edits.rs::HandBuildings`, kept in the world file; a town's own choice beats its state's, that beats its people's). `Site::share`, 0 to 1, is the slider below it.
+
+| Style | What is special | Slider |
+|---|---|---|
+| Tree city | After Matt's own pictures. One great tree near the market (up to 300 m, `kit/tree_city/great_tree.rs`), homes in giant trees about 50 m apart, their rooms bulge out of the trunks, a walkway 9 m up, rope bridges between neighbors of the same height; towers, a hall, small houses. Woodlanders of the tropics build like this by themselves | Homes in trees |
+| Modern city | Streets in a grid, bungalows and rows at the rim, apartments, offices, towers, a TV tower; asphalt with lines, ferries and container ships; no walls, castle or mills | High-rise |
+| City of the future | White towers between gardens, domes, one building like a city (`ARCOLOGY`) | High-rise |
+
+Towns under 2,000 people stay low, those under 12,000 get no towers (`Works::new_house`).
+
+**Harbors** (`town/build/harbor.rs`): ships by size of the town, in any color, along the piers and at anchor; cranes from 5,000 people; sea walls with lighthouses from 25,000, only in open water.
+
+**Night** (Show > Night): alpha 1 of a corner's color is a window (`kit::LIT`, one in three stays dark), alpha 2 a strip that glows in its own color (`kit::NEON`), alpha 254 of a cover a street with lamps (`LAMPLIT`). The stars are made up.
+
+**As a file** (`rg-pipeline/src/export_town.rs`, "Save for Blender" on the town's card): a `.glb` of the town with its ground, in meters. Meshes by kind; "Windows" has a material of its own, so a night picture needs only its Emission. Opened and rendered in Blender 5.3.
+
 ## Left to do
 
 - **Speed on a real graphics card**: never measured.

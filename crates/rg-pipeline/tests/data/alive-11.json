@@ -5035,45 +5035,59 @@
       "buildings": [
         {
           "seed": 1,
+          "share": 0.5,
           "state": true,
           "style": "Gabled",
-          "town": 3,
-          "trees": 0.5
+          "town": 3
         },
         {
           "seed": 1,
+          "share": 0.5,
           "state": true,
           "style": "Hipped",
-          "town": 3,
-          "trees": 0.5
+          "town": 3
         },
         {
           "seed": 1,
+          "share": 0.5,
           "state": true,
           "style": "Flat",
-          "town": 3,
-          "trees": 0.5
+          "town": 3
         },
         {
           "seed": 1,
+          "share": 0.5,
           "state": true,
           "style": "Huts",
-          "town": 3,
-          "trees": 0.5
+          "town": 3
         },
         {
           "seed": 1,
+          "share": 0.5,
           "state": true,
           "style": "Longhouses",
-          "town": 3,
-          "trees": 0.5
+          "town": 3
         },
         {
           "seed": 1,
+          "share": 0.5,
           "state": true,
           "style": "TreeCity",
-          "town": 3,
-          "trees": 0.5
+          "town": 3
+        },
+        {
+          "seed": 1,
+          "share": 0.5,
+          "state": true,
+          "style": "Modern",
+          "town": 3
+        },
+        {
+          "seed": 1,
+          "share": 0.5,
+          "state": true,
+          "style": "Future",
+          "town": 3
         }
       ],
       "landmarks": [
