@@ -23,7 +23,7 @@ struct Globals {
     lod: vec4<f32>,      // x: px per radian, y: cell px where tiles show their parent surface, z: morph range px, w: lat/lon grid spacing in degrees (0 = off)
     river: vec4<f32>,    // xyz: river tint (linear), w: viewport width px
     river_lod: vec4<f32>, // strength of x: the river field, y: river lines (rivers.wgsl); z: metres per field texel, w: field texels per px at the view centre
-    look: vec4<f32>,     // yzw: beside the map (linear)
+    look: vec4<f32>,     // x: night, 0..1; yzw: beside the map (linear)
     area_sea: vec4<f32>, // the colours of the sea and of lakes on a layer of areas (linear)
     area_lake: vec4<f32>,
     // Overlays: how strong each is (0: not there), and which kind: 0 a picture over
@@ -1267,7 +1267,7 @@ fn sky_colour(look: vec3<f32>) -> vec3<f32> {
     let day = smoothstep(-0.2, 0.2, dot(normalize(nearest), normalize(g.sun_dir.xyz)));
     let space = vec3<f32>(0.0012, 0.0016, 0.0030);
     let through = exp(-SCATTERS * crossed);
-    return space * through + AIR_LIGHT * day * (1.0 - through);
+    return space * through + by_night(AIR_LIGHT * day * (1.0 - through));
 }
 
 // ---------------------------------------------------------------- texture of the ground
@@ -1333,6 +1333,12 @@ fn rim_light(up: vec3<f32>, view: vec3<f32>, day: f32) -> vec3<f32> {
 
 // Light the ground: `colour` is its own colour, `rel` its position relative to the eye, `grid`
 // the lat/lon grid's strength there. River lines (rivers.wgsl) are lit by this too.
+// By the light of a full moon: dark, and blue to the eye.
+fn by_night(lit: vec3<f32>) -> vec3<f32> {
+    let grey = dot(lit, vec3<f32>(0.25, 0.6, 0.15));
+    return mix(lit, mix(vec3<f32>(grey), lit, 0.45) * vec3<f32>(0.10, 0.15, 0.27), g.look.x);
+}
+
 fn shade_ground(colour: vec3<f32>, up: vec3<f32>, ground: GroundAt, rel: vec3<f32>, grid: f32) -> vec3<f32> {
     var base = colour;
     // Steep slopes show bare rock whatever the biome (the biome layer is ~km-scale).
@@ -1386,7 +1392,7 @@ fn shade_ground(colour: vec3<f32>, up: vec3<f32>, ground: GroundAt, rel: vec3<f3
     // On a clear day: less than the sky has, or contrast would be lost nearby. The horizon still fades.
     let through = exp(-0.2 * SCATTERS * crossed * near_ground);
     lit = lit * through + AIR_LIGHT * day * (1.0 - through);
-    return mix(lit, vec3<f32>(1.0), grid);
+    return mix(by_night(lit), vec3<f32>(1.0), grid);
 }
 
 // ---------------------------------------------------------------- clouds
@@ -1487,7 +1493,7 @@ fn fs_clouds(i: SkyOut) -> @location(0) vec4<f32> {
     // A slanting look crosses more of it.
     let slant = 1.0 / max(dot(up, view), 0.35);
     let hides = 1.0 - pow(1.0 - 0.97 * thick, slant);
-    return vec4<f32>(min(lit, vec3<f32>(1.0)), hides * g.clouds.x * clamp(edge + 0.5, 0.0, 1.0));
+    return vec4<f32>(by_night(min(lit, vec3<f32>(1.0))), hides * g.clouds.x * clamp(edge + 0.5, 0.0, 1.0));
 }
 
 fn cloud_relief(thick: f32, height: f32, before: vec2<f32>) -> f32 {

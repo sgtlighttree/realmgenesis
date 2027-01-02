@@ -23,7 +23,7 @@ use crate::river_lines::{Courses, STEPS, land_spans};
 use glam::DVec3;
 use lines::{Lines, rounded};
 use rg_geo::TileId;
-use rg_scenery::town::{Town, tile_at as tile_of};
+use rg_scenery::town::{Style, Town, tile_at as tile_of};
 use rg_scenery::{Detail, LEVEL, Scene};
 use rg_terrain::TerrainSampler;
 use std::collections::HashMap;
@@ -39,6 +39,8 @@ pub struct Scenery {
     towns: Vec<Known>,
     /// By the square of `VILLAGE_LEVEL`.
     villages: Mutex<HashMap<TileId, Village>>,
+    /// How people build where the user chose it: (town, its whole state, style).
+    by_hand: Vec<(u32, bool, Style)>,
 }
 
 struct Known {
@@ -110,7 +112,8 @@ impl Scenery {
         }
         roads.sort();
         rivers.sort();
-        Self { radius_m, roads, rivers, crossings, towns, villages: Mutex::default() }
+        let by_hand = world.alive.as_ref().map_or(Vec::new(), |a| world.params.alive.edits.buildings_now(world.params.tectonics.seed, &a.society, radius_m));
+        Self { radius_m, roads, rivers, crossings, towns, villages: Mutex::default(), by_hand }
     }
 
     /// Points that it keeps of the roads and of the rivers.

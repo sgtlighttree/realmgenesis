@@ -53,6 +53,8 @@ pub fn style(way: WayOfLife, k: Koppen) -> Style {
     use Koppen::*;
     match (way, k) {
         (_, BWh | BWk | BSh | BSk) => Style::Flat,
+        // Under the giants of the rainforest.
+        (WayOfLife::Woodlanders, Af | Am) => Style::TreeCity,
         (_, Af | Am | Aw) | (WayOfLife::Nomads, _) => Style::Huts,
         (_, Csa | Csb | Csc | Cwa | Cwb) => Style::Hipped,
         (_, Dfc | Dfd | Dwc | Dwd | Dsc | Dsd | ET | EF | Cfc) | (WayOfLife::Woodlanders, _) => Style::Longhouses,
@@ -69,7 +71,16 @@ fn way_at(a: &Alive, d: DVec3) -> WayOfLife {
     a.realms.cultures.get(a.realms.culture.nearest(d) as usize).map_or(WayOfLife::Farmers, |c| c.way)
 }
 
-/// How people build at a place.
+/// How people build at a place: as the user chose for this town or for its state, else like their culture.
+fn style_at(scenery: &Scenery, world: &World, sampler: &TerrainSampler, town: Option<u32>, d: DVec3) -> Style {
+    let chosen = |id: u32, state: bool| scenery.by_hand.iter().find(|h| (h.0, h.1) == (id, state)).map(|h| h.2);
+    let state = || {
+        let realms = &world.alive.as_ref()?.realms;
+        chosen(realms.states.get(realms.state.nearest(d) as usize)?.id.0, true)
+    };
+    town.and_then(|id| chosen(id, false)).or_else(state).unwrap_or_else(|| culture_style(world, sampler, d))
+}
+
 fn culture_style(world: &World, sampler: &TerrainSampler, d: DVec3) -> Style {
     let people = world.alive.as_ref().map(|a| (way_at(a, d), a.realms.cultures.get(a.realms.culture.nearest(d) as usize)));
     let home = people.and_then(|p| p.1).map_or(d, |c| c.hearth);
@@ -195,7 +206,7 @@ impl Scenery {
             radius_m: self.radius_m,
             seed: seed as u64,
             people: t.population,
-            style: culture_style(world, sampler, t.dir),
+            style: style_at(self, world, sampler, Some(t.id.0), t.dir),
             roads: bearings(&self.roads.near(&frame, half_m * 1.5), half_m),
             walls,
             capital: seat,
@@ -251,7 +262,7 @@ impl Scenery {
         let near: Vec<(DVec3, f64)> = self.towns.iter().filter(|t| t.dir.distance(frame.up) * self.radius_m < t.reach_m + 2.0 * half_m).map(|t| (t.dir, plan_m(radius_m(a.society.settlements[t.index].population)) * 1.1 + 600.0)).collect();
         // Beside the roads of the world, not on them: a village has its own.
         let taken = |d: DVec3| near.iter().any(|(t, m)| t.distance(d) * self.radius_m < *m) || gap(&roads, frame.at(d)) < 260.0;
-        let style = culture_style(world, sampler, frame.up);
+        let style = style_at(self, world, sampler, None, frame.up);
         let ground = Around::new(water, frame, half_m, &rivers, &climate);
         let site = village(square, self.radius_m, world.params.tectonics.seed, style, &rural, &ground, &taken)?;
         Some(Town::new(&site, &ground))

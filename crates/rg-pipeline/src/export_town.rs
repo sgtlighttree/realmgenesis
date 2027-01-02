@@ -31,10 +31,12 @@ const MOST_PIXELS: usize = 8192;
 const WATER_UP_M: f64 = 0.35;
 
 /// The meshes, and which models go into each.
-const KINDS: [(&str, &[std::ops::RangeInclusive<u32>]); 5] = [
+const KINDS: [(&str, &[std::ops::RangeInclusive<u32>]); 7] = [
     ("Houses", &[id::COTTAGE..=id::LONGHOUSE, id::WINDMILL..=id::GRANARY]),
     ("Walls, castle and churches", &[id::TOWER..=id::MARKET_HALL, id::WALL..=id::WALL_TOWER, id::CRAG..=id::CRAG]),
-    ("Bridges, piers and boats", &[id::BRIDGE..=id::BOAT]),
+    ("Great tree", &[id::GREAT_TREE..=id::GREAT_TREE]),
+    ("Home trees and towers", &[id::HOME_TREE..=id::TREE_HALL]),
+    ("Bridges, piers and boats", &[id::BRIDGE..=id::BOAT, id::ROPE_BRIDGE..=id::ROPE_BRIDGE]),
     ("Fences, wells and stalls", &[id::WELL..=id::WELL, id::FENCE..=id::STALL]),
     ("Trees and rocks", &[id::FIR..=id::ROCK]),
 ];
@@ -51,7 +53,7 @@ struct Place<'a> {
 
 impl Place<'_> {
     fn ground(&self, at: DVec2) -> f64 {
-        self.sampler.macro_height(self.frame.dir(at)).max(0.0) as f64
+        self.sampler.macro_height(self.frame.dir(at)).max(0.0)
     }
 
     /// As glTF has it: x east, y up, z south.
@@ -271,18 +273,27 @@ fn in_table(c: [u8; 3]) -> [f32; 2] {
 }
 
 fn standing(place: &Place, pieces: &[(DVec2, Piece)]) -> Result<Vec<Mesh>, String> {
-    let models: Vec<Solid> = kit::models().iter().map(Solid::new).collect();
-    KINDS
+    let models = kit::models();
+    let walls: Vec<Solid> = models.iter().map(|m| Solid::new(m, false)).collect();
+    let glass: Vec<Solid> = models.iter().map(|m| Solid::new(m, true)).collect();
+    // All windows are one mesh with a material of its own: for a picture at night that one has to glow.
+    let material = Material { color: [0.1, 0.1, 0.11, 1.0], rough: 0.3, picture: None, normals: None, is_table: false };
+    let mut windows = Mesh { name: "Windows".into(), positions: Vec::new(), normals: Vec::new(), uvs: Vec::new(), triangles: Vec::new(), material };
+    for (at, p) in pieces {
+        add(place, &mut windows, &glass[p.model as usize], *at, p);
+    }
+    windows.uvs.clear();
+    let kinds = KINDS
         .iter()
         .map(|(name, which)| {
             let material = Material { color: [1.0; 4], rough: 0.9, picture: Some(table()?), normals: None, is_table: true };
             let mut mesh = Mesh { name: name.to_string(), positions: Vec::new(), normals: Vec::new(), uvs: Vec::new(), triangles: Vec::new(), material };
             for (at, p) in pieces.iter().filter(|(_, p)| which.iter().any(|r| r.contains(&p.model))) {
-                add(place, &mut mesh, &models[p.model as usize], *at, p);
+                add(place, &mut mesh, &walls[p.model as usize], *at, p);
             }
             Ok(mesh)
-        })
-        .collect()
+        });
+    kinds.chain(std::iter::once(Ok(windows))).collect()
 }
 
 /// A model whose faces share their corners, which makes the file a third as large. The faces are flat all
@@ -293,17 +304,18 @@ struct Solid {
 }
 
 impl Solid {
-    fn new(model: &Model) -> Self {
+    /// Only its windows, or everything else.
+    fn new(model: &Model, windows: bool) -> Self {
         let mut corners: Vec<Corner> = Vec::new();
-        let number = model.corners.iter().map(|c| {
+        let mut triangles = Vec::new();
+        for c in model.indices.iter().map(|i| model.corners[*i as usize]).filter(|c| (c.color == kit::LIT) == windows) {
             let known = corners.iter().position(|o| o.at == c.at && o.color == c.color);
-            known.unwrap_or_else(|| {
-                corners.push(*c);
+            triangles.push(known.unwrap_or_else(|| {
+                corners.push(c);
                 corners.len() - 1
-            }) as u32
-        });
-        let number: Vec<u32> = number.collect();
-        Self { triangles: model.indices.iter().map(|i| number[*i as usize]).collect(), corners }
+            }) as u32);
+        }
+        Self { corners, triangles }
     }
 }
 

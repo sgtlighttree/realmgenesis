@@ -16,8 +16,8 @@ use crate::{Cover, Detail, Frame, Piece, Scene};
 use glam::{DVec2, DVec3};
 use rg_geo::{CubeFace, DetMath, TileId};
 
-/// How people there build.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// How people there build. The names are in world files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Style {
     /// Steep red and brown gables, a church with a spire.
     Gabled,

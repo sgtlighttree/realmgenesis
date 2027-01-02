@@ -242,6 +242,8 @@ pub struct RenderStyle {
     pub river_lines: bool,
     /// How strong each overlay is (see [`PlanetRenderer::set_overlays`]), 0 to 1.
     pub overlays: [f32; OVERLAYS],
+    /// Night by a full moon, 0 to 1: dark and blue, with lamps behind the windows of the 3D towns.
+    pub night: f32,
     /// Clouds over the planet ([`PlanetRenderer::set_clouds`]), 0 to 1. They fade away on the way down.
     pub clouds: f32,
     /// They drift with the wind: how far through a round, 0 to 1 (`clouds_at` in `planet.wgsl`).
@@ -268,6 +270,7 @@ impl Default for RenderStyle {
             background: [4, 5, 9],
             river_lines: true,
             overlays: [1.0; OVERLAYS],
+            night: 0.0,
             clouds: 0.0,
             drift: None,
             px_per_point: 1.0,
@@ -1153,7 +1156,7 @@ impl PlanetRenderer {
         };
         let g = Globals {
             clouds: [cloudy, (CLOUD_HEIGHT * style.radius_m) as f32, if by_hand.is_some() { 1.0 } else { 0.0 }, style.drift.filter(|_| cloudy > 0.0).map_or(0.0, |t| 1.0 + t.rem_euclid(1.0))],
-            look: [0.0, beside[0], beside[1], beside[2]],
+            look: [style.night, beside[0], beside[1], beside[2]],
             area_sea,
             area_lake,
             over_strength,

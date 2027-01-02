@@ -543,6 +543,7 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
         }
         if let Some(t) = &mut card.town {
             town_buttons(app, ui, thing.id, t);
+            buildings(app, ui, thing.id, false);
         }
         let paint = |app: &mut RealmApp, layer| {
             app.push(Command::TakeTool(Some(Tool::Paint { thing, to: PaintTo::Thing })));
@@ -573,6 +574,7 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
             });
         }
         if thing.kind == Kind::State {
+            buildings(app, ui, thing.id, true);
             ui.horizontal(|ui| {
                 if ui.button("Paint land").on_hover_text("Give it land with a brush, or take land from it").clicked() {
                     paint(app, Layer::States);
@@ -662,6 +664,39 @@ pub fn grouped(n: u64) -> String {
         out.push(c);
     }
     out
+}
+
+/// How the houses look in 3D: of this town, or of the whole state it rules.
+fn buildings(app: &mut RealmApp, ui: &mut egui::Ui, town: u32, state: bool) {
+    use rg_scenery::Style;
+    let Some(w) = &app.world else { return };
+    let Some(a) = &w.alive else { return };
+    let t = &w.params.tectonics;
+    let chosen = w.params.alive.edits.buildings_now(t.seed, &a.society, t.radius_m);
+    let now = chosen.iter().find(|h| (h.0, h.1) == (town, state)).map(|h| h.2);
+    let word = |s: Option<Style>| match s {
+        None if state => "Like its peoples",
+        None => "Like its state or people",
+        Some(Style::Gabled) => "Steep red gables",
+        Some(Style::Hipped) => "Low tiled roofs",
+        Some(Style::Flat) => "Flat roofs of clay",
+        Some(Style::Huts) => "Round huts",
+        Some(Style::Longhouses) => "Longhouses",
+        Some(Style::TreeCity) => "Tree city",
+    };
+    let mut pick = now;
+    ui.horizontal(|ui| {
+        let tip = if state { "How all its towns and villages build. A town with a choice of its own keeps that." } else { "How this town builds." };
+        ui.label("Houses").on_hover_text(format!("{tip} You see it in 3D when you zoom in to a few kilometers."));
+        egui::ComboBox::from_id_salt("houses").selected_text(word(now)).show_ui(ui, |ui| {
+            for s in [None, Some(Style::Gabled), Some(Style::Hipped), Some(Style::Flat), Some(Style::Huts), Some(Style::Longhouses), Some(Style::TreeCity)] {
+                ui.selectable_value(&mut pick, s, word(s));
+            }
+        });
+    });
+    if pick != now {
+        app.push(Command::SetBuildings { town, state, style: pick });
+    }
 }
 
 fn town_buttons(app: &mut RealmApp, ui: &mut egui::Ui, id: u32, t: &mut TownCard) {

@@ -30,6 +30,7 @@ struct PieceOut {
     @location(2) @interpolate(flat) color: vec3<f32>,
     @location(3) @interpolate(flat) seen: f32,
     @location(4) open: f32, // less light near the ground, between the houses
+    @location(5) @interpolate(flat) lamp: f32, // light from a window, or from those around
 };
 
 struct CoverIn {
@@ -97,6 +98,12 @@ fn vs_piece(v: PieceIn) -> PieceOut {
     let n_flat = turned_by(n.xy, v.turned);
     o.normal = normalize(place.east.xyz * n_flat.x + place.north.xyz * n_flat.y + place.up.xyz * n.z);
     o.color = as_linear(mix(v.color.rgb, v.tint.rgb, v.color.a));
+    // `kit::LIT`. In houses behind one window in three nobody is awake.
+    o.lamp = 0.0;
+    if (v.color.a > 0.002 && v.color.a < 0.006) {
+        let some = fract(sin(dot(v.at + round(v.corner.xy * 0.3) * 7.0, vec2<f32>(12.9898, 78.233))) * 43758.547);
+        o.lamp = select(0.0, 0.55 + 0.6 * some, some > 0.33);
+    }
     return o;
 }
 
@@ -120,7 +127,8 @@ fn fs_piece(i: PieceOut) -> @location(0) vec4<f32> {
     let level = 0.62 + max(dot(up, sun), 0.0);
     let own = 0.45 + 0.17 * dot(i.normal, up) + max(dot(i.normal, sun), 0.0);
     let lit = shade_ground(i.color * (i.open * own / level), up, flat_ground(up), i.rel, 0.0);
-    return vec4<f32>(lit, i.seen);
+    let lamps = vec3<f32>(1.0, 0.56, 0.2) * i.lamp;
+    return vec4<f32>(lit + lamps * g.look.x, i.seen);
 }
 
 // ---------------------------------------------------------------- flat on the ground

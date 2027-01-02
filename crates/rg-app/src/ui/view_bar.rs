@@ -90,6 +90,10 @@ fn shown(app: &mut RealmApp, ui: &mut egui::Ui) {
         ui.checkbox(&mut app.style.graticule, "Latitude and longitude");
         ui.separator();
         ui.add_enabled(!cfg!(target_arch = "wasm32"), egui::Checkbox::new(&mut app.scenery.on, "Towns and woods in 3D")).on_hover_text("On the globe, when you are down to a few kilometers: houses, streets, fields and trees, as this world's people, rivers and climate have them.");
+        let mut night = app.style.night > 0.5;
+        if ui.checkbox(&mut night, "Night").on_hover_text("The globe by the light of a full moon. Close to the ground there are lamps in the windows of the towns.").changed() {
+            app.style.night = night as u8 as f32;
+        }
         ui.checkbox(&mut app.clouds.on, "Clouds").on_hover_text("The weather of one day, from this planet's own winds, warmth and rain. On the layer Satellite; they fade away as you come closer.");
         if app.clouds.on {
             ui.horizontal(|ui| {

@@ -85,6 +85,8 @@ pub enum Command {
     SetRelation { states: [u32; 2], stance: Option<rg_pipeline::alive::Stance> },
     /// The coat of arms of a state (`StateId`); `None`: the one drawn for it.
     SetArms { state: u32, arms: Option<rg_pipeline::alive::rg_arms::Arms> },
+    /// How a town (`SettlementId`) builds, or the whole state it rules; `None`: like its people.
+    SetBuildings { town: u32, state: bool, style: Option<rg_scenery::Style> },
     /// Another idea for it.
     NewArms(u32),
     /// Write it as SVG and PNG.

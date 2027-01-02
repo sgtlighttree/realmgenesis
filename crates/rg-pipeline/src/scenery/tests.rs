@@ -234,3 +234,34 @@ fn towns_are_known() {
     }
     assert!(with_roads * 10 > all * 7, "{with_roads} of {all}");
 }
+
+#[test]
+fn a_state_builds_as_the_user_says() {
+    let mut world = peopled_world();
+    let a = world.alive.as_ref().unwrap();
+    let seat = a.realms.states[0].id.0;
+    let index = |world: &World, id: u32| world.alive.as_ref().unwrap().society.settlements.iter().position(|t| t.id.0 == id).unwrap();
+    // A small town of the same state, and one of another.
+    let of = |k: usize| a.society.settlements.iter().rev().find(|t| a.realms.states.get(a.realms.state.nearest(t.dir) as usize).is_some_and(|s| s.id == a.realms.states[k].id)).unwrap().id.0;
+    let (town, other) = (of(0), of(1));
+    let style = |world: &World, id: u32| {
+        let s = Scenery::new(world);
+        s.town(world, &known().sampler, index(world, id)).site.style
+    };
+    let before = [town, other].map(|id| style(&world, id));
+    let set = |world: &mut World, id: u32, state: bool, style: Option<rg_scenery::Style>| {
+        let mut edits = world.params.alive.edits.clone();
+        edits.set_buildings(world, id, state, style).unwrap();
+        crate::alive::set_names(world, &edits);
+    };
+    set(&mut world, seat, true, Some(rg_scenery::Style::TreeCity));
+    assert_eq!([town, other].map(|id| style(&world, id)), [rg_scenery::Style::TreeCity, before[1]]);
+    // What a town chose itself counts more.
+    set(&mut world, town, false, Some(rg_scenery::Style::Flat));
+    assert_eq!(style(&world, town), rg_scenery::Style::Flat);
+    set(&mut world, town, false, None);
+    set(&mut world, seat, true, None);
+    assert_eq!(style(&world, town), before[0]);
+    assert!(world.params.alive.edits.buildings.is_empty());
+    assert!(world.params.alive.edits.clone().set_buildings(&world, u32::MAX, false, None).is_err());
+}

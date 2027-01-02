@@ -21,6 +21,7 @@ use rg_geo::CubeField;
 use rg_names::{Kind, Name, Preset};
 use rg_routes::travel::{By, Leg, Travel};
 use rg_routes::{RoadClass, RoadEdit, RoadEnd};
+use rg_scenery::town::Style;
 use rg_realms::{Claim, Culture, CultureId, Edits, Paint, ProvinceId, Shape, StateId, To};
 use rg_settle::{HandTown, SOCIETY_RES, Settlement, SettlementId, Society, TOWN_REACH_KM, places};
 use serde::{Deserialize, Serialize};
@@ -54,6 +55,8 @@ pub struct AliveEdits {
     pub arms: Vec<HandArms>,
     /// At most one for each army.
     pub armies: Vec<HandArmy>,
+    /// At most one for each town, and one for each state.
+    pub buildings: Vec<HandBuildings>,
 }
 
 impl HandArmy {
@@ -95,6 +98,17 @@ pub struct HandArms {
     /// on top, whoever that is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub drawn: bool,
+}
+
+/// How the houses look in 3D, chosen by the user.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HandBuildings {
+    pub seed: u64,
+    /// `SettlementId`.
+    pub town: u32,
+    /// All towns and villages of the state that this town rules, but for those with a choice of their own.
+    pub state: bool,
+    pub style: Style,
 }
 
 /// How two states stand, because the user says so.
@@ -599,6 +613,31 @@ impl AliveEdits {
         Ok(())
     }
 
+    /// The ways of building chosen by hand, as (town, whole state, style), for the towns there are now.
+    pub fn buildings_now(&self, seed: u64, society: &Society, radius_m: f64) -> Vec<(u32, bool, Style)> {
+        if self.buildings.iter().all(|h| h.seed != seed) {
+            return Vec::new();
+        }
+        let owners = self.owners_now(seed, society, radius_m);
+        let now = |id: u32| owners.iter().find(|o| o.0 == id).and_then(|o| o.1);
+        self.buildings.iter().filter(|h| h.seed == seed).filter_map(|h| Some((now(h.town)?, h.state, h.style))).collect()
+    }
+
+    /// Let a town, or the whole state it rules, build like this; `None`: as its people would. It changes the
+    /// world with [`set_names`].
+    pub fn set_buildings(&mut self, w: &World, town: u32, state: bool, style: Option<Style>) -> Result<(), String> {
+        let a = w.alive.as_ref().ok_or("Nobody lives here.")?;
+        let there = if state { a.realms.states.iter().any(|s| s.id.0 == town) } else { a.society.settlements.iter().any(|t| t.id.0 == town) };
+        if !there {
+            return Err("That place isn't there any more.".into());
+        }
+        self.settle_ids(w);
+        let seed = w.params.tectonics.seed;
+        self.buildings.retain(|h| (h.seed, h.town, h.state) != (seed, town, state));
+        self.buildings.extend(style.map(|style| HandBuildings { seed, town, state, style }));
+        Ok(())
+    }
+
     pub(super) fn of_relations(&self, seed: u64, a: &Alive, radius_m: f64) -> Vec<([StateId; 2], Stance)> {
         self.relations_now(seed, a, radius_m).into_iter().filter_map(|(r, now)| Some((now?, r.stance))).collect()
     }
@@ -636,6 +675,7 @@ impl AliveEdits {
         let ids = ids.chain(self.relations.iter().filter(|r| r.seed == seed).flat_map(|r| r.states.map(|s| s.0)));
         let ids = ids.chain(self.arms.iter().filter(|h| h.seed == seed).map(|h| h.state.0));
         let ids = ids.chain(self.armies.iter().filter(|h| h.seed == seed).flat_map(|h| h.states().map(|s| s.0)));
+        let ids = ids.chain(self.buildings.iter().filter(|h| h.seed == seed).map(|h| h.town));
         let mut ids: Vec<u32> = ids.chain(self.roads.iter().filter(|r| r.seed == seed).flat_map(|r| r.towns())).collect();
         // A state whose seat the user took away is gone; no town nearby takes over its paint.
         ids.retain(|&id| !self.removed(seed, id as u64));
@@ -789,6 +829,9 @@ impl AliveEdits {
         for h in self.armies.iter_mut().filter(|h| h.seed == seed) {
             h.now(|id| if id == old { new } else { id });
         }
+        for h in self.buildings.iter_mut().filter(|h| h.seed == seed && h.town == old) {
+            h.town = new;
+        }
     }
 
     /// After a change of the terrain a town can stand one cell further, and edits find it by
@@ -831,6 +874,9 @@ impl AliveEdits {
         for h in self.armies.iter_mut().filter(|h| h.seed == seed) {
             h.now(now);
         }
+        for h in self.buildings.iter_mut().filter(|h| h.seed == seed) {
+            h.town = now(h.town);
+        }
         let old = self.old_beliefs_now(seed, &a.realms.cultures, radius_m);
         for b in self.borders.iter_mut().filter(|b| b.seed == seed) {
             if let BorderEdit::Religion(To::Owner(id)) = &mut b.what {
@@ -853,6 +899,7 @@ impl AliveEdits {
         self.relations.retain(|r| r.seed != seed || !r.states.contains(&StateId(id.0)));
         self.arms.retain(|h| h.seed != seed || h.state != StateId(id.0));
         self.armies.retain(|h| h.seed != seed || h.states().all(|s| s != StateId(id.0)));
+        self.buildings.retain(|h| h.seed != seed || h.town != id.0);
     }
 
     /// The edit of this town, made if there is none yet: then the town stays where it is,
@@ -1199,6 +1246,7 @@ pub fn set_names(w: &mut World, edits: &AliveEdits) {
     w.params.alive.edits.relations = edits.relations.clone();
     w.params.alive.edits.arms = edits.arms.clone();
     w.params.alive.edits.armies = edits.armies.clone();
+    w.params.alive.edits.buildings = edits.buildings.clone();
     let edits = &w.params.alive.edits;
     let Some(a) = w.alive.as_mut().filter(|_| before != *edits) else { return };
     let (realms, cultures) = (&a.realms, &a.realms.cultures);

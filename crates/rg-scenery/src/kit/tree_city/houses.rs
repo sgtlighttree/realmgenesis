@@ -12,6 +12,13 @@ fn platform(b: &mut Builder, middle: Vec2, z: f32, stem: f32, wide: f32, sides: 
 
 pub fn near() -> Vec<Model> {
     vec![
+        model("Home tree", |b| {
+            limb(b, &[(v(0.0, 0.0, -2.0), 7.5), (v(0.0, 0.0, 9.0), 5.0), (v(1.0, 0.0, 30.0), 4.0)], 8, BARK);
+            platform(b, Vec2::ZERO, 9.0, 5.0, 11.0, 12);
+            for (x, y) in [(8.0, 0.0), (-6.0, 7.0), (-4.0, -8.0)] {
+                b.blob(v(x, y, 34.0), v(11.0, 11.0, 7.0), 6, true, LEAF);
+            }
+        }),
         model("Tree tower", |b| {
             // The main stem leans a little; a smaller one leaves it halfway.
             limb(b, &[(v(0.0, 0.0, -2.0), 4.6), (v(0.4, 0.2, 7.0), 2.9), (v(0.2, 0.0, 22.0), 2.3), (v(0.0, 0.0, 33.0), 2.6)], 7, BARK);
@@ -27,9 +34,13 @@ pub fn near() -> Vec<Model> {
             }
             b.blob(v(7.0, 3.5, 23.6), v(3.0, 3.0, 2.5), 5, false, GARDEN);
         }),
+        model("Tree hall", |b| b.drum(v(0.0, 0.0, -1.5), 12.0, 11.0, 20.0, 9, true, PALE)),
         model("Rope bridge", |b| {
             // One metre long: it is stretched from rim to rim, and hangs through by one metre.
-            let at = |k: i32| (k as f32 / 6.0 - 0.5, -1.0 + (k as f32 / 3.0 - 1.0).powi(2));
+            let at = |k: i32| {
+                let t = k as f32 / 3.0 - 1.0;
+                (0.5 * t, t * t - 1.0)
+            };
             for k in 0..6 {
                 let ((x0, z0), (x1, z1)) = (at(k), at(k + 1));
                 b.face(&[v(x0, -0.9, z0), v(x1, -0.9, z1), v(x1, 0.9, z1), v(x0, 0.9, z0)], WOOD);
@@ -42,6 +53,8 @@ pub fn near() -> Vec<Model> {
         }),
     ]
 }
+
+const LEAF: Color = [84, 134, 84, 170];
 
 /// They count as houses, so they stand among those (`kit::id`).
 pub fn houses() -> Vec<Model> {
@@ -83,6 +96,10 @@ pub fn houses() -> Vec<Model> {
             for (x, y, z, s, c) in [(0.4, 0.6, 14.0, 1.25, TEAL), (4.0, -2.2, 12.4, 0.85, shade(TEAL, 1.12)), (-3.9, 1.8, 12.6, 0.95, GARDEN), (1.0, 4.4, 12.0, 0.8, GOLD)] {
                 b.blob(v(x, y, z), v(4.6, 4.6, 2.7) * s, 6, true, c);
             }
+        }),
+        model("Round house", |b| {
+            b.drum(v(0.0, 0.0, -1.5), 4.0, 4.3, 7.0, 8, false, PALE);
+            b.cone(v(0.0, 0.0, 5.4), 5.4, 4.5, 8, DARK_ROOF);
         }),
     ]
 }

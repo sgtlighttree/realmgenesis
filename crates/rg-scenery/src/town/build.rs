@@ -12,6 +12,8 @@ use rg_noise::salt;
 
 const DIRT: [u8; 3] = [196, 176, 138];
 const PAVED: [u8; 3] = [186, 176, 158];
+/// Under the trees of a tree city.
+const MOSSY: [u8; 3] = [122, 140, 84];
 const YARD: [u8; 3] = [158, 156, 104];
 
 /// A street, its points 4 m apart.
@@ -71,7 +73,9 @@ impl Town {
         let mut tries = 0;
         loop {
             let w = Works::plan(site, land, area);
-            let houses = w.stands.iter().filter(|s| s.model <= id::LONGHOUSE).count().max(1) as f64;
+            // Forty people live in a home tree.
+            let homes = |m: u32| if m <= id::LONGHOUSE { 1 } else if m == id::HOME_TREE { 9 } else { 0 };
+            let houses = w.stands.iter().map(|s| homes(s.model)).sum::<i32>().max(1) as f64;
             tries += 1;
             if tries == 4 || (0.8..1.2).contains(&(houses / want)) {
                 return w.finish();
@@ -129,6 +133,9 @@ impl<'a> Works<'a> {
         }
         w.harbor();
         w.mills();
+        if site.style == Style::TreeCity {
+            w.home_trees();
+        }
         w.houses();
         w.yards();
         w
@@ -573,6 +580,7 @@ impl<'a> Works<'a> {
         };
         if style == Style::TreeCity {
             self.great_tree();
+            self.tree_hall();
             self.tree_towers();
             return;
         }
@@ -629,6 +637,74 @@ impl<'a> Works<'a> {
                 }
             }
             scale *= 0.72;
+        }
+    }
+
+    fn tree_hall(&mut self) {
+        let scale = (0.6 + (self.site.people as f64 / 90_000.0).sqrt()).min(1.4);
+        for k in 0..40 {
+            let d = heading(k as f64 * 2.39996 + 0.9);
+            let at = self.middle + d * (self.square * 1.1 + 15.0 * scale + 1.5 * k as f64);
+            if self.great(id::TREE_HALL, at, facing(-d), scale) {
+                return;
+            }
+        }
+    }
+
+    /// Where people live: giant trees well apart from each other, with walkways from ring to ring.
+    fn home_trees(&mut self) {
+        // The ring of the model: its height and radius.
+        const RING: (f64, f64) = (9.0, 11.0);
+        let step = 15.0;
+        let n = (self.radius * 1.9 / step) as i32;
+        let mut spots: Vec<(f64, DVec2)> = Vec::new();
+        for (x, y) in (-n..=n).flat_map(|y| (-n..=n).map(move |x| (x, y))) {
+            let p = (DVec2::new(x as f64, y as f64) + DVec2::new(self.dice.between(-0.5, 0.5), self.dice.between(-0.5, 0.5))) * step;
+            if self.closeness(p) > 0.03 {
+                spots.push((self.dice.roll(), p));
+            }
+        }
+        spots.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // The last ones, by squares of 60 m: where, how large, how high the ring is, and bridges so far.
+        let mut made: Vec<(DVec2, f64, f64, u32)> = Vec::new();
+        let mut near: std::collections::BTreeMap<(i32, i32), Vec<usize>> = Default::default();
+        let square = |p: DVec2| ((p.x / 60.0).floor() as i32, (p.y / 60.0).floor() as i32);
+        for (_, p) in spots {
+            let c = self.closeness(p).clamp(0.0, 1.0);
+            let scale = self.dice.between(0.72, 1.12) * (0.9 + 0.25 * c);
+            let (sx, sy) = square(p);
+            let around: Vec<usize> = (-1..=1).flat_map(|y| (-1..=1).map(move |x| (sx + x, sy + y))).filter_map(|k| near.get(&k)).flatten().copied().collect();
+            let apart = (44.0 + 14.0 * (1.0 - c)) * scale;
+            let plot = Plot { at: p, x: DVec2::X, half: DVec2::splat(6.5 * scale) };
+            if around.iter().any(|&k| made[k].0.distance(p) < apart) || !self.taken.free(&plot, 0.5) || !self.buildable(&plot, 0.3) {
+                continue;
+            }
+            self.taken.plot(plot);
+            let turn = self.dice.between(0.0, TAU);
+            let high = scale * self.dice.between(0.9, 1.15);
+            let leaf = self.dice.pick(&[[74, 128, 84], [60, 120, 104], [92, 136, 74], [70, 118, 78], [150, 142, 70]]);
+            let tint = vary(leaf, 0.08, &mut self.dice);
+            let ring = self.put(id::HOME_TREE, p, turn, [scale, scale, high], tint).ground + RING.0 * high;
+            // From far away any tree of that size will do.
+            let wide = 4.6 * scale;
+            let far = self.put(id::ROUND_TREE, p, turn, [wide, wide, 5.0 * high], tint);
+            (far.near, far.far) = (false, true);
+            let me = made.len();
+            let mut bridges = 0;
+            for &k in &around {
+                let (q, s, other, has) = made[k];
+                let (gap, along) = (q.distance(p), (q - p).normalize());
+                if bridges >= 2 || has >= 3 || gap > 74.0 || (ring - other).abs() > 1.3 {
+                    continue;
+                }
+                let (from, to) = (p + along * (RING.1 * scale - 0.5), q - along * (RING.1 * s - 0.5));
+                let b = self.put(id::ROPE_BRIDGE, from.midpoint(to), along.y.atan2_det(along.x), [from.distance(to), 1.1, 1.0], [255; 4]);
+                b.ground = ring.midpoint(other);
+                made[k].3 += 1;
+                bridges += 1;
+            }
+            made.push((p, scale, ring, bridges));
+            near.entry((sx, sy)).or_default().push(me);
         }
     }
 
@@ -996,7 +1072,7 @@ impl<'a> Works<'a> {
             }
             Style::Flat => if r < 0.35 { id::FLAT_HOUSE_TALL } else { id::FLAT_HOUSE },
             Style::Huts => if r < 0.08 { id::LONGHOUSE } else { id::ROUND_HUT },
-            Style::TreeCity => if r < 0.3 { id::STEEP_HOUSE } else if r < 0.52 { id::TRUNK_HOUSE } else if r < 0.84 { id::STEEP_HOUSE } else { id::COTTAGE },
+            Style::TreeCity => if r < 0.25 { id::STEEP_HOUSE } else if r < 0.5 { id::TRUNK_HOUSE } else { id::ROUND_HOUSE },
             Style::Longhouses => if r < 0.38 { id::LONGHOUSE } else if r < 0.6 { id::HOUSE } else { id::COTTAGE },
         };
         (model, self.dice.between(0.9, 1.1))
@@ -1016,7 +1092,9 @@ impl<'a> Works<'a> {
                     let c = self.closeness(on);
                     // Some houses stand along the roads just outside.
                     let alone = if c > 0.04 { 1.0 } else if main && c > -0.16 { 0.35 } else { 0.0 };
-                    if alone == 0.0 || (c < 0.3 && self.dice.chance(1.0 - alone * (0.6 + 1.2 * c.max(0.0)))) {
+                    // Most people of a tree city live in its trees.
+                    let few = self.site.style == Style::TreeCity && self.dice.chance(if main { 0.55 } else { 0.8 });
+                    if few || alone == 0.0 || (c < 0.3 && self.dice.chance(1.0 - alone * (0.6 + 1.2 * c.max(0.0)))) {
                         s += 7.0;
                         continue;
                     }
@@ -1029,7 +1107,7 @@ impl<'a> Works<'a> {
                     let turn = facing(-out) + if c < 0.3 { self.dice.between(-0.09, 0.09) } else { 0.0 };
                     if self.build(model, at, turn, scale, 0.25) {
                         // In the middle wall to wall, further out with gardens between.
-                        let gap = if c > 0.42 { self.dice.between(0.0, 0.5) } else { self.dice.between(1.5, 11.0) * (1.25 - c.max(0.0) * 2.0).max(0.2) };
+                        let gap = if self.site.style == Style::TreeCity { self.dice.between(6.0, 26.0) } else if c > 0.42 { self.dice.between(0.0, 0.5) } else { self.dice.between(1.5, 11.0) * (1.25 - c.max(0.0) * 2.0).max(0.2) };
                         s += 2.0 * foot.x + gap;
                         if c < 0.4 && self.dice.chance(0.75) {
                             self.garden(at + out * (foot.y + 7.5), out, foot.x);
@@ -1095,13 +1173,13 @@ impl<'a> Works<'a> {
             if c < 0.0 || self.ground.wet(p) {
                 continue;
             }
-            if c > 0.3 && self.dice.chance(0.05 + 0.6 * c) && self.taken.dots_near(p, 30.0).next().is_some() {
+            let trees = self.site.style == Style::TreeCity;
+            if !trees && c > 0.3 && self.dice.chance(0.05 + 0.6 * c) && self.taken.dots_near(p, 30.0).next().is_some() {
                 // In line with the houses around.
                 let near = self.taken.nearest_plot(p).map_or(0.0, |x| x.y.atan2_det(x.x));
                 let model = match self.site.style {
                     Style::Flat => id::FLAT_HOUSE,
                     Style::Huts => id::ROUND_HUT,
-                    Style::TreeCity => id::TRUNK_HOUSE,
                     _ => id::COTTAGE,
                 };
                 let scale = self.dice.between(0.8, 1.0);
@@ -1109,7 +1187,7 @@ impl<'a> Works<'a> {
                     continue;
                 }
             }
-            if self.dice.chance(0.42 - 0.34 * c) && self.taken.open(p, 2.6) {
+            if self.dice.chance(if trees { 0.3 } else { 0.42 - 0.34 * c }) && self.taken.open(p, 2.6) {
                 let scale = self.dice.between(0.55, 0.9);
                 self.tree(p, scale);
                 self.taken.dot(Dot { at: p, r: 1.5, street: u32::MAX });
@@ -1234,10 +1312,14 @@ impl<'a> Works<'a> {
         if c.iter().all(|c| *c <= 0.0) {
             return;
         }
-        let base = if self.site.style == Style::Flat { [208, 184, 142] } else { YARD };
+        let base = match self.site.style {
+            Style::Flat => [208, 184, 142],
+            Style::TreeCity => MOSSY,
+            _ => YARD,
+        };
         let color = [0, 1, 2, 3].map(|k| {
             let busy = (self.site.people as f64 / 8000.0).clamp(0.6, 1.0);
-            let trodden = busy * c[k] * (1.3 * self.closeness(p[k])).clamp(0.0, 1.0);
+            let trodden = if base == MOSSY { 0.12 } else { busy } * c[k] * (1.3 * self.closeness(p[k])).clamp(0.0, 1.0);
             let mix = |i: usize| (base[i] as f64 * (0.97 + 0.05 * soft(p[k], 60.0, 9)) * (1.0 - trodden) + DIRT[i] as f64 * trodden) as u8;
             [mix(0), mix(1), mix(2), (c[k] * 225.0) as u8]
         });
