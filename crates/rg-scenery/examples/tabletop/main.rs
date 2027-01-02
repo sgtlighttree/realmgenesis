@@ -90,14 +90,14 @@ fn world(land: &Ground, towns: &[&Town], detail: Detail, reach: f64) -> Vec<Tri>
         Climate::DrySummer => ([166, 164, 102], [216, 200, 156]),
         _ => ([134, 156, 88], [206, 194, 152]),
     };
-    let step = 14.0;
-    let n = (reach / step) as i32;
-    for (x, y) in (-n..n).flat_map(|y| (-n..n).map(move |x| (x, y))) {
-        let p = [(0, 0), (1, 0), (1, 1), (0, 1)].map(|(a, b)| {
-            let q = DVec2::new((x + a) as f64, (y + b) as f64) * step;
+    // Cells of 14 m, much finer ones along the shore.
+    const STEP: f64 = 14.0;
+    let mut cell = |low: DVec2, step: f64| {
+        let p = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(a, b)| {
+            let q = low + DVec2::new(a, b) * step;
             q.extend(land.height_m(land.frame.dir(q))).as_vec3()
         });
-        let q = DVec2::new(x as f64 + 0.5, y as f64 + 0.5) * step;
+        let q = low + 0.5 * step;
         let dry = land.dry(q);
         let c = if dry < 0.0 { [78, 124, 146] } else if dry < 14.0 { sand } else { grass };
         let shade = if dry < 0.0 { 1.0 + (-dry / 900.0).min(0.4) as f32 * -0.6 } else { 1.0 + 0.07 * soft(q, 90.0, 6) as f32 };
@@ -105,6 +105,16 @@ fn world(land: &Ground, towns: &[&Town], detail: Detail, reach: f64) -> Vec<Tri>
         for at in [[p[0], p[1], p[2]], [p[0], p[2], p[3]]] {
             let normal = (at[1] - at[0]).cross(at[2] - at[0]).normalize();
             tris.push(Tri { at, normal, color, alpha: 1.0, lift: 0.0 });
+        }
+    };
+    let n = (reach / STEP) as i32;
+    for (x, y) in (-n..n).flat_map(|y| (-n..n).map(move |x| (x, y))) {
+        let low = DVec2::new(x as f64, y as f64) * STEP;
+        let dry = land.dry(low + 0.5 * STEP);
+        let parts = if dry > -1.5 * STEP && dry < 14.0 + 1.5 * STEP { 8 } else { 1 };
+        let step = STEP / parts as f64;
+        for (a, b) in (0..parts).flat_map(|b| (0..parts).map(move |a| (a, b))) {
+            cell(low + DVec2::new(a as f64, b as f64) * step, step);
         }
     }
     add_scenes(&mut tris, land.frame, detail, land, towns, reach);
