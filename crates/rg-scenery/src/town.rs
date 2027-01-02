@@ -31,11 +31,22 @@ pub enum Style {
     Longhouses,
     /// A giant tree in the middle, towers like trees, steep roofs that open.
     TreeCity,
+    /// Streets in a grid, rows of houses, towers of glass.
+    Modern,
+    /// White towers between gardens, one building like a city in the middle.
+    Future,
 }
 
-/// How many live in the trees of a tree city that nobody has changed.
-pub fn usual_trees() -> f64 {
-    0.8
+impl Style {
+    /// Cars and machines, no walls, no castle.
+    pub fn is_new(self) -> bool {
+        matches!(self, Style::Modern | Style::Future)
+    }
+}
+
+/// [`Site::share`] where nobody has changed it.
+pub fn usual_share(style: Style) -> f64 {
+    if style == Style::TreeCity { 0.8 } else { 0.5 }
 }
 
 /// What the world knows about a town.
@@ -48,8 +59,9 @@ pub struct Site {
     /// At least 20 are assumed.
     pub people: u32,
     pub style: Style,
-    /// In a tree city: how many live in giant trees, 0 to 1. The others have houses on the ground.
-    pub trees: f64,
+    /// How many live in giant trees (tree city) or how much is towers (modern, future), 0 to 1. The others
+    /// have low houses.
+    pub share: f64,
     /// Where roads leave, radians clockwise from north.
     pub roads: Vec<f64>,
     pub walls: bool,

@@ -15,7 +15,7 @@ struct PieceIn {
     @location(0) corner: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) color: vec4<f32>,
-    @location(3) reach: f32,
+    @location(3) reach: f32, // below zero: with lamps
     @location(4) at: vec2<f32>,
     @location(5) ground_m: f32,
     @location(6) turned: f32,
@@ -30,8 +30,11 @@ struct PieceOut {
     @location(2) @interpolate(flat) color: vec3<f32>,
     @location(3) @interpolate(flat) seen: f32,
     @location(4) open: f32, // less light near the ground, between the houses
-    @location(5) @interpolate(flat) lamp: f32, // light from a window, or from those around
+    @location(5) @interpolate(flat) lamp: vec3<f32>, // light from a window
+    @location(6) glow: f32, // and by lamps around the house
 };
+
+const LAMPLIGHT = vec3<f32>(1.0, 0.56, 0.2);
 
 struct CoverIn {
     @location(0) at: vec2<f32>,
@@ -44,6 +47,7 @@ struct CoverOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) rel: vec3<f32>,
     @location(1) color: vec4<f32>,
+    @location(2) lamps: f32,
 };
 
 // From the eye to a place on the tile's plane, `z` metres above the ground there. The same as
@@ -77,7 +81,7 @@ fn big_enough(reach: f32, far: f32, from_px: f32) -> f32 {
 }
 
 fn whole_size(v: PieceIn) -> f32 {
-    return v.reach * max(max(v.size.x, v.size.y), v.size.z);
+    return abs(v.reach) * max(max(v.size.x, v.size.y), v.size.z);
 }
 
 @vertex
@@ -98,11 +102,16 @@ fn vs_piece(v: PieceIn) -> PieceOut {
     let n_flat = turned_by(n.xy, v.turned);
     o.normal = normalize(place.east.xyz * n_flat.x + place.north.xyz * n_flat.y + place.up.xyz * n.z);
     o.color = as_linear(mix(v.color.rgb, v.tint.rgb, v.color.a));
+    o.glow = select(0.0, 0.3 * exp(-max(v.corner.z * v.size.z, 0.0) / 6.0), v.reach < 0.0);
     // `kit::LIT`. In houses behind one window in three nobody is awake.
-    o.lamp = 0.0;
+    o.lamp = vec3<f32>(0.0);
     if (v.color.a > 0.002 && v.color.a < 0.006) {
-        let some = fract(sin(dot(v.at + round(v.corner.xy * 0.3) * 7.0, vec2<f32>(12.9898, 78.233))) * 43758.547);
-        o.lamp = select(0.0, 0.55 + 0.6 * some, some > 0.33);
+        let some = fract(sin(dot(v.at + round(v.corner.xy * 0.3) * 7.0 + round(v.corner.z * 0.3) * 3.7, vec2<f32>(12.9898, 78.233))) * 43758.547);
+        // Behind blue glass the light is whiter.
+        let light = mix(LAMPLIGHT, vec3<f32>(0.95, 0.85, 0.68), smoothstep(0.02, 0.15, v.color.b - v.color.r));
+        o.lamp = light * select(0.0, 0.55 + 0.6 * some, some > 0.33);
+    } else if (v.color.a > 0.006 && v.color.a < 0.01) { // `kit::NEON`
+        o.lamp = 1.3 * o.color;
     }
     return o;
 }
@@ -127,7 +136,7 @@ fn fs_piece(i: PieceOut) -> @location(0) vec4<f32> {
     let level = 0.62 + max(dot(up, sun), 0.0);
     let own = 0.45 + 0.17 * dot(i.normal, up) + max(dot(i.normal, sun), 0.0);
     let lit = shade_ground(i.color * (i.open * own / level), up, flat_ground(up), i.rel, 0.0);
-    let lamps = vec3<f32>(1.0, 0.56, 0.2) * i.lamp;
+    let lamps = i.lamp + LAMPLIGHT * i.glow * i.color;
     return vec4<f32>(lit + lamps * g.look.x, i.seen);
 }
 
@@ -146,6 +155,7 @@ fn vs_cover(v: CoverIn) -> CoverOut {
     o.rel = stands_at(v.at, v.ground_m, v.above_m);
     o.clip = pulled(o.rel);
     o.color = vec4<f32>(as_linear(v.color.rgb), v.color.a * in_reach(length(o.rel)));
+    o.lamps = 1.0 - smoothstep(0.001, 0.003, abs(v.color.a - 254.0 / 255.0)); // `LAMPLIT`
     return o;
 }
 
@@ -157,7 +167,13 @@ fn fs_cover(i: CoverOut) -> @location(0) vec4<f32> {
     var ground = ground_at(up, on.xy, u32(on.z + 0.5), 1.0, place_on_globe(up, pixel_m(up)));
     ground.water = false;
     ground.steep = 0.0;
-    return vec4<f32>(shade_ground(i.color.rgb, up, ground, i.rel, 0.0), i.color.a);
+    var lit = shade_ground(i.color.rgb, up, ground, i.rel, 0.0);
+    if (g.look.x > 0.0 && i.lamps > 0.0) {
+        // Pools of light along the street.
+        let pools = 0.06 + 0.5 * smoothstep(0.0, 0.7, bumps(up * (g.params.z / 14.0)));
+        lit += LAMPLIGHT * i.color.rgb * (pools * i.lamps * g.look.x);
+    }
+    return vec4<f32>(lit, i.color.a);
 }
 
 struct ShadowOut {

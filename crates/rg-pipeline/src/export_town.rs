@@ -308,7 +308,7 @@ impl Solid {
     fn new(model: &Model, windows: bool) -> Self {
         let mut corners: Vec<Corner> = Vec::new();
         let mut triangles = Vec::new();
-        for c in model.indices.iter().map(|i| model.corners[*i as usize]).filter(|c| (c.color == kit::LIT) == windows) {
+        for c in model.indices.iter().map(|i| model.corners[*i as usize]).filter(|c| [kit::LIT[3], kit::NEON].contains(&c.color[3]) == windows) {
             let known = corners.iter().position(|o| o.at == c.at && o.color == c.color);
             triangles.push(known.unwrap_or_else(|| {
                 corners.push(c);

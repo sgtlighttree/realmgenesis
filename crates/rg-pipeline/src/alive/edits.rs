@@ -109,9 +109,8 @@ pub struct HandBuildings {
     /// All towns and villages of the state that this town rules, but for those with a choice of their own.
     pub state: bool,
     pub style: Style,
-    /// In a tree city: how many live in giant trees, 0 to 1. The others have houses on the ground.
-    #[serde(default = "rg_scenery::town::usual_trees")]
-    pub trees: f64,
+    /// How many live in giant trees or in towers, 0 to 1 (`rg_scenery::town::Site::share`).
+    pub share: f64,
 }
 
 /// How two states stand, because the user says so.
@@ -626,7 +625,7 @@ impl AliveEdits {
         self.buildings.iter().filter(|h| h.seed == seed).filter_map(|h| Some(HandBuildings { town: now(h.town)?, ..*h })).collect()
     }
 
-    /// Let a town, or the whole state it rules, build like this (the style, and how many live in trees);
+    /// Let a town, or the whole state it rules, build like this (the style, and how many live in trees or towers);
     /// `None`: as its people would. It changes the
     /// world with [`set_names`].
     pub fn set_buildings(&mut self, w: &World, town: u32, state: bool, look: Option<(Style, f64)>) -> Result<(), String> {
@@ -638,7 +637,7 @@ impl AliveEdits {
         self.settle_ids(w);
         let seed = w.params.tectonics.seed;
         self.buildings.retain(|h| (h.seed, h.town, h.state) != (seed, town, state));
-        self.buildings.extend(look.map(|(style, trees)| HandBuildings { seed, town, state, style, trees: trees.clamp(0.0, 1.0) }));
+        self.buildings.extend(look.map(|(style, share)| HandBuildings { seed, town, state, style, share: share.clamp(0.0, 1.0) }));
         Ok(())
     }
 

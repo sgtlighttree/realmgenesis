@@ -52,6 +52,9 @@ pub struct Piece {
     pub tint: [u8; 4],
 }
 
+/// The alpha of the covers where lamps shine at night: as good as 255, but the shader knows them by it.
+pub const LAMPLIT: u8 = 254;
+
 /// Flat things on the ground (streets, squares, fields, piers): triangles that follow it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]

@@ -1245,7 +1245,8 @@ pub(crate) mod tests {
             relations: vec![HandRelation { seed: 1, states: [StateId(0), StateId(2)], stance: Stance::Allied }],
             armies: [ArmyOf::AtHome, ArmyOf::Against(StateId(0)), ArmyOf::New(4)].map(|of| HandArmy { seed: 1, state: StateId(2), of, at: Some(at), men: Some(0) }).to_vec(),
             arms: arms.iter().flat_map(|a| [a.0, a.1]).map(|arms| HandArms { seed: 1, state: StateId(2), arms, drawn: true }).collect(),
-            buildings: [rg_scenery::Style::Gabled, rg_scenery::Style::Hipped, rg_scenery::Style::Flat, rg_scenery::Style::Huts, rg_scenery::Style::Longhouses, rg_scenery::Style::TreeCity].map(|style| HandBuildings { seed: 1, town: 3, state: true, style, trees: 0.5 }).to_vec(),
+            buildings: [rg_scenery::Style::Gabled, rg_scenery::Style::Hipped, rg_scenery::Style::Flat, rg_scenery::Style::Huts, rg_scenery::Style::Longhouses, rg_scenery::Style::TreeCity, rg_scenery::Style::Modern, rg_scenery::Style::Future]
+                .map(|style| HandBuildings { seed: 1, town: 3, state: true, style, share: 0.5 }).to_vec(),
             towns: vec![TownEdit { seed: 1, town: HandTown { id: SettlementId(7), instead_of: Some(SettlementId(8)), at: Some(at), population: Some(9) }, first: Some(SettlementId(3)) }],
         };
         let tech = [TechLevel::EarlyFarming, TechLevel::Classical, TechLevel::Medieval, TechLevel::EarlyModern, TechLevel::EarlyIndustrial];

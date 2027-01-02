@@ -76,7 +76,13 @@ impl Town {
         loop {
             let w = Works::plan(site, land, area);
             // Forty people live in a home tree.
-            let homes = |m: u32| if m <= id::LONGHOUSE { 1 } else if m == id::HOME_TREE { 9 } else { 0 };
+            let homes = |m: u32| match m {
+                id::ROW_HOUSES => 3,
+                id::APARTMENTS => 8,
+                id::TERRACES => 10,
+                id::TOWER_BLOCK | id::FIN_TOWER | id::SPIRE | id::DISC_TOWER => 20,
+                m => if m <= id::LONGHOUSE { 1 } else if m == id::HOME_TREE { 9 } else { 0 },
+            };
             let houses = w.stands.iter().map(|s| homes(s.model)).sum::<i32>().max(1) as f64;
             tries += 1;
             if tries == 4 || (0.8..1.2).contains(&(houses / want)) {
@@ -122,7 +128,7 @@ impl<'a> Works<'a> {
         }
         w.main_roads(market, area);
         w.market_square();
-        if site.walls {
+        if site.walls && !site.style.is_new() {
             w.walls();
         }
         w.great_buildings();
@@ -134,7 +140,9 @@ impl<'a> Works<'a> {
             w.side_streets();
         }
         w.harbor();
-        w.mills();
+        if !site.style.is_new() {
+            w.mills();
+        }
         if site.style == Style::TreeCity {
             w.home_trees();
         }
@@ -269,7 +277,7 @@ impl<'a> Works<'a> {
                     }
                 }
             }
-            self.add_street(line, if village { 2.2 } else if self.site.people > 20_000 { 4.6 } else { 3.3 }, true);
+            self.add_street(line, if village { 2.2 } else if self.site.people > 20_000 { if self.site.style.is_new() { 8.0 } else { 4.6 } } else { 3.3 }, true);
         }
         let easy: Vec<bool> = road.iter().map(Option::is_some).collect();
         let (cost, _) = self.ground.travel(start, &easy, seed);
@@ -500,7 +508,7 @@ impl<'a> Works<'a> {
             }
             self.add_street(ring, 1.5, false);
             self.put(id::WELL, plot.at, 0.0, [1.4; 3], [150, 96, 66, 255]);
-            if self.site.people > 2500 && self.site.style != Style::TreeCity {
+            if self.site.people > 2500 && !matches!(self.site.style, Style::TreeCity | Style::Modern | Style::Future) {
                 let holy = if self.site.style == Style::Flat { id::TEMPLE } else { id::CHURCH };
                 let out = along.perp() * side;
                 for scale in [0.68, 0.55] {
@@ -536,6 +544,8 @@ impl<'a> Works<'a> {
             Style::Huts => [186, 158, 98],
             Style::Longhouses => [120, 108, 78],
             Style::TreeCity => [96, 78, 64],
+            Style::Modern => [150, 120, 104],
+            Style::Future => [226, 232, 236],
         };
         vary(c, 0.05, &mut self.dice)
     }
@@ -554,6 +564,7 @@ impl<'a> Works<'a> {
         const BARK: &[[u8; 3]] = &[[98, 78, 62], [112, 88, 68], [86, 72, 64]];
         const VERDIGRIS: &[[u8; 3]] = &[[84, 128, 116], [72, 112, 108], [102, 138, 120]];
         const MOSS: &[[u8; 3]] = &[[130, 128, 82], [150, 130, 88], [118, 108, 78]];
+        const PEARL: &[[u8; 3]] = &[[228, 234, 236], [212, 226, 230], [236, 228, 222]];
         let quarters: &[&[[u8; 3]]] = match self.site.style {
             Style::Gabled => &[SLATE, BROWN, RED, RED, ORANGE],
             Style::Hipped => &[RED, ORANGE, ORANGE, OCHRE],
@@ -561,6 +572,8 @@ impl<'a> Works<'a> {
             Style::Huts => &[THATCH],
             Style::Longhouses => &[MOSS, THATCH, BROWN],
             Style::TreeCity => &[BARK, BARK, VERDIGRIS, MOSS],
+            Style::Modern => &[RED, BROWN, SLATE, SAND, SLATE],
+            Style::Future => &[PEARL],
         };
         let salt = salt(self.site.seed, 0x70e4);
         let at = 0.5 + 0.75 * soft(p, 340.0, salt) + 0.2 * soft(p, 90.0, salt ^ 1) + if self.dice.chance(0.2) { self.dice.between(-0.5, 0.5) } else { 0.0 };
@@ -586,7 +599,10 @@ impl<'a> Works<'a> {
             self.tree_towers();
             return;
         }
-        if people > 250 {
+        if style.is_new() {
+            self.landmark();
+        }
+        if people > 250 && style != Style::Future {
             // Beside the square, its front towards it.
             'out: for back in [4.0, 10.0, 18.0, 30.0] {
                 for k in 0..24 {
@@ -599,7 +615,7 @@ impl<'a> Works<'a> {
                 }
             }
         }
-        if self.site.capital || (people > 6000 && self.site.walls) {
+        if !style.is_new() && (self.site.capital || (people > 6000 && self.site.walls)) {
             // The keep wants to look down on the town, but not stand in its middle.
             let mut spots: Vec<(f64, DVec2)> = (0..300)
                 .map(|k| middle + heading(k as f64 * 2.39996) * self.radius * (0.25 + 0.65 * (k as f64 / 300.0).sqrt()))
@@ -613,6 +629,38 @@ impl<'a> Works<'a> {
                 }
             }
         }
+    }
+
+    /// What a city of today or tomorrow is known by.
+    fn landmark(&mut self) {
+        let people = self.site.people as f64;
+        let (model, mut scale) = match self.site.style {
+            Style::Future if people > 3000.0 => (id::ARCOLOGY, (0.35 + 0.65 * (people / 80_000.0).sqrt()).min(1.0)),
+            Style::Modern if people > 15_000.0 => (id::TV_TOWER, (0.5 + 0.5 * (people / 80_000.0).sqrt()).min(1.0)),
+            _ => return,
+        };
+        for _ in 0..4 {
+            let foot = self.foot[model as usize].x as f64 * scale;
+            for k in 0..160 {
+                let at = self.middle + heading(k as f64 * 2.39996) * (self.square + foot + 10.0 + 0.5 * self.radius * (k as f64 / 160.0).sqrt());
+                if self.closeness(at) > 0.15 && self.great(model, at, self.grid(), scale) {
+                    return;
+                }
+            }
+            scale *= 0.75;
+        }
+    }
+
+    /// Which way the streets of a new city run, radians.
+    fn grid(&self) -> f64 {
+        (salt(self.site.seed, 0x70e8) % 90) as f64 * TAU / 360.0
+    }
+
+    /// The direction of the grid that is nearest.
+    fn on_grid(&self, d: DVec2) -> DVec2 {
+        let x = heading(self.grid());
+        let (a, b) = (d.dot(x), d.dot(x.perp()));
+        if a.abs() > b.abs() { x * a.signum() } else { x.perp() * b.signum() }
     }
 
     /// The town gathers around it: on a hill if there is one, near the market. From 80 m in a village to
@@ -657,7 +705,7 @@ impl<'a> Works<'a> {
     fn home_trees(&mut self) {
         // The ring of the model: its height and radius.
         const RING: (f64, f64) = (9.0, 11.0);
-        if self.site.trees <= 0.0 {
+        if self.site.share <= 0.0 {
             return;
         }
         let salt = salt(self.site.seed, 0x70e7);
@@ -668,7 +716,7 @@ impl<'a> Works<'a> {
             let p = (DVec2::new(x as f64, y as f64) + DVec2::new(self.dice.between(-0.5, 0.5), self.dice.between(-0.5, 0.5))) * step;
             // With fewer of them they stand in groves, houses between.
             let grove = 0.5 + 0.9 * soft(p, 150.0, salt) + self.dice.between(-0.25, 0.25);
-            if self.closeness(p) > 0.03 && grove < 1.9 * self.site.trees - 0.4 * (1.0 - self.site.trees) {
+            if self.closeness(p) > 0.03 && grove < 1.9 * self.site.share - 0.4 * (1.0 - self.site.share) {
                 spots.push((self.dice.roll(), p));
             }
         }
@@ -809,7 +857,7 @@ impl<'a> Works<'a> {
 
     /// Streets grow off streets until the town is full of them.
     fn side_streets(&mut self) {
-        let small = self.site.people < 700;
+        let (small, new) = (self.site.people < 700, self.site.style.is_new());
         let mut next = self.branched;
         while next < self.streets.len() && self.streets.len() < 20_000 {
             let (line, half) = (self.streets[next].line.clone(), self.streets[next].half);
@@ -820,14 +868,14 @@ impl<'a> Works<'a> {
                     let k = (s / 4.0) as usize;
                     let c = self.closeness(line[k]);
                     // Blocks are smaller in the middle.
-                    s += self.dice.between(0.8, 1.25) * if small { 75.0 } else { 78.0 - 32.0 * c.clamp(0.0, 1.0) };
+                    s += self.dice.between(0.8, 1.25) * if new { 112.0 } else if small { 75.0 } else { 78.0 - 32.0 * c.clamp(0.0, 1.0) };
                     if c < 0.06 {
                         continue;
                     }
                     let along = (line[k + 1] - line[k]).normalize_or(DVec2::X);
                     let out = along.perp() * side;
                     let lean = self.dice.between(-0.22, 0.22);
-                    let dir = (out + along * lean).normalize();
+                    let dir = if new { self.on_grid(out) } else { (out + along * lean).normalize() };
                     self.grow(next - 1, line[k] + dir * half, dir);
                 }
             }
@@ -839,7 +887,7 @@ impl<'a> Works<'a> {
     fn fill_in(&mut self) {
         let step = 24.0;
         let n = (self.radius * 1.8 / step) as i32;
-        for reach in [64.0, 44.0] {
+        for reach in if self.site.style.is_new() { [88.0, 64.0] } else { [64.0, 44.0] } {
             for (x, y) in (-n..=n).flat_map(|y| (-n..=n).map(move |x| (x, y))) {
                 let p = DVec2::new(x as f64, y as f64) * step;
                 let c = self.closeness(p);
@@ -849,6 +897,7 @@ impl<'a> Works<'a> {
                 let near = self.taken.dots_near(p, 2.2 * reach).filter(|d| d.street != u32::MAX).min_by(|a, b| a.at.distance_squared(p).total_cmp(&b.at.distance_squared(p))).copied();
                 if let Some(d) = near {
                     let dir = (p - d.at).normalize();
+                    let dir = if self.site.style.is_new() { self.on_grid(dir) } else { dir };
                     self.grow(d.street as usize, d.at + dir * d.r, dir);
                 }
             }
@@ -857,8 +906,9 @@ impl<'a> Works<'a> {
 
     fn grow(&mut self, parent: usize, start: DVec2, mut dir: DVec2) {
         let me = self.streets.len() as u32;
+        let new = self.site.style.is_new();
         let bend = self.dice.between(-0.03, 0.03);
-        let long = self.dice.between(90.0, 330.0);
+        let long = self.dice.between(90.0, 330.0) * if new { 2.0 } else { 1.0 };
         let (mut line, mut p, mut met) = (vec![start], start, false);
         while (line.len() as f64) * 4.0 < long {
             // Of a few directions the one that climbs least.
@@ -868,7 +918,7 @@ impl<'a> Works<'a> {
                 let d = heading(a).rotate(dir);
                 ((self.ground.height(p + d * 16.0) - here).abs() * 0.22 + a.abs() * 0.5, d)
             };
-            dir = [0.0, 0.09, -0.09].map(|a| climb(wobble + a)).into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).expect("three ways").1;
+            dir = if new { dir } else { [0.0, 0.09, -0.09].map(|a| climb(wobble + a)).into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).expect("three ways").1 };
             p += dir * 4.0;
             if self.closeness(p) < 0.03 || self.ground.wet(p + dir * 9.0) || self.ground.slope(p) > 0.28 {
                 break;
@@ -893,7 +943,7 @@ impl<'a> Works<'a> {
                 break;
             }
             // Too close along another one: no room for houses between.
-            let beside = self.taken.dots_near(p, 21.0).any(|d| d.street != parent as u32 || from_parent > 34.0);
+            let beside = self.taken.dots_near(p, if new { 36.0 } else { 21.0 }).any(|d| d.street != parent as u32 || from_parent > 34.0);
             if beside && from_parent > 12.0 {
                 break;
             }
@@ -901,7 +951,7 @@ impl<'a> Works<'a> {
         }
         if line.len() >= if met { 6 } else { 8 } {
             let c = self.closeness(line[line.len() / 2]).clamp(0.0, 1.0);
-            self.add_street(line, 1.5 + 0.8 * c, false);
+            self.add_street(line, if new { 3.4 + c } else { 1.5 + 0.8 * c }, false);
         }
     }
 
@@ -965,9 +1015,28 @@ impl<'a> Works<'a> {
             Style::Flat => if r < 0.35 { id::FLAT_HOUSE_TALL } else { id::FLAT_HOUSE },
             Style::Huts => if r < 0.08 { id::LONGHOUSE } else { id::ROUND_HUT },
             Style::TreeCity => if r < 0.16 { id::DOME_HOUSE } else if r < 0.34 { id::STEEP_HOUSE } else if r < 0.6 { id::TRUNK_HOUSE } else { id::ROUND_HOUSE },
+            Style::Modern | Style::Future => self.new_house(r),
             Style::Longhouses => if r < 0.38 { id::LONGHOUSE } else if r < 0.6 { id::HOUSE } else { id::COTTAGE },
         };
         (model, self.dice.between(0.9, 1.1))
+    }
+
+    /// The same for new cities: towers where the middle of a large city is, low houses at its rim.
+    fn new_house(&mut self, r: f64) -> u32 {
+        let roll = self.dice.roll();
+        let r = r - 0.6 * (self.site.share - 0.5);
+        let r = match self.site.people {
+            0..2000 => 0.45 + 0.55 * roll,
+            2000..12_000 => r.max(0.15 + 0.3 * roll),
+            _ => r,
+        };
+        // The smallest number that `r` is below.
+        let of = |list: &[(f64, u32)], rest: u32| list.iter().find(|x| r < x.0).map_or(rest, |x| x.1);
+        if self.site.style == Style::Modern {
+            of(&[(-0.31, id::GLASS_TOWER), (-0.16, id::TOWER_BLOCK), (-0.02, id::OFFICE), (0.24, id::APARTMENTS), (0.38, id::SHOPS), (0.66, id::ROW_HOUSES)], id::BUNGALOW)
+        } else {
+            of(&[(-0.34, id::SPIRE), (-0.25, id::FIN_TOWER), (-0.16, id::DISC_TOWER), (0.34, id::TERRACES)], id::POD_HOUSE)
+        }
     }
 
     /// Along both sides of every street, main streets first.
@@ -985,7 +1054,7 @@ impl<'a> Works<'a> {
                     // Some houses stand along the roads just outside.
                     let alone = if c > 0.04 { 1.0 } else if main && c > -0.16 { 0.35 } else { 0.0 };
                     // Most people of a tree city live in its trees.
-                    let few = self.site.style == Style::TreeCity && self.dice.chance(self.site.trees * if main { 0.7 } else { 0.97 });
+                    let few = self.site.style == Style::TreeCity && self.dice.chance(self.site.share * if main { 0.7 } else { 0.97 });
                     if few || alone == 0.0 || (c < 0.3 && self.dice.chance(1.0 - alone * (0.6 + 1.2 * c.max(0.0)))) {
                         s += 7.0;
                         continue;
@@ -999,9 +1068,9 @@ impl<'a> Works<'a> {
                     let turn = facing(-out) + if c < 0.3 { self.dice.between(-0.09, 0.09) } else { 0.0 };
                     if self.build(model, at, turn, scale, 0.25) {
                         // In the middle wall to wall, further out with gardens between.
-                        let gap = if self.site.style == Style::TreeCity { self.dice.between(3.0, 8.0 + 20.0 * self.site.trees) } else if c > 0.42 { self.dice.between(0.0, 0.5) } else { self.dice.between(1.5, 11.0) * (1.25 - c.max(0.0) * 2.0).max(0.2) };
+                        let gap = if self.site.style == Style::TreeCity { self.dice.between(3.0, 8.0 + 20.0 * self.site.share) } else if self.site.style.is_new() { self.dice.between(3.0, 8.0) } else if c > 0.42 { self.dice.between(0.0, 0.5) } else { self.dice.between(1.5, 11.0) * (1.25 - c.max(0.0) * 2.0).max(0.2) };
                         s += 2.0 * foot.x + gap;
-                        if c < 0.4 && self.dice.chance(0.75) {
+                        if c < 0.4 && !self.site.style.is_new() && self.dice.chance(0.75) {
                             self.garden(at + out * (foot.y + 7.5), out, foot.x);
                         }
                     } else {
@@ -1021,7 +1090,10 @@ impl<'a> Works<'a> {
         // Higher where the town is large and the place is in the middle.
         let tall = 1.0 + 0.28 * ((self.site.people as f64 / 20_000.0).min(1.0) * self.closeness(at).clamp(0.0, 1.0));
         let high = scale * self.dice.between(0.9, 1.14) * tall;
-        self.put(model, at, turn, [scale, scale, high], tint);
+        // Towers of very different heights make the skyline; they are seen from far.
+        let tower = (id::OFFICE..=id::GLASS_TOWER).contains(&model) || (id::FIN_TOWER..=id::DISC_TOWER).contains(&model);
+        let high = if tower { high * self.dice.between(0.5, 1.1) } else { high };
+        self.put(model, at, turn, [scale, scale, high], tint).far = tower;
         self.taken.plot(p);
         true
     }
@@ -1065,13 +1137,14 @@ impl<'a> Works<'a> {
             if c < 0.0 || self.ground.wet(p) {
                 continue;
             }
-            let trees = self.site.style == Style::TreeCity && self.site.trees > 0.3;
+            let trees = self.site.style == Style::Future || self.site.style == Style::TreeCity && self.site.share > 0.3;
             if !trees && c > 0.3 && self.dice.chance(0.05 + 0.6 * c) && self.taken.dots_near(p, 30.0).next().is_some() {
                 // In line with the houses around.
                 let near = self.taken.nearest_plot(p).map_or(0.0, |x| x.y.atan2_det(x.x));
                 let model = match self.site.style {
                     Style::Flat => id::FLAT_HOUSE,
                     Style::Huts => id::ROUND_HUT,
+                    Style::Modern => if c > 0.5 { id::SHOPS } else { id::BUNGALOW },
                     _ => id::COTTAGE,
                 };
                 let scale = self.dice.between(0.8, 1.0);
@@ -1110,14 +1183,18 @@ impl<'a> Works<'a> {
             let like = *bin.iter().min_by(|a, b| self.stands[**a].at.distance_squared(at).total_cmp(&self.stands[**b].at.distance_squared(at))).expect("not empty");
             let (turn, tint) = (self.stands[like].turn, self.stands[like].tint);
             let wide = (bin.len() as f64 / 8.0).sqrt().clamp(0.55, 1.02);
-            let model = if self.site.style == Style::Flat { id::FAR_FLAT_HOUSES } else { id::FAR_HOUSES };
+            let model = if matches!(self.site.style, Style::Flat | Style::Modern | Style::Future) { id::FAR_FLAT_HOUSES } else { id::FAR_HOUSES };
             let high = if self.site.style == Style::Huts { 0.5 } else { 0.72 + 0.35 * self.closeness(at).clamp(0.0, 1.0) };
             let s = self.put(model, at, turn, [wide, wide, high], tint);
             (s.near, s.far) = (false, true);
         }
     }
 
-    pub fn lie(&mut self, at: [DVec2; 3], above: f32, color: [[u8; 4]; 3], far: bool) {
+    pub fn lie(&mut self, at: [DVec2; 3], above: f32, mut color: [[u8; 4]; 3], far: bool) {
+        // Streets and squares lie higher than the rest. At night lamps light them.
+        if above >= 0.2 {
+            color.iter_mut().filter(|c| c[3] == 255).for_each(|c| c[3] = crate::LAMPLIT);
+        }
         let ground = at.map(|p| self.ground_at(p) as f32);
         // Counter-clockwise from above.
         if (at[1] - at[0]).perp_dot(at[2] - at[0]) >= 0.0 {
@@ -1129,7 +1206,12 @@ impl<'a> Works<'a> {
 
     /// Streets as bands on the ground, bridges where they cross water, and trodden earth between.
     fn pave(&mut self) {
-        let town = self.site.people >= 1200;
+        let town = self.site.people >= 1200 || self.site.style.is_new();
+        let paved = match self.site.style {
+            Style::Modern => [104, 106, 110],
+            Style::Future => [190, 198, 204],
+            _ => PAVED,
+        };
         let streets = std::mem::take(&mut self.streets);
         for s in &streets {
             let n = s.line.len();
@@ -1152,7 +1234,7 @@ impl<'a> Works<'a> {
                 let fade = |p: DVec2| ((edge - p.abs().max_element()) / 90.0).clamp(0.0, 1.0);
                 let color = |p: DVec2, w: &Self| {
                     let c = if town { w.closeness(p).clamp(0.0, 0.25) * 4.0 } else { 0.0 };
-                    let mix = |k: usize| (DIRT[k] as f64 + (PAVED[k] as f64 - DIRT[k] as f64) * c) as u8;
+                    let mix = |k: usize| (DIRT[k] as f64 + (paved[k] as f64 - DIRT[k] as f64) * c) as u8;
                     [mix(0), mix(1), mix(2), (255.0 * fade(p)) as u8]
                 };
                 let (ca, cb) = (color(a, self), color(b, self));
@@ -1160,6 +1242,13 @@ impl<'a> Works<'a> {
                 let above = if s.main { 0.28 } else { 0.24 };
                 self.lie([p, q, r], above, [ca, cb, cb], s.main);
                 self.lie([p, r, t], above, [ca, cb, ca], s.main);
+                // The line in the middle of a modern street.
+                if self.site.style == Style::Modern && self.closeness(middle) > 0.02 && a.distance(b) > 6.0 {
+                    let along = (b - a).normalize();
+                    let (from, to, w) = (a + along, a + along * 5.0, along.perp() * 0.14);
+                    self.lie([from - w, to - w, to + w], above + 0.03, [[224, 222, 212, 255]; 3], false);
+                    self.lie([from - w, to + w, from + w], above + 0.03, [[224, 222, 212, 255]; 3], false);
+                }
             }
             // A run over water becomes a bridge, unless it is too wide for one.
             let mut from = 0;
@@ -1204,15 +1293,17 @@ impl<'a> Works<'a> {
         if c.iter().all(|c| *c <= 0.0) {
             return;
         }
+        let worn = if self.site.style == Style::Modern { [176, 176, 168] } else { DIRT };
         let base = match self.site.style {
+            Style::Modern => [150, 164, 110],
             Style::Flat => [208, 184, 142],
-            Style::TreeCity => MOSSY,
+            Style::TreeCity | Style::Future => MOSSY,
             _ => YARD,
         };
         let color = [0, 1, 2, 3].map(|k| {
             let busy = (self.site.people as f64 / 8000.0).clamp(0.6, 1.0);
             let trodden = if base == MOSSY { 0.12 } else { busy } * c[k] * (1.3 * self.closeness(p[k])).clamp(0.0, 1.0);
-            let mix = |i: usize| (base[i] as f64 * (0.97 + 0.05 * soft(p[k], 60.0, 9)) * (1.0 - trodden) + DIRT[i] as f64 * trodden) as u8;
+            let mix = |i: usize| (base[i] as f64 * (0.97 + 0.05 * soft(p[k], 60.0, 9)) * (1.0 - trodden) + worn[i] as f64 * trodden) as u8;
             [mix(0), mix(1), mix(2), (c[k] * 225.0) as u8]
         });
         // Only the small ones are near water.

@@ -212,8 +212,10 @@ impl SceneryRenderer {
         let (mut corners, mut indices, mut parts, mut reaches) = (Vec::<GpuCorner>::new(), Vec::<u32>::new(), Vec::new(), Vec::new());
         for m in models {
             let reach = m.corners.iter().map(|c| glam::Vec3::from(c.at).length()).fold(0.0, f32::max);
+            // Below zero where people live, for the light around the house at night.
+            let home = if m.corners.iter().any(|c| c.color[3] == rg_scenery::kit::LIT[3]) { -1.0 } else { 1.0 };
             parts.push(Part { indices: indices.len() as u32..(indices.len() + m.indices.len()) as u32, first_corner: corners.len() as i32 });
-            corners.extend(m.corners.iter().map(|c| GpuCorner { at: c.at, normal: c.normal, color: c.color, reach }));
+            corners.extend(m.corners.iter().map(|c| GpuCorner { at: c.at, normal: c.normal, color: c.color, reach: home * reach }));
             indices.extend(&m.indices);
             reaches.push(reach);
         }

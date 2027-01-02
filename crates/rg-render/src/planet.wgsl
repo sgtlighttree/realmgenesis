@@ -1267,7 +1267,25 @@ fn sky_colour(look: vec3<f32>) -> vec3<f32> {
     let day = smoothstep(-0.2, 0.2, dot(normalize(nearest), normalize(g.sun_dir.xyz)));
     let space = vec3<f32>(0.0012, 0.0016, 0.0030);
     let through = exp(-SCATTERS * crossed);
-    return space * through + by_night(AIR_LIGHT * day * (1.0 - through));
+    let sky = space * through + by_night(AIR_LIGHT * day * (1.0 - through));
+    if (g.look.x == 0.0) {
+        return sky;
+    }
+    // So dark that the steps between two shades would show as bands: noise of one step.
+    let noise = mixed_up(vec3<i32>(look * g.lod.x * 2.0)) - 0.5;
+    return max(sky + (stars(look) * g.look.x) * through + 2.2 / 255.0 * noise * pow(sky, vec3<f32>(0.545)), vec3<f32>(0.0));
+}
+
+// At most one in each cell of a grid around the eye, about one pixel in size.
+fn stars(look: vec3<f32>) -> vec3<f32> {
+    const CELLS = 70.0;
+    let cell = vec3<i32>(floor(look * CELLS));
+    let bright = mixed_up(cell);
+    let off = vec3<f32>(bright * 7.0, mixed_up(cell.yzx + 5), mixed_up(cell.zxy + 9));
+    let star = normalize((vec3<f32>(cell) + 0.2 + 0.6 * fract(off)) / CELLS);
+    let away = length(look - star) * g.lod.x;
+    let size = 0.6 + 0.6 * pow(bright, 12.0);
+    return mix(vec3<f32>(1.0, 0.8, 0.6), vec3<f32>(0.7, 0.85, 1.0), fract(off.x * 3.0)) * (exp(-away * away / (size * size)) * (0.04 + 0.9 * pow(bright, 14.0)));
 }
 
 // ---------------------------------------------------------------- texture of the ground

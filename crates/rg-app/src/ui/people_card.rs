@@ -668,13 +668,14 @@ pub fn grouped(n: u64) -> String {
 
 /// How the houses look in 3D: of this town, or of the whole state it rules.
 fn buildings(app: &mut RealmApp, ui: &mut egui::Ui, town: u32, state: bool) {
-    use rg_scenery::Style;
+    use rg_scenery::{Style, town::usual_share};
     let Some(w) = &app.world else { return };
     let Some(a) = &w.alive else { return };
     let t = &w.params.tectonics;
     let chosen = w.params.alive.edits.buildings_now(t.seed, &a.society, t.radius_m);
     let found = chosen.iter().find(|h| (h.town, h.state) == (town, state));
-    let (now, trees) = (found.map(|h| h.style), found.map_or(rg_scenery::town::usual_trees(), |h| h.trees));
+    let now = found.map(|h| h.style);
+    let share = found.map_or(0.5, |h| h.share);
     let word = |s: Option<Style>| match s {
         None if state => "Like its peoples",
         None => "Like its state or people",
@@ -684,31 +685,38 @@ fn buildings(app: &mut RealmApp, ui: &mut egui::Ui, town: u32, state: bool) {
         Some(Style::Huts) => "Round huts",
         Some(Style::Longhouses) => "Longhouses",
         Some(Style::TreeCity) => "Tree city",
+        Some(Style::Modern) => "Modern city",
+        Some(Style::Future) => "City of the future",
     };
     let mut pick = now;
     ui.horizontal(|ui| {
         let tip = if state { "How all its towns and villages build. A town with a choice of its own keeps that." } else { "How this town builds." };
         ui.label("Houses").on_hover_text(format!("{tip} You see it in 3D when you zoom in to a few kilometers."));
-        egui::ComboBox::from_id_salt("houses").height(260.0).selected_text(word(now)).show_ui(ui, |ui| {
-            for s in [None, Some(Style::Gabled), Some(Style::Hipped), Some(Style::Flat), Some(Style::Huts), Some(Style::Longhouses), Some(Style::TreeCity)] {
+        egui::ComboBox::from_id_salt("houses").height(330.0).selected_text(word(now)).show_ui(ui, |ui| {
+            for s in [None, Some(Style::Gabled), Some(Style::Hipped), Some(Style::Flat), Some(Style::Huts), Some(Style::Longhouses), Some(Style::TreeCity), Some(Style::Modern), Some(Style::Future)] {
                 ui.selectable_value(&mut pick, s, word(s));
             }
         });
     });
     if pick != now {
-        app.push(Command::SetBuildings { town, state, look: pick.map(|s| (s, trees)) });
+        app.push(Command::SetBuildings { town, state, look: pick.map(|s| (s, usual_share(s))) });
     }
-    if now == Some(Style::TreeCity) {
+    let slide = now.and_then(|style| match style {
+        Style::TreeCity => Some((style, Slide::new("Homes in trees", 0.0..=100.0).ends("houses", "giant trees").tip("How many people live in giant trees. The others have houses on the ground between them."))),
+        Style::Modern | Style::Future => Some((style, Slide::new("High-rise", 0.0..=100.0).ends("low houses", "towers").tip("How much of the town is towers. Small towns stay low."))),
+        _ => None,
+    });
+    if let Some((style, slide)) = slide {
         // Kept here while it is dragged: each change of the world builds the town again.
-        let place = ui.scope_id().with(("homes in trees", town, state));
-        let mut percent = ui.data(|d| d.get_temp(place)).unwrap_or(100.0 * trees);
-        let change = Slide::new("Homes in trees", 0.0..=100.0).suffix(" %").ends("houses", "giant trees").tip("How many people live in giant trees. The others have houses on the ground between them.").show(ui, &mut percent);
+        let place = ui.scope_id().with(("share of homes", town, state));
+        let mut percent = ui.data(|d| d.get_temp(place)).unwrap_or(100.0 * share);
+        let change = slide.suffix(" %").show(ui, &mut percent);
         if change.changed {
             ui.data_mut(|d| d.insert_temp(place, percent));
         }
         if change.done {
             ui.data_mut(|d| d.remove::<f64>(place));
-            app.push(Command::SetBuildings { town, state, look: Some((Style::TreeCity, percent / 100.0)) });
+            app.push(Command::SetBuildings { town, state, look: Some((style, percent / 100.0)) });
         }
     }
 }

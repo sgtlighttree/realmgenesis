@@ -24,6 +24,7 @@ struct Kind {
 
 const FISHING: Kind = Kind { model: id::FISHING_BOAT, half: DVec2::new(4.2, 1.5), ahead: 0.2 };
 const SAILING: Kind = Kind { model: id::SAILING_SHIP, half: DVec2::new(13.9, 3.3), ahead: 2.2 };
+const CARGO: Kind = Kind { model: id::CARGO_SHIP, half: DVec2::new(46.5, 7.0), ahead: 1.0 };
 const GREAT: Kind = Kind { model: id::GREAT_SHIP, half: DVec2::new(22.9, 5.2), ahead: 2.2 };
 
 /// Sails come in any color, most often undyed.
@@ -324,6 +325,9 @@ impl Works<'_> {
         let people = self.site.people;
         let (great, sailing) = if people > CITY { (0.3, 0.55) } else { (0.0, ((people as f64 - 900.0) / 9000.0).clamp(0.0, 0.65)) };
         let roll = self.dice.roll();
+        if self.site.style.is_new() {
+            return if roll < great { CARGO } else if roll < great + sailing { SAILING } else { FISHING };
+        }
         if roll < great { GREAT } else if roll < great + sailing { SAILING } else { FISHING }
     }
 
@@ -355,7 +359,7 @@ impl Works<'_> {
                 let first = self.ship();
                 let bow = if self.dice.chance(0.65) { pier.out } else { -pier.out };
                 // If it is too long for what is left of the pier, a smaller one.
-                let kinds = [first, if first.model == id::GREAT_SHIP { SAILING } else { FISHING }, FISHING];
+                let kinds = [first, if [id::GREAT_SHIP, id::CARGO_SHIP].contains(&first.model) { SAILING } else { FISHING }, FISHING];
                 let moored = kinds.into_iter().find(|kind| {
                     let at = pier.edge + pier.out * (free - kind.half.x) + pier.out.perp() * side * (PIER_HALF + 0.4 + kind.half.y);
                     2.0 * kind.half.x < free + 1.0 && self.launch(*kind, at, bow, sea, 0.2, afloat)

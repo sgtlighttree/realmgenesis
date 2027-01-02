@@ -109,18 +109,36 @@ fn world(land: &Ground, towns: &[&Town], detail: Detail, reach: f64) -> Vec<Tri>
     // Cells of 14 m, much finer ones along the shore.
     const STEP: f64 = 14.0;
     let mut cell = |low: DVec2, step: f64| {
-        let p = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(a, b)| {
+        let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(a, b)| {
             let q = low + DVec2::new(a, b) * step;
-            q.extend(land.height_m(land.frame.dir(q))).as_vec3()
+            (q, land.dry(q))
         });
-        let q = low + 0.5 * step;
-        let dry = land.dry(q);
-        let c = if dry < 0.0 { [78, 124, 146] } else if dry < 14.0 { sand } else { grass };
-        let shade = if dry < 0.0 { 1.0 + (-dry / 900.0).min(0.4) as f32 * -0.6 } else { 1.0 + 0.07 * soft(q, 90.0, 6) as f32 };
-        let color = tinted([c[0], c[1], c[2], 0], [0; 4]) * shade;
-        for at in [[p[0], p[1], p[2]], [p[0], p[2], p[3]]] {
-            let normal = (at[1] - at[0]).cross(at[2] - at[0]).normalize();
-            tris.push(Tri { at, normal, color, alpha: 1.0, lift: 0.0 });
+        // Cut along the shore into what is dry and what is wet.
+        for sign in [1.0, -1.0] {
+            let mut part = Vec::with_capacity(6);
+            for k in 0..4 {
+                let ((p, a), (q, b)) = (corners[k], corners[(k + 1) % 4]);
+                if a * sign >= 0.0 {
+                    part.push(p);
+                }
+                if (a < 0.0) != (b < 0.0) {
+                    part.push(p.lerp(q, a / (a - b)));
+                }
+            }
+            if part.len() < 3 {
+                continue;
+            }
+            let q = low + 0.5 * step;
+            let dry = land.dry(q);
+            let c = if sign < 0.0 { [78, 124, 146] } else if dry < 14.0 { sand } else { grass };
+            let shade = if sign < 0.0 { 1.0 + (-dry / 900.0).clamp(0.0, 0.4) as f32 * -0.6 } else { 1.0 + 0.07 * soft(q, 90.0, 6) as f32 };
+            let color = tinted([c[0], c[1], c[2], 0], [0; 4]) * shade;
+            let p: Vec<Vec3> = part.iter().map(|q| q.extend(land.height_m(land.frame.dir(*q))).as_vec3()).collect();
+            for k in 2..p.len() {
+                let at = [p[0], p[k - 1], p[k]];
+                let normal = (at[1] - at[0]).cross(at[2] - at[0]).normalize_or(Vec3::Z);
+                tris.push(Tri { at, normal, color, alpha: 1.0, lift: 0.0 });
+            }
         }
     };
     let n = (reach / STEP) as i32;
@@ -151,7 +169,7 @@ fn main() {
     let middle = DVec3::new(0.62, 0.21, 0.71).normalize();
     let frame = Frame::new(middle, RADIUS);
     let land = Ground { frame, climate: Climate::Mild, hills: 34.0, river: true, coast: true, woods: 0.45 };
-    let site = Site { middle, radius_m: RADIUS, seed: 7, people: 9000, style: Style::Gabled, roads: vec![0.5, 1.7, 3.6, 4.9, 5.7], walls: true, capital: true, trees: rg_scenery::town::usual_trees() };
+    let site = Site { middle, radius_m: RADIUS, seed: 7, people: 9000, style: Style::Gabled, roads: vec![0.5, 1.7, 3.6, 4.9, 5.7], walls: true, capital: true, share: 0.8 };
     let picture = |name: &str, land: &Ground, site: &Site, detail: Detail, reach: f64, view: (Vec3, f32, f32, f32)| {
         if what != "all" && what != name {
             return;
@@ -198,8 +216,13 @@ fn main() {
     let jungle = Ground { frame, climate: Climate::Hot, woods: 0.45, ..south };
     let trees = Site { people: 60_000, style: Style::TreeCity, seed: 5, capital: true, ..port.clone() };
     picture("trees", &jungle, &trees, Detail::Near, 2600.0, (at(0.0, 60.0), 1500.0, 26.0, -30.0));
-    picture("trees-half", &jungle, &Site { trees: 0.35, ..trees.clone() }, Detail::Near, 2600.0, (at(0.0, 60.0), 1500.0, 26.0, -30.0));
-    picture("trees-none", &jungle, &Site { trees: 0.0, ..trees.clone() }, Detail::Near, 2600.0, (at(0.0, 60.0), 1500.0, 26.0, -30.0));
+    for (name, style) in [("modern", Style::Modern), ("future", Style::Future)] {
+        let city = Site { people: 90_000, style, seed: 9, share: 0.5, ..port.clone() };
+        picture(name, &jungle, &city, Detail::Near, 2600.0, (at(0.0, 60.0), 1900.0, 24.0, -30.0));
+        picture(&format!("{name}-near"), &jungle, &city, Detail::Near, 1400.0, (at(0.0, 60.0), 700.0, 20.0, 40.0));
+    }
+    picture("trees-half", &jungle, &Site { share: 0.35, ..trees.clone() }, Detail::Near, 2600.0, (at(0.0, 60.0), 1500.0, 26.0, -30.0));
+    picture("trees-none", &jungle, &Site { share: 0.0, ..trees.clone() }, Detail::Near, 2600.0, (at(0.0, 60.0), 1500.0, 26.0, -30.0));
     picture("trees-near", &jungle, &trees, Detail::Near, 1700.0, (at(0.0, 0.0), 420.0, 18.0, 20.0));
     picture("huts", &savanna, &Site { people: 900, style: Style::Huts, seed: 2, walls: false, ..oasis.clone() }, Detail::Near, 900.0, (at(0.0, 0.0), 480.0, 32.0, 15.0));
     picture("north", &inland, &Site { people: 1500, style: Style::Longhouses, seed: 2, walls: false, ..oasis.clone() }, Detail::Near, 900.0, (at(0.0, 0.0), 560.0, 32.0, 15.0));

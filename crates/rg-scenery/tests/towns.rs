@@ -40,7 +40,7 @@ fn towns() -> Vec<(Ground, Town)> {
         .map(|(people, style)| {
             let land = Ground(Frame::new(middle, RADIUS));
             let big = people > 2000;
-            let site = Site { middle, radius_m: RADIUS, seed: people as u64, people, style, roads: vec![0.3, 2.0, 4.4], walls: big, capital: big, trees: rg_scenery::town::usual_trees() };
+            let site = Site { middle, radius_m: RADIUS, seed: people as u64, people, style, roads: vec![0.3, 2.0, 4.4], walls: big, capital: big, share: 0.8 };
             let town = Town::new(&site, &land);
             (land, town)
         })
@@ -187,7 +187,7 @@ fn towns_in_impossible_places_do_no_harm() {
     for kind in 0..3 {
         let land = Odd(Frame::new(middle, RADIUS), kind);
         for people in [0, 50, 20_000] {
-            let site = Site { middle, radius_m: RADIUS, seed: 1, people, style: Style::Gabled, roads: if people == 50 { vec![] } else { vec![0.0, 3.0] }, walls: true, capital: true, trees: rg_scenery::town::usual_trees() };
+            let site = Site { middle, radius_m: RADIUS, seed: 1, people, style: Style::Gabled, roads: if people == 50 { vec![] } else { vec![0.0, 3.0] }, walls: true, capital: true, share: 0.8 };
             let town = Town::new(&site, &land);
             assert!(town.stands.iter().all(|s| s.at.is_finite() && s.turn.is_finite() && s.size.iter().all(|v| v.is_finite())));
         }
@@ -198,7 +198,7 @@ fn towns_in_impossible_places_do_no_harm() {
 fn the_greatest_city_keeps_to_the_limits() {
     let middle = DVec3::new(-0.4, 0.5, 0.3).normalize();
     let land = Ground(Frame::new(middle, RADIUS));
-    let site = Site { middle, radius_m: RADIUS, seed: 3, people: 900_000, style: Style::Gabled, roads: vec![0.3, 2.0, 4.4], walls: true, capital: true, trees: rg_scenery::town::usual_trees() };
+    let site = Site { middle, radius_m: RADIUS, seed: 3, people: 900_000, style: Style::Gabled, roads: vec![0.3, 2.0, 4.4], walls: true, capital: true, share: 0.8 };
     let town = Town::new(&site, &land);
     for (detail, most) in [(Detail::Near, MOST_NEAR), (Detail::Far, MOST_FAR)] {
         let mut largest = 0;

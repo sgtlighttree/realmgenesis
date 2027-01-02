@@ -11,6 +11,9 @@ pub type Color = [u8; 4];
 /// a share of the tint it is too small to see.
 pub const LIT: Color = [92, 92, 94, 1];
 
+/// The alpha of a strip that glows by night in its own color.
+pub const NEON: u8 = 2;
+
 pub struct Builder(pub Model);
 
 pub fn v(x: f32, y: f32, z: f32) -> Vec3 {
