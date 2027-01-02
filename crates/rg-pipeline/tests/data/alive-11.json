@@ -5032,6 +5032,50 @@
           }
         }
       ],
+      "buildings": [
+        {
+          "seed": 1,
+          "state": true,
+          "style": "Gabled",
+          "town": 3,
+          "trees": 0.5
+        },
+        {
+          "seed": 1,
+          "state": true,
+          "style": "Hipped",
+          "town": 3,
+          "trees": 0.5
+        },
+        {
+          "seed": 1,
+          "state": true,
+          "style": "Flat",
+          "town": 3,
+          "trees": 0.5
+        },
+        {
+          "seed": 1,
+          "state": true,
+          "style": "Huts",
+          "town": 3,
+          "trees": 0.5
+        },
+        {
+          "seed": 1,
+          "state": true,
+          "style": "Longhouses",
+          "town": 3,
+          "trees": 0.5
+        },
+        {
+          "seed": 1,
+          "state": true,
+          "style": "TreeCity",
+          "town": 3,
+          "trees": 0.5
+        }
+      ],
       "landmarks": [
         {
           "added": true,

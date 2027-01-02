@@ -84,9 +84,10 @@ fn gallery(b: &mut Builder, (a0, a1): (f32, f32), z: f32, high: f32) {
         b.face(&[p(s, high, 3.0), p(t, high, 3.0), p(t, high + 1.8, -1.0)], PALE);
         b.face(&[p(s, high, 3.0), p(t, high + 1.8, -1.0), p(s, high + 1.8, -1.0)], PALE);
         let q = |f: f32, up: f32| p(s + (t - s) * f, up * high, 2.1);
-        // The first and the last wall turn into the trunk, without a window.
-        if k > 0 && k + 1 < n {
-            b.face(&[q(0.2, 0.04), q(0.8, 0.04), q(0.8, 0.62), q(0.5, 0.9), q(0.2, 0.62)], LIT);
+        // In triangles: the trunk swells, so the five corners aren't in one plane.
+        let (left, right, tip) = ([q(0.2, 0.04), q(0.2, 0.62)], [q(0.8, 0.04), q(0.8, 0.62)], q(0.5, 0.9));
+        for pane in [[left[0], right[0], right[1]], [left[0], right[1], left[1]], [left[1], right[1], tip]] {
+            b.face(&pane, LIT);
         }
     }
 }
