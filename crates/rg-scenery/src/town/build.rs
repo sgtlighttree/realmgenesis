@@ -1078,7 +1078,7 @@ impl<'a> Works<'a> {
             }
             Style::Flat => if r < 0.35 { id::FLAT_HOUSE_TALL } else { id::FLAT_HOUSE },
             Style::Huts => if r < 0.08 { id::LONGHOUSE } else { id::ROUND_HUT },
-            Style::TreeCity => if r < 0.25 { id::STEEP_HOUSE } else if r < 0.5 { id::TRUNK_HOUSE } else { id::ROUND_HOUSE },
+            Style::TreeCity => if r < 0.16 { id::DOME_HOUSE } else if r < 0.34 { id::STEEP_HOUSE } else if r < 0.6 { id::TRUNK_HOUSE } else { id::ROUND_HOUSE },
             Style::Longhouses => if r < 0.38 { id::LONGHOUSE } else if r < 0.6 { id::HOUSE } else { id::COTTAGE },
         };
         (model, self.dice.between(0.9, 1.1))

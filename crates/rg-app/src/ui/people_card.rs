@@ -700,7 +700,7 @@ fn buildings(app: &mut RealmApp, ui: &mut egui::Ui, town: u32, state: bool) {
     }
     if now == Some(Style::TreeCity) {
         // Kept here while it is dragged: each change of the world builds the town again.
-        let place = ui.id().with(("homes in trees", town, state));
+        let place = ui.scope_id().with(("homes in trees", town, state));
         let mut percent = ui.data(|d| d.get_temp(place)).unwrap_or(100.0 * trees);
         let change = Slide::new("Homes in trees", 0.0..=100.0).suffix(" %").ends("houses", "giant trees").tip("How many people live in giant trees. The others have houses on the ground between them.").show(ui, &mut percent);
         if change.changed {

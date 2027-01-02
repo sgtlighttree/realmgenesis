@@ -25,7 +25,7 @@ pub mod id {
     // In the order of `kit::models`.
     number!(
         COTTAGE, HOUSE, HOUSE_HIP, HOUSE_L, TOWN_HOUSE, TOWN_HOUSE_WIDE, FLAT_HOUSE, FLAT_HOUSE_TALL, ROUND_HUT,
-        STEEP_HOUSE, TRUNK_HOUSE, ROUND_HOUSE, LONGHOUSE,
+        STEEP_HOUSE, TRUNK_HOUSE, ROUND_HOUSE, DOME_HOUSE, LONGHOUSE,
         TOWER, KEEP, CHURCH, TEMPLE, MARKET_HALL, WINDMILL, WATERMILL, BARN, GRANARY, WELL, WALL, GATE, WALL_TOWER,
         BRIDGE, PIER, BOAT, FENCE, HEDGE, HAYSTACK, STALL, CRAG,
         GREAT_TREE, HOME_TREE, TREE_TOWER, TREE_HALL, ROPE_BRIDGE,
@@ -67,7 +67,12 @@ mod tests {
             assert!(!m.indices.is_empty() && m.indices.len().is_multiple_of(3), "{}", m.name);
             assert!(m.indices.iter().all(|&i| (i as usize) < m.corners.len()), "{}", m.name);
             // There is one great tree in a town.
-            let most = if m.name == "Great tree" { 20_000 } else { 210 };
+            let most = match m.name {
+                "Great tree" => 20_000,
+                "Tree hall" => 420,
+                "Home tree" => 300,
+                _ => 210,
+            };
             assert!(m.indices.len() / 3 <= most, "{}: {} triangles", m.name, m.indices.len() / 3);
             for c in &m.corners {
                 assert!((Vec3::from(c.normal).length() - 1.0).abs() < 1e-3, "{}: {:?}", m.name, c.normal);

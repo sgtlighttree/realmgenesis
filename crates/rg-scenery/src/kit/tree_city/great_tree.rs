@@ -81,7 +81,8 @@ fn gallery(b: &mut Builder, (a0, a1): (f32, f32), z: f32, high: f32) {
     for k in 0..n {
         let (s, t) = (k as f32 / n as f32, (k + 1) as f32 / n as f32);
         b.face(&[p(s, 0.0, 1.6), p(t, 0.0, 1.6), p(t, high, 1.6), p(s, high, 1.6)], HONEY);
-        b.face(&[p(s, high, 3.0), p(t, high, 3.0), p(t, high + 1.8, -1.0), p(s, high + 1.8, -1.0)], PALE);
+        b.face(&[p(s, high, 3.0), p(t, high, 3.0), p(t, high + 1.8, -1.0)], PALE);
+        b.face(&[p(s, high, 3.0), p(t, high + 1.8, -1.0), p(s, high + 1.8, -1.0)], PALE);
         let q = |f: f32, up: f32| p(s + (t - s) * f, up * high, 2.1);
         b.face(&[q(0.2, 0.04), q(0.8, 0.04), q(0.8, 0.62), q(0.5, 0.9), q(0.2, 0.62)], LIT);
     }
@@ -160,18 +161,73 @@ fn tuft(b: &mut Builder, at: Vec3, size: f32, (a, lean): (f32, f32), key: u32, c
     b.face(&below, shade(color, 0.66));
 }
 
-/// A cloud of `n` tufts, flat and ragged, `size` its radius.
-fn leaves(b: &mut Builder, at: Vec3, size: f32, n: u32, key: u32) {
-    // Every fourth cloud begins to turn gold.
-    let gold = if chance(key, 22) < 0.25 { 0.6 } else { 0.04 };
-    let light = 0.82 + 0.3 * chance(key, 23);
+/// A closed round puff of leaves, flat below; `r` is its radius.
+struct Puff {
+    at: Vec3,
+    r: f32,
+    key: u32,
+    color: Color,
+}
+
+impl Puff {
+    /// A little too strict, so that it never says yes wrongly.
+    fn holds(&self, p: Vec3) -> bool {
+        ((p - self.at - Vec3::Z * 0.12 * self.r) / (v(0.7, 0.7, 0.36) * self.r)).length_squared() < 1.0
+    }
+
+    /// Without the faces that lie inside one of the `others`: nobody sees them.
+    fn draw(&self, b: &mut Builder, others: &[&Puff]) {
+        let sides = if self.r > 11.4 { 6 } else { 5 };
+        let ring = |k: u32, wide: f32, z: f32, half: f32| {
+            let k = k % sides;
+            let lump = 0.93 + 0.14 * chance(self.key * 6 + k, 60 + (2.0 * half) as u32);
+            self.at + (round((k as f32 + half) * TAU / sides as f32 + self.key as f32) * self.r * wide * lump).extend(self.r * z)
+        };
+        let low = |k| ring(k, 0.96, -0.26, 0.0);
+        let high = |k| ring(k, 0.72, 0.42, 0.5);
+        let mut add = |face: &[Vec3], light: f32| {
+            if !others.iter().any(|o| face.iter().all(|&p| o.holds(p))) {
+                b.face(face, shade(self.color, light));
+            }
+        };
+        for k in 0..sides {
+            add(&[low(k), low(k + 1), high(k)], 0.82);
+            add(&[low(k + 1), high(k + 1), high(k)], 0.94);
+            add(&[high(k), high(k + 1), self.at + Vec3::Z * 0.8 * self.r], 1.08);
+        }
+        let below: Vec<Vec3> = (0..sides).rev().map(low).collect();
+        add(&below, 0.64);
+    }
+}
+
+/// A billowing cloud of `n` puffs, `size` its radius: a big one in the middle with a small one on
+/// top, and others around them.
+fn cloud(puffs: &mut Vec<Puff>, at: Vec3, size: f32, n: u32, key: u32, color: Color) {
     for i in 0..n {
         let r = |salt| chance(key * 8 + i, salt);
-        let a = (i as f32 + 0.8 * r(46)) * 2.4 + key as f32;
-        // The first is in the middle, the others lie around it, mostly lower.
-        let out = if i == 0 { 0.0 } else { 0.5 + 0.35 * r(47) };
-        let p = at + (round(a) * size * out).extend(size * (0.12 - 0.5 * out * r(48)));
-        tuft(b, p, size * (0.53 + 0.22 * r(49)), (a, 0.28), key * 8 + i, shade(if r(38) < gold { OLD_GOLD } else { TEAL }, light + 0.25 * r(39)));
+        let (out, up, wide) = match i {
+            0 => (0.0, 0.22, 0.56),
+            1 => (0.3, 0.58, 0.34 + 0.1 * r(49)),
+            _ => (0.55 + 0.3 * r(47), 0.3 * r(48) - 0.16, 0.34 + 0.2 * r(49)),
+        };
+        let a = 2.4 * i as f32 + 0.8 * r(46) + key as f32;
+        puffs.push(Puff {
+            at: at + (round(a) * size * out).extend(size * up),
+            r: size * wide,
+            key: key * 8 + i,
+            color: shade(color, 0.94 + 0.42 * up + 0.08 * r(39)),
+        });
+    }
+}
+
+/// The color of a cloud: teal to deep green, and dull gold for a few small ones.
+fn leaf_color(key: u32, small: bool) -> Color {
+    let r = chance(key, 22);
+    if small && r < 0.1 {
+        OLD_GOLD
+    } else {
+        let green = chance(key, 23);
+        shade([(58.0 - 12.0 * green) as u8, 118, (108.0 - 28.0 * green) as u8, 30], 0.84 + 0.2 * chance(key, 24))
     }
 }
 
@@ -310,16 +366,17 @@ impl Bough {
         self.wide * (1.0 - 0.8 * t)
     }
 
-    fn grow(&self, b: &mut Builder) {
+    /// Draws the wood and adds its leaves to `puffs`.
+    fn grow(&self, b: &mut Builder, puffs: &mut Vec<Puff>) {
         let r = |salt| chance(self.key, salt);
         let (steps, sides) = [(6, 5), (2, 3), (1, 3)][self.level as usize];
         let line: Vec<(Vec3, f32)> = (0..=steps).map(|k| k as f32 / steps as f32).map(|t| (self.at(t), self.radius(t))).collect();
         limb(b, &line, sides, shade(BARK, 0.92 + 0.1 * r(21)));
 
-        let size = [22.0, 22.0, 21.0][self.level as usize] * (0.8 + 0.5 * r(24));
-        leaves(b, self.at(1.0) + Vec3::Z * 2.0, size, if self.level == 2 { 3 } else { 4 - self.key % 2 }, self.key);
+        let (size, n) = [(25.0, 7), (24.0, 5), (20.0, 5 - self.key % 2)][self.level as usize];
+        cloud(puffs, self.at(1.0) + Vec3::Z * 3.0, size * (0.85 + 0.35 * r(24)), n, self.key, leaf_color(self.key, self.level == 2));
         if self.level == 1 {
-            leaves(b, self.at(0.55) + Vec3::Z * 8.0, size, 1, self.key + 5000);
+            cloud(puffs, self.at(0.55) + Vec3::Z * 9.0, 19.0, 3, self.key + 5000, leaf_color(self.key, false));
         }
         let forks: &[f32] = [&[0.4, 0.58, 0.74, 0.88][..], &[0.45, 0.78], &[]][self.level as usize];
         for (i, &t) in forks.iter().enumerate() {
@@ -334,7 +391,7 @@ impl Bough {
                 level: self.level + 1,
                 key,
             }
-            .grow(b);
+            .grow(b, puffs);
         }
     }
 
@@ -377,6 +434,7 @@ pub fn great_tree(b: &mut Builder) {
     for (a, z) in [(0.1, 42.0), (2.2, 94.0), (-1.1, 86.0)] {
         fungus(b, a, z);
     }
+    let mut puffs = Vec::new();
     for k in 0..BOUGHS {
         // Every third one goes up to the top of the crown.
         let steep = k % 3 == 1;
@@ -384,18 +442,22 @@ pub fn great_tree(b: &mut Builder) {
         let z = 112.0 + 16.0 * chance(k, 31) + if steep { 10.0 } else { 0.0 };
         let (long, rise) = if steep { (70.0 + 24.0 * chance(k, 32), 120.0 + 16.0 * chance(k, 33)) } else { (108.0 + 18.0 * chance(k, 32), 36.0 + 50.0 * chance(k, 33)) };
         let bough = Bough { foot: (heart(z) + round(a) * if steep { 12.0 } else { 19.0 }).extend(z), a, long, rise, wide: if steep { 9.5 } else { 13.5 }, level: 0, key: k + 1 };
-        bough.grow(b);
+        bough.grow(b, &mut puffs);
         match k {
-            0 | 5 => nest(b, bough.at(0.42) + Vec3::Z * (bough.radius(0.42) + 2.0), 15.0, k),
+            0 | 5 => nest(b, bough.at(0.36) + Vec3::Z * (bough.radius(0.36) + 2.0), 15.0, k),
             2 => bough.bulb(b, 0.36),
             _ => {}
         }
     }
     // Leaves over the middle, where the boughs leave a gap.
-    for k in 0..13u32 {
-        let out = 62.0 * ((k as f32 + 0.5) / 13.0).sqrt();
+    for k in 0..11u32 {
+        let out = 62.0 * ((k as f32 + 0.5) / 11.0).sqrt();
         let at = (heart(FORK) + round(2.4 * k as f32) * out).extend(246.0 - 0.012 * out * out + 22.0 * (chance(k, 34) - 0.5));
-        leaves(b, at, 21.0, 2, 7000 + k);
+        cloud(&mut puffs, at, 23.5, 5, 7000 + k, leaf_color(7000 + k, false));
+    }
+    for puff in &puffs {
+        let near = |o: &&Puff| !std::ptr::eq(*o, puff) && o.at.distance(puff.at) < o.r + puff.r;
+        puff.draw(b, &puffs.iter().filter(near).collect::<Vec<_>>());
     }
     // The doors at its foot.
     for k in [0u32, 3, 6] {
