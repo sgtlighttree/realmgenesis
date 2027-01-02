@@ -35,7 +35,7 @@ impl Land for Ground {
 
 fn towns() -> Vec<(Ground, Town)> {
     let middle = DVec3::new(-0.4, 0.5, 0.3).normalize();
-    [(120, Style::Huts), (900, Style::Longhouses), (4000, Style::Flat), (9000, Style::Gabled), (40_000, Style::Hipped)]
+    [(120, Style::Huts), (900, Style::Longhouses), (4000, Style::Flat), (9000, Style::Gabled), (40_000, Style::Hipped), (30_000, Style::TreeCity), (50_000, Style::Modern), (50_001, Style::Future)]
         .into_iter()
         .map(|(people, style)| {
             let land = Ground(Frame::new(middle, RADIUS));
@@ -79,6 +79,7 @@ fn houses_stand_dry_and_apart() {
 
 #[test]
 fn a_town_has_enough_room_for_its_people() {
+    // Trees and towers hold many more.
     for (people, (_, town)) in [120, 900, 4000, 9000, 40_000].into_iter().zip(towns()) {
         let houses = town.stands.iter().filter(|s| s.near && s.model <= kit::id::LONGHOUSE).count();
         let each = people as f64 / houses as f64;
@@ -99,7 +100,9 @@ fn every_piece_is_on_exactly_one_tile() {
                 let frame = Frame::of_tile(tile, RADIUS);
                 for p in &part.pieces {
                     let d = frame.dir(DVec2::new(p.at[0] as f64, p.at[1] as f64));
-                    assert!((land.height_m(d) as f32 - p.ground_m).abs() < 40.0);
+                    // Bridges between the towers of a tree city hang high.
+                    let most = if p.model == kit::id::ROPE_BRIDGE { 60.0 } else { 40.0 };
+                    assert!((land.height_m(d) as f32 - p.ground_m).abs() < most, "model {}", p.model);
                 }
                 pieces += part.pieces.len();
                 covers += part.covers.len() / 3;
@@ -214,7 +217,8 @@ fn the_greatest_city_keeps_to_the_limits() {
 
 #[test]
 fn ships_lie_in_the_water_and_apart() {
-    let (land, town) = towns().pop().expect("the port of 40,000");
+    // The port of 40,000.
+    let (land, town) = towns().swap_remove(4);
     let count = |model: u32| town.stands.iter().filter(|s| s.model == model).count();
     assert!(count(kit::id::SAILING_SHIP) > 5 && count(kit::id::GREAT_SHIP) > 0 && count(kit::id::CRANE) > 0);
     // Hulls and piers as boxes: half their length and width, and how far the middle is before the origin.
