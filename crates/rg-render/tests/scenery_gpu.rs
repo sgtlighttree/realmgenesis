@@ -220,6 +220,15 @@ fn stands_where_it_should_and_lies_without_holes() {
         eprintln!("{km} km, {tilt} deg: {} px, middle {mean:.1}, foot {foot:.1}, top {top:.1}", red.len());
         assert!(red.len() > 20 && mean.distance(0.5 * (foot + top)) < 0.5 * tall + 40.0 / km && off > -2.0, "{km} km");
 
+        // Deep in snow nothing of its roof is red.
+        g.r.scenery.insert(&g.device, id, Detail::Near, f, &Scene { pieces: vec![Piece { tint: [255, 0, 0, 0], ..piece }], covers: vec![] }, 0.0..8000.0);
+        let white = g.render(&cam, &format!("snow_{km}km"));
+        let still = red.iter().filter(|p| {
+            let k = p.y as usize * SIZE[0] as usize + p.x as usize;
+            white[4 * k] as i32 > 2 * white[4 * k + 1] as i32
+        });
+        assert!(still.count() * 20 < red.len(), "{km} km: red under the snow");
+
         // A field 400 m wide, without holes.
         let mut covers = Vec::new();
         cover(&g, &f, at - 200.0, at + 200.0, 0.1, [255, 0, 0, 255], &mut covers);

@@ -4,7 +4,7 @@ use super::lines::{Lines, Way};
 use super::roads::Bridge;
 use super::{Scenery, roads, tile_at};
 use crate::World;
-use crate::layers::ClimateSample;
+use crate::layers::{ClimateSample, snow_share};
 use crate::looks::survey::{cover_of, step};
 use glam::{DVec2, DVec3};
 use rg_climate::Koppen;
@@ -65,7 +65,7 @@ pub struct Climate {
     pub savanna: f32,
     /// How much of it is tilled.
     pub farmed: f32,
-    /// How much of the year snow can lie.
+    /// How much snow covers the ground on the picture from space.
     pub snow: f32,
     /// Dry summers: pines, cypresses and bushes.
     pub dry_summer: f32,
@@ -134,7 +134,7 @@ impl Climate {
             broadleaf: c.broadleaf * trees,
             savanna: if hostile { 0.0 } else { holds * step(12.0, 17.0, hot) * (1.0 - step(0.25, 0.6, c.jungle + c.broadleaf + c.conifer)) },
             farmed: if hostile { 0.0 } else { (people / ALL_TILLED_PER_KM2).min(0.9) * (1.0 - step(0.1, 0.25, rise)) },
-            snow: s.t.iter().filter(|t| **t < 0.0).count() as f32 / 12.0,
+            snow: snow_share(&s),
             dry_summer: matches!(k, Koppen::Csa | Koppen::Csb | Koppen::Csc) as u32 as f32,
             desert: c.desert,
         }
@@ -204,6 +204,7 @@ impl<'a> Land<'a> {
         let reach = half_diagonal_m(tile, &frame) + 400.0;
         let near = |lines: &Lines| lines.near(&frame, reach);
         land.roads = near(&known.roads);
+        land.roads.extend(known.lanes_near(world, sampler, &frame, reach - 300.0));
         land.rivers = near(&known.rivers);
         land.bridges = roads::bridges(&land, &known.crossings);
         let cell_m = (corners[1] - corners[0]).length() / CELLS as f64;

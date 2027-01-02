@@ -274,8 +274,9 @@ fn in_table(c: [u8; 3]) -> [f32; 2] {
 
 fn standing(place: &Place, pieces: &[(DVec2, Piece)]) -> Result<Vec<Mesh>, String> {
     let models = kit::models();
-    let walls: Vec<Solid> = models.iter().map(|m| Solid::new(m, false)).collect();
-    let glass: Vec<Solid> = models.iter().map(|m| Solid::new(m, true)).collect();
+    let snowy = pieces.iter().any(|(_, p)| p.tint[3] < 255);
+    let walls: Vec<Solid> = models.iter().map(|m| Solid::new(m, false, snowy)).collect();
+    let glass: Vec<Solid> = models.iter().map(|m| Solid::new(m, true, false)).collect();
     // All windows are one mesh with a material of its own: for a picture at night that one has to glow.
     let material = Material { color: [0.1, 0.1, 0.11, 1.0], rough: 0.3, picture: None, normals: None, is_table: false };
     let mut windows = Mesh { name: "Windows".into(), positions: Vec::new(), normals: Vec::new(), uvs: Vec::new(), triangles: Vec::new(), material };
@@ -304,12 +305,13 @@ struct Solid {
 }
 
 impl Solid {
-    /// Only its windows, or everything else.
-    fn new(model: &Model, windows: bool) -> Self {
+    /// Only its windows, or everything else. With `snowy`, faces share corners only with those that
+    /// look up as much, because they get the same snow.
+    fn new(model: &Model, windows: bool, snowy: bool) -> Self {
         let mut corners: Vec<Corner> = Vec::new();
         let mut triangles = Vec::new();
         for c in model.indices.iter().map(|i| model.corners[*i as usize]).filter(|c| [kit::LIT[3], kit::NEON].contains(&c.color[3]) == windows) {
-            let known = corners.iter().position(|o| o.at == c.at && o.color == c.color);
+            let known = corners.iter().position(|o| o.at == c.at && o.color == c.color && (!snowy || (o.normal[2] - c.normal[2]).abs() < 0.01));
             triangles.push(known.unwrap_or_else(|| {
                 corners.push(c);
                 corners.len() - 1
@@ -327,7 +329,8 @@ fn add(place: &Place, mesh: &mut Mesh, model: &Solid, at: DVec2, p: &Piece) {
         let v = turn * (Vec3::from(c.at).as_dvec3() * size);
         mesh.positions.push(place.point(at + v.truncate(), p.ground_m as f64 + v.z));
         let tinted = |i: usize| (c.color[i] as u32 * (255 - c.color[3] as u32) + p.tint[i] as u32 * c.color[3] as u32) / 255;
-        mesh.uvs.push(in_table([0, 1, 2].map(|i| tinted(i) as u8)));
+        let up = (Vec3::from(c.normal).as_dvec3() / size).normalize().z as f32;
+        mesh.uvs.push(in_table(p.with_snow([0, 1, 2].map(|i| tinted(i) as u8), up)));
     }
     mesh.triangles.extend(model.triangles.iter().map(|i| first + i));
 }

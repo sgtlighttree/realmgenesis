@@ -14,7 +14,7 @@ pub const VILLAGE_LEVEL: u8 = 12;
 /// stand (near towns: keep their fields' width away). The same square always gives the same one, and
 /// its neighbours' roads lead to it.
 pub fn village(square: TileId, radius_m: f64, seed: u64, style: Style, rural: &dyn Fn(DVec3) -> f64, land: &dyn Land, taken: &dyn Fn(DVec3) -> bool) -> Option<Site> {
-    let (middle, people, seed) = place(square, radius_m, seed, rural, land, taken)?;
+    let Site { middle, people, seed, .. } = village_site(square, radius_m, seed, style, rural, land, taken)?;
     let frame = Frame::new(middle, radius_m);
     // Roads to the nearest neighbours, at most three, and not two the same way.
     let around = Frame::of_tile(square, radius_m);
@@ -35,6 +35,12 @@ pub fn village(square: TileId, radius_m: f64, seed: u64, style: Style, rural: &d
     }
     let roads = ways.iter().map(|w| w.x.atan2_det(w.y)).collect();
     Some(Site { middle, radius_m, seed, people, style, roads, walls: false, capital: false, share: super::usual_share(style) })
+}
+
+/// The same without its roads, for those who lay the roads between the villages themselves.
+pub fn village_site(square: TileId, radius_m: f64, seed: u64, style: Style, rural: &dyn Fn(DVec3) -> f64, land: &dyn Land, taken: &dyn Fn(DVec3) -> bool) -> Option<Site> {
+    let (middle, people, seed) = place(square, radius_m, seed, rural, land, taken)?;
+    Some(Site { middle, radius_m, seed, people, style, roads: Vec::new(), walls: false, capital: false })
 }
 
 fn own_seed(square: TileId) -> u64 {

@@ -2,7 +2,7 @@
 
 use super::build::Works;
 use super::plan::Plot;
-use super::Style;
+use super::{Kept, Style};
 use crate::kit::id;
 use crate::land::{soft, vary, Climate, Dice};
 use glam::DVec2;
@@ -32,12 +32,13 @@ fn area(poly: &[DVec2]) -> f64 {
     (1..poly.len().saturating_sub(1)).map(|k| (poly[k] - poly[0]).perp_dot(poly[k + 1] - poly[0]) * 0.5).sum()
 }
 
-/// Lays them out and returns the cells (of the town's raster) where no wild trees stand.
-pub(super) fn lay(w: &mut Works) -> Vec<bool> {
+/// Lays them out and returns what belongs to the town (cells of its raster).
+pub(super) fn lay(w: &mut Works) -> Kept {
     let belt = w.belt;
     let mut kept: Vec<bool> = (0..w.close.len()).map(|k| w.close[k] > 0.0 && !w.ground.water[k]).collect();
-    for line in w.road_ways() {
-        for p in line {
+    let ways = w.road_ways();
+    for line in &ways {
+        for &p in line {
             keep(w, &mut kept, p);
         }
     }
@@ -145,7 +146,7 @@ pub(super) fn lay(w: &mut Works) -> Vec<bool> {
             farm(w, poly[0], &mut dice);
         }
     }
-    kept
+    Kept { cells: kept, ways }
 }
 
 fn keep(w: &Works, kept: &mut [bool], p: DVec2) {

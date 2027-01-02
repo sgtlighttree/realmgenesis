@@ -5,6 +5,7 @@
 //! from any thread.
 
 mod land;
+mod lanes;
 mod lines;
 mod roads;
 mod town;
@@ -25,10 +26,10 @@ use glam::DVec3;
 use lines::{Lines, rounded};
 use rg_geo::TileId;
 use rg_scenery::town::{Town, tile_at as tile_of};
-use rg_scenery::{Detail, LEVEL, Scene};
+use lanes::{Alone, Goal, Lane, Spot, Squares};
+use rg_scenery::{Detail, LEVEL, Scene, snowed};
 use rg_terrain::TerrainSampler;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::OnceLock;
 
 /// Where the roads, rivers and towns of a world are, by place.
 pub struct Scenery {
@@ -38,8 +39,12 @@ pub struct Scenery {
     /// Sorted by road.
     crossings: Vec<Crossing>,
     towns: Vec<Known>,
-    /// By the square of `VILLAGE_LEVEL`.
-    villages: Mutex<HashMap<TileId, Village>>,
+    /// Villages and their lanes, by the square of `VILLAGE_LEVEL`: where one stands, where its lane may
+    /// lead, its houses, its lane. Each is worked out from those before it.
+    spots: Squares<Option<Spot>>,
+    goals: Squares<Vec<Goal>>,
+    villages: Squares<Option<Town>>,
+    lanes: Squares<Option<Result<Lane, Alone>>>,
     /// How people build where the user chose it.
     by_hand: Vec<HandBuildings>,
 }
@@ -58,11 +63,6 @@ struct Known {
 pub fn tile_at(dir: DVec3) -> TileId {
     tile_of(dir, LEVEL)
 }
-
-/// Nothing in a square without a village.
-type Village = Arc<OnceLock<Option<Town>>>;
-/// So many squares are kept; then all are forgotten and the next ones built again.
-const MOST_VILLAGES: usize = 600;
 
 impl Scenery {
     /// Everything as the app draws it: roads with their bends, rivers of the planet and of its
@@ -114,7 +114,7 @@ impl Scenery {
         roads.sort();
         rivers.sort();
         let by_hand = world.alive.as_ref().map_or(Vec::new(), |a| world.params.alive.edits.buildings_now(world.params.tectonics.seed, &a.society, radius_m));
-        Self { radius_m, roads, rivers, crossings, towns, villages: Mutex::default(), by_hand }
+        Self { radius_m, roads, rivers, crossings, towns, spots: Squares::new(20_000), goals: Squares::new(20_000), villages: Squares::new(600), lanes: Squares::new(5_000), by_hand }
     }
 
     /// Points that it keeps of the roads and of the rivers.
@@ -149,10 +149,27 @@ impl Scenery {
         }
         let towns: Vec<&Built> = self.towns_on(tile).into_iter().map(|k| self.town(world, sampler, k)).collect();
         let villages = self.villages_by(world, sampler, tile);
-        let plans: Vec<&Town> = towns.iter().map(|t| &t.town).chain(villages.iter().filter_map(|v| v.get()?.as_ref())).collect();
+        let plans: Vec<&Town> = towns.iter().map(|t| &t.town).chain(villages.iter().filter_map(|v| (**v).as_ref())).collect();
         let mut scene = rg_scenery::scene(tile, self.radius_m, detail, &land, &plans);
         roads::lay(&land, &towns, detail, &mut scene);
         scene.pieces.sort_by_key(|p| p.model); // stable: within a model the order stays
+        snow(&land, &mut scene);
         scene
+    }
+}
+
+/// Snow on everything, as much as the ground has on the picture from space.
+fn snow(land: &Land, scene: &mut Scene) {
+    /// Streets lie higher than fields and yards (`Cover::above_m`). Feet and wheels keep them half clear.
+    const STREETS_M: f32 = 0.13;
+    let at = |at: [f32; 2]| land.climate(land.uv(glam::Vec2::from(at).as_dvec2())).snow;
+    for p in &mut scene.pieces {
+        p.tint[3] = 255 - (255.0 * at(p.at)).round() as u8;
+    }
+    for c in &mut scene.covers {
+        let share = at(c.at) * if c.above_m > STREETS_M { 0.5 } else { 1.0 };
+        let [r, g, b, a] = c.color;
+        let [r, g, b] = snowed([r, g, b], share);
+        c.color = [r, g, b, a];
     }
 }

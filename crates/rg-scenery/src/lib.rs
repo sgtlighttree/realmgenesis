@@ -48,12 +48,29 @@ pub struct Piece {
     pub size: [f32; 3],
     /// Index into [`kit::models`].
     pub model: u32,
-    /// sRGB; alpha isn't used.
+    /// sRGB. Alpha: 255 without snow, 0 deep in it ([`Piece::with_snow`]).
     pub tint: [u8; 4],
 }
 
 /// The alpha of the covers where lamps shine at night: as good as 255, but the shader knows them by it.
 pub const LAMPLIT: u8 = 254;
+
+/// Snow as the picture from space shows it, sRGB.
+pub const SNOW: [u8; 3] = [234, 238, 244];
+
+/// A color under this share of snow (0 to 1).
+pub fn snowed(color: [u8; 3], share: f32) -> [u8; 3] {
+    std::array::from_fn(|k| (color[k] as f32 + (SNOW[k] as f32 - color[k] as f32) * share).round() as u8)
+}
+
+impl Piece {
+    /// What a face of this color looks like with the snow on it; `up`: z of its normal. Roofs and the
+    /// boughs of firs hold the snow, walls don't. `vs_piece` in `scenery.wgsl` does the same.
+    pub fn with_snow(&self, color: [u8; 3], up: f32) -> [u8; 3] {
+        let holds = ((up - 0.1) / 0.4).clamp(0.0, 1.0);
+        snowed(color, (1.0 - self.tint[3] as f32 / 255.0) * holds * holds * (3.0 - 2.0 * holds))
+    }
+}
 
 /// Flat things on the ground (streets, squares, fields, piers): triangles that follow it.
 #[repr(C)]

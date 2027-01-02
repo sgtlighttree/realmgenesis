@@ -56,6 +56,8 @@ pub(super) fn crossing(road: &Way, river: &Way) -> Option<(DVec2, DVec2, f64)> {
 pub(super) fn bridges(land: &Land, known: &[Crossing]) -> Vec<Bridge> {
     let mut out = Vec::new();
     for road in &land.roads {
+        // The world knows nothing of lanes.
+        let known = if road.kind == WayKind::Lane { &[] } else { known };
         let of_road = &known[known.partition_point(|c| c.road < road.of)..known.partition_point(|c| c.road <= road.of)];
         for river in &land.rivers {
             let Some((at, along, mut half_m)) = crossing(road, river) else { continue };
@@ -78,12 +80,14 @@ pub(super) fn bridges(land: &Land, known: &[Crossing]) -> Vec<Bridge> {
     out
 }
 
-fn color(kind: WayKind, desert: f32, snow: f32) -> [u8; 4] {
-    let earth = if kind == WayKind::Main { [168.0, 150.0, 122.0] } else { [150.0, 128.0, 98.0] };
-    let mix = |k: usize| {
-        let dry = earth[k] + ([204.0, 180.0, 140.0][k] - earth[k]) * desert;
-        (dry + (214.0 - dry) * 0.35 * snow) as u8
+fn color(kind: WayKind, desert: f32) -> [u8; 4] {
+    let earth = match kind {
+        WayKind::Main => [168.0, 150.0, 122.0],
+        // Like the streets of the villages.
+        WayKind::Lane => [176.0, 155.0, 118.0],
+        _ => [150.0, 128.0, 98.0],
     };
+    let mix = |k: usize| (earth[k] + ([204.0, 180.0, 140.0][k] - earth[k]) * desert) as u8;
     [mix(0), mix(1), mix(2), if kind == WayKind::Trail { 150 } else { 235 }]
 }
 
@@ -134,11 +138,11 @@ pub(super) fn lay(land: &Land, towns: &[&Built], detail: Detail, scene: &mut Sce
         // (Far away the plane of a town has nothing to say.)
         towns.iter().any(|t| d.distance(t.town.frame.up) * land.frame.radius_m < t.town.reach_m && t.town.frame.at(d).abs().max_element() < t.edge_m)
     };
-    // Trees were planted without knowing the roads.
+    // Trees and hedges were planted without knowing the roads.
     if !land.roads.is_empty() {
         scene.pieces.retain(|p| {
             let at = DVec2::new(p.at[0] as f64, p.at[1] as f64);
-            !(id::FIR..=id::ROCK).contains(&p.model) || land.to_road(at) >= VERGE_M || in_town(at)
+            !((id::FIR..=id::ROCK).contains(&p.model) || (id::FENCE..=id::HAYSTACK).contains(&p.model)) || land.to_road(at) >= VERGE_M || in_town(at)
         });
     }
     let step_m = if detail == Detail::Near { 20.0 } else { 80.0 };
@@ -148,7 +152,7 @@ pub(super) fn lay(land: &Land, towns: &[&Built], detail: Detail, scene: &mut Sce
         if s.gap(DVec2::ZERO) > reach {
             continue;
         }
-        let color = color(road.kind, middle.desert, middle.snow);
+        let color = color(road.kind, middle.desert);
         let parts = (s.a.distance(s.b) / step_m).ceil().max(1.0) as u32;
         let at = |k: u32, left: f64| {
             let t = k as f64 / parts as f64;
@@ -165,7 +169,9 @@ pub(super) fn lay(land: &Land, towns: &[&Built], detail: Detail, scene: &mut Sce
             if land.is_wet((u.clamp(0.0, 1.0), v.clamp(0.0, 1.0))) {
                 continue;
             }
-            spread(land, &shape, 0.15, color, &mut scene.covers);
+            // Lanes end in the middle of a road, under it.
+            let above_m = if road.kind == WayKind::Lane { 0.14 } else { 0.15 };
+            spread(land, &shape, above_m, color, &mut scene.covers);
         }
     }
     for b in land.bridges.iter().filter(|b| b.kind == CrossingKind::Bridge && !in_town(b.at)) {

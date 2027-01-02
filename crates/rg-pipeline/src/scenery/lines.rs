@@ -13,6 +13,8 @@ const ROUND_M: f64 = 250.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WayKind {
+    /// From a village to a road; not one of the world's.
+    Lane,
     Trail,
     Side,
     Main,
@@ -31,6 +33,7 @@ impl WayKind {
     /// Of roads.
     pub fn width_m(self) -> f64 {
         match self {
+            Self::Lane => 2.8,
             Self::Trail => 2.0,
             Self::Side => 4.0,
             _ => 6.5,
@@ -64,7 +67,7 @@ impl Stretch {
 /// A road or river near a place.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Way {
-    /// Of roads: the index into `routes.roads`.
+    /// Of roads of the world: the index into `routes.roads`.
     pub of: u32,
     pub kind: WayKind,
     pub stretch: Stretch,

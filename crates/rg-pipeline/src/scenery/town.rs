@@ -2,7 +2,8 @@
 
 use super::land::{Climate, Water};
 use super::lines::Way;
-use super::{Scenery, Village, tile_of};
+use super::lanes::{FAR_M, Spot, square_m, squares_within};
+use super::Scenery;
 use crate::World;
 use crate::alive::Alive;
 use crate::layers::ClimateSample;
@@ -11,10 +12,11 @@ use rg_climate::Koppen;
 use rg_geo::{DetMath, TileId};
 use rg_realms::WayOfLife;
 use rg_scenery::land::{Climate as Trees, Land as Ground};
-use rg_scenery::town::{Site, Style, Town, VILLAGE_LEVEL, usual_share, village};
+use rg_scenery::town::{Site, Style, Town, usual_share, village_site};
 use rg_scenery::Frame;
 use rg_settle::TechLevel;
 use rg_terrain::TerrainSampler;
+use std::sync::Arc;
 
 /// A town that `rg-scenery` has built, and what it was built from.
 pub struct Built {
@@ -30,7 +32,7 @@ pub struct Built {
 const VILLAGE_REACH_M: f64 = 1100.0;
 
 /// How far the houses of so many people reach, by the density that `Town::new` begins with.
-fn radius_m(people: u32) -> f64 {
+pub(super) fn radius_m(people: u32) -> f64 {
     let people = people.max(20) as f64;
     let size = (people / 300.0).ln_det() / 4.0;
     let dense = 45.0 + 105.0 * size.clamp(0.0, 1.0) + 100.0 * (size - 1.0).clamp(0.0, 0.8) / 0.8;
@@ -38,7 +40,7 @@ fn radius_m(people: u32) -> f64 {
 }
 
 /// Half the square that `Town::new` plans, for houses that reach so far.
-fn plan_m(radius_m: f64) -> f64 {
+pub(super) fn plan_m(radius_m: f64) -> f64 {
     radius_m * 1.9 + (260.0 + 0.55 * radius_m).min(620.0)
 }
 
@@ -122,11 +124,16 @@ struct Around<'a> {
 }
 
 impl<'a> Around<'a> {
+    /// For a few questions here and there: nothing is read beforehand.
+    fn unread(water: Water<'a>, frame: Frame, rivers: &'a [Way], climate: &Climate) -> Self {
+        Self { water, frame, half_m: 0.0, cells: 0, height: Vec::new(), to_river: Vec::new(), rivers, woods: climate.trees() * (1.0 - climate.farmed), trees: climate.kind(0.5) }
+    }
+
     fn new(water: Water<'a>, frame: Frame, half_m: f64, rivers: &'a [Way], climate: &Climate) -> Self {
         /// As far apart as the finest ground has points, or a little more for the largest towns.
         const APART_M: f64 = 40.0;
         let cells = ((2.0 * half_m / APART_M).ceil() as usize).min(500);
-        let mut a = Self { water, frame, half_m, cells, height: Vec::new(), to_river: Vec::new(), rivers, woods: climate.trees() * (1.0 - climate.farmed), trees: climate.kind(0.5) };
+        let mut a = Self { half_m, cells, ..Self::unread(water, frame, rivers, climate) };
         let at = |k: usize| DVec2::new((k % (cells + 1)) as f64, (k / (cells + 1)) as f64) * (2.0 * half_m / cells as f64) - half_m;
         let all = (cells + 1) * (cells + 1);
         a.height = (0..all).map(|k| a.water.sampler.macro_height(frame.dir(at(k))).max(0.0) as f32).collect();
@@ -148,7 +155,7 @@ impl<'a> Around<'a> {
     }
 }
 
-fn gap(ways: &[Way], p: DVec2) -> f64 {
+pub(super) fn gap(ways: &[Way], p: DVec2) -> f64 {
     ways.iter().map(|w| w.stretch.gap(p)).fold(f64::MAX, f64::min)
 }
 
@@ -226,51 +233,76 @@ impl Scenery {
     }
 
     /// The villages that can reach into a tile.
-    pub(super) fn villages_by(&self, world: &World, sampler: &TerrainSampler, tile: TileId) -> Vec<Village> {
+    pub(super) fn villages_by(&self, world: &World, sampler: &TerrainSampler, tile: TileId) -> Vec<Arc<Option<Town>>> {
         if world.alive.is_none() {
             return Vec::new();
         }
         let frame = Frame::of_tile(tile, self.radius_m);
         let reach = super::land::half_diagonal_m(tile, &frame) + VILLAGE_REACH_M;
-        // Closer together than a square is wide.
-        let steps = (reach / (0.3 * std::f64::consts::FRAC_PI_2 * self.radius_m / (1u64 << VILLAGE_LEVEL) as f64)).ceil() as i32;
-        let mut squares: Vec<TileId> = (-steps..=steps).flat_map(|y| (-steps..=steps).map(move |x| DVec2::new(x as f64, y as f64))).map(|p| tile_of(frame.dir(p * (reach / steps as f64)), VILLAGE_LEVEL)).collect();
-        squares.sort();
-        squares.dedup();
-        let village = |square: TileId| {
-            let known = {
-                let mut all = self.villages.lock().expect("nobody panics with it");
-                if all.len() > super::MOST_VILLAGES {
-                    all.clear();
-                }
-                all.entry(square).or_default().clone()
-            };
-            known.get_or_init(|| self.build_village(world, sampler, square));
-            known
-        };
-        squares.into_iter().map(village).filter(|v| v.get().is_some_and(Option::is_some)).collect()
+        let near = |s: &TileId| self.spot(world, sampler, *s).as_ref().as_ref().is_some_and(|s| s.site.middle.distance(frame.up) * self.radius_m < reach);
+        squares_within(&frame, reach).into_iter().filter(near).map(|s| self.village(world, sampler, s)).collect()
     }
 
-    fn build_village(&self, world: &World, sampler: &TerrainSampler, square: TileId) -> Option<Town> {
-        let a = world.alive.as_ref()?;
-        let frame = Frame::of_tile(square, self.radius_m);
-        // Its neighbours are asked for as well: three squares wide, and a village around the last.
-        let half_m = 2.2 * std::f64::consts::FRAC_PI_2 * self.radius_m / (1u64 << VILLAGE_LEVEL) as f64;
-        let rural = |d: DVec3| a.society.rural_per_km2.sample(d).max(0.0) as f64;
-        let height = |d: DVec3| sampler.macro_height(d).max(0.0) as f32;
-        let water = Water { world, sampler };
-        let climate = Climate::at(world, frame.up, height(frame.up), 0.0);
-        if rural(frame.up) <= 0.1 || climate.kind(0.5) == Trees::Bare || water.at(frame.up) {
-            return None;
-        }
-        let rivers = self.rivers.near(&frame, half_m * 1.5);
-        let roads = self.roads.near(&frame, half_m * 1.5);
-        let near: Vec<(DVec3, f64)> = self.towns.iter().filter(|t| t.dir.distance(frame.up) * self.radius_m < t.reach_m + 2.0 * half_m).map(|t| (t.dir, plan_m(radius_m(a.society.settlements[t.index].population)) * 1.1 + 600.0)).collect();
-        // Beside the roads of the world, not on them: a village has its own.
-        let taken = |d: DVec3| near.iter().any(|(t, m)| t.distance(d) * self.radius_m < *m) || gap(&roads, frame.at(d)) < 260.0;
-        let (style, share) = look_at(self, world, sampler, None, frame.up);
-        let ground = Around::new(water, frame, half_m, &rivers, &climate);
-        let site = village(square, self.radius_m, world.params.tectonics.seed, style, &rural, &ground, &taken)?;
-        Some(Town::new(&Site { share, ..site }, &ground))
+    /// Where the village of a square stands, if there is one. Quick: a millisecond.
+    pub(super) fn spot(&self, world: &World, sampler: &TerrainSampler, square: TileId) -> Arc<Option<Spot>> {
+        self.spots.get(square, || {
+            let a = world.alive.as_ref()?;
+            let frame = Frame::of_tile(square, self.radius_m);
+            let rural = |d: DVec3| a.society.rural_per_km2.sample(d).max(0.0) as f64;
+            let water = Water { world, sampler };
+            let climate = Climate::at(world, frame.up, sampler.macro_height(frame.up).max(0.0) as f32, 0.0);
+            if rural(frame.up) <= 0.1 || climate.kind(0.5) == Trees::Bare || water.at(frame.up) {
+                return None;
+            }
+            let size = square_m(self.radius_m);
+            let rivers = self.rivers.near(&frame, 1.5 * size);
+            let roads = self.roads.near(&frame, size + FAR_M);
+            // The towns there, and how far their plans reach.
+            let near: Vec<(DVec3, f64)> = self.towns.iter().filter(|t| t.dir.distance(frame.up) * self.radius_m < t.reach_m + size + FAR_M).map(|t| (t.dir, plan_m(radius_m(a.society.settlements[t.index].population)))).collect();
+            let in_town = |d: DVec3, times: f64, more: f64| near.iter().any(|(t, m)| t.distance(d) * self.radius_m < *m * times + more);
+            // Beside the roads of the world, not on them: a village has its own.
+            let taken = |d: DVec3| in_town(d, 1.1, 600.0) || gap(&roads, frame.at(d)) < 260.0;
+            let (style, share) = look_at(self, world, sampler, None, frame.up);
+            let ground = Around::unread(water, frame, &rivers, &climate);
+            let site = Site { share, ..village_site(square, self.radius_m, world.params.tectonics.seed, style, &rural, &ground, &taken)? };
+            // The nearest place on a road, looked for every 40 m.
+            let me = frame.at(site.middle);
+            let mut road: Option<(f64, DVec2)> = None;
+            for w in &roads {
+                let (a, b) = (w.stretch.a, w.stretch.b);
+                let parts = (a.distance(b) / 40.0).ceil().max(1.0);
+                for k in 0..=parts as u32 {
+                    let p = a.lerp(b, k as f64 / parts);
+                    let far = p.distance(me);
+                    if far < road.map_or(FAR_M, |r| r.0) && !in_town(frame.dir(p), 1.42, 0.0) && !ground.water.at(frame.dir(p)) {
+                        road = Some((far, p));
+                    }
+                }
+            }
+            Some(Spot { site, road: road.map(|(far, p)| (far, frame.dir(p))) })
+        })
+    }
+
+    /// The village of a square with its houses, if there is one.
+    pub(super) fn village(&self, world: &World, sampler: &TerrainSampler, square: TileId) -> Arc<Option<Town>> {
+        self.villages.get(square, || {
+            let spot = self.spot(world, sampler, square);
+            let mut site = (*spot).as_ref()?.site.clone();
+            let frame = Frame::new(site.middle, self.radius_m);
+            // One street for two lanes that come from nearly the same side.
+            let mut ways: Vec<DVec2> = Vec::new();
+            for d in self.ways_out(world, sampler, square) {
+                let way = frame.at(d).normalize_or(DVec2::Y);
+                if ways.len() < 4 && ways.iter().all(|w| w.dot(way) < 0.6) {
+                    ways.push(way);
+                }
+            }
+            site.roads = ways.iter().map(|w| w.x.atan2_det(w.y)).collect();
+            let half_m = 1.2 * plan_m(radius_m(site.people));
+            let rivers = self.rivers.near(&frame, half_m * 1.5);
+            let climate = Climate::at(world, site.middle, sampler.macro_height(site.middle).max(0.0) as f32, 0.0);
+            let ground = Around::new(Water { world, sampler }, frame, half_m, &rivers, &climate);
+            Some(Town::new(&site, &ground))
+        })
     }
 }

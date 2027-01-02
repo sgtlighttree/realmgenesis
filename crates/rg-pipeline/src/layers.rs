@@ -834,8 +834,6 @@ pub(crate) fn satellite(s: &ClimateSample, h: f32, lat: f64) -> Rgb {
     let annual_p: f32 = s.p.iter().sum();
     let warmest = s.t.iter().copied().fold(f32::MIN, f32::max);
     let mean_t = s.t.iter().sum::<f32>() / 12.0;
-    // Snow patches get half the fine noise the sea ice gets.
-    let snow_fine = 0.5 * s.ice_fine;
     let coldest = s.t.iter().copied().fold(f32::MAX, f32::min);
     let base = ground_tone(s, lat, coldest, warmest, mean_t);
     // Wetter = greener within a class; dry edges fade towards the steppe tone.
@@ -845,11 +843,16 @@ pub(crate) fn satellite(s: &ClimateSample, h: f32, lat: f64) -> Rgb {
     // switched on at once, high ground in the tropics looked like grey paper cut-outs.
     let bare = ((12.0 - warmest) / 8.0).clamp(0.0, 1.0);
     c = palette::mix(c, [120, 112, 106], ((h - 2200.0) / 1200.0).clamp(0.0, 0.8) * bare * bare * (3.0 - 2.0 * bare));
-    // Snow cover where the year is cold enough.
-    let snow = ((-(mean_t + snow_fine) - 7.0) / 9.0)
-        .clamp(0.0, 0.85)
-        .max(((-(warmest + snow_fine) + 1.5) / 4.0).clamp(0.0, 1.0));
-    palette::mix(c, [234, 238, 244], snow)
+    palette::mix(c, rg_scenery::SNOW, snow_share(s))
+}
+
+/// How much snow covers the ground on the satellite layer, where the year is cold enough: 0 to 1.
+pub(crate) fn snow_share(s: &ClimateSample) -> f32 {
+    let warmest = s.t.iter().copied().fold(f32::MIN, f32::max);
+    let mean_t = s.t.iter().sum::<f32>() / 12.0;
+    // Snow patches get half the fine noise the sea ice gets.
+    let fine = 0.5 * s.ice_fine;
+    ((-(mean_t + fine) - 7.0) / 9.0).clamp(0.0, 0.85).max(((-(warmest + fine) + 1.5) / 4.0).clamp(0.0, 1.0))
 }
 
 fn plates_color(world: &World, lat: f64, lon: f64, h: f32) -> Rgb {

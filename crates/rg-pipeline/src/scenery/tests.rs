@@ -110,7 +110,8 @@ fn roads_go_on_from_tile_to_tile() {
                 }
             }
         }
-        let near = k.scenery.roads.near(&middle, 2e3);
+        let mut near = k.scenery.roads.near(&middle, 2e3);
+        near.extend(k.scenery.lanes_near(&k.world, &k.sampler, &middle, 2e3));
         let wet = !k.scenery.rivers.near(&middle, 2.2e3).is_empty();
         let water = Water { world: &k.world, sampler: &k.sampler };
         // How much there should be: every stretch as far as it is within 2 km, in small parts.
@@ -265,4 +266,169 @@ fn a_state_builds_as_the_user_says() {
     assert_eq!(style(&world, town), before[0]);
     assert!(world.params.alive.edits.buildings.is_empty());
     assert!(world.params.alive.edits.clone().set_buildings(&world, u32::MAX, false, None).is_err());
+}
+
+/// Squares with a village, here and there around the towns.
+fn village_squares() -> Vec<TileId> {
+    let k = known();
+    let r = k.scenery.radius_m;
+    let towns = &k.world.alive.as_ref().unwrap().society.settlements;
+    let near = |t: &rg_settle::Settlement| lanes::squares_within(&Frame::new(t.dir, r), 6_000.0);
+    let mut all: Vec<TileId> = towns.iter().step_by(towns.len() / 6).flat_map(near).filter(|s| k.scenery.spot(&k.world, &k.sampler, *s).is_some()).collect();
+    all.sort();
+    all.dedup();
+    all
+}
+
+#[test]
+fn every_village_has_a_lane_or_a_reason() {
+    let k = known();
+    let (w, s, r) = (&k.world, &k.sampler, k.scenery.radius_m);
+    let squares = village_squares();
+    let water = Water { world: w, sampler: s };
+    let (mut joined, mut far, mut cut_off, mut bridges) = (0, 0, 0, 0);
+    for &square in &squares {
+        let lane = k.scenery.lane(w, s, square);
+        let lane = match lane.as_ref().as_ref().unwrap() {
+            Ok(lane) => lane,
+            Err(Alone::NobodyNear) => {
+                // True: there is no road, and who is near has none either.
+                assert!(k.scenery.spot(w, s, square).as_ref().as_ref().unwrap().road.is_none());
+                far += 1;
+                continue;
+            }
+            Err(Alone::NoWay) => {
+                cut_off += 1;
+                continue;
+            }
+        };
+        joined += 1;
+        let village = k.scenery.village(w, s, square);
+        let home = village.as_ref().as_ref().unwrap();
+        let frame = home.frame;
+        let line: Vec<lines::Stretch> = lane.line.near(&frame, 9_000.0).iter().map(|w| w.stretch).collect();
+        let roads = k.scenery.roads.near(&frame, 9_000.0);
+        if line.is_empty() {
+            assert!(home.ways().iter().flatten().any(|p| town::gap(&roads, *p) < 1.0));
+            continue;
+        }
+        let rivers = k.scenery.rivers.near(&frame, 9_000.0);
+        let others: Vec<_> = lanes::squares_within(&frame, 7_000.0).into_iter().map(|q| k.scenery.village(w, s, q)).collect();
+        let others: Vec<&Town> = others.iter().filter_map(|v| v.as_ref().as_ref()).collect();
+        // How far it is to a street of a village.
+        let to_street = |t: &Town, d: DVec3| t.ways().iter().flatten().map(|p| p.distance(t.frame.at(d))).fold(f64::MAX, f64::min);
+        // It begins on a street of the village, and ends on a road or on a street of another.
+        let (first, last) = (line[0].a, line[line.len() - 1].b);
+        assert!(to_street(home, frame.dir(first)) < 3.0);
+        assert!(town::gap(&roads, last) < 1.0 || others.iter().any(|t| t.frame != frame && to_street(t, frame.dir(last)) < 3.0), "{square:?} ends nowhere");
+        for p in line.iter().flat_map(|s| (0..4).map(|i| s.a.lerp(s.b, i as f64 / 4.0))) {
+            let d = frame.dir(p);
+            assert!(!water.at(d), "{square:?}: in the water");
+            for t in others.iter().filter(|t| t.frame.up.distance(d) * r < t.reach_m) {
+                let street = to_street(t, d) < 30.0;
+                assert!(street || !t.keeps(d), "{square:?}: through fields, {} m from a street, {} m from {}", to_street(t, d), d.distance(t.frame.up) * r, t.reach_m);
+                let at = t.frame.at(d);
+                assert!(t.stands.iter().all(|s| !s.near || s.model > id::LONGHOUSE || s.at.distance(at) > 6.0), "{square:?}: through a house");
+            }
+        }
+        // Over a river only on a bridge.
+        for s in &line {
+            let way = Way { of: 0, kind: WayKind::Lane, stretch: *s };
+            for (at, ..) in rivers.iter().filter_map(|river| roads::crossing(&way, river)) {
+                let d = frame.dir(at);
+                let land = k.scenery.land(w, &k.sampler, tile_at(d));
+                let here = land.frame.at(d);
+                let bridge = land.bridges.iter().find(|b| b.road == WayKind::Lane && b.at.distance(here) < 1.0);
+                assert!(bridge.is_some_and(|b| b.kind == CrossingKind::Bridge), "{square:?}: no bridge");
+                bridges += 1;
+            }
+        }
+    }
+    println!("{} villages: {joined} joined, {far} too far from everything, {cut_off} cut off, {bridges} bridges", squares.len());
+    assert!(joined * 10 > squares.len() * 8, "{joined} of {}, {far} far, {cut_off} cut off", squares.len());
+}
+
+#[test]
+fn lanes_are_the_same_from_every_tile() {
+    let k = known();
+    // Another one that is asked for everything the other way round.
+    let again = Scenery::new(&k.world);
+    let r = k.scenery.radius_m;
+    let mut borders = 0;
+    for square in village_squares().into_iter().rev().step_by(9) {
+        let lane = k.scenery.lane(&k.world, &k.sampler, square);
+        let Some(Ok(lane)) = lane.as_ref() else { continue };
+        let frame = Frame::of_tile(square, r);
+        for s in lane.line.near(&frame, 6_000.0) {
+            let (a, b) = [s.stretch.a, s.stretch.b].map(|p| tile_at(frame.dir(p))).into();
+            if a == b {
+                continue;
+            }
+            borders += 1;
+            // Both tiles have all lanes there, at the same places.
+            let middle = frame.dir(0.5 * (s.stretch.a + s.stretch.b));
+            let seen = |of: &Scenery, tile: TileId| {
+                let land = of.land(&k.world, &k.sampler, tile);
+                let here = land.frame.at(middle);
+                let near = land.roads.iter().filter(|w| w.kind == WayKind::Lane && w.stretch.gap(here) < 20.0);
+                near.map(|w| [w.stretch.a, w.stretch.b].map(|p| land.frame.dir(p))).collect::<Vec<_>>()
+            };
+            let (one, other) = (seen(&k.scenery, a), seen(&again, b));
+            assert!(!one.is_empty() && one.len() == other.len(), "{a:?} {b:?}");
+            assert!(one.iter().flatten().zip(other.iter().flatten()).all(|(p, q)| p.distance(*q) * r < 0.01));
+        }
+    }
+    assert!(borders > 5, "{borders}");
+}
+
+#[test]
+fn snow_lies_only_where_it_is_cold() {
+    let k = known();
+    let mut seen = [0; 2];
+    for tile in tiles().into_iter().chain((0..3000u32).map(|i| {
+        let (x, y, z) = rg_noise::pcg3d(i, 11, 2);
+        let c = |v: u32| v as f64 / u32::MAX as f64 - 0.5;
+        tile_at(DVec3::new(c(x), c(y), c(z)).normalize())
+    })) {
+        let (u0, v0, u1, v1) = tile.uv_bounds();
+        let at = |(u, v): (f64, f64)| tile.face.uv_to_dir(u0 + (u1 - u0) * u, v0 + (v1 - v0) * v);
+        let d = at((0.5, 0.5));
+        let water = Water { world: &k.world, sampler: &k.sampler };
+        if water.at(d) {
+            continue;
+        }
+        let height = |d: DVec3| k.sampler.macro_height(d).max(0.0) as f32;
+        let corners = [(0.0, 0.0), (1.0, 0.0), (0.5, 0.5), (0.0, 1.0), (1.0, 1.0)].map(|uv| Climate::at(&k.world, at(uv), height(at(uv)), 0.0).snow);
+        // As on the picture from space: bright under snow, and never white where the scenery has none.
+        use rg_geo::DetMath;
+        let (lat, lon, h) = (d.z.asin_det(), d.y.atan2_det(d.x), height(d));
+        let bright = crate::layers::satellite(&crate::layers::ClimateSample::at(&k.world, lat, lon, h), h, lat).iter().copied().min().unwrap();
+        let which = if corners.iter().all(|s| *s > 0.3) {
+            assert!(bright > 110, "{bright}");
+            0
+        } else if corners == [0.0; 5] {
+            assert!(bright < 170, "{bright}");
+            1
+        } else {
+            continue;
+        };
+        if seen[which] >= 10 {
+            continue;
+        }
+        let s = scene(tile, Detail::Near);
+        if s.pieces.is_empty() {
+            continue;
+        }
+        seen[which] += 1;
+        let free = s.pieces.iter().filter(|p| p.tint[3] == 255).count();
+        let roof = s.pieces[0].with_snow([150, 60, 40], 0.7);
+        let wall = s.pieces[0].with_snow([150, 60, 40], 0.0);
+        assert_eq!(wall, [150, 60, 40]);
+        if which == 0 {
+            assert!(free == 0 && roof[2] > 80, "{roof:?}");
+        } else {
+            assert!(free * 10 > s.pieces.len() * 9, "{free} of {}", s.pieces.len());
+        }
+    }
+    assert!(seen.iter().all(|s| *s > 2), "{seen:?}");
 }

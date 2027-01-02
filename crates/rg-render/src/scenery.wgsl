@@ -101,7 +101,10 @@ fn vs_piece(v: PieceIn) -> PieceOut {
     let n = v.normal / max(v.size, vec3<f32>(0.01));
     let n_flat = turned_by(n.xy, v.turned);
     o.normal = normalize(place.east.xyz * n_flat.x + place.north.xyz * n_flat.y + place.up.xyz * n.z);
-    o.color = as_linear(mix(v.color.rgb, v.tint.rgb, v.color.a));
+    // Snow lies on what looks up, like `Piece::with_snow`.
+    let snow = (1.0 - v.tint.a) * smoothstep(0.1, 0.5, normalize(n).z);
+    let bare = mix(v.color.rgb, v.tint.rgb, v.color.a);
+    o.color = as_linear(mix(bare, vec3<f32>(234.0, 238.0, 244.0) / 255.0, snow));
     o.glow = select(0.0, 0.3 * exp(-max(v.corner.z * v.size.z, 0.0) / 6.0), v.reach < 0.0);
     // `kit::LIT`. In houses behind one window in three nobody is awake.
     o.lamp = vec3<f32>(0.0);

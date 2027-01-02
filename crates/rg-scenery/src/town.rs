@@ -10,7 +10,8 @@ mod fields;
 mod plan;
 mod villages;
 
-pub use villages::{village, VILLAGE_LEVEL};
+pub use plan::even;
+pub use villages::{village, village_site, VILLAGE_LEVEL};
 
 use crate::{Cover, Detail, Frame, Piece, Scene};
 use glam::{DVec2, DVec3};
@@ -100,10 +101,17 @@ pub struct Town {
     pub reach_m: f64,
     /// Middle of the town to its rim, on average.
     pub size_m: f64,
-    /// Cells where no wild tree may stand.
-    kept: Vec<bool>,
+    kept: Kept,
     kept_n: i32,
     kept_cell: f64,
+}
+
+/// What others have to leave alone, and where they may come in.
+struct Kept {
+    /// Cells where no wild tree may stand.
+    cells: Vec<bool>,
+    /// The main streets, from the edge of the plan to the market or to an older street.
+    ways: Vec<Vec<DVec2>>,
 }
 
 /// The tile of this level that holds a direction.
@@ -122,7 +130,13 @@ impl Town {
         }
         let q = self.frame.at(d) / self.kept_cell + 0.5 * self.kept_n as f64;
         let (x, y) = (q.x.floor() as i32, q.y.floor() as i32);
-        x >= 0 && y >= 0 && x < self.kept_n && y < self.kept_n && self.kept[(y * self.kept_n + x) as usize]
+        x >= 0 && y >= 0 && x < self.kept_n && y < self.kept_n && self.kept.cells[(y * self.kept_n + x) as usize]
+    }
+
+    /// Its main streets in its own metres, each from the edge of the plan to the market or to another
+    /// street. They fade out over the last 90 m before 0.95 of half the plan: there a road goes on.
+    pub fn ways(&self) -> &[Vec<DVec2>] {
+        &self.kept.ways
     }
 
     /// Everything of the town on this tile. A piece belongs to the tile its middle is on.

@@ -41,14 +41,17 @@ Matt: "ultra deep zoom showing cities and roads and forests in 3D, in simple low
 | Woods | `looks::survey::cover_of` (warmth and rain at the height of the place, so there is a tree line), none in desert and tundra (Köppen BW, E) and on slopes over about 40°. The share becomes woods and clearings through noise with waves of 1.4 km |
 | Fields cut out of woods | `rural_per_km2`; at 70 to the km² nearly all is tilled (a judgment, not a source) |
 | Town | True population; style from the climate at its culture's hearth and its way of life, so a culture builds alike; keep = seat of a state; walls from 4,000 to 12,000 people on, by chance, for seats from 1,000, only from Classical to Early modern times, never for nomads |
-| Villages | `town::village` with `rural_per_km2`, one square of level 12 at a time, kept (600 squares); none near towns and within 260 m of a road of the world |
+| Villages | `town::village_site` with `rural_per_km2`, one square of level 12 at a time, kept (600 squares); none near towns and within 260 m of a road of the world |
 | Roads | As drawn (`alive::bend_roads`), corners rounded over 250 m. Ribbons: 6.5 m main road, 4 m side road, 2 m path. They end where the town's own begin (`Built::edge_m`) |
+| Lanes | `scenery/lanes.rs`: dirt tracks of 2.8 m from each village to the nearest road of the world within 4.5 km, or to a nearer village that is closer to a road than itself. So none is laid twice, and all lead to a road in the end. The easiest way over squares of 16 m (A*): around slopes, water, towns and the houses and fields of villages; rivers up to 24 m wide with a bridge. A lane belongs to the square of its village, never to a tile, so neighbours agree. The villages' own streets lead to where the lanes go |
+| Snow | The share that the satellite layer shows (`layers::snow_share`). In `Piece::tint`'s alpha (255: none): whatever looks up whitens (`Piece::with_snow`, the same in `scenery.wgsl`); fields, yards and the floor of woods as much as the ground, streets half |
 | Bridges | Where a drawn road meets a drawn river. The kind comes from the nearest `Crossing` of that road within 40 km; over 250 m wide there is never a bridge. At fords and ferries the road stops at the banks |
 
 **Known gaps**
 - The world puts its towns on a coarse map (cells of 31 km): river towns stand 4 to 16 km from the river as it is drawn, so most have no river in their scenery.
-- Snow is known (`Climate::snow`, share of the months below 0°) but not shown.
-- Farmland outside the fields of towns and villages is only open ground, and villages aren't joined to the roads of the world.
+- The satellite layer has snow only where the year's mean is under about -7°, and no town of world-1 or world-2 is that cold: snow shows in woods and wilds, hardly ever on roofs.
+- Farmland outside the fields of towns and villages is only open ground.
+- A few villages have no lane: nobody within 4.5 km, or water, cliffs or fields in between (`lanes::Alone`).
 - Close-ups: their water, rivers and heights are read, but it was only tried in worlds without one.
 - The first tile near a very large town waits for it to be built.
 
@@ -80,13 +83,13 @@ Size: 45 people to a hectare in a village, 150 from 16,000 on, up to 250; above 
 
 Woods (`woods.rs`): 130 x 130 places on a tile (9 m), shifted rows, each moved a little within its cell: even but without a pattern, and no tile needs its neighbour. Clearings are noise in space. Kinds keep together a little; where it is dense, crowns are larger. A darker floor (48 m squares) makes it a wood instead of trees on a lawn; it is the same for `Far`. Far clumps are 53 m apart with 4-5 triangles to a crown: 25,000 triangles for a tile full of them.
 
-Villages (`town/villages.rs`): `village(square, radius_m, seed, style, rural, land, taken)` gives each square of level 12 (2.4 km) at most one, from the people on a square kilometre outside the towns: 60-450 of them, on the best of a dozen spots (even, dry, water near), with roads towards its three nearest neighbours. It is an ordinary `Site`. 25 squares: 20 ms to find, 60 ms each to lay out. Call it for the squares around the view and lay out only those that are near. Main roads fade out at the edge of a plan, where the map's own line goes on; between villages there is no road yet.
+Villages (`town/villages.rs`): `village(square, radius_m, seed, style, rural, land, taken)` gives each square of level 12 (2.4 km) at most one, from the people on a square kilometre outside the towns: 60-450 of them, on the best of a dozen spots (even, dry, water near), with roads towards its three nearest neighbours. It is an ordinary `Site`. 25 squares: 20 ms to find, 60 ms each to lay out. Call it for the squares around the view and lay out only those that are near. Main roads fade out at the edge of a plan, where the map's own line or a lane goes on (`Town::ways`).
 
 Pictures: `cargo run --release -p rg-scenery --example tabletop -- <folder> [kit|town|close|far|keep|village|desert|city|capital|capital-near|capital-far|castle|capital-harbor|capital-harbor-far|town-harbor|village-harbor|ships|huts|north|desert-near|harbor|mill|woods|woods-far|country]`, without a GPU, 2 seconds each.
 
 Checked by tests (`tests/towns.rs`): the same every time; each piece on one tile; houses dry and apart; no crash on an islet, a mountainside or open water; a city of 900,000 has about 5,900 pieces (near) and 984 (far) on its fullest tile. Densities and sizes are chosen for looks, not taken from a source.
 
-**Left:** lanes from village to village; fields on the far side of wide rivers only reach as far as the raster; streets in the smallest hamlets; reeds, cacti and bridges for side streets are hardly used; a near tile of closed wood has 300,000-400,000 triangles, so only a few may be near at once.
+**Left:** fields on the far side of wide rivers only reach as far as the raster; streets in the smallest hamlets; reeds, cacti and bridges for side streets are hardly used; a near tile of closed wood has 300,000-400,000 triangles, so only a few may be near at once.
 
 ## Drawing (`rg-render/src/scenery.rs`, `scenery.wgsl`; 2027-01-01)
 
