@@ -109,7 +109,9 @@ fn vs_piece(v: PieceIn) -> PieceOut {
         let some = fract(sin(dot(v.at + round(v.corner.xy * 0.3) * 7.0 + round(v.corner.z * 0.3) * 3.7, vec2<f32>(12.9898, 78.233))) * 43758.547);
         // Behind blue glass the light is whiter.
         let light = mix(LAMPLIGHT, vec3<f32>(0.95, 0.85, 0.68), smoothstep(0.02, 0.15, v.color.b - v.color.r));
-        o.lamp = light * select(0.0, 0.55 + 0.6 * some, some > 0.33);
+        let cool = step(0.05, v.color.b - v.color.r);
+        // Offices are darker than homes.
+        o.lamp = light * mix(1.0, 0.55, cool) * select(0.0, 0.55 + 0.6 * some, some > mix(0.33, 0.62, cool));
     } else if (v.color.a > 0.006 && v.color.a < 0.01) { // `kit::NEON`
         o.lamp = 1.3 * o.color;
     }

@@ -155,6 +155,20 @@ fn river_on_globe(p: vec4<f32>, group: u32) -> vec3<f32> {
     return local + up * (p.w * g.params.w);
 }
 
+// Across a river on the ground at `b`, between its neighbours: so long that the band keeps its width of 1
+// around a bend (at most twice as long).
+fn on_ground(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, up: vec3<f32>) -> vec3<f32> {
+    let least = vec3<f32>(1e-3, 0.0, 0.0);
+    let from = normalize(cross(up, b - a + least));
+    let to = normalize(cross(up, c - b + least));
+    let first = length(b - a) < 0.01;
+    let last = length(c - b) < 0.01;
+    let one = select(from, to, first);
+    let two = select(to, from, last);
+    let side = normalize(one + two + 1e-4 * up);
+    return side / max(dot(side, one), 0.5);
+}
+
 // How far lines are pulled towards the eye, in pixels' worth of distance, so the terrain mesh
 // (which is a few pixels off the finest surface at most) doesn't cover them.
 const RIVER_PULL_PX: f32 = 8.0;
@@ -200,18 +214,39 @@ fn vs_river(v: RiverIn, @builtin(vertex_index) vi: u32) -> RiverOut {
     let signed_half_m = select(v.start_half_m, v.end_half_m, at_end);
     let half_m = abs(signed_half_m);
     let is_wide = v.colour.a > 0.5;
-    let half_px = select(max(river_half_px(select(v.start_bonus, v.end_bonus, at_end), tpp), half_m / (dist / g.lod.x)), water_half_px(half_m, dist / g.lod.x), is_wide);
+    var half_px = select(max(river_half_px(select(v.start_bonus, v.end_bonus, at_end), tpp), half_m / (dist / g.lod.x)), water_half_px(half_m, dist / g.lod.x), is_wide);
+    var corner = clip[k];
+    // Wide water lies flat: seen at a slant it is narrower, and its banks are where the ground's are.
+    let lies = smoothstep(2.0, 5.0, half_m / (dist / g.lod.x));
+    let bank = on_ground(p[k - 1], p[k], p[k + 1], up);
+    let bank_clip = g.view_proj * vec4<f32>(p[k] + bank * half_m, 1.0);
+    if (lies > 0.0 && bank_clip.w > 1.0) {
+        let along = normalize(px[2] - px[1] + vec2<f32>(1e-4, 0.0));
+        let out = bank_clip.xy / bank_clip.w * half_view - px[k];
+        let flat_px = max(abs(out.x * along.y - out.y * along.x), 0.3);
+        half_px = mix(half_px, flat_px, lies);
+        // To the side that `river_corner` calls the same.
+        let same = sign(dot(out, river_corner(px[k - 1], px[k], px[k + 1], 1.0)));
+        let at = p[k] + bank * (half_m * (half_px + 1.0) / flat_px * which.y * same);
+        let pull = max(1.0 - RIVER_PULL_PX / g.lod.x - half_m / max(length(at), 1.0), 0.5);
+        let there = g.view_proj * vec4<f32>(at * pull, 1.0);
+        if (there.w > 1.0) {
+            corner = there;
+        }
+    }
     // One extra pixel for the soft edge.
     let reach = half_px + 1.0;
-    let off = river_corner(px[k - 1], px[k], px[k + 1], reach) * which.y;
+    if (all(corner == clip[k])) {
+        let off = river_corner(px[k - 1], px[k], px[k + 1], reach) * which.y;
+        corner.x += off.x / half_view.x * clip[k].w;
+        corner.y += off.y / half_view.y * clip[k].w;
+    }
     // Seen at a slant (towards the limb) rivers crowd together: thin them out, as the field
     // does when zoomed out.
     let slant = max(dot(up, -p[k] / dist), 0.1);
 
     var o: RiverOut;
-    o.clip = clip[k];
-    o.clip.x += off.x / half_view.x * clip[k].w;
-    o.clip.y += off.y / half_view.y * clip[k].w;
+    o.clip = corner;
     o.across_px = reach * which.y;
     o.half_px = half_px;
     o.fade = select(clamp(1.5 * slant / tpp, 0.35, 1.0) * river_strength(v.seen_m, dist / g.lod.x) * as_seen(signed_half_m / (dist / g.lod.x), v.seen_m), water_fade(signed_half_m, dist / g.lod.x), is_wide);
