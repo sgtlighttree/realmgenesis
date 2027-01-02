@@ -219,6 +219,7 @@ fn main() {
     for (name, style) in [("modern", Style::Modern), ("future", Style::Future)] {
         let city = Site { people: 90_000, style, seed: 9, share: 0.5, ..port.clone() };
         picture(name, &jungle, &city, Detail::Near, 2600.0, (at(0.0, 60.0), 1900.0, 24.0, -30.0));
+        picture(&format!("{name}-harbor"), &jungle, &city, Detail::Near, 2000.0, (at(450.0, -820.0), 620.0, 22.0, 30.0));
         picture(&format!("{name}-near"), &jungle, &city, Detail::Near, 1400.0, (at(0.0, 60.0), 700.0, 20.0, 40.0));
     }
     picture("trees-half", &jungle, &Site { share: 0.35, ..trees.clone() }, Detail::Near, 2600.0, (at(0.0, 60.0), 1500.0, 26.0, -30.0));

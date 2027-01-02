@@ -33,10 +33,10 @@ const WATER_UP_M: f64 = 0.35;
 /// The meshes, and which models go into each.
 const KINDS: [(&str, &[std::ops::RangeInclusive<u32>]); 7] = [
     ("Houses", &[id::COTTAGE..=id::LONGHOUSE, id::WINDMILL..=id::GRANARY]),
-    ("Walls, castle and churches", &[id::TOWER..=id::MARKET_HALL, id::WALL..=id::WALL_TOWER, id::CRAG..=id::CRAG]),
+    ("Walls, castle and landmarks", &[id::TOWER..=id::MARKET_HALL, id::TV_TOWER..=id::ARCOLOGY, id::WALL..=id::WALL_TOWER, id::CRAG..=id::CRAG]),
     ("Great tree", &[id::GREAT_TREE..=id::GREAT_TREE]),
     ("Home trees and towers", &[id::HOME_TREE..=id::TREE_HALL]),
-    ("Bridges, piers and boats", &[id::BRIDGE..=id::BOAT, id::ROPE_BRIDGE..=id::CRANE]),
+    ("Bridges, piers and boats", &[id::BRIDGE..=id::BOAT, id::ROPE_BRIDGE..=id::CRANE, id::CARGO_SHIP..=id::FERRY]),
     ("Fences, wells and stalls", &[id::WELL..=id::WELL, id::FENCE..=id::STALL]),
     ("Trees and rocks", &[id::FIR..=id::ROCK]),
 ];

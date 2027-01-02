@@ -129,7 +129,7 @@ pub fn houses() -> Vec<Model> {
 
 /// The others.
 pub fn near() -> Vec<Model> {
-    vec![model("TV tower", tv_tower), model("Arcology", arcology), model("Cargo ship", cargo_ship)]
+    vec![model("TV tower", tv_tower), model("Arcology", arcology), model("Cargo ship", cargo_ship), model("Ferry", ferry)]
 }
 
 fn bungalow(b: &mut Builder) {
@@ -389,4 +389,21 @@ fn cargo_ship(b: &mut Builder) {
     b.block(v(-42.0, -5.0, 5.5), v(-33.0, 5.0, 17.0), WHITE);
     b.patch(1, -33.0, 0.0, 13.6, Vec2::new(8.6, 1.6), GLASS);
     b.block(v(-41.0, -2.0, 17.0), v(-37.5, 2.0, 22.0), [200, 96, 64, 220]);
+    // A coaster: the ships of the ocean are too long for the piers.
+    for c in &mut b.0.corners {
+        c.at = c.at.map(|x| 0.6 * x);
+    }
+}
+
+fn ferry(b: &mut Builder) {
+    let hull = [Vec2::new(-12.0, -3.2), Vec2::new(6.0, -3.2), Vec2::new(13.0, 0.0), Vec2::new(6.0, 3.2), Vec2::new(-12.0, 3.2)];
+    let keel = hull.map(|p| p * Vec2::new(0.9, 0.8));
+    skin(b, &keel, -1.0, &hull, 1.9, [226, 230, 232, 90]);
+    lid(b, &hull, 1.9, [170, 160, 146, 0]);
+    let cabin = [Vec2::new(-10.0, -2.5), Vec2::new(5.0, -2.5), Vec2::new(7.5, 0.0), Vec2::new(5.0, 2.5), Vec2::new(-10.0, 2.5)];
+    Tower { z: (1.9, 4.5), rows: 1, open: 0.6, panes: [3, 1], wall: WHITE, glass: GLASS }.build(b, |_| cabin.to_vec());
+    lid(b, &cabin, 4.5, WHITE);
+    b.block(v(0.0, -1.7, 4.5), v(3.6, 1.7, 6.8), WHITE);
+    b.patch(1, 3.6, 0.0, 5.2, Vec2::new(3.0, 1.1), GLASS);
+    b.block(v(-5.0, -0.8, 4.5), v(-3.0, 0.8, 7.2), [200, 96, 64, 230]);
 }
