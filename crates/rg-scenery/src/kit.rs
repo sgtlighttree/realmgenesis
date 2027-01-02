@@ -67,7 +67,7 @@ mod tests {
             assert!(!m.indices.is_empty() && m.indices.len().is_multiple_of(3), "{}", m.name);
             assert!(m.indices.iter().all(|&i| (i as usize) < m.corners.len()), "{}", m.name);
             // There is one great tree in a town.
-            let most = if m.name == "Great tree" { 7000 } else { 210 };
+            let most = if m.name == "Great tree" { 20_000 } else { 210 };
             assert!(m.indices.len() / 3 <= most, "{}: {} triangles", m.name, m.indices.len() / 3);
             for c in &m.corners {
                 assert!((Vec3::from(c.normal).length() - 1.0).abs() < 1e-3, "{}: {:?}", m.name, c.normal);

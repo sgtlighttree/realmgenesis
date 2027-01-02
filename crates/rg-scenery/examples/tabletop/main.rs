@@ -122,7 +122,7 @@ fn main() {
     let middle = DVec3::new(0.62, 0.21, 0.71).normalize();
     let frame = Frame::new(middle, RADIUS);
     let land = Ground { frame, climate: Climate::Mild, hills: 34.0, river: true, coast: true, woods: 0.45 };
-    let site = Site { middle, radius_m: RADIUS, seed: 7, people: 9000, style: Style::Gabled, roads: vec![0.5, 1.7, 3.6, 4.9, 5.7], walls: true, capital: true };
+    let site = Site { middle, radius_m: RADIUS, seed: 7, people: 9000, style: Style::Gabled, roads: vec![0.5, 1.7, 3.6, 4.9, 5.7], walls: true, capital: true, trees: rg_scenery::town::usual_trees() };
     let picture = |name: &str, land: &Ground, site: &Site, detail: Detail, reach: f64, view: (Vec3, f32, f32, f32)| {
         if what != "all" && what != name {
             return;
@@ -164,6 +164,8 @@ fn main() {
     let jungle = Ground { frame, climate: Climate::Hot, woods: 0.45, ..south };
     let trees = Site { people: 60_000, style: Style::TreeCity, seed: 5, capital: true, ..port.clone() };
     picture("trees", &jungle, &trees, Detail::Near, 2600.0, (at(0.0, 60.0), 1500.0, 26.0, -30.0));
+    picture("trees-half", &jungle, &Site { trees: 0.35, ..trees.clone() }, Detail::Near, 2600.0, (at(0.0, 60.0), 1500.0, 26.0, -30.0));
+    picture("trees-none", &jungle, &Site { trees: 0.0, ..trees.clone() }, Detail::Near, 2600.0, (at(0.0, 60.0), 1500.0, 26.0, -30.0));
     picture("trees-near", &jungle, &trees, Detail::Near, 1700.0, (at(0.0, 0.0), 420.0, 18.0, 20.0));
     picture("huts", &savanna, &Site { people: 900, style: Style::Huts, seed: 2, walls: false, ..oasis.clone() }, Detail::Near, 900.0, (at(0.0, 0.0), 480.0, 32.0, 15.0));
     picture("north", &inland, &Site { people: 1500, style: Style::Longhouses, seed: 2, walls: false, ..oasis.clone() }, Detail::Near, 900.0, (at(0.0, 0.0), 560.0, 32.0, 15.0));

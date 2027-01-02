@@ -33,6 +33,11 @@ pub enum Style {
     TreeCity,
 }
 
+/// How many live in the trees of a tree city that nobody has changed.
+pub fn usual_trees() -> f64 {
+    0.8
+}
+
 /// What the world knows about a town.
 #[derive(Clone, Debug)]
 pub struct Site {
@@ -43,6 +48,8 @@ pub struct Site {
     /// At least 20 are assumed.
     pub people: u32,
     pub style: Style,
+    /// In a tree city: how many live in giant trees, 0 to 1. The others have houses on the ground.
+    pub trees: f64,
     /// Where roads leave, radians clockwise from north.
     pub roads: Vec<f64>,
     pub walls: bool,

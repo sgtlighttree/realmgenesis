@@ -312,9 +312,9 @@ pub fn apply(app: &mut RealmApp, c: Command) {
             }
         }),
         Command::SetArms { state, arms } => h.edit(w, edits, |w| refused = set_arms(w, StateId(state), arms, false).err()),
-        Command::SetBuildings { town, state, style } => h.edit(w, edits, |w| {
+        Command::SetBuildings { town, state, look } => h.edit(w, edits, |w| {
             let mut edits = w.params.alive.edits.clone();
-            match edits.set_buildings(w, town, state, style) {
+            match edits.set_buildings(w, town, state, look) {
                 Ok(()) => alive::set_names(w, &edits),
                 Err(why) => refused = Some(why),
             }

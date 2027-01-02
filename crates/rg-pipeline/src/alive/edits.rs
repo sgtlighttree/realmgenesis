@@ -109,6 +109,9 @@ pub struct HandBuildings {
     /// All towns and villages of the state that this town rules, but for those with a choice of their own.
     pub state: bool,
     pub style: Style,
+    /// In a tree city: how many live in giant trees, 0 to 1. The others have houses on the ground.
+    #[serde(default = "rg_scenery::town::usual_trees")]
+    pub trees: f64,
 }
 
 /// How two states stand, because the user says so.
@@ -613,19 +616,20 @@ impl AliveEdits {
         Ok(())
     }
 
-    /// The ways of building chosen by hand, as (town, whole state, style), for the towns there are now.
-    pub fn buildings_now(&self, seed: u64, society: &Society, radius_m: f64) -> Vec<(u32, bool, Style)> {
+    /// The ways of building chosen by hand, for the towns there are now.
+    pub fn buildings_now(&self, seed: u64, society: &Society, radius_m: f64) -> Vec<HandBuildings> {
         if self.buildings.iter().all(|h| h.seed != seed) {
             return Vec::new();
         }
         let owners = self.owners_now(seed, society, radius_m);
         let now = |id: u32| owners.iter().find(|o| o.0 == id).and_then(|o| o.1);
-        self.buildings.iter().filter(|h| h.seed == seed).filter_map(|h| Some((now(h.town)?, h.state, h.style))).collect()
+        self.buildings.iter().filter(|h| h.seed == seed).filter_map(|h| Some(HandBuildings { town: now(h.town)?, ..*h })).collect()
     }
 
-    /// Let a town, or the whole state it rules, build like this; `None`: as its people would. It changes the
+    /// Let a town, or the whole state it rules, build like this (the style, and how many live in trees);
+    /// `None`: as its people would. It changes the
     /// world with [`set_names`].
-    pub fn set_buildings(&mut self, w: &World, town: u32, state: bool, style: Option<Style>) -> Result<(), String> {
+    pub fn set_buildings(&mut self, w: &World, town: u32, state: bool, look: Option<(Style, f64)>) -> Result<(), String> {
         let a = w.alive.as_ref().ok_or("Nobody lives here.")?;
         let there = if state { a.realms.states.iter().any(|s| s.id.0 == town) } else { a.society.settlements.iter().any(|t| t.id.0 == town) };
         if !there {
@@ -634,7 +638,7 @@ impl AliveEdits {
         self.settle_ids(w);
         let seed = w.params.tectonics.seed;
         self.buildings.retain(|h| (h.seed, h.town, h.state) != (seed, town, state));
-        self.buildings.extend(style.map(|style| HandBuildings { seed, town, state, style }));
+        self.buildings.extend(look.map(|(style, trees)| HandBuildings { seed, town, state, style, trees: trees.clamp(0.0, 1.0) }));
         Ok(())
     }
 

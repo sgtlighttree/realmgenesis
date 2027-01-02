@@ -256,7 +256,7 @@ fn a_town_and_its_woods() {
     };
     let land = Hills(g.generator.sampler.clone());
     let centre = place();
-    let site = Site { middle: centre, radius_m: R, seed: 7, people: 9000, style: Style::Gabled, roads: vec![0.5, 1.7, 3.6, 4.9, 5.7], walls: true, capital: true };
+    let site = Site { middle: centre, radius_m: R, seed: 7, people: 9000, style: Style::Gabled, roads: vec![0.5, 1.7, 3.6, 4.9, 5.7], walls: true, capital: true, trees: rg_scenery::town::usual_trees() };
     let town = Town::new(&site, &land);
     let mut scenes = Vec::new();
     for id in neighbours(tile_at(centre), 7) {

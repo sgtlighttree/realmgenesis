@@ -655,12 +655,18 @@ impl<'a> Works<'a> {
     fn home_trees(&mut self) {
         // The ring of the model: its height and radius.
         const RING: (f64, f64) = (9.0, 11.0);
+        if self.site.trees <= 0.0 {
+            return;
+        }
+        let salt = salt(self.site.seed, 0x70e7);
         let step = 15.0;
         let n = (self.radius * 1.9 / step) as i32;
         let mut spots: Vec<(f64, DVec2)> = Vec::new();
         for (x, y) in (-n..=n).flat_map(|y| (-n..=n).map(move |x| (x, y))) {
             let p = (DVec2::new(x as f64, y as f64) + DVec2::new(self.dice.between(-0.5, 0.5), self.dice.between(-0.5, 0.5))) * step;
-            if self.closeness(p) > 0.03 {
+            // With fewer of them they stand in groves, houses between.
+            let grove = 0.5 + 0.9 * soft(p, 150.0, salt) + self.dice.between(-0.25, 0.25);
+            if self.closeness(p) > 0.03 && grove < 1.9 * self.site.trees - 0.4 * (1.0 - self.site.trees) {
                 spots.push((self.dice.roll(), p));
             }
         }
@@ -1093,7 +1099,7 @@ impl<'a> Works<'a> {
                     // Some houses stand along the roads just outside.
                     let alone = if c > 0.04 { 1.0 } else if main && c > -0.16 { 0.35 } else { 0.0 };
                     // Most people of a tree city live in its trees.
-                    let few = self.site.style == Style::TreeCity && self.dice.chance(if main { 0.55 } else { 0.8 });
+                    let few = self.site.style == Style::TreeCity && self.dice.chance(self.site.trees * if main { 0.7 } else { 0.97 });
                     if few || alone == 0.0 || (c < 0.3 && self.dice.chance(1.0 - alone * (0.6 + 1.2 * c.max(0.0)))) {
                         s += 7.0;
                         continue;
@@ -1107,7 +1113,7 @@ impl<'a> Works<'a> {
                     let turn = facing(-out) + if c < 0.3 { self.dice.between(-0.09, 0.09) } else { 0.0 };
                     if self.build(model, at, turn, scale, 0.25) {
                         // In the middle wall to wall, further out with gardens between.
-                        let gap = if self.site.style == Style::TreeCity { self.dice.between(6.0, 26.0) } else if c > 0.42 { self.dice.between(0.0, 0.5) } else { self.dice.between(1.5, 11.0) * (1.25 - c.max(0.0) * 2.0).max(0.2) };
+                        let gap = if self.site.style == Style::TreeCity { self.dice.between(3.0, 8.0 + 20.0 * self.site.trees) } else if c > 0.42 { self.dice.between(0.0, 0.5) } else { self.dice.between(1.5, 11.0) * (1.25 - c.max(0.0) * 2.0).max(0.2) };
                         s += 2.0 * foot.x + gap;
                         if c < 0.4 && self.dice.chance(0.75) {
                             self.garden(at + out * (foot.y + 7.5), out, foot.x);
@@ -1173,7 +1179,7 @@ impl<'a> Works<'a> {
             if c < 0.0 || self.ground.wet(p) {
                 continue;
             }
-            let trees = self.site.style == Style::TreeCity;
+            let trees = self.site.style == Style::TreeCity && self.site.trees > 0.3;
             if !trees && c > 0.3 && self.dice.chance(0.05 + 0.6 * c) && self.taken.dots_near(p, 30.0).next().is_some() {
                 // In line with the houses around.
                 let near = self.taken.nearest_plot(p).map_or(0.0, |x| x.y.atan2_det(x.x));

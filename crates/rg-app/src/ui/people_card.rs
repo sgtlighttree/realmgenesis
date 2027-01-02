@@ -673,7 +673,8 @@ fn buildings(app: &mut RealmApp, ui: &mut egui::Ui, town: u32, state: bool) {
     let Some(a) = &w.alive else { return };
     let t = &w.params.tectonics;
     let chosen = w.params.alive.edits.buildings_now(t.seed, &a.society, t.radius_m);
-    let now = chosen.iter().find(|h| (h.0, h.1) == (town, state)).map(|h| h.2);
+    let found = chosen.iter().find(|h| (h.town, h.state) == (town, state));
+    let (now, trees) = (found.map(|h| h.style), found.map_or(rg_scenery::town::usual_trees(), |h| h.trees));
     let word = |s: Option<Style>| match s {
         None if state => "Like its peoples",
         None => "Like its state or people",
@@ -688,14 +689,27 @@ fn buildings(app: &mut RealmApp, ui: &mut egui::Ui, town: u32, state: bool) {
     ui.horizontal(|ui| {
         let tip = if state { "How all its towns and villages build. A town with a choice of its own keeps that." } else { "How this town builds." };
         ui.label("Houses").on_hover_text(format!("{tip} You see it in 3D when you zoom in to a few kilometers."));
-        egui::ComboBox::from_id_salt("houses").selected_text(word(now)).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("houses").height(260.0).selected_text(word(now)).show_ui(ui, |ui| {
             for s in [None, Some(Style::Gabled), Some(Style::Hipped), Some(Style::Flat), Some(Style::Huts), Some(Style::Longhouses), Some(Style::TreeCity)] {
                 ui.selectable_value(&mut pick, s, word(s));
             }
         });
     });
     if pick != now {
-        app.push(Command::SetBuildings { town, state, style: pick });
+        app.push(Command::SetBuildings { town, state, look: pick.map(|s| (s, trees)) });
+    }
+    if now == Some(Style::TreeCity) {
+        // Kept here while it is dragged: each change of the world builds the town again.
+        let place = ui.id().with(("homes in trees", town, state));
+        let mut percent = ui.data(|d| d.get_temp(place)).unwrap_or(100.0 * trees);
+        let change = Slide::new("Homes in trees", 0.0..=100.0).suffix(" %").ends("houses", "giant trees").tip("How many people live in giant trees. The others have houses on the ground between them.").show(ui, &mut percent);
+        if change.changed {
+            ui.data_mut(|d| d.insert_temp(place, percent));
+        }
+        if change.done {
+            ui.data_mut(|d| d.remove::<f64>(place));
+            app.push(Command::SetBuildings { town, state, look: Some((Style::TreeCity, percent / 100.0)) });
+        }
     }
 }
 

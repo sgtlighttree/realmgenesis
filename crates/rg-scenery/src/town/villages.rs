@@ -34,7 +34,7 @@ pub fn village(square: TileId, radius_m: f64, seed: u64, style: Style, rural: &d
         }
     }
     let roads = ways.iter().map(|w| w.x.atan2_det(w.y)).collect();
-    Some(Site { middle, radius_m, seed, people, style, roads, walls: false, capital: false })
+    Some(Site { middle, radius_m, seed, people, style, roads, walls: false, capital: false, trees: super::usual_trees() })
 }
 
 fn own_seed(square: TileId) -> u64 {

@@ -250,6 +250,7 @@ fn a_state_builds_as_the_user_says() {
     };
     let before = [town, other].map(|id| style(&world, id));
     let set = |world: &mut World, id: u32, state: bool, style: Option<rg_scenery::Style>| {
+        let style = style.map(|s| (s, 0.5));
         let mut edits = world.params.alive.edits.clone();
         edits.set_buildings(world, id, state, style).unwrap();
         crate::alive::set_names(world, &edits);

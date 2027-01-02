@@ -18,12 +18,13 @@ pub use roads::Bridge;
 pub use town::Built;
 
 use crate::World;
+use crate::alive::HandBuildings;
 use crate::alive::rg_routes::Crossing;
 use crate::river_lines::{Courses, STEPS, land_spans};
 use glam::DVec3;
 use lines::{Lines, rounded};
 use rg_geo::TileId;
-use rg_scenery::town::{Style, Town, tile_at as tile_of};
+use rg_scenery::town::{Town, tile_at as tile_of};
 use rg_scenery::{Detail, LEVEL, Scene};
 use rg_terrain::TerrainSampler;
 use std::collections::HashMap;
@@ -39,8 +40,8 @@ pub struct Scenery {
     towns: Vec<Known>,
     /// By the square of `VILLAGE_LEVEL`.
     villages: Mutex<HashMap<TileId, Village>>,
-    /// How people build where the user chose it: (town, its whole state, style).
-    by_hand: Vec<(u32, bool, Style)>,
+    /// How people build where the user chose it.
+    by_hand: Vec<HandBuildings>,
 }
 
 struct Known {
