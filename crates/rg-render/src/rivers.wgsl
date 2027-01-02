@@ -159,12 +159,12 @@ fn river_on_globe(p: vec4<f32>, group: u32) -> vec3<f32> {
 // around a bend (at most twice as long).
 fn on_ground(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, up: vec3<f32>) -> vec3<f32> {
     let least = vec3<f32>(1e-3, 0.0, 0.0);
-    let from = normalize(cross(up, b - a + least));
-    let to = normalize(cross(up, c - b + least));
+    let before = normalize(cross(up, b - a + least));
+    let after = normalize(cross(up, c - b + least));
     let first = length(b - a) < 0.01;
     let last = length(c - b) < 0.01;
-    let one = select(from, to, first);
-    let two = select(to, from, last);
+    let one = select(before, after, first);
+    let two = select(after, before, last);
     let side = normalize(one + two + 1e-4 * up);
     return side / max(dot(side, one), 0.5);
 }
