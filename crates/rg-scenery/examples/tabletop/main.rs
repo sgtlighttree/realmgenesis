@@ -1,5 +1,5 @@
 //! Draws the models, and invented places made of them, into PNGs, without a GPU:
-//! `cargo run --release -p rg-scenery --example tabletop -- <folder> [kit|town|close|far|village|desert|city|woods]`
+//! `cargo run --release -p rg-scenery --example tabletop -- <folder> [kit|ships|town|close|far|village|desert|city|woods]`
 #![allow(clippy::disallowed_methods)] // Pictures to look at; nothing here has to be the same everywhere.
 
 mod draw;
@@ -25,7 +25,7 @@ fn sheet(folder: &str) {
     let mut tris = Vec::new();
     let (mut x, mut y, mut row) = (0.0f32, 0.0f32, 0.0f32);
     for (k, (m, half)) in models.iter().zip(kit::footprints()).enumerate() {
-        let stretch = if ["Wall", "Fence", "Hedge"].contains(&m.name) { 8.0 } else { 1.0 };
+        let stretch = if ["Wall", "Fence", "Hedge", "Sea wall"].contains(&m.name) { 8.0 } else { 1.0 };
         let wide = half.x * stretch * 2.0 + 5.0;
         if x + wide > 190.0 {
             (x, y, row) = (0.0, y - row - 5.0, 0.0);
@@ -39,6 +39,22 @@ fn sheet(folder: &str) {
     let middle = Vec3::new(0.0, 0.5 * y - 8.0, 0.0);
     flat(&mut tris, middle, 8, Vec3::new(0.34, 0.42, 0.22));
     draw(&tris, 1700, 1000, middle, 400.0, 42.0, 0.0).save(&format!("{folder}/kit.png"));
+}
+
+/// Only the harbor's models, large, on water; each color of sail once.
+fn ships(folder: &str) {
+    let models = kit::models();
+    let (mut tris, mut x) = (Vec::new(), -62.0f32);
+    for (k, tint) in (kit::id::FISHING_BOAT..=kit::id::CRANE).zip([[196, 90, 50, 0], [52, 128, 118, 0], [190, 60, 52, 0], [88, 120, 124, 0], [0; 4], [176, 90, 58, 0]]) {
+        let m = &models[k as usize];
+        let wide = [9.0, 30.0, 46.0, 17.0, 14.0, 12.0][(k - kit::id::FISHING_BOAT) as usize];
+        let (long, turn) = if m.name == "Sea wall" { (12.0, 0.4) } else { (1.0, if m.name == "Crane" { 0.9 } else { 0.35 }) };
+        stand(&mut tris, m, &Piece { at: [x + wide * 0.5, 0.0], ground_m: 0.0, turn, size: [long, 1.0, 1.0], model: k, tint });
+        println!("{}: {} triangles", m.name, m.indices.len() / 3);
+        x += wide;
+    }
+    flat(&mut tris, Vec3::ZERO, 8, Vec3::new(0.09, 0.23, 0.32));
+    draw(&tris, 1700, 800, Vec3::new(0.0, 0.0, 8.0), 190.0, 16.0, 0.0).save(&format!("{folder}/ships.png"));
 }
 
 const RADIUS: f64 = 6.371e6;
@@ -128,6 +144,9 @@ fn main() {
     if ["all", "kit"].contains(&what.as_str()) {
         sheet(&folder);
     }
+    if ["all", "ships"].contains(&what.as_str()) {
+        ships(&folder);
+    }
     let at = |x: f32, y: f32| Vec3::new(x, y, 12.0);
     let middle = DVec3::new(0.62, 0.21, 0.71).normalize();
     let frame = Frame::new(middle, RADIUS);
@@ -146,9 +165,13 @@ fn main() {
             let houses = t.stands.iter().filter(|s| s.near && s.model <= kit::id::LONGHOUSE).count();
             println!("{name}: {} people, {houses} houses, {} things, {} on the ground, {time:?}", site.people, t.stands.len(), t.lies.len());
         }
+        if name.contains("harbor") {
+            let count = |m: u32| town.iter().flat_map(|t| &t.stands).filter(|s| s.model == m).count();
+            println!("{} piers, {} cranes, {} lighthouses, {} pieces of sea wall; ships, small to large: {} {} {}", count(kit::id::PIER), count(kit::id::CRANE), count(kit::id::LIGHTHOUSE), count(kit::id::SEA_WALL), count(kit::id::FISHING_BOAT), count(kit::id::SAILING_SHIP), count(kit::id::GREAT_SHIP));
+        }
         // Some look at the castle, a pier or a mill, wherever the town put it.
-        let keep = town.iter().flat_map(|t| &t.stands).find(|s| s.model == kit::id::KEEP && ["castle", "keep"].contains(&name) || s.model == kit::id::PIER && name.ends_with("harbor") || s.model == kit::id::WATERMILL && name == "mill");
-        let middle = keep.map_or(view.0, |k| k.at.extend(k.ground).as_vec3());
+        let keep = town.iter().flat_map(|t| t.stands.iter().map(move |s| (t, s))).find(|(_, s)| s.model == kit::id::KEEP && ["castle", "keep"].contains(&name) || s.model == kit::id::PIER && name.contains("harbor") || s.model == kit::id::WATERMILL && name == "mill");
+        let middle = keep.map_or(view.0, |(t, k)| land.frame.at(t.frame.dir(k.at)).extend(k.ground).as_vec3());
         draw(&tris, 1600, 1000, middle, view.1, view.2, view.3).save(&format!("{folder}/{name}.png"));
     };
     picture("town", &land, &site, Detail::Near, 1900.0, (at(0.0, 0.0), 2300.0, 48.0, -20.0));
@@ -168,6 +191,7 @@ fn main() {
     picture("capital", &Ground { frame, climate: Climate::Mild, ..south }, &Site { style: Style::Gabled, ..great.clone() }, Detail::Near, 3200.0, (at(0.0, 0.0), 4300.0, 48.0, -25.0));
     picture("capital-far", &Ground { frame, climate: Climate::Mild, ..south }, &Site { style: Style::Gabled, ..great.clone() }, Detail::Far, 3200.0, (at(0.0, 0.0), 4300.0, 48.0, -25.0));
     picture("capital-harbor", &Ground { frame, climate: Climate::Mild, ..south }, &Site { style: Style::Gabled, ..great.clone() }, Detail::Near, 3200.0, (at(0.0, 0.0), 800.0, 26.0, 20.0));
+    picture("capital-harbor-far", &Ground { frame, climate: Climate::Mild, ..south }, &Site { style: Style::Gabled, ..great.clone() }, Detail::Near, 3200.0, (at(0.0, 0.0), 1900.0, 32.0, 35.0));
     picture("castle", &Ground { frame, climate: Climate::Mild, ..south }, &Site { style: Style::Gabled, ..great.clone() }, Detail::Near, 1700.0, (at(0.0, 0.0), 420.0, 24.0, -25.0));
     picture("capital-near", &Ground { frame, climate: Climate::Mild, ..south }, &Site { style: Style::Gabled, ..great }, Detail::Near, 1700.0, (at(0.0, 0.0), 1500.0, 38.0, -25.0));
     let savanna = Ground { climate: Climate::Savanna, ..desert };
@@ -181,6 +205,9 @@ fn main() {
     picture("north", &inland, &Site { people: 1500, style: Style::Longhouses, seed: 2, walls: false, ..oasis.clone() }, Detail::Near, 900.0, (at(0.0, 0.0), 560.0, 32.0, 15.0));
     picture("desert-near", &desert, &Site { capital: true, ..oasis.clone() }, Detail::Near, 900.0, (at(0.0, 0.0), 520.0, 30.0, 15.0));
     picture("harbor", &south, &port, Detail::Near, 1700.0, (at(0.0, 0.0), 420.0, 24.0, 20.0));
+    picture("town-harbor", &land, &Site { middle: frame.dir(DVec2::new(250.0, -260.0)), ..site.clone() }, Detail::Near, 1700.0, (at(0.0, 0.0), 620.0, 24.0, 20.0));
+    let fishers = Site { middle: frame.dir(DVec2::new(330.0, -360.0)), people: 800, walls: false, capital: false, seed: 4, ..site.clone() };
+    picture("village-harbor", &land, &fishers, Detail::Near, 1700.0, (at(0.0, 0.0), 480.0, 24.0, 20.0));
     picture("mill", &south, &port, Detail::Near, 1700.0, (at(0.0, 0.0), 200.0, 28.0, -40.0));
     let nobody = Site { people: 0, ..site.clone() };
     let oaks = Ground { frame, climate: Climate::Mild, woods: 0.5, ..inland };

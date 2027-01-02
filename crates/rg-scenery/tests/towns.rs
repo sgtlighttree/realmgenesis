@@ -211,3 +211,34 @@ fn the_greatest_city_keeps_to_the_limits() {
         assert!(largest <= most, "{largest}");
     }
 }
+
+#[test]
+fn ships_lie_in_the_water_and_apart() {
+    let (land, town) = towns().pop().expect("the port of 40,000");
+    let count = |model: u32| town.stands.iter().filter(|s| s.model == model).count();
+    assert!(count(kit::id::SAILING_SHIP) > 5 && count(kit::id::GREAT_SHIP) > 0 && count(kit::id::CRANE) > 0);
+    // Hulls and piers as boxes: half their length and width, and how far the middle is before the origin.
+    let boxes: Vec<_> = town
+        .stands
+        .iter()
+        .filter_map(|s| {
+            let (half, ahead) = match s.model {
+                kit::id::FISHING_BOAT => (DVec2::new(3.7, 1.2), 0.2),
+                kit::id::SAILING_SHIP => (DVec2::new(11.0, 2.8), 0.5),
+                kit::id::GREAT_SHIP => (DVec2::new(17.0, 4.4), 0.2),
+                kit::id::SEA_WALL => (DVec2::new(0.5 * s.size[0] as f64, 3.5), 0.0),
+                _ => return None,
+            };
+            let x = DVec2::new(s.turn.cos(), s.turn.sin());
+            Some((s.model, s.at + x * ahead, x, half))
+        })
+        .collect();
+    let inside = |p: DVec2, b: &(u32, DVec2, DVec2, DVec2)| (p - b.1).dot(b.2).abs() < b.3.x && (p - b.1).dot(b.2.perp()).abs() < b.3.y;
+    for (k, b) in boxes.iter().enumerate().filter(|(_, b)| b.0 != kit::id::SEA_WALL) {
+        for (x, y) in (-4..=4).flat_map(|x| [(x, -1.0), (x, 0.0), (x, 1.0)]) {
+            let p = b.1 + b.2 * b.3.x * x as f64 / 4.0 + b.2.perp() * b.3.y * y;
+            assert!(land.water(town.frame.dir(p)), "a ship on land");
+            assert!(boxes.iter().enumerate().all(|(i, o)| i == k || !inside(p, o)), "two ships in one place");
+        }
+    }
+}

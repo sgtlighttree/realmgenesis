@@ -70,9 +70,11 @@ Matt: "ultra deep zoom showing cities and roads and forests in 3D, in simple low
 4. Walls where `close` is 0.1, off the water, gates at the main roads. From 14,000 people a wide street with trees where an older wall stood (0.52).
 5. Church or temple at the market (a great hall for peoples of huts and longhouses); for a capital (or a walled town over 6,000) a castle on its crag, on high ground inside; a square for every 6,000 people with a well and its own church.
 6. Side streets branch off (blocks 46-78 m), lean to the lie of the land, end at others; what is still empty gets streets from the nearest one.
-7. One harbor where deep water (130 m wide) is nearest to the market, at most 18 piers, with quays and boats; water mills where there is land across; windmills on rises outside.
+7. One harbor where deep water (130 m wide) is nearest to the market, at most 18 piers (see Harbors); water mills where there is land across; windmills on rises outside.
 8. Houses along both sides of all streets, main streets first: wall to wall where `close` > 0.42, with gardens further out; then small ones in the yards, and trees. Kinds by `Style`, roofs by quarter.
 9. `town/fields.rs`: patches about 165 m wide, ploughed across the slope in strips of 13-30 m, hedges or trees between them, farms; fewer where there are woods.
+
+**Harbors** (`town/build/harbor.rs`, models in `kit/harbor.rs`): villages have fishing boats (8 m), towns also sailing ships (24 m), from 25,000 people on great ships (40 m) too. They lie along both sides of the piers, and up to 26 further out: some at anchor with the bow into one wind, some under sail. Sails come in ten colors (the tint), hulls take a little of it. Cranes from 5,000 people on. Where there is open sea (600 m free over 45°, so never on a river), ports over 25,000 people get two sea walls, or one, from the shore around the piers, with an opening of 70 m and a lighthouse at each side of it; over 100,000 with towers on them. If not all piers fit inside, they protect the nearest ones. Other ports from 700 people on have one lighthouse on the shore. What is on the water is kept in a list of boxes, so that nothing overlaps; what doesn't fit is left out.
 
 Size: 45 people to a hectare in a village, 150 from 16,000 on, up to 250; above 600 ha a city only gets fuller. Houses come out at about 4.3 people each (greater cities: 29-41 houses to a hectare); if the first try is off by more than a fifth, it takes more or less ground and starts again (at most 4 tries).
 
@@ -80,7 +82,7 @@ Woods (`woods.rs`): 130 x 130 places on a tile (9 m), shifted rows, each moved a
 
 Villages (`town/villages.rs`): `village(square, radius_m, seed, style, rural, land, taken)` gives each square of level 12 (2.4 km) at most one, from the people on a square kilometre outside the towns: 60-450 of them, on the best of a dozen spots (even, dry, water near), with roads towards its three nearest neighbours. It is an ordinary `Site`. 25 squares: 20 ms to find, 60 ms each to lay out. Call it for the squares around the view and lay out only those that are near. Main roads fade out at the edge of a plan, where the map's own line goes on; between villages there is no road yet.
 
-Pictures: `cargo run --release -p rg-scenery --example tabletop -- <folder> [kit|town|close|far|keep|village|desert|city|capital|capital-near|capital-far|castle|capital-harbor|huts|north|desert-near|harbor|mill|woods|woods-far|country]`, without a GPU, 2 seconds each.
+Pictures: `cargo run --release -p rg-scenery --example tabletop -- <folder> [kit|town|close|far|keep|village|desert|city|capital|capital-near|capital-far|castle|capital-harbor|capital-harbor-far|town-harbor|village-harbor|ships|huts|north|desert-near|harbor|mill|woods|woods-far|country]`, without a GPU, 2 seconds each.
 
 Checked by tests (`tests/towns.rs`): the same every time; each piece on one tile; houses dry and apart; no crash on an islet, a mountainside or open water; a city of 900,000 has about 5,900 pieces (near) and 984 (far) on its fullest tile. Densities and sizes are chosen for looks, not taken from a source.
 

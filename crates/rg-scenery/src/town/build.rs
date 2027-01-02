@@ -1,5 +1,7 @@
 //! The layout itself, step by step: see [`Town::new`].
 
+mod harbor;
+
 use super::plan::{even, smooth_line, Dot, Plot, Raster, Taken};
 use super::{fields, Lies, Site, Stands, Style, Town};
 use crate::kit::id;
@@ -906,122 +908,6 @@ impl<'a> Works<'a> {
     fn plots_open(&self, p: DVec2, margin: f64) -> bool {
         let spot = Plot { at: p, x: DVec2::X, half: DVec2::splat(margin) };
         self.taken.no_plot(&spot)
-    }
-
-    /// Piers and boats where the town meets wide water.
-    fn harbor(&mut self) {
-        let (mut piers, mut lanes): (Vec<DVec2>, Vec<DVec2>) = (Vec::new(), Vec::new());
-        let most = (2 + self.site.people as usize / 3500).min(18);
-        let great = self.site.people > 40_000;
-        let mut shore: Vec<(f64, usize, DVec2)> = Vec::new();
-        for k in 0..self.ground.height.len() {
-            let p = self.ground.at(k);
-            if self.ground.water[k] || self.close[k] < 0.0 {
-                continue;
-            }
-            // The way out: where most of the water is.
-            let out = (0..16).map(|a| heading(a as f64 * TAU / 16.0)).filter(|d| self.ground.wet(p + *d * 30.0)).sum::<DVec2>().normalize_or_zero();
-            if out != DVec2::ZERO && self.ground.wet(p + out * self.ground.cell) && [35.0, 60.0, 90.0, 130.0].iter().all(|r| self.ground.wet(p + out * *r)) {
-                shore.push((self.close[k] as f64, k, out));
-            }
-        }
-        shore.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        // One harbor, where the shore is nearest to the market, not piers along the whole coast.
-        if let Some(&(_, k, _)) = shore.first() {
-            let heart = self.ground.at(k);
-            shore.sort_by(|a, b| self.ground.at(a.1).distance_squared(heart).total_cmp(&self.ground.at(b.1).distance_squared(heart)).then(a.1.cmp(&b.1)));
-        }
-        for (_, k, out) in shore {
-            let p = self.ground.at(k);
-            if piers.len() >= most {
-                break;
-            }
-            if piers.iter().any(|q| q.distance(p) < 42.0) {
-                continue;
-            }
-            // The edge itself, finer than the raster.
-            let mut edge = p;
-            while !self.land.water(self.frame.dir(edge)) && edge.distance(p) < 2.0 * self.ground.cell {
-                edge += out;
-            }
-            let sea = self.ground_at(edge + out * 12.0);
-            let turn = facing(-out);
-            let pieces = if great { self.dice.pick(&[5, 6, 7]) } else { self.dice.pick(&[3, 4, 5]) };
-            // At a river's mouth, clear of the piers there and with room for ships to pass.
-            let way: Vec<DVec2> = (0..=pieces + 6).map(|i| edge + out * (10.0 * i as f64 + 2.0)).collect();
-            let tip = way[pieces];
-            if [-45.0, 45.0].iter().any(|r| !self.land.water(self.frame.dir(tip + out.perp() * *r))) {
-                continue;
-            }
-            if way.iter().any(|q| !self.land.water(self.frame.dir(*q)) || lanes.iter().any(|l| l.distance(*q) < 20.0)) {
-                continue;
-            }
-            lanes.extend(&way[..pieces + 2]);
-            self.quay(edge, out);
-            for i in 0..pieces {
-                let at = edge + out * (10.0 * i as f64 - 1.0);
-                let s = self.put(id::PIER, at, turn, [1.3, 1.0, 1.0], [255; 4]);
-                s.ground = sea;
-                s.far = true;
-            }
-            for i in 0..pieces {
-                for side in [-1.0, 1.0] {
-                    if self.dice.chance(0.55) {
-                        let at = edge + out * (10.0 * i as f64 + 6.0) + out.perp() * side * 4.6;
-                        if self.land.water(self.frame.dir(at)) {
-                            let scale = self.dice.between(0.8, 1.35);
-                            let turn = out.y.atan2_det(out.x) + self.dice.between(-0.1, 0.1);
-                            let s = self.put(id::BOAT, at, turn, [scale; 3], [236, 224, 198, 255]);
-                            s.ground = sea;
-                            s.far = true;
-                        }
-                    }
-                }
-            }
-            piers.push(p);
-        }
-        // A few sails further out.
-        for &p in piers.iter().take(6) {
-            let d = heading(self.dice.between(0.0, TAU));
-            let at = p + d * self.dice.between(90.0, 260.0);
-            if (0..8).all(|k| self.ground.wet(at + heading(k as f64 * TAU / 8.0) * 25.0)) {
-                let (turn, ground) = (self.dice.between(0.0, TAU), self.ground_at(at));
-                let s = self.put(id::BOAT, at, turn, [1.5; 3], [236, 224, 198, 255]);
-                s.ground = ground;
-                s.far = true;
-            }
-        }
-    }
-
-    /// Paving along the shore at a pier, a storehouse behind it, and goods.
-    fn quay(&mut self, edge: DVec2, out: DVec2) {
-        let along = out.perp();
-        let turn = facing(out);
-        for side in [-1.0, 1.0] {
-            let at = edge - out * 13.0 + along * side * self.dice.between(9.0, 14.0);
-            let plot = self.plot(id::BARN, at, turn, 1.0);
-            if self.taken.free(&plot, 0.5) && self.buildable(&plot, 0.25) {
-                let tint = self.roof_at(at);
-                self.put(id::BARN, at, turn, [1.0, 1.0, 1.15], tint).far = true;
-                self.taken.plot(plot);
-                break;
-            }
-        }
-        for k in -4..4 {
-            let p = [(k, -8.0), (k + 1, -8.0), (k + 1, 1.0), (k, 1.0)].map(|(x, y)| edge + along * x as f64 * 5.0 + out * y);
-            if p.iter().all(|q| !self.land.water(self.frame.dir(*q - out * 1.5))) {
-                let color = vary(PAVED, 0.03, &mut self.dice);
-                self.lie([p[0], p[1], p[2]], 0.26, [color; 3], true);
-                self.lie([p[0], p[2], p[3]], 0.26, [color; 3], true);
-            }
-        }
-        for k in 0..3 {
-            let at = edge - out * 4.0 + along * (k as f64 * 6.0 - 15.0);
-            if self.dice.chance(0.6) && !self.land.water(self.frame.dir(at)) && self.taken.open(at, 1.5) {
-                let tint = self.dice.pick(&[[170, 140, 100, 255], [226, 214, 190, 255], [150, 90, 70, 255]]);
-                self.put(id::STALL, at, turn, [1.0, 1.0, 0.9], tint);
-            }
-        }
     }
 
     fn mills(&mut self) {

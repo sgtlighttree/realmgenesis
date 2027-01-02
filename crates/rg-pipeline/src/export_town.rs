@@ -36,7 +36,7 @@ const KINDS: [(&str, &[std::ops::RangeInclusive<u32>]); 7] = [
     ("Walls, castle and churches", &[id::TOWER..=id::MARKET_HALL, id::WALL..=id::WALL_TOWER, id::CRAG..=id::CRAG]),
     ("Great tree", &[id::GREAT_TREE..=id::GREAT_TREE]),
     ("Home trees and towers", &[id::HOME_TREE..=id::TREE_HALL]),
-    ("Bridges, piers and boats", &[id::BRIDGE..=id::BOAT, id::ROPE_BRIDGE..=id::ROPE_BRIDGE]),
+    ("Bridges, piers and boats", &[id::BRIDGE..=id::BOAT, id::ROPE_BRIDGE..=id::CRANE]),
     ("Fences, wells and stalls", &[id::WELL..=id::WELL, id::FENCE..=id::STALL]),
     ("Trees and rocks", &[id::FIR..=id::ROCK]),
 ];

@@ -6,6 +6,7 @@
 
 mod builder;
 mod buildings;
+mod harbor;
 mod tree_city;
 mod trees;
 
@@ -29,6 +30,7 @@ pub mod id {
         TOWER, KEEP, CHURCH, TEMPLE, MARKET_HALL, WINDMILL, WATERMILL, BARN, GRANARY, WELL, WALL, GATE, WALL_TOWER,
         BRIDGE, PIER, BOAT, FENCE, HEDGE, HAYSTACK, STALL, CRAG,
         GREAT_TREE, HOME_TREE, TREE_TOWER, TREE_HALL, ROPE_BRIDGE,
+        FISHING_BOAT, SAILING_SHIP, GREAT_SHIP, LIGHTHOUSE, SEA_WALL, CRANE,
         FIR, PINE, ROUND_TREE, TALL_TREE, PALM, ACACIA, CYPRESS, DEAD_TREE, BUSH, CACTUS, REEDS, ROCK,
         FAR_HOUSES, FAR_FLAT_HOUSES, FAR_TREES, FAR_FIRS, FAR_DRY_TREES,
     );
@@ -40,6 +42,7 @@ pub fn models() -> Vec<Model> {
     // They are houses like the others, whose numbers end with the longhouse.
     all.splice(id::STEEP_HOUSE as usize..id::STEEP_HOUSE as usize, tree_city::houses());
     all.extend(tree_city::near());
+    all.extend(harbor::near());
     all.extend(trees::near());
     all.extend(buildings::far());
     all.extend(trees::far());
@@ -76,7 +79,8 @@ mod tests {
             assert!(m.indices.len() / 3 <= most, "{}: {} triangles", m.name, m.indices.len() / 3);
             for c in &m.corners {
                 assert!((Vec3::from(c.normal).length() - 1.0).abs() < 1e-3, "{}: {:?}", m.name, c.normal);
-                assert!((c.at[2] >= -6.1 || m.name == "Great tree") && c.at.iter().all(|v| v.is_finite()), "{}", m.name);
+                let deep = if ["Sea wall", "Lighthouse"].contains(&m.name) { -8.1 } else { -6.1 };
+                assert!((c.at[2] >= deep || m.name == "Great tree") && c.at.iter().all(|v| v.is_finite()), "{}", m.name);
             }
             // Flat faces, wound the way their normal says.
             for t in m.indices.chunks(3) {
@@ -97,7 +101,7 @@ mod tests {
     fn names_and_numbers_agree() {
         let all = models();
         for (n, name) in [
-            (id::COTTAGE, "Cottage"), (id::KEEP, "Keep"), (id::WALL, "Wall"), (id::CRAG, "Crag"), (id::LONGHOUSE, "Longhouse"), (id::TRUNK_HOUSE, "Trunk house"), (id::GREAT_TREE, "Great tree"), (id::FIR, "Fir"),
+            (id::COTTAGE, "Cottage"), (id::KEEP, "Keep"), (id::WALL, "Wall"), (id::CRAG, "Crag"), (id::LONGHOUSE, "Longhouse"), (id::TRUNK_HOUSE, "Trunk house"), (id::GREAT_TREE, "Great tree"), (id::FISHING_BOAT, "Fishing boat"), (id::CRANE, "Crane"), (id::FIR, "Fir"),
             (id::ROCK, "Rock"), (id::FAR_HOUSES, "Far houses"), (id::FAR_DRY_TREES, "Far dry trees"),
         ] {
             assert_eq!(all[n as usize].name, name);
