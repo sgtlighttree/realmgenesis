@@ -1,5 +1,7 @@
 # Regional detail ("Gaea mode"): design
 
+> **Superseded (2026-12-23) by `regional-bakes.md`**: the window is now solved with the planet's own uplift history instead of noise plus incision. Kept for the spike results and the research digest.
+
 Status: **proposed, M0 only** (2026-11-04, s02). Matt chose "A now, B next" (s02 log). This is B: ROADMAP-V2's regional detail DEMs (`ROADMAP-V2.md` on `main`: a world master raster plus regional DEMs at 100–200 m/px over ~500 km windows, cut into tiles).
 
 ## Goal

@@ -4,8 +4,8 @@
 //! A depression's lake grows until its net evaporation balances its inflow:
 //! `Q = (E − P)·A_lake`, i.e. `A* = Q / (E − P)` (Matsubara & Howard 2009). If the lake's area
 //! at the depression's lowest pass is smaller than `A*`, it fills to the pass and spills the
-//! surplus `Q − (E − P)·A(pass)` into the basin beyond; if both sides are full they merge and
-//! rise together; a chain that reaches the ocean is exorheic (open lakes). Otherwise the lake
+//! surplus `Q − (E − P)·A(pass)` into the basin beyond, and on through any that are full; if the
+//! water would come back they merge and rise together; a chain that reaches the ocean is exorheic (open lakes). Otherwise the lake
 //! stops below its pass: a **closed, endorheic** basin (Earth: ~20% of land drains this way,
 //! mostly in dry climates). Humid basins (E ≤ P over the lake) always fill and spill.
 //!
@@ -25,6 +25,9 @@ pub struct Lakes {
     pub endorheic: Vec<bool>,
     /// The node is under a closed (terminal) lake.
     pub closed_lake: Vec<bool>,
+    /// The closed basin whose lake a node's water ends in (some node's number, the same for the
+    /// whole basin), or `u32::MAX` if it reaches the sea.
+    pub end: Vec<u32>,
 }
 
 #[derive(Clone)]
@@ -43,17 +46,18 @@ struct Root {
 enum State {
     Open,                  // not decided yet
     Closed(f64),           // terminal lake at this level
-    Spilled { level: f64, into: u32, kept: f64 }, // full to `level`, overflow into basin `into`
+    Spilled { level: f64, into: u32, surplus: f64 }, // full to `level`, `surplus` runs on into basin `into`
     Exorheic(f64),         // full to `level`, drains to the ocean
 }
 
-/// An f64 ordered by `total_cmp`, for the pass heap.
+/// An f64 ordered by `total_cmp`, for the pass heap. `+ 0.0` makes -0.0 into 0.0: which of the two
+/// comes out of `max` differs between processors, and `total_cmp` tells them apart.
 #[derive(Clone, Copy, PartialEq)]
 struct OrdF(f64);
 impl Eq for OrdF {}
 impl Ord for OrdF {
     fn cmp(&self, o: &Self) -> std::cmp::Ordering {
-        self.0.total_cmp(&o.0)
+        (self.0 + 0.0).total_cmp(&(o.0 + 0.0))
     }
 }
 impl PartialOrd for OrdF {
@@ -76,14 +80,14 @@ impl Root {
         let e = self.net_evap();
         e <= 0.0 || self.q >= e * self.area_below(z)
     }
-    /// Level of a lake that stops short: where its area equals Q/(E − P).
-    fn closed_level(&self) -> f64 {
+    /// Level of a lake that stops short of its `pass`: where its area equals Q/(E − P).
+    fn closed_level(&self, pass: f64) -> f64 {
         let target = self.q / self.net_evap().max(1e-12);
         let k = self.prefix.partition_point(|&a| a < target);
         let k = k.min(self.beds.len() - 1);
         // Between bed k and k+1 the area is prefix[k]; the level sits just above bed k.
         let next = self.beds.get(k + 1).map_or(self.beds[k].0 + 1.0, |b| b.0);
-        0.5 * (self.beds[k].0 + next)
+        (0.5 * (self.beds[k].0 + next)).min(pass)
     }
     fn merge(&mut self, o: Root) {
         let mut beds = std::mem::take(&mut self.beds);
@@ -111,6 +115,22 @@ fn find(parent: &mut [u32], mut x: u32) -> u32 {
         x = parent[x as usize];
     }
     x
+}
+
+/// Send `water` (m³/yr, negative to take it back) down the chain of full basins from `b` to the
+/// first one that isn't full, or to `stop`. Returns where it ended.
+fn pass_on(roots: &mut [Root], parent: &mut [u32], b: u32, water: f64, stop: Option<u32>) -> u32 {
+    let mut b = find(parent, b);
+    loop {
+        let r = &mut roots[b as usize];
+        r.q += water;
+        if stop == Some(b) {
+            return b;
+        }
+        let State::Spilled { into, surplus, .. } = &mut r.state else { return b };
+        *surplus += water;
+        b = find(parent, *into);
+    }
 }
 
 /// Lakes for surface `h` (m), with `ocean` nodes as the ocean, per-node `runoff` (m/yr of
@@ -221,14 +241,14 @@ pub fn compute(grid: &Grid, h: &[f64], ocean: &[bool], runoff: &[f64], net_evap:
             }
         };
         let Some((z, o)) = pass else {
-            let lvl = roots[b as usize].closed_level();
+            let lvl = roots[b as usize].closed_level(f64::INFINITY);
             roots[b as usize].state = State::Closed(lvl);
             continue;
         };
         if !roots[b as usize].reaches(z) {
             // Stops short: closed. (Put the pass back: more inflow may arrive later.)
             roots[b as usize].passes.push(Reverse((OrdF(z), o)));
-            let lvl = roots[b as usize].closed_level();
+            let lvl = roots[b as usize].closed_level(z);
             roots[b as usize].state = State::Closed(lvl);
             continue;
         }
@@ -236,45 +256,52 @@ pub fn compute(grid: &Grid, h: &[f64], ocean: &[bool], runoff: &[f64], net_evap:
             roots[b as usize].state = State::Exorheic(z);
             continue;
         }
-        let other_full = matches!(roots[o as usize].state, State::Spilled { .. }) || roots[o as usize].reaches(z);
-        if other_full {
-            // Merge and rise together. A spilled side gives back what it kept (its own
-            // evaporation), since its overflow already sits in the merged inflow.
-            let mut taken = roots[o as usize].clone();
-            if let State::Spilled { kept, .. } = taken.state {
-                taken.q += kept;
+        // Keep the pass: whoever takes this basin over needs it.
+        roots[b as usize].passes.push(Reverse((OrdF(z), o)));
+        // Would the overflow come back? Follow the full basins beyond.
+        let mut end = o;
+        while let State::Spilled { into, .. } = roots[end as usize].state {
+            if end == b {
+                break;
             }
-            taken.passes.push(Reverse((OrdF(z), b)));
+            end = find(&mut parent, into);
+        }
+        if end == b {
+            // It would: both sides stand at this pass, so they merge and rise together. First
+            // take back what `o` had passed on, or that water would count twice.
+            if let State::Spilled { into, surplus, .. } = roots[o as usize].state {
+                pass_on(&mut roots, &mut parent, into, -surplus, Some(b));
+            }
+            let taken = roots[o as usize].clone();
             roots[b as usize].merge(taken);
             parent[o as usize] = b;
             work.push(b);
         } else {
-            // Spill the surplus into the other basin, which re-evaluates.
-            let kept = roots[b as usize].net_evap() * roots[b as usize].area_below(z);
-            let surplus = (roots[b as usize].q - kept).max(0.0);
-            roots[b as usize].state = State::Spilled { level: z, into: o, kept };
-            roots[o as usize].q += surplus;
-            if let State::Closed(_) = roots[o as usize].state {
-                roots[o as usize].state = State::Open;
+            let surplus = roots[b as usize].q - roots[b as usize].net_evap() * roots[b as usize].area_below(z);
+            roots[b as usize].state = State::Spilled { level: z, into: o, surplus };
+            let end = pass_on(&mut roots, &mut parent, o, surplus, None);
+            if let State::Closed(_) = roots[end as usize].state {
+                roots[end as usize].state = State::Open;
             }
-            work.push(o);
+            work.push(end);
         }
     }
     // 5. Per node: level and fate.
     let mut level = vec![f64::NAN; n];
     let mut endorheic = vec![false; n];
+    let mut ends = vec![u32::MAX; n];
     let mut closed_lake = vec![false; n];
     // Terminal fate of each root: follow spills.
-    let fate = |mut b: u32, parent: &mut Vec<u32>, roots: &Vec<Root>| -> bool {
+    let fate = |mut b: u32, parent: &mut Vec<u32>, roots: &Vec<Root>| -> Option<u32> {
         for _ in 0..nb {
             b = find(parent, b);
             match roots[b as usize].state {
                 State::Spilled { into, .. } => b = into,
-                State::Closed(_) => return true,
-                _ => return false,
+                State::Closed(_) => return Some(b),
+                _ => return None,
             }
         }
-        false
+        None
     };
     for i in 0..n {
         if ocean[i] {
@@ -294,14 +321,17 @@ pub fn compute(grid: &Grid, h: &[f64], ocean: &[bool], runoff: &[f64], net_evap:
         if h[i] < lvl {
             level[i] = lvl;
         }
-        endorheic[i] = fate(b, &mut parent, &roots);
+        let end = fate(b, &mut parent, &roots);
+        endorheic[i] = end.is_some();
+        ends[i] = end.unwrap_or(u32::MAX);
     }
-    Lakes { level, endorheic, closed_lake }
+    Lakes { level, endorheic, closed_lake, end: ends }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rg_geo::DetMath;
 
     /// A bowl on land, far from the sea: dry → a small closed lake; wet → it fills and spills
     /// to the sea (no endorheic land).
@@ -318,7 +348,7 @@ mod tests {
                     -1000.0
                 } else {
                     let a = d.angle_between(centre);
-                    if a < 0.5 { 500.0 + 1500.0 * (a / 0.5).powi(2) } else { 2000.0 - 1000.0 * ((a - 0.5) / 0.9).min(1.0) }
+                    if a < 0.5 { 500.0 + 1500.0 * (a / 0.5).powi_det(2) } else { 2000.0 - 1000.0 * ((a - 0.5) / 0.9).min(1.0) }
                 }
             })
             .collect();
@@ -334,5 +364,54 @@ mod tests {
         let wet = run(1.0, 0.5);
         assert!(in_bowl.iter().all(|&i| !wet.endorheic[i]), "wet bowl should spill to the sea");
         assert!(in_bowl.iter().any(|&i| !wet.level[i].is_nan()), "wet bowl is full (open lake)");
+    }
+
+    /// Bumpy land around an ocean, seeded: many nested basins with cascades between them.
+    fn bumpy(seed: u32) -> (Grid, Vec<f64>, Vec<bool>) {
+        let grid = Grid::new(48);
+        let h: Vec<f64> = (0..grid.n)
+            .map(|i| {
+                let d = grid.dir[i];
+                if d.z < -0.6 { -1000.0 } else { 900.0 + 800.0 * rg_tectonics::util::fbm(d, seed, 9.0, 4, 0.5) }
+            })
+            .map(|h| if h <= 0.0 { -1.0 } else { h })
+            .collect();
+        let ocean = h.iter().map(|&v| v <= 0.0).collect();
+        (grid, h, ocean)
+    }
+
+    /// No lake may stand above the lowest way out to the sea.
+    #[test]
+    fn no_lake_stands_above_its_way_out() {
+        for seed in 1..=4 {
+            let (grid, h, ocean) = bumpy(seed);
+            let mut full = h.clone();
+            crate::solver::priority_flood_fill(&grid, &mut full, &ocean);
+            for runoff in [0.05, 0.2, 1.0] {
+                let l = compute(&grid, &h, &ocean, &vec![runoff; grid.n], &vec![0.8; grid.n], &vec![1.0e8; grid.n]);
+                let over: Vec<f64> = (0..grid.n).filter(|&i| !l.level[i].is_nan()).map(|i| l.level[i] - full[i]).filter(|&d| d > 0.5).collect();
+                assert!(over.is_empty(), "seed {seed}, runoff {runoff}: {} lake nodes too high, worst {:.0} m", over.len(), over.iter().fold(0.0f64, |a, &b| a.max(b)));
+            }
+        }
+    }
+
+    /// Land that drains to closed lakes loses exactly its runoff to evaporation there.
+    #[test]
+    fn closed_lakes_evaporate_what_flows_in() {
+        for seed in 1..=4 {
+            let (grid, h, ocean) = bumpy(seed);
+            for runoff in [0.05, 0.2] {
+                let l = compute(&grid, &h, &ocean, &vec![runoff; grid.n], &vec![0.8; grid.n], &vec![1.0; grid.n]);
+                let inland: Vec<usize> = (0..grid.n).filter(|&i| l.endorheic[i]).collect();
+                let water = inland.len() as f64 * runoff;
+                let lost = inland.iter().filter(|&&i| !l.level[i].is_nan()).count() as f64 * 0.8;
+                // Lakes grow by whole cells, so each closed lake may be up to one cell too big.
+                let mut levels: Vec<u64> = inland.iter().filter(|&&i| l.closed_lake[i]).map(|&i| l.level[i].to_bits()).collect();
+                levels.sort_unstable();
+                levels.dedup();
+                let lakes = levels.len() as f64;
+                assert!(lost >= water - 1e-6 && lost <= water + 0.8 * lakes, "seed {seed}, runoff {runoff}: {water:.0} flows in, {lost:.0} evaporates, {lakes} closed lakes");
+            }
+        }
     }
 }

@@ -1,0 +1,9 @@
+[package]
+name = "rg-names"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# No dependencies on purpose: names are integer arithmetic on small tables.
+[dependencies]

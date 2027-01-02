@@ -34,7 +34,7 @@ pub struct TileVertex {
 /// Per-draw instance data (32 bytes): where the tile sits relative to the eye, its
 /// morph-in progress and its skirt depth.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct TileInstance {
     pub offset: [f32; 3],
     pub morph: f32,
@@ -53,6 +53,8 @@ pub struct TileUpload {
     pub max_height_m: f64,
     pub child_error_m: f64,
     pub parent_error_m: f64,
+    /// Finer tiles would show nothing more here.
+    pub finest: bool,
 }
 
 struct GpuTile {
@@ -62,6 +64,9 @@ struct GpuTile {
     max_height_m: f64,
     child_error_m: f64,
     parent_error_m: f64,
+    finest: bool,
+    /// The ground has changed since it was made: it is shown until the new one is there.
+    outdated: bool,
     born_s: f64,
     last_used: u64,
 }
@@ -77,9 +82,11 @@ pub struct SelectView {
     pub fov_y: f64,
     /// Allowed screen-space error, physical pixels.
     pub tau_px: f64,
-    /// Largest allowed projected cell size on land, physical pixels (lighting detail).
+    /// Largest allowed projected cell size on land, physical pixels.
     pub max_cell_px: f64,
     pub max_level: u8,
+    /// Ground cell of the finest tiles outside close-ups, m.
+    pub planet_cell_m: f64,
     pub now_s: f64,
 }
 
@@ -101,6 +108,8 @@ pub struct TileCache {
     instance_capacity: usize,
     /// (tile, instance) pairs selected for this frame.
     draw: Vec<(TileId, TileInstance)>,
+    /// Tiles have come or gone since the last picture.
+    changed: bool,
     frame: u64,
     pub capacity: usize,
     /// Cell size of a level-0 tile at radius 1, for the curvature term.
@@ -130,6 +139,7 @@ impl TileCache {
             instance_buf,
             instance_capacity,
             draw: Vec::new(),
+            changed: true,
             frame: 0,
             capacity,
             cells_per_tile: cells_per_tile as f64,
@@ -137,8 +147,18 @@ impl TileCache {
     }
 
     pub fn clear(&mut self) {
+        self.changed = true;
         self.tiles.clear();
         self.draw.clear();
+    }
+
+    pub(crate) fn changed(&self) -> bool {
+        self.changed
+    }
+
+    /// How the tiles chosen by the last `select` lie.
+    pub(crate) fn chosen(&self) -> Vec<TileInstance> {
+        self.draw.iter().map(|d| d.1).collect()
     }
 
     pub fn len(&self) -> usize {
@@ -149,8 +169,16 @@ impl TileCache {
         self.tiles.is_empty()
     }
 
-    pub fn contains(&self, id: &TileId) -> bool {
-        self.tiles.contains_key(id)
+    /// Whether a tile is there and shows the ground as it is now.
+    pub fn is_current(&self, id: &TileId) -> bool {
+        self.tiles.get(id).is_some_and(|t| !t.outdated)
+    }
+
+    /// The ground under these tiles has changed.
+    pub fn outdate(&mut self, which: impl Fn(TileId) -> bool) {
+        for (id, t) in &mut self.tiles {
+            t.outdated |= which(*id);
+        }
     }
 
     pub fn insert(&mut self, device: &wgpu::Device, t: TileUpload, now_s: f64) {
@@ -159,8 +187,10 @@ impl TileCache {
             contents: bytemuck::cast_slice(&t.vertices),
             usage: wgpu::BufferUsages::VERTEX,
         });
-        // Roots appear instantly; everything else morphs in from its parent's surface.
-        let born_s = if t.id.level == 0 { now_s - MORPH_S } else { now_s };
+        // Roots and tiles that replace themselves appear instantly; everything else morphs in from its parent's surface.
+        let instant = t.id.level == 0 || self.tiles.contains_key(&t.id);
+        let born_s = if instant { now_s - MORPH_S } else { now_s };
+        self.changed = true;
         self.tiles.insert(
             t.id,
             GpuTile {
@@ -170,6 +200,8 @@ impl TileCache {
                 max_height_m: t.max_height_m,
                 child_error_m: t.child_error_m,
                 parent_error_m: t.parent_error_m,
+                finest: t.finest,
+                outdated: false,
                 born_s,
                 last_used: self.frame,
             },
@@ -241,11 +273,14 @@ impl TileCache {
         if !self.visible(c, r, v, planes) {
             return;
         }
+        if t.outdated {
+            wanted.push((id.level as f64 * 1.0e9 + (c - v.eye).length(), id));
+        }
         // Split when the geometry is off by more than τ px, or (on land) when a cell
-        // spans more than `max_cell_px`: geometry can be accurate while lighting still
-        // needs denser normals. All-ocean tiles render flat, so only geometry matters.
+        // spans more than `max_cell_px`, for the outlines of hills. All-ocean tiles are flat.
         let land = t.max_height_m > 0.0;
         let split = id.level < v.max_level
+            && !t.finest
             && (self.error_px(id, t, c, r, v) > v.tau_px || (land && self.cell_px(id, c, r, v) > v.max_cell_px));
         if split {
             let kids = id.children();
@@ -272,7 +307,9 @@ impl TileCache {
             sel.animating = true;
         }
         let cell = std::f64::consts::FRAC_PI_2 * v.radius_m / (self.cells_per_tile * (1u64 << id.level) as f64);
-        let skirt = (t.parent_error_m * v.exaggeration + cell * 0.25 + 5.0) as f32;
+        // Beside a close-up the neighbour can be a tile of the planet's own finest level.
+        let widest = cell.max(v.planet_cell_m);
+        let skirt = (t.parent_error_m * v.exaggeration + widest * 0.25 + 5.0) as f32;
         let off = (t.center - v.eye).as_vec3();
         self.draw.push((id, TileInstance { offset: off.to_array(), morph: morph as f32, skirt_m: skirt, cell_m: cell as f32, _pad: [0.0; 2] }));
     }
@@ -305,7 +342,8 @@ impl TileCache {
                 mapped_at_creation: false,
             });
         }
-        let inst: Vec<TileInstance> = self.draw.iter().map(|d| d.1).collect();
+        self.changed = false;
+        let inst = self.chosen();
         if inst.is_empty() {
             return;
         }
@@ -324,7 +362,7 @@ impl TileCache {
 
 /// Left, right, bottom, top, near planes (Gribb–Hartmann) for a reversed-Z, infinite
 /// projection with the eye at the origin. Inside ⇔ dot(n, p) + d ≥ 0.
-fn frustum_planes(m: &DMat4) -> [DVec4; 5] {
+pub(crate) fn frustum_planes(m: &DMat4) -> [DVec4; 5] {
     let r0 = m.row(0);
     let r1 = m.row(1);
     let r2 = m.row(2);
@@ -334,7 +372,7 @@ fn frustum_planes(m: &DMat4) -> [DVec4; 5] {
 
 /// Is the sphere (c, r) entirely hidden behind the planet (radius R) from `eye`?
 /// Occluded ⇔ fully behind the horizon plane AND fully inside the eye's tangent cone.
-fn occluded_by_horizon(c: DVec3, r: f64, eye: DVec3, radius: f64) -> bool {
+pub(crate) fn occluded_by_horizon(c: DVec3, r: f64, eye: DVec3, radius: f64) -> bool {
     let d = eye.length();
     if d <= radius {
         return false;

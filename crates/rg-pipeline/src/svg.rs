@@ -11,6 +11,7 @@
 //! `km_per_px` means **km per viewBox unit**. The shapes are rasterised (exact span coverage,
 //! 4 sub-rows per pixel) and then sampled like a PNG.
 
+use rg_geo::DetMath;
 use rg_tectonics::mask::Placement;
 
 /// Longest side of the rasterised mask, pixels.
@@ -105,7 +106,7 @@ fn parse_transform(s: &str) -> Mat {
             ("scale", [s]) => [*s, 0.0, 0.0, *s, 0.0, 0.0],
             ("scale", [x, y, ..]) => [*x, 0.0, 0.0, *y, 0.0, 0.0],
             ("rotate", [a, rest @ ..]) => {
-                let (s, c) = a.to_radians().sin_cos();
+                let (s, c) = a.to_radians().sin_cos_det();
                 let r = [c, s, -s, c, 0.0, 0.0];
                 if let [cx, cy, ..] = rest {
                     mul(&mul(&[1.0, 0.0, 0.0, 1.0, *cx, *cy], &r), &[1.0, 0.0, 0.0, 1.0, -cx, -cy])
@@ -245,7 +246,7 @@ fn path_polys(d: &str) -> Vec<Vec<Pt>> {
 fn ellipse(cx: f64, cy: f64, rx: f64, ry: f64) -> Vec<Pt> {
     (0..64).map(|i| {
         let a = i as f64 / 64.0 * std::f64::consts::TAU;
-        (cx + rx * a.cos(), cy + ry * a.sin())
+        (cx + rx * a.cos_det(), cy + ry * a.sin_det())
     }).collect()
 }
 

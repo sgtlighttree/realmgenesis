@@ -35,6 +35,7 @@
 mod common;
 #[path = "common/metrics.rs"]
 mod metrics;
+use rg_geo::DetMath;
 use glam::DVec3;
 use rg_geo::{CubeFace, CubeField};
 use rg_tectonics::grid::Grid;
@@ -224,7 +225,7 @@ fn main() {
     let k_eff = w.params.erosion.k / hy.height_scale.unwrap_or(1.0);
 
     // The window: centred on (lat, lon), sized so its half-width is ~half_km on the ground.
-    let centre = DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+    let centre = DVec3::new(lat.cos_det() * lon.cos_det(), lat.cos_det() * lon.sin_det(), lat.sin_det());
     let (face, u0, v0) = CubeFace::from_dir(centre);
     let mut h_uv = half_m / r;
     for _ in 0..3 {
@@ -339,11 +340,11 @@ fn main() {
         let mut lowered = 0;
         for s in 0..steps[level] as usize {
             let solved = rg_erosion::solve_full_with_progress(
-                &grid, r, &mut h, &fixed, &uplift, &k_field, Some(&runoff), None, None, &ep, None, &|_, _| true,
+                &grid, r, &mut h, &fixed, &uplift, &k_field, Some(&runoff), None, None, &ep, None, None, &|_, _| true,
             )
             .expect("no cancel callback");
             if repose > 0.0 {
-                lowered += talus(&grid, &mut h, &fixed, r, repose.to_radians().tan());
+                lowered += talus(&grid, &mut h, &fixed, r, repose.to_radians().tan_det());
             }
             if s + 1 == steps[level] as usize {
                 last_area = solved.net.area;
@@ -369,7 +370,7 @@ fn main() {
                 }
             }
             if repose > 0.0 {
-                lowered += talus(&grid, &mut h, &fixed, r, repose.to_radians().tan());
+                lowered += talus(&grid, &mut h, &fixed, r, repose.to_radians().tan_det());
             }
         }
         let land: Vec<usize> = (0..n * n).filter(|&k| macro_h[k] > 0.0).collect();
@@ -404,7 +405,7 @@ fn main() {
             }
             let gx = (h[k + 1] - h[k - 1]) / (2.0 * sp);
             let gy = (h[k + n] - h[k - n]) / (2.0 * sp);
-            deg.push((gx * gx + gy * gy).sqrt().atan().to_degrees());
+            deg.push((gx * gx + gy * gy).sqrt().atan_det().to_degrees());
         }
     }
     deg.sort_by(f64::total_cmp);
@@ -452,14 +453,14 @@ fn g8(h: &[f64], n: usize, sp: f64) -> f64 {
             }
             let gx = (h[k + 1] - h[k - 1]) / (2.0 * sp);
             let gy = (h[k + n] - h[k - n]) / (2.0 * sp);
-            let w = gx.hypot(gy);
-            let th = gy.atan2(gx);
-            re += w * (8.0 * th).cos();
-            im += w * (8.0 * th).sin();
+            let w = gx.hypot_det(gy);
+            let th = gy.atan2_det(gx);
+            re += w * (8.0 * th).cos_det();
+            im += w * (8.0 * th).sin_det();
             wsum += w;
         }
     }
-    re.hypot(im) / wsum.max(1e-12)
+    re.hypot_det(im) / wsum.max(1e-12)
 }
 
 /// Separable box blur of an n×n raster with half-width `rad` (edges clamped).

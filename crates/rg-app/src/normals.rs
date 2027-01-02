@@ -33,7 +33,7 @@ impl NormalsJob {
         std::thread::Builder::new()
             .name("normals-bake".into())
             .spawn(move || {
-                crate::qos::lower_priority();
+                rg_geo::lower_priority();
                 let t0 = web_time::Instant::now();
                 let img = bake(&sampler);
                 let _ = tx.send((img, t0.elapsed().as_secs_f64()));

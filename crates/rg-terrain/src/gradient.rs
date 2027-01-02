@@ -97,10 +97,12 @@ fn par_rows<T: Send>(data: &mut [T], width: usize, f: impl Fn(usize, &mut [T]) +
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
         let rows = data.len() / width;
         let per = rows.div_ceil(threads).max(1);
+        let priority = rg_geo::Priority::here();
         std::thread::scope(|s| {
             for (c, chunk) in data.chunks_mut(per * width).enumerate() {
                 let f = &f;
                 s.spawn(move || {
+                    priority.take_on();
                     for (r, row) in chunk.chunks_mut(width).enumerate() {
                         f(c * per + r, row);
                     }
@@ -117,6 +119,7 @@ fn par_rows<T: Send>(data: &mut [T], width: usize, f: impl Fn(usize, &mut [T]) +
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rg_geo::DetMath;
     use std::sync::Arc;
 
     /// h = 3000 · z (metres) on a sphere of radius R: the tangent gradient is
@@ -129,13 +132,13 @@ mod tests {
         let g = bake_gradient(&s, 64);
         let mut worst: f64 = 0.0;
         for (k, _, _, _, dir) in g.iter_samples() {
-            let lat = dir.z.clamp(-1.0, 1.0).asin();
+            let lat = dir.z.clamp(-1.0, 1.0).asin_det();
             if lat.abs() > 1.4 {
                 continue; // the frame degenerates at the poles
             }
-            let expect_n = 3000.0 / r * lat.cos();
+            let expect_n = 3000.0 / r * lat.cos_det();
             let [ge, gn] = g.data[k];
-            let err = ((ge as f64).powi(2) + (gn as f64 - expect_n).powi(2)).sqrt() / (3000.0 / r);
+            let err = ((ge as f64).powi_det(2) + (gn as f64 - expect_n).powi_det(2)).sqrt() / (3000.0 / r);
             worst = worst.max(err);
         }
         assert!(worst < 0.02, "worst relative error {worst}");

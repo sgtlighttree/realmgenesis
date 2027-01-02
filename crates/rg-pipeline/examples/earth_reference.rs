@@ -11,6 +11,7 @@
 #[path = "common/metrics.rs"]
 mod metrics;
 
+use rg_geo::DetMath;
 use std::collections::HashMap;
 
 const ZOOM: u32 = 11;
@@ -49,7 +50,7 @@ impl Tiles {
         let n = (1u64 << ZOOM) as f64 * 256.0;
         let px = (lon + 180.0) / 360.0 * n;
         let lr = lat.to_radians();
-        let py = (1.0 - (lr.tan() + 1.0 / lr.cos()).ln() / std::f64::consts::PI) / 2.0 * n;
+        let py = (1.0 - (lr.tan_det() + 1.0 / lr.cos_det()).ln_det() / std::f64::consts::PI) / 2.0 * n;
         let (x0, y0) = ((px - 0.5).floor(), (py - 0.5).floor());
         let (fx, fy) = (px - 0.5 - x0, py - 0.5 - y0);
         let mut at = |x: f64, y: f64| {
@@ -84,7 +85,7 @@ fn main() {
     for (name, lat0, lon0, regime) in regions {
         let h = |x: f64, y: f64| {
             let lat = lat0 + (y / R_EARTH).to_degrees();
-            let lon = lon0 + (x / (R_EARTH * lat0.to_radians().cos())).to_degrees();
+            let lon = lon0 + (x / (R_EARTH * lat0.to_radians().cos_det())).to_degrees();
             tiles.borrow_mut().height(lat, lon)
         };
         let n = (2.0 * half / 250.0) as usize;

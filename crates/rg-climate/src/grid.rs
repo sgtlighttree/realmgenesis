@@ -8,6 +8,7 @@
 //!
 //! Latitude and longitude are in radians throughout the crate (see `rg-geo` conventions).
 
+use rg_geo::DetMath;
 use glam::DVec3;
 use rg_geo::CubeField;
 use std::f64::consts::PI;
@@ -102,8 +103,8 @@ impl LatLonGrid<f32> {
     /// Resample a cube-sphere field (e.g. the tectonics height field) onto a lat/lon grid.
     pub fn from_cube_field(field: &CubeField<f32>, width: u32, height: u32) -> Self {
         Self::from_fn(width, height, |lat, lon| {
-            let (sl, cl) = lat.sin_cos();
-            let (so, co) = lon.sin_cos();
+            let (sl, cl) = lat.sin_cos_det();
+            let (so, co) = lon.sin_cos_det();
             field.sample(DVec3::new(cl * co, cl * so, sl))
         })
     }
@@ -124,7 +125,7 @@ mod tests {
 
     #[test]
     fn sample_is_exact_at_centres_and_wraps() {
-        let g = LatLonGrid::from_fn(36, 18, |lat, lon| (lat.sin() + 0.3 * lon.cos()) as f32);
+        let g = LatLonGrid::from_fn(36, 18, |lat, lon| (lat.sin_det() + 0.3 * lon.cos_det()) as f32);
         for &(x, y) in &[(0u32, 0u32), (5, 7), (35, 17), (20, 9)] {
             let v = g.sample(g.lat_of_row(y), g.lon_of_col(x));
             assert!((v - g.get(x, y)).abs() < 1e-5);

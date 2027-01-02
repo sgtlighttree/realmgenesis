@@ -3,6 +3,7 @@
 //!
 //! `cargo run -p rg-tectonics --release --example probe_plausibility -- [seed] [res] [active_share]`
 
+use rg_geo::DetMath;
 use rg_tectonics::coast::margin;
 use rg_tectonics::grid::Grid;
 use rg_tectonics::plates::Kind;
@@ -197,7 +198,7 @@ fn main() {
             let lat = std::f64::consts::FRAC_PI_2 - (y as f64 + 0.5) / hh as f64 * PI;
             for x in 0..w {
                 let lon = -PI + (x as f64 + 0.5) / w as f64 * 2.0 * PI;
-                let d = glam::DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin());
+                let d = glam::DVec3::new(lat.cos_det() * lon.cos_det(), lat.cos_det() * lon.sin_det(), lat.sin_det());
                 let a = g.nearest_node(d);
                 let hv = h(a);
                 let gr = if hv > 0.0 { 140.0 + 100.0 * (hv / 4000.0).clamp(0.0, 1.0) } else { 30.0 + 60.0 * (1.0 + hv / 6000.0).clamp(0.0, 1.0) };

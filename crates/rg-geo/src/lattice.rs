@@ -85,6 +85,7 @@ pub fn hash(salt: u64, c: Cell) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::det::DetMath;
 
     fn dirs(count: usize) -> Vec<DVec3> {
         // Fibonacci sphere, plus points hugging every face edge and corner.
@@ -93,7 +94,7 @@ mod tests {
             .map(|k| {
                 let z = 1.0 - 2.0 * (k as f64 + 0.5) / count as f64;
                 let r = (1.0 - z * z).sqrt();
-                DVec3::new(r * (golden * k as f64).cos(), r * (golden * k as f64).sin(), z)
+                DVec3::new(r * (golden * k as f64).cos_det(), r * (golden * k as f64).sin_det(), z)
             })
             .collect();
         for face in CubeFace::ALL {

@@ -14,6 +14,7 @@
 //! 3. Choose the threshold so continental crust covers `land_fraction * 1.4` of the sphere
 //!    (on Earth continental crust, shelves included, is ~41% against ~29% land).
 
+use rg_geo::DetMath;
 use crate::Params;
 use crate::grid::Grid;
 use crate::rng::Rng;
@@ -38,9 +39,9 @@ pub struct Core {
 impl Core {
     fn new(a: DVec3, toward: DVec3, len: f64, strength: f64) -> Core {
         let t = (toward - a * toward.dot(a)).normalize();
-        let b = a * len.cos() + t * len.sin();
+        let b = a * len.cos_det() + t * len.sin_det();
         let axis = a.cross(t).normalize(); // normal of the arc's plane
-        let mid = (a * (len * 0.5).cos() + t * (len * 0.5).sin()).normalize();
+        let mid = (a * (len * 0.5).cos_det() + t * (len * 0.5).sin_det()).normalize();
         Core { a, b, axis, len, mid, strength }
     }
 
@@ -51,12 +52,12 @@ impl Core {
         let ql = q.length();
         if ql > 1e-9 {
             let q = q / ql;
-            let t = self.a.cross(q).dot(self.axis).atan2(self.a.dot(q));
+            let t = self.a.cross(q).dot(self.axis).atan2_det(self.a.dot(q));
             if (0.0..=self.len).contains(&t) {
-                return s.abs().asin();
+                return s.abs().asin_det();
             }
         }
-        p.dot(self.a).clamp(-1.0, 1.0).acos().min(p.dot(self.b).clamp(-1.0, 1.0).acos())
+        p.dot(self.a).clamp(-1.0, 1.0).acos_det().min(p.dot(self.b).clamp(-1.0, 1.0).acos_det())
     }
 }
 
@@ -71,6 +72,9 @@ pub struct Crust {
     /// Signed distance to the continental/oceanic boundary in metres: positive inside
     /// continental crust, negative in the ocean.
     pub edge_m: Vec<f32>,
+    /// Procedural mode: how far inside the continent the ground is for its height, metres.
+    /// See [`inside`].
+    pub inside_m: Option<Vec<f32>>,
     /// How "active" the continental margin is, 0 (passive, Atlantic-like) to 1 (Pacific-rim).
     pub activity: Vec<f32>,
 }
@@ -80,11 +84,17 @@ fn make_cores(p: &Params) -> Vec<Core> {
     let hint = p.continent_count_hint.max(1) as usize;
     // (strength range, spine length range, count)
     type Class = ((f64, f64), (f64, f64), usize);
-    let classes: [Class; 3] = [
-        ((0.95, 1.45), (0.15, 1.1), hint),             // continents
-        ((0.55, 0.85), (0.0, 0.45), hint),             // medium landmasses
-        ((0.25, 0.5), (0.0, 0.18), 2 * hint + 2),      // microcontinents
-    ];
+    let classes: [Class; 3] = if hint == 1 {
+        // One continent, like Pangaea. All the crust grows until it covers its share of the planet,
+        // so whatever isn't far weaker would become a continent of its own.
+        [((1.2, 1.2), (0.9, 1.5), 1), ((-1.0, -0.7), (0.0, 0.3), 2), ((-1.4, -1.0), (0.0, 0.1), 5)]
+    } else {
+        [
+            ((0.95, 1.45), (0.15, 1.1), hint),        // continents
+            ((0.55, 0.85), (0.0, 0.45), hint),        // medium landmasses
+            ((0.25, 0.5), (0.0, 0.18), 2 * hint + 2), // microcontinents
+        ]
+    };
     let mut cores: Vec<Core> = Vec::new();
     for (strength, len, count) in classes {
         for _ in 0..count {
@@ -98,7 +108,7 @@ fn make_cores(p: &Params) -> Vec<Core> {
                     .iter()
                     .map(|o| {
                         // Weighted: large existing cores repel more strongly.
-                        let d = c.mid.dot(o.mid).clamp(-1.0, 1.0).acos();
+                        let d = c.mid.dot(o.mid).clamp(-1.0, 1.0).acos_det();
                         d - 0.35 * o.strength - 0.5 * o.len
                     })
                     .fold(f64::MAX, f64::min);
@@ -130,6 +140,8 @@ pub fn build(grid: &Grid, p: &Params) -> Crust {
     }
     let edge_m = edge_distance(grid, &cont, p.radius_m);
 
+    let inside_m = Some(inside(grid, p, &value, thr, &edge_m));
+
     // Margin activity: where plate boundaries are encouraged to hug the coast.
     let s_act = salt(p.seed, STREAM_CRUST + 3);
     let activity: Vec<f32> = grid.coarse_field(48, |d| {
@@ -137,7 +149,38 @@ pub fn build(grid: &Grid, p: &Params) -> Crust {
         smoothstep(0.45, 0.85, x) as f32
     });
 
-    Crust { land: cont.clone(), cont, edge_m, activity, coast_m: None }
+    Crust { land: cont.clone(), cont, edge_m, inside_m, activity, coast_m: None }
+}
+
+/// The land rises from the edge of the continent, and the coast is where it comes out of the sea, some
+/// 100 km inside. By the plain distance the coast would run equally far inside everywhere: round bays that
+/// meet in sharp capes, like the edge of a doily. The continentalness that made the edge has natural lines
+/// at every level, so the ground goes by that.
+///
+/// Its fine part is weak in some regions and strong in others: Africa has a smooth coast, Southeast Asia
+/// a ragged one.
+fn inside(grid: &Grid, p: &Params, value: &[f32], thr: f32, edge_m: &[f32]) -> Vec<f32> {
+    /// What one unit of continentalness is on the ground: the median 50 to 150 km inside the edge. (It is
+    /// the same within 4 % for seeds 1, 7 and 50 on grids of 320 and 512.)
+    const UNIT_M: f64 = 1.45e6;
+    /// The least and most it may differ from the distance.
+    const RANGE: (f64, f64) = (0.2, 4.0);
+    /// The fine part in smooth and in ragged regions, against that of the edge.
+    const FINE: (f64, f64) = (0.2, 2.5);
+    /// The edge has nothing shorter than 100 km. This is added, two octaves of it.
+    const FINER: f64 = 2.0 * FINE_PART * 0.6 * 0.6 * 0.6;
+    let s = salt(p.seed, STREAM_CRUST + 5);
+    par_map(grid.n, |a| {
+        let far = edge_m[a] as f64;
+        if far <= 0.0 {
+            return edge_m[a];
+        }
+        let d = grid.dir[a];
+        let ragged = smoothstep(0.3, 0.7, fbm01(d, s, 2.5, 2));
+        let much = FINE.0 * (FINE.1 / FINE.0).powf_det(ragged);
+        let more = (much - 1.0) * fine(p, d) + much * FINER * fbm(d, s.wrapping_add(1), 8.0 * FINE_FREQ, 2, 0.6);
+        (((value[a] - thr) as f64 + more) * UNIT_M).clamp(RANGE.0 * far, RANGE.1 * far) as f32
+    })
 }
 
 /// Signed distance to the boundary of `cont`, metres (positive inside).
@@ -164,7 +207,6 @@ pub fn continentalness(grid: &Grid, p: &Params) -> Vec<f32> {
     let cores = make_cores(p);
     let s_warp = salt(p.seed, STREAM_CRUST);
     let s_big = salt(p.seed, STREAM_CRUST + 1);
-    let s_fine = salt(p.seed, STREAM_CRUST + 2);
     const R0: f64 = 0.42; // radians of arc per unit of core strength
 
     // Coarse part: warped core distance field plus large-scale noise. Smooth, so a 64-cell
@@ -175,7 +217,7 @@ pub fn continentalness(grid: &Grid, p: &Params) -> Vec<f32> {
         let mut best = -2.0f64;
         for c in &cores {
             let reach = c.len * 0.5 + 1.6;
-            if q.dot(c.mid) < reach.min(PI).cos() {
+            if q.dot(c.mid) < reach.min(PI).cos_det() {
                 continue;
             }
             let v = c.strength - c.distance(q) / R0;
@@ -186,10 +228,15 @@ pub fn continentalness(grid: &Grid, p: &Params) -> Vec<f32> {
         (best + 0.42 * fbm(d, s_big, 1.4, 4, 0.55) + 0.33 * fbm(d, s_big.wrapping_add(50), 5.0, 3, 0.6)) as f32
     });
     // Fine part: coastline-scale detail, evaluated per node.
-    par_map(grid.n, |a| {
-        let d = grid.dir[a];
-        value_coarse[a] + (0.2 * fbm(d, s_fine, 14.0, 3, 0.6)) as f32
-    })
+    par_map(grid.n, |a| value_coarse[a] + fine(p, grid.dir[a]) as f32)
+}
+
+const FINE_PART: f64 = 0.2;
+const FINE_FREQ: f64 = 14.0;
+
+/// The fine part of the continentalness.
+fn fine(p: &Params, d: DVec3) -> f64 {
+    FINE_PART * fbm(d, salt(p.seed, STREAM_CRUST + 2), FINE_FREQ, 3, 0.6)
 }
 
 /// Strict mode (R3.1b): continental crust = the land plus an offshore margin whose width
@@ -226,5 +273,5 @@ pub fn strict(grid: &Grid, p: &Params, land: &[bool], cls: &crate::coast::Classi
     });
     let edge_m = edge_distance(grid, &cont, r);
     let coast_m = edge_distance(grid, land, r);
-    Crust { cont, land: land.to_vec(), edge_m, activity: vec![0.0; grid.n], coast_m: Some(coast_m) }
+    Crust { cont, land: land.to_vec(), edge_m, inside_m: None, activity: vec![0.0; grid.n], coast_m: Some(coast_m) }
 }

@@ -43,7 +43,8 @@ pub struct Chunk {
 
 impl Chunk {
     pub fn f32s(name: &str, data: &[f32]) -> Self {
-        Self { name: name.into(), kind: ChunkKind::F32, bytes: data.iter().flat_map(|v| v.to_le_bytes()).collect() }
+        // `+ 0.0` makes -0.0 into 0.0: which of the two `max` and `min` give differs between processors.
+        Self { name: name.into(), kind: ChunkKind::F32, bytes: data.iter().flat_map(|v| (v + 0.0).to_le_bytes()).collect() }
     }
     pub fn u16s(name: &str, data: &[u16]) -> Self {
         Self { name: name.into(), kind: ChunkKind::U16, bytes: data.iter().flat_map(|v| v.to_le_bytes()).collect() }
@@ -101,8 +102,8 @@ impl WorldFile {
             return Err(bad(&format!("unsupported world file format {format} (this build reads {FORMAT_VERSION})")));
         }
         let hlen = read_u32(&mut r)? as usize;
-        let mut header = vec![0u8; hlen];
-        r.read_exact(&mut header)?;
+        let mut header = Vec::new();
+        r.by_ref().take(hlen as u64).read_to_end(&mut header)?;
         let header = serde_json::from_slice(&header).map_err(|e| bad(&format!("bad header: {e}")))?;
         let mut chunks = Vec::new();
         loop {
@@ -126,8 +127,12 @@ impl WorldFile {
             };
             let mut len = [0u8; 8];
             r.read_exact(&mut len)?;
-            let mut bytes = vec![0u8; u64::from_le_bytes(len) as usize];
-            r.read_exact(&mut bytes)?;
+            // Not all at once: in a damaged file the length can be anything.
+            let (len, mut bytes) = (u64::from_le_bytes(len), Vec::new());
+            r.by_ref().take(len).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 != len {
+                return Err(bad("the file is cut off or damaged"));
+            }
             chunks.push(Chunk { name, kind, bytes });
         }
         Ok(Self { header, chunks })
@@ -143,6 +148,16 @@ fn read_u32(r: &mut impl Read) -> io::Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_damaged_length_is_an_error() {
+        let f = WorldFile { header: serde_json::json!({}), chunks: vec![Chunk::u8s("a", &[1, 2, 3])] };
+        let mut bytes = Vec::new();
+        f.write_to(&mut bytes).unwrap();
+        let at = bytes.len() - 3 - 8; // the length, before the three bytes
+        bytes[at..at + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(WorldFile::read_from(&bytes[..]).is_err());
+    }
 
     #[test]
     fn roundtrip_is_byte_exact() {

@@ -5,10 +5,10 @@
 //! puts the eye at the origin, and tile offsets are computed as (centre − eye) in f64.
 
 use crate::camera::{look_at_rh, perspective_infinite_reverse_rh};
-use glam::{DMat4, DVec3, Mat4};
+use glam::{DMat4, DQuat, DVec3, Mat4};
 use std::f64::consts::{PI, TAU};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EarthCamera {
     pub radius_m: f64,
     /// Target latitude/longitude (radians) on the sea-level sphere.
@@ -113,6 +113,27 @@ impl EarthCamera {
         self.tilt = self.tilt.min(self.max_tilt());
     }
 
+    /// The same, and what is under this point of the view (fractions 0..1, y down) stays there.
+    pub fn zoom_at(&mut self, factor: f64, [fx, fy]: [f64; 2], aspect: f64) {
+        let there = self.pick(fx, fy, aspect);
+        self.zoom(factor);
+        // From far away the globe would turn to its poles.
+        let Some((lat, lon)) = there.filter(|_| self.distance_m < 2.5 * self.radius_m) else { return };
+        let wanted = dir(lat, lon);
+        let off = |c: &Self| c.pick(fx, fy, aspect).map(|(lat, lon)| (dir(lat, lon), dir(lat, lon).angle_between(wanted)));
+        for _ in 0..4 {
+            let Some((now, far)) = off(self) else { return };
+            // Turned as a whole: beyond a pole, a longitude on its own would lead to the other side.
+            let to = DQuat::from_rotation_arc(now, wanted) * dir(self.lat, self.lon);
+            let next = Self { lat: to.z.clamp(-1.0, 1.0).asin().clamp(-1.55, 1.55), lon: to.y.atan2(to.x), ..*self };
+            // Close to a pole north turns so much that it can lead away.
+            if off(&next).is_none_or(|(_, then)| then >= far) {
+                return;
+            }
+            *self = next;
+        }
+    }
+
     /// Rotate heading and tilt (radians).
     pub fn orbit(&mut self, d_heading: f64, d_tilt: f64) {
         self.heading = (self.heading + d_heading).rem_euclid(TAU);
@@ -172,6 +193,33 @@ mod tests {
         let (lat, lon) = c.pick(0.5, 0.5, 1.5).unwrap();
         assert!((lat - c.lat).abs() < 1e-9 && (lon - c.lon).abs() < 1e-9);
         assert!((c.altitude_m() - 1000.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn zooming_keeps_what_is_under_the_pointer() {
+        for (tilt, at) in [(0.0, [0.7, 0.3]), (0.6, [0.3, 0.6])] {
+            let mut c = EarthCamera { distance_m: 2.0e6, ..EarthCamera::new(6_371_000.0) };
+            c.orbit(0.4, tilt);
+            let there = c.pick(at[0], at[1], 1.5).unwrap();
+            for factor in [0.8, 0.8, 1.1, 0.7] {
+                c.zoom_at(factor, at, 1.5);
+            }
+            let now = c.pick(at[0], at[1], 1.5).unwrap();
+            assert!((now.0 - there.0).abs() < 1e-4 && (now.1 - there.1).abs() < 1e-4, "{there:?} is now {now:?}");
+        }
+    }
+
+    #[test]
+    fn zooming_near_a_pole_stays_on_its_side() {
+        for (lat, distance_m, at) in [(70f64, 8.0e6, [0.5, 0.08]), (75.0, 6.0e6, [0.5, 0.1]), (84.0, 1.0e6, [0.2, 0.1]), (88.7, 2.0e6, [0.8, 0.9])] {
+            let mut c = EarthCamera { lat: lat.to_radians(), distance_m, ..EarthCamera::new(6_371_000.0) };
+            for _ in 0..12 {
+                let before = dir(c.lat, c.lon);
+                c.zoom_at(0.95, at, 1.5);
+                let moved = before.angle_between(dir(c.lat, c.lon)) * c.radius_m;
+                assert!(moved < 0.12 * c.distance_m, "from {lat}: {:.0} km at once", moved / 1000.0);
+            }
+        }
     }
 
     #[test]

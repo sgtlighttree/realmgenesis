@@ -3,6 +3,7 @@
 //! few degrees), mountain ranges are Gaussian ridges. It is *not* a data set: it only needs to
 //! put land in roughly the right places so Köppen zones can be eyeballed against the real map.
 
+use rg_geo::DetMath;
 use crate::grid::LatLonGrid;
 
 type Poly = &'static [(f64, f64)];
@@ -178,12 +179,12 @@ fn dist_to_segment(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
     let (abx, aby) = (b.0 - a.0, b.1 - a.1);
     let len2 = (abx * abx + aby * aby).max(1e-9);
     let t = (((p.0 - a.0) * abx + (p.1 - a.1) * aby) / len2).clamp(0.0, 1.0);
-    ((p.0 - a.0 - t * abx).powi(2) + (p.1 - a.1 - t * aby).powi(2)).sqrt()
+    ((p.0 - a.0 - t * abx).powi_det(2) + (p.1 - a.1 - t * aby).powi_det(2)).sqrt()
 }
 
 /// Is (lon, lat) in degrees land on the crude Earth?
 pub fn earth_is_land(lon: f64, lat: f64) -> bool {
-    if lat < -71.0 + 3.0 * (lon.to_radians() * 2.0).sin() {
+    if lat < -71.0 + 3.0 * (lon.to_radians() * 2.0).sin_det() {
         return true; // Antarctica
     }
     let land = [NORTH_AMERICA, SOUTH_AMERICA, AFRICA, EURASIA, AUSTRALIA, GREENLAND]
@@ -205,13 +206,13 @@ pub fn earth_height_m(lon: f64, lat: f64) -> f32 {
     let mut ridge_h: f64 = 0.0;
     for r in RIDGES {
         let d = r.path.windows(2).map(|s| dist_to_segment((lon, lat), s[0], s[1])).fold(f64::MAX, f64::min);
-        ridge_h = ridge_h.max(r.height_m * (-(d / r.width_deg).powi(2)).exp());
+        ridge_h = ridge_h.max(r.height_m * (-(d / r.width_deg).powi_det(2)).exp_det());
     }
     h += ridge_h;
     for p in PLATEAUS {
         let dx = (lon - p.0) / p.2;
         let dy = (lat - p.1) / p.3;
-        h = h.max(p.4 * (-(dx * dx + dy * dy).powi(2)).exp());
+        h = h.max(p.4 * (-(dx * dx + dy * dy).powi_det(2)).exp_det());
     }
     h as f32
 }
@@ -240,7 +241,7 @@ mod tests {
         let g = earth_like_height(180, 90);
         let (mut land, mut total) = (0.0, 0.0);
         for y in 0..g.height {
-            let w = g.lat_of_row(y).cos();
+            let w = g.lat_of_row(y).cos_det();
             for x in 0..g.width {
                 total += w;
                 if *g.get(x, y) >= 0.0 {

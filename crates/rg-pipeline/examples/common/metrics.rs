@@ -3,6 +3,7 @@
 //!
 //! `h(x, y)`: height in m at (x, y) m east/north of the box centre; values ≤ 0 are sea.
 #![allow(dead_code)]
+use rg_geo::DetMath;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
@@ -84,7 +85,7 @@ pub fn slopes(h: &dyn Fn(f64, f64) -> f64, half: f64) -> [f64; 4] {
         }
         let gx = (h(x + d, y) - h(x - d, y)) / (2.0 * d);
         let gy = (h(x, y + d) - h(x, y - d)) / (2.0 * d);
-        deg.push((gx * gx + gy * gy).sqrt().atan().to_degrees());
+        deg.push((gx * gx + gy * gy).sqrt().atan_det().to_degrees());
     }
     deg.sort_by(f64::total_cmp);
     let q = |f: f64| deg.get(((deg.len().max(1) - 1) as f64 * f) as usize).copied().unwrap_or(0.0);
@@ -109,16 +110,16 @@ pub fn orientation(g: &[f64], m: usize, sp: f64) -> (f64, f64) {
                     jxy += gx * gy;
                     let mag = (gx * gx + gy * gy).sqrt();
                     if mag > 1e-6 {
-                        let th = gy.atan2(gx);
-                        ax += mag * (2.0 * th).cos();
-                        ay += mag * (2.0 * th).sin();
+                        let th = gy.atan2_det(gx);
+                        ax += mag * (2.0 * th).cos_det();
+                        ay += mag * (2.0 * th).sin_det();
                         aw += mag;
                     }
                 }
             }
             let tr = jxx + jyy;
             if tr > 1e-12 {
-                coh_sum += ((jxx - jyy).powi(2) + 4.0 * jxy * jxy).sqrt() / tr;
+                coh_sum += ((jxx - jyy).powi_det(2) + 4.0 * jxy * jxy).sqrt() / tr;
                 coh_n += 1;
             }
         }
@@ -143,19 +144,19 @@ pub fn spectrum(g: &[f64], m: usize, sp: f64) -> (f64, Vec<(f64, f64)>) {
         let nf = p.len() as f64;
         let (mx, my) = ((nf - 1.0) / 2.0, p.iter().sum::<f64>() / nf);
         let sxy: f64 = p.iter().enumerate().map(|(i, v)| (i as f64 - mx) * (v - my)).sum();
-        let sxx: f64 = (0..p.len()).map(|i| (i as f64 - mx).powi(2)).sum();
+        let sxx: f64 = (0..p.len()).map(|i| (i as f64 - mx).powi_det(2)).sum();
         let b = sxy / sxx.max(1e-12);
         let w: Vec<f64> = p
             .iter()
             .enumerate()
-            .map(|(i, v)| (v - my - b * (i as f64 - mx)) * (0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / (nf - 1.0)).cos()))
+            .map(|(i, v)| (v - my - b * (i as f64 - mx)) * (0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / (nf - 1.0)).cos_det()))
             .collect();
         for (k, pw) in power.iter_mut().enumerate().skip(1) {
             let (mut re, mut im) = (0.0, 0.0);
             for (i, v) in w.iter().enumerate() {
                 let a = std::f64::consts::TAU * (k * i) as f64 / nf;
-                re += v * a.cos();
-                im -= v * a.sin();
+                re += v * a.cos_det();
+                im -= v * a.sin_det();
             }
             *pw += re * re + im * im;
         }
@@ -176,8 +177,8 @@ pub fn spectrum(g: &[f64], m: usize, sp: f64) -> (f64, Vec<(f64, f64)>) {
             continue;
         }
         let kk = k as f64 / (len as f64 * sp);
-        xs.push(kk.ln());
-        ys.push(pw.ln());
+        xs.push(kk.ln_det());
+        ys.push(pw.ln_det());
     }
     let slope = fit_slope(&xs, &ys);
     let n = xs.len().max(1) as f64;
@@ -197,7 +198,7 @@ pub fn spectrum(g: &[f64], m: usize, sp: f64) -> (f64, Vec<(f64, f64)>) {
     }
     let res = bins
         .iter()
-        .map(|(b, r, c)| (1.0 / (2f64).powf((b + 0.5) / 2.0), 10.0 * (r / *c as f64) / std::f64::consts::LN_10))
+        .map(|(b, r, c)| (1.0 / (2f64).powf_det((b + 0.5) / 2.0), 10.0 * (r / *c as f64) / std::f64::consts::LN_10))
         .collect();
     (-slope, res)
 }
@@ -239,8 +240,8 @@ pub fn slope_area_theta(g: &[f64], m: usize, sp: f64) -> (f64, usize) {
     for k in 0..m * m {
         let a_km2 = area[k] * 1e-6;
         if (0.1..=10.0).contains(&a_km2) && drop[k] > 1e-4 && g[k] > 0.0 {
-            xs.push(a_km2.ln());
-            ys.push(drop[k].ln());
+            xs.push(a_km2.ln_det());
+            ys.push(drop[k].ln_det());
         }
     }
     (-fit_slope(&xs, &ys), xs.len())
@@ -250,6 +251,6 @@ fn fit_slope(xs: &[f64], ys: &[f64]) -> f64 {
     let n = xs.len().max(1) as f64;
     let (mx, my) = (xs.iter().sum::<f64>() / n, ys.iter().sum::<f64>() / n);
     let sxy: f64 = xs.iter().zip(ys).map(|(x, y)| (x - mx) * (y - my)).sum();
-    let sxx: f64 = xs.iter().map(|x| (x - mx).powi(2)).sum();
+    let sxx: f64 = xs.iter().map(|x| (x - mx).powi_det(2)).sum();
     sxy / sxx.max(1e-12)
 }

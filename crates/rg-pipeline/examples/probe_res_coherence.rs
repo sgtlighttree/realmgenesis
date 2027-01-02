@@ -12,6 +12,7 @@
 //!   (degrees) restricts these stats to a box (s04: Matt's Normal-vs-Ultra massif).
 #[path = "common/mod.rs"]
 mod common;
+use rg_geo::DetMath;
 use glam::DVec3;
 
 fn main() {
@@ -83,7 +84,7 @@ fn main() {
         }
     }
     let r = pearson(&xs, &ys);
-    let rms = (xs.iter().zip(&ys).map(|(x, y)| (x - y).powi(2)).sum::<f64>() / xs.len() as f64).sqrt();
+    let rms = (xs.iter().zip(&ys).map(|(x, y)| (x - y).powi_det(2)).sum::<f64>() / xs.len() as f64).sqrt();
     println!(
         "seed {seed} res {ra} vs {rb}: land cells {} · height r {r:.3} · rms {rms:.0} m · river overlap {:.1}% ({matched}/{rivers})",
         xs.len(),
@@ -109,8 +110,8 @@ fn distribution(label: &str, w: &rg_pipeline::World, use_box: bool) {
     let (mut land, mut lake_n) = (Vec::new(), 0usize);
     for (k, _, _, _, d) in h.iter_samples() {
         if let Some(b) = &bx {
-            let lat = d.z.asin().to_degrees();
-            let lon = d.y.atan2(d.x).to_degrees();
+            let lat = d.z.asin_det().to_degrees();
+            let lon = d.y.atan2_det(d.x).to_degrees();
             if lat < b[0] || lat > b[1] || lon < b[2] || lon > b[3] {
                 continue;
             }
@@ -138,8 +139,8 @@ fn pearson(x: &[f64], y: &[f64]) -> f64 {
     let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
     for (a, b) in x.iter().zip(y) {
         sxy += (a - mx) * (b - my);
-        sxx += (a - mx).powi(2);
-        syy += (b - my).powi(2);
+        sxx += (a - mx).powi_det(2);
+        syy += (b - my).powi_det(2);
     }
     sxy / (sxx * syy).sqrt().max(1e-12)
 }

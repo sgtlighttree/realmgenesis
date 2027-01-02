@@ -4,6 +4,7 @@
 //! projecting onto the sphere, which keeps the cell-area ratio near 1.4 instead of the
 //! raw gnomonic ≈ 5.2.
 
+use crate::det::DetMath;
 use glam::DVec3;
 use std::f64::consts::FRAC_PI_4;
 
@@ -53,8 +54,8 @@ impl CubeFace {
     /// Face coords (u, v) in [-1, 1] → unit direction.
     pub fn uv_to_dir(self, u: f64, v: f64) -> DVec3 {
         let (n, eu, ev) = self.frame();
-        let wu = (u * FRAC_PI_4).tan();
-        let wv = (v * FRAC_PI_4).tan();
+        let wu = (u * FRAC_PI_4).tan_det();
+        let wv = (v * FRAC_PI_4).tan_det();
         (n + eu * wu + ev * wv).normalize()
     }
 
@@ -72,8 +73,8 @@ impl CubeFace {
         };
         let (n, eu, ev) = face.frame();
         let p = d / d.dot(n);
-        let u = p.dot(eu).atan() / FRAC_PI_4;
-        let v = p.dot(ev).atan() / FRAC_PI_4;
+        let u = p.dot(eu).atan_det() / FRAC_PI_4;
+        let v = p.dot(ev).atan_det() / FRAC_PI_4;
         (face, u, v)
     }
 }

@@ -3,6 +3,7 @@
 //! Runs tectonics then erosion, prints timings + geomorphic stats, and writes equirect PNGs:
 //! `before.png` / `after.png` (hillshaded hypsometric tint, rivers on `after`).
 //! Keys: duration, steps, k, m, umax, maxres, uexp, ubase, belt, elev, hyps, kvar, rough, rho8, seed.
+use rg_geo::DetMath;
 use glam::DVec3;
 use rg_erosion::{erode, ErosionParams};
 use rg_geo::CubeField;
@@ -81,7 +82,7 @@ fn save(path: &str, w: u32, f: &CubeField<f32>, radius: f64, er: Option<&rg_eros
     let px = |x: u32, y: u32| -> DVec3 {
         let lat = PI / 2.0 - (y as f64 + 0.5) / h as f64 * PI;
         let lon = -PI + (x as f64 + 0.5) / w as f64 * 2.0 * PI;
-        DVec3::new(lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin())
+        DVec3::new(lat.cos_det() * lon.cos_det(), lat.cos_det() * lon.sin_det(), lat.sin_det())
     };
     let hs: Vec<f32> = (0..w * h).map(|k| f.sample(px(k % w, k / w))).collect();
     let mut img = vec![0u8; (w * h * 3) as usize];
@@ -110,7 +111,7 @@ fn save(path: &str, w: u32, f: &CubeField<f32>, radius: f64, er: Option<&rg_eros
             let yu = y.saturating_sub(1);
             let yd = (y + 1).min(h - 1);
             let lat = PI / 2.0 - (y as f64 + 0.5) / h as f64 * PI;
-            let dzdx = (hs[(y * w + xr) as usize] - hs[(y * w + xl) as usize]) as f64 / (2.0 * m_per_px * lat.cos().max(0.05));
+            let dzdx = (hs[(y * w + xr) as usize] - hs[(y * w + xl) as usize]) as f64 / (2.0 * m_per_px * lat.cos_det().max(0.05));
             let dzdy = (hs[(yu * w + x) as usize] - hs[(yd * w + x) as usize]) as f64 / (2.0 * m_per_px);
             let ex = 8.0;
             let n = DVec3::new(-dzdx * ex, -dzdy * ex, 1.0).normalize();
@@ -139,8 +140,8 @@ fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 }
 
 fn to_px(d: DVec3, w: u32, h: u32) -> (f64, f64) {
-    let lat = d.z.clamp(-1.0, 1.0).asin();
-    let lon = d.y.atan2(d.x);
+    let lat = d.z.clamp(-1.0, 1.0).asin_det();
+    let lon = d.y.atan2_det(d.x);
     ((lon + PI) / (2.0 * PI) * w as f64, (PI / 2.0 - lat) / PI * h as f64)
 }
 

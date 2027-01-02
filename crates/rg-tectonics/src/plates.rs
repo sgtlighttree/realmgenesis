@@ -40,6 +40,10 @@ pub struct BoundaryNode {
     pub sub_plate: u16,
     /// For subduction: is the overriding plate continental there?
     pub over_cont: bool,
+    /// 1 along a trench, falling to 0 where it ends.
+    pub fade: f32,
+    /// For an island arc's trench: its place in `PlateModel::arcs`.
+    pub arc: Option<u16>,
 }
 
 pub struct PlateModel {
@@ -53,6 +57,14 @@ pub struct PlateModel {
     pub convergence: Vec<f32>,
     /// Coast class per node near coasts (`coast::margin`).
     pub margin: Vec<u8>,
+    /// Island arcs with their plates' ids.
+    pub arcs: Vec<(u16, crate::arcs::Arc)>,
+    /// Spreading axes and the sea floor they made; filled in after the fit.
+    pub ridges: crate::seafloor::Ridges,
+    /// Hot plumes under the deep sea (`seafloor::hotspots`).
+    pub hotspots: Vec<(DVec3, u64)>,
+    /// 1 where a sea cut off from the ocean was filled in, else 0; finer presets fill the same.
+    pub filled_seas: rg_geo::CubeField<f32>,
 }
 
 pub fn velocity(plate: &Plate, p: DVec3) -> DVec3 {

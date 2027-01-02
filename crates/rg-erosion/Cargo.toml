@@ -10,6 +10,7 @@ rg-geo.workspace = true
 rg-noise.workspace = true
 rg-tectonics = { path = "../rg-tectonics" }
 glam.workspace = true
+serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 png.workspace = true

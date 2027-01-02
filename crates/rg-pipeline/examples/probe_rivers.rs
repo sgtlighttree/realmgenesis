@@ -8,6 +8,7 @@
 //! rivers are short stubs.
 #[path = "common/mod.rs"]
 mod common;
+use rg_geo::DetMath;
 use glam::DVec3;
 use std::collections::HashMap;
 
@@ -49,7 +50,7 @@ fn main() {
         let north = s.from.cross(east);
         let ring = (0..8).any(|k| {
             let a = k as f64 * std::f64::consts::FRAC_PI_4;
-            let d = (s.from + (east * a.cos() + north * a.sin()) * (1.5 * cell_km / r_km)).normalize();
+            let d = (s.from + (east * a.cos_det() + north * a.sin_det()) * (1.5 * cell_km / r_km)).normalize();
             hm.sample(d) <= 0.0
         });
         if ring && !mouth {
@@ -90,8 +91,8 @@ fn main() {
     let lake = &hy.lake_depth_m;
     let lake_frac = lake.iter_samples().filter(|&(k, _, _, _, d)| lake.data[k] > 2.0 && hm.sample(d) > 0.0).count() as f64 / lake.data.len() as f64;
     let (mut end_sea, mut end_lake, mut end_dry) = (0, 0, 0);
-    let (mut len_in_lake, mut len_desc) = (0.0, vec![0.0f64; rivers.len()]);
-    for (i, s) in rivers.iter().enumerate() {
+    let mut len_in_lake = 0.0;
+    for s in rivers {
         if lake.sample(s.from) > 2.0 {
             len_in_lake += len_km(s);
         }
@@ -104,7 +105,6 @@ fn main() {
                 end_dry += 1;
             }
         }
-        let _ = i;
     }
     // Course length from each source to where its water leaves the drawn network.
     let mut courses: Vec<f64> = sources
@@ -119,9 +119,56 @@ fn main() {
         })
         .collect();
     courses.sort_by(f64::total_cmp);
-    len_desc.clear();
     println!("lakes: {:.2}% of the globe's nodes are lake on land ({:.1}% of land); river length under lakes {:.0}%", lake_frac * 100.0, lake_frac / land_frac.max(1e-9) * 100.0, 100.0 * len_in_lake / total.max(1.0));
     println!("river ends: sea {end_sea}, lake {end_lake}, on dry land {end_dry}");
+    // s10: does the water run downhill on the *stored* surface (heights + lake depth)?
+    let surface = |d: glam::DVec3| (hm.sample(d) + hy.lake_depth_m.sample(d)) as f64;
+    let mut rises: Vec<f64> = rivers.iter().filter(|s| hm.sample(s.to) > 0.0).map(|s| surface(s.to) - surface(s.from)).collect();
+    rises.sort_by(f64::total_cmp);
+    let over = |m: f64| rises.iter().filter(|&&r| r > m).count();
+    println!("uphill steps on the stored surface: {} over 1 m, {} over 40 m, {} over 100 m of {}; worst {:.0} m", over(1.0), over(40.0), over(100.0), rises.len(), rises.last().copied().unwrap_or(0.0));
+    // s10: a lake can't stand above the lowest way out of its hollow (fixed 2026-12-23;
+    // before that `lakes::compute` lost outlets when it merged basins).
+    {
+        let grid = rg_tectonics::grid::Grid::new(hm.res);
+        let at = |i: usize| grid.node_sample[i] as usize;
+        let mut filled: Vec<f64> = (0..grid.n).map(|i| hm.data[at(i)] as f64).collect();
+        let ocean: Vec<bool> = filled.iter().map(|&h| h <= 0.0).collect();
+        rg_erosion::priority_flood_fill(&grid, &mut filled, &ocean);
+        let over: Vec<f64> = (0..grid.n)
+            .filter(|&i| hy.lake_depth_m.data[at(i)] > 0.0)
+            .map(|i| (hm.data[at(i)] + hy.lake_depth_m.data[at(i)]) as f64 - filled[i])
+            .collect();
+        let high = over.iter().filter(|&&o| o > 1.0).count();
+        println!("lake nodes above their spill point: {high} of {} (worst {:.0} m)", over.len(), over.iter().copied().fold(0.0, f64::max));
+    }
+    // s10: the shape of the courses. Straight = part of a run of 8+ steps in one lattice
+    // direction; zigzag = a turn of 85° or more from one step to the next.
+    let dir_of = |s: &rg_erosion::RiverSegment| (s.to - s.from).normalize();
+    let same = |i: usize, j: usize| dir_of(&rivers[i]).dot(dir_of(&rivers[j])) > 0.9995;
+    let (mut straight, mut longest, mut turns, mut zigzag) = (0usize, 0usize, 0usize, 0usize);
+    let mut fed_straight = vec![false; rivers.len()];
+    let next: Vec<Option<usize>> = rivers.iter().map(|s| by_from.get(&key(s.to)).copied()).collect();
+    for (i, n) in next.iter().enumerate() {
+        if let Some(j) = *n {
+            turns += 1;
+            fed_straight[j] |= same(i, j);
+            zigzag += (dir_of(&rivers[i]).dot(dir_of(&rivers[j])) < 85f64.to_radians().cos_det()) as usize;
+        }
+    }
+    let mut in_run = vec![false; rivers.len()];
+    for i in (0..rivers.len()).filter(|&i| !fed_straight[i]) {
+        let mut run = vec![i];
+        while let Some(j) = next[run[run.len() - 1]].filter(|&j| same(run[run.len() - 1], j)) {
+            run.push(j);
+        }
+        longest = longest.max(run.len());
+        if run.len() >= 8 {
+            run.iter().for_each(|&k| in_run[k] = true);
+        }
+    }
+    straight += in_run.iter().filter(|&&b| b).count();
+    println!("shape: {:.1}% of steps in straight runs of 8+, longest run {longest}; {:.1}% of turns are zigzags (85°+)", 100.0 * straight as f64 / rivers.len().max(1) as f64, 100.0 * zigzag as f64 / turns.max(1) as f64);
     println!("source-to-end course km: median {:.0}, p90 {:.0}, max {:.0}; courses ≥ 1000 km: {}", pct(&courses, 0.5), pct(&courses, 0.9), pct(&courses, 1.0), courses.iter().filter(|&&l| l >= 1000.0).count());
     println!("seed {seed}: land {:.1}% = {land_mkm2:.1} Mkm², cell {cell_km:.1} km, threshold {:.0} km²", land_frac * 100.0, w.params.erosion.river_min_area_km2);
     println!("segments {} ({:.0} per Mkm² land), length {total:.0} km ({:.0} km per Mkm² land)", rivers.len(), rivers.len() as f64 / land_mkm2, total / land_mkm2);
