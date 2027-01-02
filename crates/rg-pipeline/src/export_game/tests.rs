@@ -152,7 +152,7 @@ fn control_blends_the_two_largest() {
 }
 
 /// The parts of a `.glb`: its text and its numbers.
-fn open_glb(bytes: &[u8]) -> (serde_json::Value, &[u8]) {
+pub(crate) fn open_glb(bytes: &[u8]) -> (serde_json::Value, &[u8]) {
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
     assert_eq!((&bytes[..4], word(4), word(8)), (&b"glTF"[..], 2, bytes.len()));
     let text = word(12);

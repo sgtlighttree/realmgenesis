@@ -562,6 +562,12 @@ pub fn show(app: &mut RealmApp, ui: &egui::Ui, view: egui::Rect) {
                 if ui.button("Write gazetteer").on_hover_text(tip).clicked() {
                     app.push(Command::ExportGazetteer(scope));
                 }
+                if thing.kind == Kind::Settlement && !cfg!(target_arch = "wasm32") {
+                    let tip = "The town in 3D as one .glb file, in real meters: ground, water, houses, walls and trees each as an object of its own. Blender opens it with File > Import > glTF 2.0. Zoom in on the town first: then it stands on the fine ground with its real hills. It goes to the export folder.";
+                    if ui.add_enabled(!app.exporting(), egui::Button::new("Save for Blender")).on_hover_text(tip).clicked() {
+                        app.push(Command::ExportTown(thing.id));
+                    }
+                }
                 let turn = egui::DragValue::new(&mut app.people.north_deg).range(-180.0..=180.0).speed(1.0).max_decimals(0).prefix("north at ").suffix("°");
                 ui.add(turn).on_hover_text("For a story whose map is turned: directions in the file count from here, clockwise from true north.");
             });

@@ -15,7 +15,7 @@ const STONE: Color = [184, 176, 160, 0];
 const DARK_STONE: Color = [150, 143, 131, 0];
 const MUD: Color = [222, 192, 148, 110];
 const DOOR: Color = [92, 64, 46, 0];
-const PANE: Color = [84, 88, 96, 0];
+const PANE: Color = super::builder::LIT;
 
 fn model(name: &'static str, make: impl FnOnce(&mut Builder)) -> Model {
     let mut b = Builder::new(name);

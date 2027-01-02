@@ -127,6 +127,20 @@ fn run(app: &mut RealmApp, c: &Command, rs: &egui_wgpu::RenderState) -> Result<S
             fs::write(&path, text).map_err(|e| format!("can't write {}: {e}", path.display()))?;
             Ok(format!("Wrote {}", path.display()))
         }
+        Command::ExportTown(id) => {
+            if app.export_job.is_some() {
+                return Err("an export is still running".into());
+            }
+            let w = app.world.clone().ok_or("nothing to export yet")?;
+            let a = w.alive.as_ref().ok_or("nobody lives here")?;
+            let index = a.society.settlements.iter().position(|t| t.id.0 == *id).ok_or("this town is gone")?;
+            let name: String = a.name(rg_pipeline::alive::rg_names::Kind::Settlement, *id).map_or("town", |n| &n.ascii).chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+            let folder = dir.join(format!("export-{}", w.params.tectonics.seed)).join("towns");
+            let name = format!("{name}-{id}");
+            let msg = format!("Saving the town as {}", folder.join(format!("{name}.glb")).display());
+            app.export_job = Some(crate::exporting::ExportJob::town(w, index, folder, name)?);
+            Ok(msg)
+        }
         Command::ExportArms(state) => {
             use rg_pipeline::alive::{rg_arms, rg_names::Kind, rg_realms::StateId};
             let w = app.world.as_ref().ok_or("nothing to export yet")?;

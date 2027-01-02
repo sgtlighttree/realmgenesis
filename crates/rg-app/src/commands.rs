@@ -67,6 +67,8 @@ pub enum Command {
     CloseMap,
     /// Write a part of the world down for a story: towns, travel times, climate (JSON).
     ExportGazetteer(rg_pipeline::alive::Scope),
+    /// Write a town in 3D for Blender (`SettlementId`).
+    ExportTown(u32),
     /// Show or hide borders, towns and names together (B).
     TogglePeople,
     /// Show the card of a town, state or culture, or none.

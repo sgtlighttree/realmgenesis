@@ -15,6 +15,7 @@ mod sky_pieces;
 pub mod export_close_up;
 pub mod export_game;
 pub mod export_raster;
+pub mod export_town;
 pub mod file;
 pub mod fjords;
 pub mod flow_lines;

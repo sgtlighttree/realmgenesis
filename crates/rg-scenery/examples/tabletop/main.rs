@@ -161,6 +161,10 @@ fn main() {
     picture("castle", &Ground { frame, climate: Climate::Mild, ..south }, &Site { style: Style::Gabled, ..great.clone() }, Detail::Near, 1700.0, (at(0.0, 0.0), 420.0, 24.0, -25.0));
     picture("capital-near", &Ground { frame, climate: Climate::Mild, ..south }, &Site { style: Style::Gabled, ..great }, Detail::Near, 1700.0, (at(0.0, 0.0), 1500.0, 38.0, -25.0));
     let savanna = Ground { climate: Climate::Savanna, ..desert };
+    let jungle = Ground { frame, climate: Climate::Hot, woods: 0.45, ..south };
+    let trees = Site { people: 60_000, style: Style::TreeCity, seed: 5, capital: true, ..port.clone() };
+    picture("trees", &jungle, &trees, Detail::Near, 2600.0, (at(0.0, 60.0), 1500.0, 26.0, -30.0));
+    picture("trees-near", &jungle, &trees, Detail::Near, 1700.0, (at(0.0, 0.0), 420.0, 18.0, 20.0));
     picture("huts", &savanna, &Site { people: 900, style: Style::Huts, seed: 2, walls: false, ..oasis.clone() }, Detail::Near, 900.0, (at(0.0, 0.0), 480.0, 32.0, 15.0));
     picture("north", &inland, &Site { people: 1500, style: Style::Longhouses, seed: 2, walls: false, ..oasis.clone() }, Detail::Near, 900.0, (at(0.0, 0.0), 560.0, 32.0, 15.0));
     picture("desert-near", &desert, &Site { capital: true, ..oasis.clone() }, Detail::Near, 900.0, (at(0.0, 0.0), 520.0, 30.0, 15.0));

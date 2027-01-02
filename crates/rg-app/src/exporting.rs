@@ -86,6 +86,13 @@ impl ExportJob {
         })
     }
 
+    /// Write settlement `index` in 3D. With the ground as it is shown, so also with close-ups that are only
+    /// there to look at.
+    pub fn town(world: Arc<World>, index: usize, folder: PathBuf, name: String) -> Result<Self, String> {
+        let dir = folder.clone();
+        Self::run(folder, move |report| rg_pipeline::export_town::export_town(&world, index, &dir, &name, report).map(|_| 1))
+    }
+
     /// Write a finished map. `drawn`: it is ready, as in `plan`. With a picture `pixels` along its longer side.
     pub fn finished_map(world: Arc<World>, plan: MapPlan, drawn: Option<Arc<Sheet>>, pixels: u32, folder: PathBuf, name: String) -> Result<Self, String> {
         let (world, dir) = (only_kept(world), folder.clone());

@@ -920,7 +920,7 @@ impl RealmApp {
                     Err(e) => self.log(format!("⚠ {e}")),
                 }
             }
-            Command::SaveWorld | Command::SaveWorldAs | Command::OpenWorld(_) | Command::ExportMaps | Command::ExportView | Command::ExportFlat | Command::SaveMap | Command::ExportCloseUp(_) | Command::ExportGame | Command::ExportGazetteer(_) | Command::ExportArms(_) => {
+            Command::SaveWorld | Command::SaveWorldAs | Command::OpenWorld(_) | Command::ExportMaps | Command::ExportView | Command::ExportFlat | Command::SaveMap | Command::ExportCloseUp(_) | Command::ExportGame | Command::ExportGazetteer(_) | Command::ExportTown(_) | Command::ExportArms(_) => {
                 crate::files::handle(self, c, rs);
             }
         }

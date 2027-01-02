@@ -10,6 +10,7 @@ use std::io::{self, Write};
 pub struct Mesh {
     pub name: String,
     pub positions: Vec<[f32; 3]>,
+    /// Empty: every face is flat, and programs work it out.
     pub normals: Vec<[f32; 3]>,
     /// Places on the pictures, 0, 0 in the top left corner. Empty without pictures.
     pub uvs: Vec<[f32; 2]>,
@@ -27,6 +28,8 @@ pub struct Material {
     /// PNG files: the color, and the normals (red east, green north, blue up).
     pub picture: Option<Vec<u8>>,
     pub normals: Option<Vec<u8>>,
+    /// The picture is a table of single colors: nothing is mixed with its neighbors.
+    pub is_table: bool,
 }
 
 const FLOAT: u32 = 5126;
@@ -40,6 +43,8 @@ struct Parts {
     views: Vec<Value>,
     accessors: Vec<Value>,
     images: Vec<Value>,
+    /// For each picture, its way of being read: 0 smooth, 1 point by point.
+    samplers: Vec<u32>,
 }
 
 impl Parts {
@@ -70,7 +75,8 @@ impl Parts {
         self.accessors.len() - 1
     }
 
-    fn picture(&mut self, png: &[u8]) -> usize {
+    fn picture(&mut self, png: &[u8], is_table: bool) -> usize {
+        self.samplers.push(is_table as u32);
         let view = self.view(png.iter().copied(), None);
         self.images.push(json!({ "bufferView": view, "mimeType": "image/png" }));
         self.images.len() - 1
@@ -82,7 +88,10 @@ pub fn write(out: &mut impl Write, meshes: &[Mesh]) -> io::Result<()> {
     let mut parts = Parts::default();
     let (mut nodes, mut all, mut materials) = (Vec::new(), Vec::new(), Vec::new());
     for m in meshes.iter().filter(|m| !m.triangles.is_empty()) {
-        let mut attributes = json!({ "POSITION": parts.vectors(&m.positions, true), "NORMAL": parts.vectors(&m.normals, false) });
+        let mut attributes = json!({ "POSITION": parts.vectors(&m.positions, true) });
+        if !m.normals.is_empty() {
+            attributes["NORMAL"] = json!(parts.vectors(&m.normals, false));
+        }
         if !m.uvs.is_empty() {
             attributes["TEXCOORD_0"] = json!(parts.vectors(&m.uvs, false));
         }
@@ -103,10 +112,10 @@ pub fn write(out: &mut impl Write, meshes: &[Mesh]) -> io::Result<()> {
         }
         // Texture k is picture k.
         if let Some(p) = &look.picture {
-            material["pbrMetallicRoughness"]["baseColorTexture"] = json!({ "index": parts.picture(p) });
+            material["pbrMetallicRoughness"]["baseColorTexture"] = json!({ "index": parts.picture(p, look.is_table) });
         }
         if let Some(p) = &look.normals {
-            material["normalTexture"] = json!({ "index": parts.picture(p) });
+            material["normalTexture"] = json!({ "index": parts.picture(p, false) });
         }
         let index = all.len();
         all.push(json!({ "name": m.name, "primitives": [{ "attributes": attributes, "indices": parts.accessors.len() - 1, "material": index }] }));
@@ -125,9 +134,9 @@ pub fn write(out: &mut impl Write, meshes: &[Mesh]) -> io::Result<()> {
         "buffers": [{ "byteLength": parts.bin.len() }],
     });
     if !parts.images.is_empty() {
-        gltf["textures"] = (0..parts.images.len()).map(|k| json!({ "source": k, "sampler": 0 })).collect();
+        gltf["textures"] = parts.samplers.iter().enumerate().map(|(k, s)| json!({ "source": k, "sampler": s })).collect();
         // Smooth, with smaller copies for the distance, and no repeats at the edges.
-        gltf["samplers"] = json!([{ "magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071 }]);
+        gltf["samplers"] = json!([{ "magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071 }, { "magFilter": 9728, "minFilter": 9728, "wrapS": 33071, "wrapT": 33071 }]);
         gltf["images"] = json!(parts.images);
     }
     let mut text = serde_json::to_vec(&gltf)?;

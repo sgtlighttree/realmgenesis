@@ -491,7 +491,7 @@ impl<'a> Works<'a> {
             }
             self.add_street(ring, 1.5, false);
             self.put(id::WELL, plot.at, 0.0, [1.4; 3], [150, 96, 66, 255]);
-            if self.site.people > 2500 {
+            if self.site.people > 2500 && self.site.style != Style::TreeCity {
                 let holy = if self.site.style == Style::Flat { id::TEMPLE } else { id::CHURCH };
                 let out = along.perp() * side;
                 for scale in [0.68, 0.55] {
@@ -526,6 +526,7 @@ impl<'a> Works<'a> {
             Style::Flat => [236, 222, 196],
             Style::Huts => [186, 158, 98],
             Style::Longhouses => [120, 108, 78],
+            Style::TreeCity => [96, 78, 64],
         };
         vary(c, 0.05, &mut self.dice)
     }
@@ -541,6 +542,8 @@ impl<'a> Works<'a> {
         const SAND: &[[u8; 3]] = &[[226, 200, 158], [218, 188, 146]];
         const CLAY: &[[u8; 3]] = &[[206, 162, 122], [212, 176, 132]];
         const THATCH: &[[u8; 3]] = &[[186, 158, 98], [168, 142, 90], [198, 172, 112]];
+        const BARK: &[[u8; 3]] = &[[98, 78, 62], [112, 88, 68], [86, 72, 64]];
+        const VERDIGRIS: &[[u8; 3]] = &[[84, 128, 116], [72, 112, 108], [102, 138, 120]];
         const MOSS: &[[u8; 3]] = &[[130, 128, 82], [150, 130, 88], [118, 108, 78]];
         let quarters: &[&[[u8; 3]]] = match self.site.style {
             Style::Gabled => &[SLATE, BROWN, RED, RED, ORANGE],
@@ -548,6 +551,7 @@ impl<'a> Works<'a> {
             Style::Flat => &[CLAY, SAND, SAND, WHITE],
             Style::Huts => &[THATCH],
             Style::Longhouses => &[MOSS, THATCH, BROWN],
+            Style::TreeCity => &[BARK, BARK, VERDIGRIS, MOSS],
         };
         let salt = salt(self.site.seed, 0x70e4);
         let at = 0.5 + 0.75 * soft(p, 340.0, salt) + 0.2 * soft(p, 90.0, salt ^ 1) + if self.dice.chance(0.2) { self.dice.between(-0.5, 0.5) } else { 0.0 };
@@ -564,9 +568,14 @@ impl<'a> Works<'a> {
         let holy = if style == Style::Flat { id::TEMPLE } else { id::CHURCH };
         // Peoples of huts and longhouses have a great hall instead.
         let (holy, scale) = match style {
-            Style::Huts | Style::Longhouses => (id::LONGHOUSE, (1.3 + people as f64 / 8000.0).min(1.9)),
+            Style::Huts | Style::Longhouses | Style::TreeCity => (id::LONGHOUSE, (1.3 + people as f64 / 8000.0).min(1.9)),
             _ => (holy, (0.55 + (people as f64 / 90_000.0).sqrt()).min(1.55)),
         };
+        if style == Style::TreeCity {
+            self.great_tree();
+            self.tree_towers();
+            return;
+        }
         if people > 250 {
             // Beside the square, its front towards it.
             'out: for back in [4.0, 10.0, 18.0, 30.0] {
@@ -593,6 +602,69 @@ impl<'a> Works<'a> {
                     break;
                 }
             }
+        }
+    }
+
+    /// The town gathers around it: on a hill if there is one, near the market. From 80 m in a village to
+    /// 300 m in a capital.
+    fn great_tree(&mut self) {
+        let middle = self.middle;
+        let mut scale = (0.27 + 0.73 * (self.site.people as f64 / 90_000.0).sqrt()).min(1.0);
+        for _ in 0..5 {
+            let foot = 70.0 * scale;
+            let mut spots: Vec<(f64, DVec2)> = (0..160)
+                .map(|k| middle + heading(k as f64 * 2.39996) * (self.square + foot + 8.0 + 0.4 * self.radius * (k as f64 / 160.0).sqrt()))
+                .filter(|&p| self.closeness(p) > 0.2 && self.inside_walls(p))
+                .map(|p| (self.ground.height(p) - 20.0 * self.ground.slope(p) - 0.06 * p.distance(middle), p))
+                .collect();
+            spots.sort_by(|a, b| b.0.total_cmp(&a.0));
+            for (_, at) in spots {
+                let plot = Plot { at, x: DVec2::X, half: DVec2::splat(foot) };
+                if self.taken.free(&plot, 1.0) && self.buildable(&plot, 0.3) {
+                    self.taken.plot(plot);
+                    // Its widest balconies look at the market.
+                    let turn = facing((middle - at).normalize_or(DVec2::X)) + 0.35;
+                    self.put(id::GREAT_TREE, at, turn, [scale; 3], [70, 132, 116, 255]).far = true;
+                    return;
+                }
+            }
+            scale *= 0.72;
+        }
+    }
+
+    /// Slender towers all over the town, each with a bridge to the nearest others.
+    fn tree_towers(&mut self) {
+        let most = (self.site.people as usize / 900).clamp(2, 110);
+        let mut made: Vec<(DVec2, f64, f64)> = Vec::new();
+        for _ in 0..most * 12 {
+            if made.len() >= most {
+                break;
+            }
+            let p = heading(self.dice.between(0.0, TAU)) * self.radius * self.dice.roll().sqrt() * 1.2;
+            let c = self.closeness(p).clamp(0.0, 1.0);
+            let scale = self.dice.between(0.55, 1.0) * (0.7 + 0.9 * c);
+            let plot = Plot { at: p, x: DVec2::X, half: DVec2::splat(4.6 * scale) };
+            let apart = made.iter().all(|(q, s, _)| q.distance(p) > 15.0 * (scale + s));
+            if c < 0.08 || !apart || !self.taken.free(&plot, 1.5) || !self.buildable(&plot, 0.3) {
+                continue;
+            }
+            self.taken.plot(plot);
+            let turn = self.dice.between(0.0, TAU);
+            let high = scale * self.dice.between(0.8, 1.25);
+            let tint = self.roof_at(p);
+            let ground = self.put(id::TREE_TOWER, p, turn, [scale, scale, high], tint);
+            ground.far = true;
+            let floor = ground.ground + 38.0 * high;
+            // From rim to rim; the lower floor sets the height, so that the bridge ends at the other's stem.
+            let near = made.iter().filter(|(q, s, _)| q.distance(p) < 62.0 + 13.0 * (scale + s)).min_by(|a, b| a.0.distance_squared(p).total_cmp(&b.0.distance_squared(p))).copied();
+            if let Some((q, s, other)) = near {
+                let along = (q - p).normalize();
+                let (from, to) = if floor < other { (p + along * 13.0 * scale, q - along * 2.0 * s) } else { (p + along * 2.0 * scale, q - along * 13.0 * s) };
+                let long = from.distance(to);
+                let b = self.put(id::ROPE_BRIDGE, from.midpoint(to), along.y.atan2_det(along.x), [long, 1.0, 1.0], [255; 4]);
+                b.ground = floor.min(other);
+            }
+            made.push((p, scale, floor));
         }
     }
 
@@ -924,6 +996,7 @@ impl<'a> Works<'a> {
             }
             Style::Flat => if r < 0.35 { id::FLAT_HOUSE_TALL } else { id::FLAT_HOUSE },
             Style::Huts => if r < 0.08 { id::LONGHOUSE } else { id::ROUND_HUT },
+            Style::TreeCity => if r < 0.3 { id::STEEP_HOUSE } else if r < 0.52 { id::TRUNK_HOUSE } else if r < 0.84 { id::STEEP_HOUSE } else { id::COTTAGE },
             Style::Longhouses => if r < 0.38 { id::LONGHOUSE } else if r < 0.6 { id::HOUSE } else { id::COTTAGE },
         };
         (model, self.dice.between(0.9, 1.1))
@@ -1028,6 +1101,7 @@ impl<'a> Works<'a> {
                 let model = match self.site.style {
                     Style::Flat => id::FLAT_HOUSE,
                     Style::Huts => id::ROUND_HUT,
+                    Style::TreeCity => id::TRUNK_HOUSE,
                     _ => id::COTTAGE,
                 };
                 let scale = self.dice.between(0.8, 1.0);

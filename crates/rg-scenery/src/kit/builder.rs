@@ -7,6 +7,10 @@ use rg_geo::DetMath;
 
 pub type Color = [u8; 4];
 
+/// A window with lamps behind it at night. The alpha is a mark for the renderer and the town's file; as
+/// a share of the tint it is too small to see.
+pub const LIT: Color = [92, 92, 94, 1];
+
 pub struct Builder(pub Model);
 
 pub fn v(x: f32, y: f32, z: f32) -> Vec3 {

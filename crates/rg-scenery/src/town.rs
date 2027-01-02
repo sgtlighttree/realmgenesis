@@ -29,6 +29,8 @@ pub enum Style {
     Huts,
     /// Longhouses and cottages of wood.
     Longhouses,
+    /// A giant tree in the middle, towers like trees, steep roofs that open.
+    TreeCity,
 }
 
 /// What the world knows about a town.

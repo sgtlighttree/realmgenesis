@@ -11,7 +11,7 @@
 pub mod glb;
 mod readme;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::close_up::CloseUp;
 use crate::export_raster::{png_encoder, text, Files, HeightCoding, Pixels};
@@ -253,7 +253,7 @@ impl Out<'_> {
     }
 }
 
-fn png_of(n: usize, pixels: Pixels, bytes: &[u8], note: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn png_of(n: usize, pixels: Pixels, bytes: &[u8], note: &str) -> Result<Vec<u8>, String> {
     let mut png = Vec::new();
     png_encoder(&mut png, n as u32, n as u32, pixels, note)?.write_header().and_then(|mut w| w.write_image_data(bytes)).map_err(text)?;
     Ok(png)
@@ -422,6 +422,7 @@ fn mesh(s: &Scene, out: &mut Out, name: &str) -> Result<(), String> {
             rough: 1.0,
             picture: Some(png_of(n, Pixels::Color, &s.piece.colour.concat(), "Ground color")?),
             normals: Some(png_of(n, Pixels::Normal, &normals(s, false), "Normals")?),
+            is_table: false,
         },
     };
     let mut meshes = vec![ground];
@@ -446,7 +447,7 @@ fn two_triangles(k: u32, wide: u32) -> [u32; 6] {
 
 /// Sea and lakes as flat meshes. The sea only if there is any.
 fn water_meshes(s: &Scene) -> Vec<glb::Mesh> {
-    let look = || glb::Material { color: [0.02, 0.09, 0.14, 0.85], rough: 0.1, picture: None, normals: None };
+    let look = || glb::Material { color: [0.02, 0.09, 0.14, 0.85], rough: 0.1, picture: None, normals: None, is_table: false };
     let mesh = |name: &str, positions: Vec<[f32; 3]>, triangles: Vec<u32>| glb::Mesh { name: name.into(), normals: vec![[0.0, 1.0, 0.0]; positions.len()], positions, uvs: Vec::new(), triangles, material: look() };
     let n = s.n;
     let mut out = Vec::new();

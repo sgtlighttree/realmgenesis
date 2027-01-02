@@ -198,6 +198,7 @@ fn farm(w: &mut Works, p: DVec2, dice: &mut Dice) {
         Style::Flat => (id::FLAT_HOUSE, id::GRANARY),
         Style::Huts => (id::ROUND_HUT, id::GRANARY),
         Style::Longhouses => (id::LONGHOUSE, id::BARN),
+        Style::TreeCity => (id::TRUNK_HOUSE, id::BARN),
         _ => (id::HOUSE_L, id::BARN),
     };
     if w.closeness(p) > -0.05 || !w.build(home, p, turn, 1.0, 4.0) {
